@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Yuping · Session Panel",
+    "description": "The Yuping tab in the conversation view: live window list, UIA element tree, executed steps, and policy refusals. Switching this row off only hides the panel; desktop control and any running action are unaffected."
+  }
+}

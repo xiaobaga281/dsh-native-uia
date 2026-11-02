@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Yuping · Desktop Control",
+    "description": "Lets the agent observe and operate the Windows desktop through the UI Automation element tree. The tree is the primary channel, not screenshots, so a text-only model can drive it; actions are delivered in the background without moving the cursor or stealing focus; a batch of actions runs in one call with per-step verification, and successful batches are saved as replayable recipes. Policy hard-refuses OS shutdown or sign-out, application exit, and destructive deletes."
+  }
+}

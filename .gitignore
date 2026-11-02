@@ -1,0 +1,18 @@
+# Dependencies and build output never belong to the source tree
+node_modules/
+dist/
+
+# Release artifacts are produced by `npm pack`
+*.tgz
+*.zip
+
+# Installer backups (`install.mjs` leaves .bak-<timestamp>` files)
+*.bak-*
+
+# Local caches and logs
+.npm-cache/
+*.log
+
+# Editor / OS noise
+.DS_Store
+Thumbs.db

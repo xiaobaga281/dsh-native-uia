@@ -1,0 +1,220 @@
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const WORKER = fileURLToPath(new URL('../worker/uia-worker.ps1', import.meta.url));const POWERSHELL = 'powershell.exe';
+const NOISE_LIMIT = 32;
+
+export class WorkerDeadError extends Error {
+  constructor(detail) {
+    super(`uia worker is not running (${detail})`);
+    this.name = 'WorkerDeadError';
+    this.code = 'worker_dead';
+  }
+}
+
+export class HaltedError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'HaltedError';
+    this.code = 'halted';
+  }
+}
+
+/** Every command that can put input on the desktop, so the control page switches
+ *  are enforced here rather than remembered per tool. The pixel/keyboard commands belong
+ *  here too: they move the real cursor and type, so they must claim the activity overlay and
+ *  honour the kill latch exactly like act/commit_batch do. */
+const ACTION_COMMANDS = new Set([
+  'act', 'commit_batch', 'launch', 'close_window', 'foreground',
+  'pointer_click', 'pointer_drag', 'pointer_scroll', 'type_text', 'key',
+]);
+
+/**
+ * Commands that mean "the model is looking at the desktop" for a live run, so they renew the
+ * overlay's lease. The lease renews ONLY here and in claim() — the plugin's own heartbeat feeding
+ * the renderer is not model activity and cannot extend it (that made runs immortal).
+ *
+ * This is a whitelist on purpose. Treating "not an action" as "an observation" looked equivalent
+ * and was not: the Esc watchdog polls `escape_pressed` every 120 ms, so the else-branch fired a
+ * beat ~8×/s. Each beat re-syncs the HWND, re-positions the pill and re-renders its text while
+ * the pulse timer is pushing new opacity values every 100 ms, and the two interleave into a
+ * visible flicker on the ring. Internal probes are not observations and must stay silent here.
+ */
+const OBSERVE_COMMANDS = new Set([
+  'list_windows', 'snapshot', 'describe', 'capture', 'ocr', 'wait', 'prepare_batch',
+  // A text search is a pure read of the tree — observation, exactly like a snapshot.
+  'find_text',
+  // Resolving (or waiting for) a window only reads the desktop window list.
+  'resolve_window',
+  // Resolves what currently sits under a point (used by the destructive-text guard before a
+  // click). It reads the desktop, it does not move the cursor, so it observes like a snapshot.
+  'pointer_target',
+]);
+
+export class CuaWorker {
+  id = 0;
+  epoch = 0;
+  noiseLines = 0;
+  proc = null;
+  pending = new Map();
+  buffer = '';
+  stderrTail = '';
+  stats = { started: 0, requests: 0, timeouts: 0, refused: 0, noise: 0, halted: 0 };
+
+  constructor({ script, onEvent, logger, halt, busy, onActionStart, onObserve }) {
+    this.scriptPath = script ?? WORKER;
+    this.onEvent = onEvent ?? (() => {});
+    this.log = logger ?? (() => {});
+    this.halt = halt;
+    this.busy = busy;
+    this.onActionStart = onActionStart;
+    this.onObserve = onObserve;
+  }
+
+  get running() {
+    return this.proc !== null && this.proc.exitCode === null && !this.proc.killed;
+  }
+
+  start() {
+    if (this.running) return;
+    const proc = spawn(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    this.proc = proc;
+    this.stats.started++;
+    this.epoch++;
+    proc.stdout.setEncoding('utf8');
+    proc.stderr.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => this.#onStdout(chunk));
+    proc.stderr.on('data', (chunk) => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-8000);
+    });
+    proc.on('exit', (code, signal) => this.#onExit(`exit ${code ?? signal}`));
+    proc.on('error', (error) => this.#onExit(`spawn error ${error.message}`));
+    this.log(`worker 已派生（powershell，第 ${this.epoch} 代）`);
+    this.onEvent('worker', { epoch: this.epoch, started: true });
+  }
+
+  #onExit(reason) {
+    const proc = this.proc;
+    this.proc = null;
+    for (const [, entry] of this.pending) entry.reject(new WorkerDeadError(reason));
+    this.pending.clear();
+    if (proc) this.log(`worker stopped: ${reason}`);
+    this.onEvent('worker', { epoch: this.epoch, started: false, reason });
+  }
+
+  #onStdout(chunk) {
+    this.buffer += chunk;
+    let nl;
+    while ((nl = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, nl).trim();
+      this.buffer = this.buffer.slice(nl + 1);
+      if (line === '') continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        this.noiseLines++;
+        this.stats.noise++;
+        if (this.noiseLines <= NOISE_LIMIT) this.log(`worker emitted non-JSON line: ${line.slice(0, 160)}`);
+        continue;
+      }
+      const entry = this.pending.get(msg.id);
+      if (entry === undefined) continue;
+      this.pending.delete(msg.id);
+      clearTimeout(entry.timer);
+      if (msg.ok === true) entry.resolve(msg.result);
+      else entry.reject(new WorkerCommandError(msg.error ?? 'worker error', msg.code ?? 'worker_error', msg));
+    }
+  }
+
+  async call(cmd, args = {}, { timeoutMs = 30000 } = {}) {
+    if (!this.running) this.start();
+    const id = ++this.id;
+    const line = JSON.stringify({ id, cmd, args });
+    this.stats.requests++;
+    const isAction = ACTION_COMMANDS.has(cmd);
+    if (isAction) {
+      const message = typeof this.halt === 'function' ? this.halt() : null;
+      if (typeof message === 'string' && message !== '') {
+        this.stats.halted++;
+        throw new HaltedError(message);
+      }
+      this.busy?.(true);
+      try {
+        this.onActionStart?.(cmd);
+      } catch {
+        /* the indicator is a convenience; it may never fail the action it reports */
+      }
+    } else if (OBSERVE_COMMANDS.has(cmd)) {
+      // The same choke point that reports input also reports observation: a read-only step
+      // inside a live run must renew the overlay's lease, and this is the one place every
+      // command passes through. A reader that is not already part of a run is ignored by the
+      // receiver, so pure observation never lights the screen on its own. Only the whitelist
+      // reaches here — internal probes (escape_pressed and friends) stay silent.
+      try {
+        this.onObserve?.(cmd);
+      } catch {
+        /* observation reporting may never fail the read it decorates */
+      }
+    }
+    const promise = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        this.stats.timeouts++;
+        reject(new WorkerCommandError(`"${cmd}" timed out after ${timeoutMs} ms`, 'timeout', null));
+      }, timeoutMs);
+      timer.unref?.();
+      this.pending.set(id, { resolve, reject, timer, cmd });
+      this.proc.stdin.write(`${line}\n`, (error) => {
+        if (error !== null && error !== undefined) {
+          clearTimeout(timer);
+          this.pending.delete(id);
+          reject(new WorkerDeadError(`stdin write failed: ${error.message}`));
+        }
+      });
+    });
+    if (!isAction) return promise;
+    try {
+      return await promise;
+    } finally {
+      this.busy?.(false);
+    }
+  }
+
+  async shutdown({ killMs = 4000 } = {}) {
+    const proc = this.proc;
+    if (proc === null) return;
+    try {
+      await this.call('shutdown', {}, { timeoutMs: 5000 });
+    } catch {
+      /* the exit handler below covers a worker that died instead of answering */
+    }
+    await new Promise((done) => {
+      const timer = setTimeout(() => {
+        if (proc.exitCode === null) proc.kill('SIGTERM');
+        done();
+      }, killMs);
+      timer.unref?.();
+      proc.once('exit', () => {
+        clearTimeout(timer);
+        done();
+      });
+    });
+  }
+
+  get lastError() {
+    return this.stderrTail.slice(-2000);
+  }
+}
+
+export class WorkerCommandError extends Error {
+  constructor(message, code, detail) {
+    super(message);
+    this.name = 'WorkerCommandError';
+    this.code = code;
+    this.detail = detail;
+  }
+}
