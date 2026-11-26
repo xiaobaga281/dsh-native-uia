@@ -13,6 +13,10 @@ dist/
 .npm-cache/
 *.log
 
+# Harness scratch space: regression-tools.mjs / measure-parse.mjs write here
+.test-output/
+
 # Editor / OS noise
 .DS_Store
 Thumbs.db
+.zcode/

@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { join, resolve, sep } from 'node:path';
+import { resolve, sep } from 'node:path';
 
 const CONTROL_HTML = fileURLToPath(new URL('../web/control.html', import.meta.url));
 /** Cross-origin pages cannot set this header without a preflight the browser will not skip. */
@@ -142,8 +142,4 @@ export class Dashboard {
     this.clients.clear();
     this.server.close();
   }
-}
-
-export function joinData(...parts) {
-  return join(...parts);
 }

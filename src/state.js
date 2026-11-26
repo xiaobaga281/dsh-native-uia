@@ -15,26 +15,71 @@ export class Store extends EventEmitter {
   screenshot = null;
   target = null;
   killed = false;
+  // When the kill latch was armed (ms epoch). index.js uses the age to decide whether a mutating
+  // command is the one the person stopped or their next instruction — see HALT_LATCH_MS there.
+  killedAt = 0;
+  // Read-only observation mode: read once at activation from DSH_NATIVE_UIA_READ_ONLY=1. The
+  // desktop worker refuses every ACTION_COMMANDS delivery at the call() choke point (error code
+  // read_only_mode); the observation whitelist (snapshot/find_text/parse/ocr) stays available.
+  // guard.POLICY.note names the mode from the same env switch.
+  readOnly = process.env.DSH_NATIVE_UIA_READ_ONLY === '1';
   pointerMode = 'background';
   running = false;
   visionRoute = false;
   counters = { stepsRun: 0, actions: 0, blocked: 0, refused: 0, stepMsTotal: 0, stepSamples: 0 };
-  startedAt = Date.now();
+
+  /* Views shared by snapshot() and the state-class SSE frames: a partial frame must carry
+     the same mapped shape a full snapshot delivers, or the panel would render two dialects.
+     The emits used to carry {reason} only — the live stream kept the panel "fresh"
+     (refreshing lastEventAt and suppressing the polling fallback) while delivering nothing
+     the page could render, so windows/tree/target/killed/busy/pointerMode froze during live. */
+  #targetView() {
+    return this.target === null ? null : {
+      windowId: this.target.windowId,
+      appName: this.target.appName,
+      title: this.target.title,
+    };
+  }
+
+  #windowsView() {
+    return this.windows.map((w) => ({
+      windowId: w.windowId,
+      appName: w.appName,
+      title: w.title,
+      pid: w.pid,
+      rect: w.rect,
+      isForeground: w.isForeground === true,
+    }));
+  }
+
+  #treeView() {
+    return this.tree.map((n) => ({
+      ref: n.ref,
+      controlType: n.controlType,
+      name: n.name ?? '',
+      className: n.className ?? '',
+      depth: n.depth ?? 0,
+      patterns: n.patterns ?? [],
+      enabled: n.enabled !== false,
+      isOffscreen: n.isOffscreen === true,
+      rect: n.rect ?? null,
+    }));
+  }
 
   setTarget(window) {
     this.target = window ?? null;
-    this.emit('state', { reason: 'target' });
+    this.emit('state', { reason: 'target', target: this.#targetView() });
   }
 
   setWindows(windows) {
     this.windows = windows.slice(0, LIMITS.windows);
-    this.emit('state', { reason: 'windows' });
+    this.emit('state', { reason: 'windows', windows: this.#windowsView() });
   }
 
   setTree(nodes, meta) {
     this.tree = nodes.slice(0, LIMITS.tree);
     this.treeMeta = meta ?? null;
-    this.emit('state', { reason: 'tree' });
+    this.emit('state', { reason: 'tree', tree: this.#treeView() });
   }
 
   setScreenshot(entry) {
@@ -74,13 +119,17 @@ export class Store extends EventEmitter {
 
   setKilled(value) {
     this.killed = value;
-    this.emit('state', { reason: 'killed' });
+    // Arming records WHEN. The kill latch refuses only the command that was in flight at the
+    // stop instant; index.js reads this age to tell "the stopped command" from "the person's next
+    // instruction". Without the timestamp every arm looked infinitely old or brand new.
+    if (value === true) this.killedAt = Date.now();
+    this.emit('state', { reason: 'killed', killed: this.killed });
   }
 
   setPointerMode(value) {
     if (value !== 'background' && value !== 'auto' && value !== 'foreground') return false;
     this.pointerMode = value;
-    this.emit('state', { reason: 'pointerMode' });
+    this.emit('state', { reason: 'pointerMode', pointerMode: value });
     return true;
   }
 
@@ -92,11 +141,7 @@ export class Store extends EventEmitter {
         running: this.running === true,
         killed: this.killed,
         pointerMode: this.pointerMode,
-        target: this.target === null ? null : {
-          windowId: this.target.windowId,
-          appName: this.target.appName,
-          title: this.target.title,
-        },
+        target: this.#targetView(),
         policy,
         remoteChannel: this.remoteChannel ?? 'pending',
         stats: {
@@ -108,25 +153,8 @@ export class Store extends EventEmitter {
           visionRoute: this.visionRoute,
         },
       },
-      windows: this.windows.map((w) => ({
-        windowId: w.windowId,
-        appName: w.appName,
-        title: w.title,
-        pid: w.pid,
-        rect: w.rect,
-        isForeground: w.isForeground === true,
-      })),
-      tree: this.tree.map((n) => ({
-        ref: n.ref,
-        controlType: n.controlType,
-        name: n.name ?? '',
-        className: n.className ?? '',
-        depth: n.depth ?? 0,
-        patterns: n.patterns ?? [],
-        enabled: n.enabled !== false,
-        isOffscreen: n.isOffscreen === true,
-        rect: n.rect ?? null,
-      })),
+      windows: this.#windowsView(),
+      tree: this.#treeView(),
       steps: this.steps.map((s) => ({
         id: s.id,
         label: s.label,

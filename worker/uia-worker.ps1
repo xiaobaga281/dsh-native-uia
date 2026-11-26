@@ -1,4 +1,4 @@
-# uia-worker.ps1 -- resident UI Automation RPC server for the DSH native-uia plugin.
+﻿# uia-worker.ps1 -- resident UI Automation RPC server for the DSH native-uia plugin.
 #
 # Transport: stdio, one JSON object per request line, one JSON object per response line.
 # All responses are escaped to pure ASCII (\uXXXX for anything > 0x7E) because the pipe
@@ -152,6 +152,9 @@ public static class Native {
     CapResult res = new CapResult();
     // SM_XVIRTUALSCREEN=76 SM_YVIRTUALSCREEN=77 SM_CXVIRTUALSCREEN=78 SM_CYVIRTUALSCREEN=79.
     // The origin is NOT always 0:0 — a monitor placed left of the primary has a negative X.
+    // This inline copy exists because C# cannot call the PowerShell Get-VirtScreen function, which
+    // is the AUTHORITATIVE station-size measurement (measured fallback chain, screen_unknown on
+    // failure); if the two ever disagree, fix Get-VirtScreen and mirror it here.
     int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77);
     int vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
     if (vw <= 0 || vh <= 0) { res.error = "virtual screen reports no area (" + vw + "x" + vh + ")"; return res; }
@@ -550,78 +553,11 @@ try {
   [Console]::OutputEncoding = $script:utf8NoBom
 } catch { }
 
-# ASCII-only JSON escaping. Chars > 0x7E become \uXXXX so the byte stream on the
-# pipe is 7-bit clean regardless of the codepage the pipe was created with.
-$script:escCache = @{}
-function Esc([string]$s) {
-  if ($null -eq $s) { return '' }
-  $t = $s.Replace('\', '\\').Replace('"', '\"')
-  $t = $t.Replace("`b", '\b').Replace("`f", '\f').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
-  if ($t.Length -gt 0 -and $t -notmatch '[^\x20-\x7E]') { return $t }
-  $sb = New-Object System.Text.StringBuilder
-  $chars = $t.ToCharArray()
-  for ($i = 0; $i -lt $chars.Length; $i++) {
-    $c = $chars[$i]
-    $code = [int]$c
-    if ($code -ge 32 -and $code -le 126) {
-      [void]$sb.Append($c)
-    } else {
-      $key = [string]$code
-      $rep = $script:escCache.Item($key)
-      if ($null -eq $rep) { $rep = '\u' + $code.ToString('x4'); $script:escCache[$key] = $rep }
-      [void]$sb.Append($rep)
-    }
-  }
-  return $sb.ToString()
-}
-
-function JsonOf($o) {
-  if ($null -eq $o) { return 'null' }
-  if ($o -is [bool]) { if ($o) { return 'true' } else { return 'false' } }
-  if ($o -is [string]) { return '"' + (Esc $o) + '"' }
-  if ($o -is [System.Collections.IDictionary]) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($k in $o.Keys) {
-      $v = $o[$k]
-      # A field explicitly marked [DBNull]::Value is emitted as JSON null. Ordinary $null values
-      # stay dropped (many consumers distinguish "absent" from "null", e.g. act.before/after), so
-      # an intentional null has to be opted into case by case.
-      if ($v -is [System.DBNull]) { [void]$parts.Add('"' + (Esc ([string]$k)) + '":null'); continue }
-      # Reference equality, not value equality: PowerShell answers TRUE to
-      # `$null -eq $false`, `$null -eq 0`, `$null -eq @()` and `$null -eq ''`, so a
-      # value test silently deletes performedCount=0, truncated=false and empty
-      # names as well. The "absent vs null" contract is preserved for real nulls.
-      if ([Object]::ReferenceEquals($v, $null)) { continue }
-      [void]$parts.Add('"' + (Esc ([string]$k)) + '":' + (JsonOf $v))
-    }
-    if ($parts.Count -eq 0) { return '{}' }
-    return '{' + ([string]::Join(',', $parts)) + '}'
-  }
-  if ($o -is [System.Management.Automation.PSCustomObject]) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($kk in $o.PSObject.Properties) {
-      if ($null -eq $kk.Value) { continue }
-      [void]$parts.Add('"' + (Esc $kk.Name) + '":' + (JsonOf $kk.Value))
-    }
-    if ($parts.Count -eq 0) { return '{}' }
-    return '{' + ([string]::Join(',', $parts)) + '}'
-  }
-  if ($o -is [byte] -or $o -is [int16] -or $o -is [int32] -or $o -is [int64] -or $o -is [uint32] -or $o -is [sbyte] -or $o -is [uint16] -or $o -is [uint64]) {
-    return [string]([long]$o)
-  }
-  if ($o -is [double] -or $o -is [single] -or $o -is [decimal]) {
-    $d = [double]$o
-    if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return 'null' }
-    if ($d -eq [Math]::Floor($d) -and [Math]::Abs($d) -lt 9.0E+15) { return ([long]$d).ToString([System.Globalization.CultureInfo]::InvariantCulture) }
-    return $d.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
-  }
-  if ($o -is [System.Collections.IEnumerable]) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($it in $o) { [void]$parts.Add((JsonOf $it)) }
-    return '[' + ([string]::Join(',', $parts)) + ']'
-  }
-  return '"' + (Esc ([string]$o)) + '"'
-}
+# The stdio JSON helpers (Esc/JsonOf/OneLine/Err/ArgOf/IntArg/StrArg/BoolArg/Dict/
+# Split-Err) are shared verbatim with indicator-server.ps1 via ps-stdio.ps1; the
+# escaping contract ("absent vs null" fields, 7-bit clean pipe) is documented there.
+# Send-Ok/Send-Err stay here: they write $script:W.stats, which is worker-owned.
+. (Join-Path $PSScriptRoot 'ps-stdio.ps1')
 
 function Send-Ok($id, $result) {
   $script:W.stats.commands += 1
@@ -643,48 +579,6 @@ function Send-Err($id, $code, $message) {
   [Console]::Out.Flush()
 }
 
-function OneLine([string]$s) {
-  if ($null -eq $s) { return '' }
-  $t = $s.Replace("`r", ' ').Replace("`n", ' ')
-  if ($t.Length -gt 400) { $t = $t.Substring(0, 400) + '~' }
-  return $t
-}
-
-function Err($code, $message) {
-  throw ('ERR|' + $code + '|' + $message)
-}
-
-function ArgOf($A, $name) { if ($null -eq $A) { return $null } ; if (-not $A.Contains($name)) { return $null }; return $A[$name] }
-function IntArg($A, $name, $default) {
-  $v = ArgOf $A $name
-  if ($null -eq $v -or $v -is [string] -and ([string]$v).Length -eq 0) { return $default }
-  try { return [int][double]$v } catch { return $default }
-}
-function StrArg($A, $name, $default) {
-  $v = ArgOf $A $name
-  if ($null -eq $v) { return $default }
-  if ($v -is [string]) { return $v }
-  return [string]$v
-}
-function BoolArg($A, $name, $default) {
-  $v = ArgOf $A $name
-  if ($null -eq $v) { return $default }
-  if ($v -is [bool]) { return $v }
-  $s = ([string]$v).ToLowerInvariant()
-  if ($s -eq 'true' -or $s -eq '1' -or $s -eq 'yes') { return $true }
-  if ($s -eq 'false' -or $s -eq '0' -or $s -eq 'no') { return $false }
-  return $default
-}
-function Dict($o) {
-  if ($null -eq $o) { return $null }
-  if ($o -is [System.Collections.IDictionary]) { return $o }
-  if ($o -is [System.Management.Automation.PSCustomObject]) {
-    $h = @{}
-    foreach ($kk in $o.PSObject.Properties) { $h[$kk.Name] = (Dict $kk.Value) }
-    return $h
-  }
-  return $o
-}
 function ListOf($o) {
   if ($null -eq $o) { return @() }
   if ($o -is [System.Collections.IEnumerable] -and -not ($o -is [string])) { return @($o) }
@@ -740,6 +634,14 @@ $script:patCache = @{}
 # signature keeps the per-node cost at the one round-trip instead of round-trip + regex + dedupe.
 $script:patSetCache = @{}
 function PatternsOf($el) {
+  # Cached elements (snapshot subtree / find_text scan) build the list from the cached
+  # availability with no cross-process round-trip; anything without a usable cache keeps the
+  # live GetSupportedPatterns path below (the fallback is reserved for cache-read failures, and
+  # the mock/test harnesses stub this whole function out).
+  try {
+    $cached = Cached-PatternsOf $el
+    if ($null -ne $cached) { return ,$cached }
+  } catch { }
   $names = @()
   try {
     $sp = $el.GetSupportedPatterns()
@@ -791,6 +693,42 @@ function PatternsOf($el) {
   return ,$names
 }
 
+# The pattern list of a CACHED element (one that came back from GetUpdatedCache or from a walker
+# request overload): built from the cached Is*PatternAvailable properties — zero cross-process
+# calls. Returns $null when the element carries no usable cache (a live element throws on
+# GetCachedPropertyValue), which is the caller's signal to fall back to the live
+# GetSupportedPatterns path. Every Is*PatternAvailableProperty the managed client has IS cached
+# (probe-verified: all exist; IsLegacyIAccessiblePatternAvailableProperty does not — there is no
+# managed wrapper type for that pattern, so it can neither be requested nor reported here, and
+# LegacyIAccessible is deliberately absent from a cached pattern list: the capability table
+# computer_act checks (tools.js NEEDED) never names it and the rendered tree filters patterns
+# through ACTIONABLE, which never showed it either).
+$script:cachedPatProps = @(
+  'IsDockPatternAvailableProperty', 'IsExpandCollapsePatternAvailableProperty', 'IsGridItemPatternAvailableProperty',
+  'IsGridPatternAvailableProperty', 'IsInvokePatternAvailableProperty', 'IsItemContainerPatternAvailableProperty',
+  'IsMultipleViewPatternAvailableProperty', 'IsRangeValuePatternAvailableProperty', 'IsScrollItemPatternAvailableProperty',
+  'IsScrollPatternAvailableProperty', 'IsSelectionItemPatternAvailableProperty', 'IsSelectionPatternAvailableProperty',
+  'IsTableItemPatternAvailableProperty', 'IsTablePatternAvailableProperty', 'IsTextPatternAvailableProperty',
+  'IsTogglePatternAvailableProperty', 'IsTransformPatternAvailableProperty', 'IsValuePatternAvailableProperty',
+  'IsWindowPatternAvailableProperty'
+)
+function Cached-PatternsOf($el) {
+  if ($null -eq $el) { return $null }
+  $names = @()
+  $any = $false
+  foreach ($p in $script:cachedPatProps) {
+    $v = $null
+    try { $v = $el.GetCachedPropertyValue([System.Windows.Automation.AutomationElement]::$p) } catch { return $null }
+    $any = $true
+    if ($v -is [bool] -and $v) {
+      $n = ([string]$p) -replace '^Is', '' -replace 'PatternAvailableProperty$', ''
+      if ($n -ne '' -and ($names -notcontains $n)) { $names += $n }
+    }
+  }
+  if (-not $any) { return $null }
+  return $names
+}
+
 $patternTypes = @{
   Invoke            = [System.Windows.Automation.InvokePattern]
   Value             = [System.Windows.Automation.ValuePattern]
@@ -814,6 +752,19 @@ function GetPattern($el, $name) {
   } catch { return $null }
 }
 
+# Same lookup as GetPattern, but the pattern OBJECT is kept on the ref record. The act sequence
+# before → action → after used to call GetCurrentPattern for the SAME pattern three times (three
+# cross-process round-trips for one set_value). Invalidated by Resolve-Ref on rebind, because the
+# cached object is bound to the element it was fetched from.
+function Get-RefPattern($re, $name) {
+  if ($null -eq $re) { return $null }
+  if ($null -eq $re.patCache) { $re.patCache = @{} }
+  if ($re.patCache.ContainsKey($name)) { return $re.patCache[$name] }
+  $p = GetPattern $re.ae $name
+  $re.patCache[$name] = $p
+  return $p
+}
+
 function RectOf($cp) {
   try {
     $r = $cp.BoundingRectangle
@@ -828,6 +779,16 @@ function RectOf($cp) {
 }
 
 function RuntimeIdKey($el) {
+  # Cached elements (snapshot subtree / find_text scan) read the runtime id from the cache —
+  # probe-verified bit-identical to GetRuntimeId() on real trees (the old comment here claimed the
+  # managed cache returns an empty array for RuntimeIdProperty; that was a probe artifact and did
+  # not reproduce on Chromium or Explorer windows, live request or GetUpdatedCache). A live element
+  # (or a provider that never cached it) keeps the live call below; both shapes land in the same
+  # comma-joined string, so the rebind identity check does not change meaning.
+  try {
+    $rid = $el.GetCachedPropertyValue([System.Windows.Automation.AutomationElement]::RuntimeIdProperty)
+    if ($null -ne $rid) { return (($rid | ForEach-Object { [string]$_ }) -join ',') }
+  } catch { }
   try {
     $rid = $el.GetRuntimeId()
     if ($null -eq $rid) { return '' }
@@ -897,12 +858,6 @@ function Window-Ae($entry) {
   } catch { return $null }
 }
 
-function Window-Alive($entry) {
-  try { if ([Native]::IsWindowVisible([IntPtr]$entry.hwnd)) { return $true } } catch { }
-  try { if ([Native]::IsIconic([IntPtr]$entry.hwnd)) { return $true } } catch { }
-  $ae = Window-Ae $entry
-  return ($null -ne $ae)
-}
 
 function Window-Entry($windowId) {
   if ($null -eq $windowId -or [string]$windowId -eq '') { Err 'missing_arg' 'windowId is required' }
@@ -915,6 +870,10 @@ function WindowInfo($entry, $cp) {
   $rc = RectOf $cp
   $fg = $false
   try { $fg = ([Native]::GetForegroundWindow() -eq [IntPtr]$entry.hwnd) } catch { }
+  # Minimized matters to the caller: a minimized window has no usable screen rect, so stale
+  # snapshot coordinates point at nothing and pixel actions must not fire before a restore.
+  $iconic = $false
+  try { $iconic = [Native]::IsIconic([IntPtr]$entry.hwnd) } catch { }
   return @{
     windowId     = $entry.id
     pid          = $entry.pid
@@ -924,8 +883,55 @@ function WindowInfo($entry, $cp) {
     hwnd         = $entry.hwnd
     rect         = $rc
     isForeground = $fg
+    isMinimized  = $iconic
     revision     = $entry.revision
   }
+}
+
+# Read-only position metadata for an observation result (snapshot / find_text): which window is
+# foreground RIGHT NOW, where the UIA focus sits, and whether that focus lives inside the observed
+# window (pid comparison — advisory only; a multi-process host can misreport "not in this window").
+# The next observation after a click/type then carries free proof of whether the action took
+# effect: the focus moved into (or out of) the target window. Every probe is try/catch-guarded —
+# a failure just omits the field and must never fail the observation it decorates. FocusedElement
+# can also be slow against elevated/UAC windows, so the focus probe is bounded by the request
+# budget as well: a soft skip (no field), never a throw inside an observation.
+function Window-ObservationHeader($entry) {
+  $obs = @{}
+  $fgHwnd = [IntPtr]::Zero
+  try { $fgHwnd = [Native]::GetForegroundWindow() } catch { }
+  if ($fgHwnd -ne [IntPtr]::Zero) {
+    try {
+      $fgPid = 0
+      try { [void][Native]::GetWindowThreadProcessId($fgHwnd, [ref]$fgPid) } catch { }
+      $fg = [ordered]@{
+        title    = (TruncStr ([Native]::TitleOf($fgHwnd)) 200)
+        class    = (TruncStr ([Native]::ClassOf($fgHwnd)) 120)
+        pid      = [int]$fgPid
+        app      = $(if ($fgPid -gt 0) { ProcNameOf ([int]$fgPid) } else { '' })
+        isTarget = $false
+      }
+      try { $fg['isTarget'] = ($fgHwnd -eq [IntPtr]$entry.hwnd) } catch { }
+      $obs['foreground'] = $fg
+    } catch { }
+  }
+  try {
+    if ((BudgetLeftMs) -gt 150) {
+      $fe = $null
+      try { $fe = [System.Windows.Automation.AutomationElement]::FocusedElement } catch { $fe = $null }
+      if ($null -ne $fe) {
+        $fcp = $fe.Current
+        $obs['focus'] = [ordered]@{
+          controlType = (ControlTypeName $fcp.ControlType)
+          name        = (TruncStr ([string]$fcp.Name) 120)
+          pid         = [int]$fcp.ProcessId
+          app         = (ProcNameOf ([int]$fcp.ProcessId))
+        }
+        try { $obs['focusInWindow'] = ([int]$fcp.ProcessId -eq [int]$entry.pid) } catch { }
+      }
+    }
+  } catch { }
+  return $obs
 }
 
 # ---------------------------------------------------------------- ref table
@@ -942,6 +948,7 @@ function New-Ref($entry, $ae, $cp, $node) {
     controlType  = $node.controlType
     name         = $node.name
     className    = $node.className
+    fullName     = $node.fullName
     automationId = $node.automationId
     patterns     = $node.patterns
     enabled      = $node.enabled
@@ -949,6 +956,7 @@ function New-Ref($entry, $ae, $cp, $node) {
     rect         = $node.rect
     depth        = $node.depth
     rebound      = $false
+    patCache     = @{}
   }
   $script:W.refs[$ref] = $re
   $script:W.refOrder.Add($ref)
@@ -980,7 +988,11 @@ function Evict-ForReservation($needed) {
       $r = $null
       if ($script:W.refs.ContainsKey($rk)) { $r = $script:W.refs[$rk] }
       if ($null -ne $r) {
-        try { if ($null -ne $r.ae) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($r.ae) } } catch { }
+        # Managed UIA elements are plain .NET objects (IsComObject(AutomationElement::RootElement)
+        # is False), so Marshal.ReleaseComObject always threw here and the empty catch swallowed
+        # it — a guaranteed-failing call that misled readers into seeing resource release. The
+        # wrappers are reclaimed by GC; dropping the last reference is the cleanup.
+        $r.ae = $null
         $script:W.refs.Remove($rk) | Out-Null
       }
       $i = $script:W.refOrder.IndexOf($rk)
@@ -1200,6 +1212,12 @@ function Find-ByDescriptor($entry, $by) {
     found = $false; matchedBy = ''; ladder = ''; score = 0.0; degraded = $false
     candidateCount = 0; scanned = 'all'; nameExact = $true; reason = ''
     tried = @(); candidates = @(); ambiguityAt = ''; diagnosticTruncated = $false
+    # candidateCountKnown=false marks the one record that cannot know the real count (the strict
+    # FindFirst fast path below); every other record is written from a full enumeration.
+    candidateCountKnown = $true
+    # The exact condition the fast path ran, kept so the read-only descriptor_match diagnostic can
+    # re-enumerate it and recover the true same-name count. Reset on every lookup.
+    fastCond = $null
   }
   $lm = $script:W.lastMatch
   $ae = Window-Ae $entry
@@ -1291,7 +1309,13 @@ function Find-ByDescriptor($entry, $by) {
         $lm.ladder = 'strict'; $lm.matchedBy = 'strict'
         $lm.score = (Get-MatchScore 'strict' '')
         $lm.degraded = $false
-        $lm.candidateCount = 1
+        # FindFirst stops at the first hit, so the REAL number of same-named candidates is unknown
+        # here. Writing 1 used to fake a uniqueness this scan never established (descriptor_match
+        # read exactly that lie, and a same-name ambiguity was invisible in every report). Say what
+        # is true instead: the count is unknown, and the condition is kept so the read-only
+        # descriptor_match diagnostic can re-enumerate it and recover the real number.
+        $lm.candidateCountKnown = $false
+        $lm.fastCond = $cond
         $lm.scanned = 'first'
         $lm.tried = $tried
         return $hit
@@ -1403,32 +1427,74 @@ function Resolve-Ref($ref, $opts) {
     }
     $re.ae = $reb
     $re.rebound = $true
+    # Cached pattern objects belong to the OLD element; after a rebind they would read the dead
+    # element (or nothing) forever. Drop them so the next read re-fetches on the new element.
+    $re.patCache = @{}
   }
   return $re
 }
 
 # ---------------------------------------------------------------- values
-function Read-Value($el, $patterns) {
+# Reads one value-bearing property from the element's CACHE (GetCachedPattern + pattern.Cached).
+# Returns $null when the pattern is not usable (not in the cache, provider refused) so the caller
+# falls back to the live pattern lookup. Only Read-Value's SNAPSHOT path calls this: the whole
+# subtree's pattern objects were already materialised by the cache request, so the reading costs
+# no cross-process round-trip. The act/wait/verify path never calls it — a verify must read the
+# value as it is NOW, not as it was when the tree was materialised.
+function Cached-ValueOf($el, $name) {
+  if ($null -eq $el) { return $null }
+  if (-not $patternTypes.ContainsKey($name)) { return $null }
+  try {
+    $p = $el.GetCachedPattern($patternTypes[$name]::Pattern)
+    if ($null -eq $p) { return $null }
+    switch ($name) {
+      'Value'          { return [string]$p.Cached.Value }
+      'RangeValue'     { return [string]$p.Cached.Value }
+      'Toggle'         { return [string]$p.Cached.ToggleState }
+      'ExpandCollapse' { return [string]$p.Cached.ExpandCollapseState }
+    }
+  } catch { }
+  return $null
+}
+
+function Read-Value($el, $patterns, $refRec, $useCached) {
+  # $refRec, when given, routes the pattern fetch through the ref's pattern cache (Get-RefPattern):
+  # the act before→action→after sequence then fetches each pattern ONCE instead of three times.
+  # Callers without a ref record keep the plain lookup. $useCached marks the SNAPSHOT path: the
+  # value then comes from the element's cache (Cached-ValueOf) and only a failed cached read falls
+  # back to the live pattern for that one node.
   if ($null -ne $patterns -and $patterns -contains 'Value') {
-    $vp = GetPattern $el 'Value'
+    $v = $null
+    if ($useCached) { $v = Cached-ValueOf $el 'Value' }
+    if ($null -ne $v) { return $v }
+    $vp = if ($null -ne $refRec) { Get-RefPattern $refRec 'Value' } else { GetPattern $el 'Value' }
     if ($null -ne $vp) { try { return [string]$vp.Current.Value } catch { } }
   }
   if ($null -ne $patterns -and $patterns -contains 'RangeValue') {
-    $rp = GetPattern $el 'RangeValue'
+    $v = $null
+    if ($useCached) { $v = Cached-ValueOf $el 'RangeValue' }
+    if ($null -ne $v) { return $v }
+    $rp = if ($null -ne $refRec) { Get-RefPattern $refRec 'RangeValue' } else { GetPattern $el 'RangeValue' }
     if ($null -ne $rp) { try { return [string]$rp.Current.Value } catch { } }
   }
   if ($null -ne $patterns -and $patterns -contains 'Toggle') {
-    $tp = GetPattern $el 'Toggle'
+    $v = $null
+    if ($useCached) { $v = Cached-ValueOf $el 'Toggle' }
+    if ($null -ne $v) { return $v }
+    $tp = if ($null -ne $refRec) { Get-RefPattern $refRec 'Toggle' } else { GetPattern $el 'Toggle' }
     if ($null -ne $tp) { try { return [string]$tp.Current.ToggleState } catch { } }
   }
   if ($null -ne $patterns -and $patterns -contains 'ExpandCollapse') {
-    $ep = GetPattern $el 'ExpandCollapse'
+    $v = $null
+    if ($useCached) { $v = Cached-ValueOf $el 'ExpandCollapse' }
+    if ($null -ne $v) { return $v }
+    $ep = if ($null -ne $refRec) { Get-RefPattern $refRec 'ExpandCollapse' } else { GetPattern $el 'ExpandCollapse' }
     if ($null -ne $ep) { try { return [string]$ep.Current.ExpandCollapseState } catch { } }
   }
-  if ($null -ne $patterns -and $patterns -contains 'LegacyIAccessible') {
-    $lp = GetPattern $el 'LegacyIAccessible'
-    if ($null -ne $lp) { try { $v = [string]$lp.Current.Value; if ($v -ne '') { return $v } } catch { } }
-  }
+  # No LegacyIAccessible branch here: the managed UIAutomationClient has no
+  # System.Windows.Automation.LegacyIAccessiblePattern type, so GetPattern could never return one
+  # and this read was unreachable (the pattern name only appears in PatternsOf's report of what the
+  # PROVIDER exposes, never in what this client can obtain).
   if ($null -ne $patterns -and $patterns -contains 'Text') {
     $tx = GetPattern $el 'Text'
     if ($null -ne $tx) { try { return [string]$tx.DocumentRange.GetText(200) } catch { } }
@@ -1454,6 +1520,10 @@ function DescriptorOf($re, $live) {
   $cp = $null
   $patterns = $re.patterns
   $name = $re.name
+  # The UNtruncated name, when the snapshot recorded one: a saved recipe needs it because a
+  # 160-cut name with '~' can never satisfy a strict re-match (F: recipe save quality).
+  $full = ''
+  if ($re.ContainsKey('fullName')) { $full = [string]$re.fullName }
   $enabled = $re.enabled
   $off = $re.isOffscreen
   $rect = $re.rect
@@ -1461,6 +1531,7 @@ function DescriptorOf($re, $live) {
     try { $cp = $re.ae.Current } catch { $cp = $null }
     if ($null -ne $cp) {
       $name = [string]$cp.Name
+      $full = $name
       $enabled = [bool]$cp.IsEnabled
       $off = [bool]$cp.IsOffscreen
       $rect = RectOf $cp
@@ -1484,6 +1555,9 @@ function DescriptorOf($re, $live) {
     depth             = $re.depth
     runtimeId         = $re.runtimeId
   }
+  # Attach only when truncation actually happened, so the common short-name descriptor keeps the
+  # old wire shape and no caller can mistake fullName for an always-present field.
+  if ($full -ne '' -and $full -ne [string]$d['name']) { $d['fullName'] = $full }
   if ($live -and $null -ne $cp) {
     $v = Read-Value $re.ae $patterns
     if ($v -ne '') {
@@ -1503,6 +1577,156 @@ function DescriptorOf($re, $live) {
 }
 
 # ---------------------------------------------------------------- snapshot
+# One CacheRequest shared by every snapshot walk, handed to the walker's cached overloads
+# (GetFirstChild/GetNextSibling with a request — reflection-confirmed overloads) and, at Subtree
+# scope, to the one-shot GetUpdatedCache path. The request carries the seven properties the node
+# builder reads, PLUS RuntimeIdProperty (probe-verified bit-identical to GetRuntimeId() on real
+# trees — the old "cache returns an empty array" note was a probe artifact and did not reproduce),
+# PLUS every Is*PatternAvailableProperty the managed client has (19 exist; there is no managed
+# LegacyIAccessible availability property, so a cached pattern list never names it — accepted
+# shrink, see Cached-PatternsOf), PLUS the four value-bearing pattern objects Read-Value's
+# snapshot path reads from the cache. AutomationElementMode stays Full so refs minted from cached
+# elements remain usable for live pattern calls later (invoke/set_value read patterns through the
+# same element).
+$script:snapReq = $null
+$script:subTreeReq = $null
+$script:findReq = $null
+$script:snapProps = @(
+  'NameProperty', 'ClassNameProperty', 'ControlTypeProperty', 'AutomationIdProperty',
+  'IsEnabledProperty', 'IsOffscreenProperty', 'BoundingRectangleProperty', 'RuntimeIdProperty',
+  'IsDockPatternAvailableProperty', 'IsExpandCollapsePatternAvailableProperty', 'IsGridItemPatternAvailableProperty',
+  'IsGridPatternAvailableProperty', 'IsInvokePatternAvailableProperty', 'IsItemContainerPatternAvailableProperty',
+  'IsMultipleViewPatternAvailableProperty', 'IsRangeValuePatternAvailableProperty', 'IsScrollItemPatternAvailableProperty',
+  'IsScrollPatternAvailableProperty', 'IsSelectionItemPatternAvailableProperty', 'IsSelectionPatternAvailableProperty',
+  'IsTableItemPatternAvailableProperty', 'IsTablePatternAvailableProperty', 'IsTextPatternAvailableProperty',
+  'IsTogglePatternAvailableProperty', 'IsTransformPatternAvailableProperty', 'IsValuePatternAvailableProperty',
+  'IsWindowPatternAvailableProperty'
+)
+$script:snapPatterns = @(
+  [System.Windows.Automation.ValuePattern]::Pattern,
+  [System.Windows.Automation.TogglePattern]::Pattern,
+  [System.Windows.Automation.RangeValuePattern]::Pattern,
+  [System.Windows.Automation.ExpandCollapsePattern]::Pattern
+)
+function New-SnapshotCacheRequest($scope) {
+  $req = New-Object System.Windows.Automation.CacheRequest
+  $req.TreeScope = $scope
+  $req.AutomationElementMode = [System.Windows.Automation.AutomationElementMode]::Full
+  foreach ($p in $script:snapProps) {
+    $req.Add([System.Windows.Automation.AutomationElement]::$p)
+  }
+  foreach ($pat in $script:snapPatterns) {
+    $req.Add($pat)
+  }
+  return $req
+}
+function Snapshot-CacheRequest {
+  if ($null -eq $script:snapReq) {
+    try {
+      $script:snapReq = New-SnapshotCacheRequest ([System.Windows.Automation.TreeScope]::Element)
+    } catch {
+      Log ('CacheRequest build failed, snapshot falls back to live reads: ' + $_.Exception.Message)
+    }
+  }
+  return $script:snapReq
+}
+function Subtree-CacheRequest {
+  # One-shot path: the same property list at TreeScope=Subtree. GetUpdatedCache(Subtree)
+  # materialises the WHOLE subtree in one cross-process call (measured 0.10-0.16 ms/node vs
+  # ~1.5 ms/node for the Activate+FindAll shape and ~4.4 ms/node for the per-child walker).
+  # Kept as its own request object so the walker fallback never changes scope under it.
+  if ($null -eq $script:subTreeReq) {
+    try {
+      $script:subTreeReq = New-SnapshotCacheRequest ([System.Windows.Automation.TreeScope]::Subtree)
+    } catch {
+      Log ('subtree CacheRequest build failed, snapshot falls back to the walker: ' + $_.Exception.Message)
+    }
+  }
+  return $script:subTreeReq
+}
+function Find-CacheRequest {
+  # find_text's own request object — deliberately NOT the shared $script:snapReq: the two callers
+  # must not fight over one request (find_text activates and pops within one command, and a
+  # snapshot in flight on the same thread would see its scope changed under it).
+  if ($null -eq $script:findReq) {
+    try {
+      $script:findReq = New-SnapshotCacheRequest ([System.Windows.Automation.TreeScope]::Element)
+    } catch {
+      Log ('find_text CacheRequest build failed, find_text falls back to live reads: ' + $_.Exception.Message)
+    }
+  }
+  return $script:findReq
+}
+
+# The walker used by the snapshot fallback path. One indirection so the test harness can walk a
+# mock tree through the SAME code path (regression-worker.ps1 redefines this and feeds a mock
+# walker); production always gets the ControlViewWalker.
+function Get-SnapshotWalker {
+  return [System.Windows.Automation.TreeWalker]::ControlViewWalker
+}
+
+# Builds ONE snapshot node (shared by the one-shot subtree path and the walker fallback): the emit
+# filter, the node fields, the ref minting and the value read all live here, so the two paths
+# cannot drift. $ctx is the shared mutable state hashtable (a script-scope function cannot see
+# Build-Snapshot's locals). A per-node provider failure records nodeProviderError and lets the
+# walk continue — the per-node fault-tolerance contract is unchanged.
+function Build-SnapshotNode($el, $depth, $cp, $ctx) {
+  try {
+    $ctx.visited += 1
+    # Hoist each cross-process property read once; Current/Cached does not cache these reads.
+    $ctRaw = $cp.ControlType
+    $nm = [string]$cp.Name
+    $cls = [string]$cp.ClassName
+    $off = [bool]$cp.IsOffscreen
+    $ctn = ControlTypeName $ctRaw
+    $emit = $true
+    if ($ctx.fCtSet.Count -gt 0 -and -not $ctx.fCtSet.ContainsKey($ctn)) { $emit = $false }
+    # Literal, case-insensitive containment: -like treats * ? [ ] in a caller's text as
+    # wildcards, so a control whose name really contains brackets matched the wrong things.
+    if ($ctx.fClass -ne '' -and $cls.IndexOf($ctx.fClass, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $emit = $false }
+    if ($ctx.fName -ne '' -and $nm.IndexOf($ctx.fName, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $emit = $false }
+    if (-not $ctx.incOff -and $off -and $depth -gt 0) { $emit = $false }
+    $patterns = @()
+    if ($emit) {
+      if ($ctx.wantPatterns) { $patterns = PatternsOf $el }
+      $aid = [string]$cp.AutomationId
+      $enabled = [bool]$cp.IsEnabled
+      $rc = RectOf $cp
+      $node = [ordered]@{
+        ref         = ('e' + ($script:W.refSeq + 1))
+        controlType = $ctn
+        name        = (TruncStr $nm 160)
+        className   = $cls
+        automationId = $aid
+        depth       = $depth
+        patterns    = @($patterns)
+        enabled     = $enabled
+        isOffscreen = $off
+        rect        = $rc
+      }
+      # Only when truncation happened: the untruncated name a saved recipe needs to re-resolve
+      # later (a 160-cut name with '~' can never satisfy a strict match). Short names carry no
+      # extra field, so the wire shape stays unchanged for the 99% case.
+      if ($nm.Length -gt 160) { $node['fullName'] = $nm }
+      if ($ctx.wantValues -and -not $off) {
+        $v = Read-Value $el $patterns $null $true
+        if ($v -ne '') {
+          $node['value'] = (TruncStr $v 200)
+          if ($v.Length -gt 200) { $node['valueTruncated'] = $true }
+        }
+      }
+      $null = New-Ref $ctx.entry $el $cp $node
+      $ctx.nodes.Add($node) | Out-Null
+    }
+    return $true
+  } catch {
+    $ctx.truncated = $true
+    $ctx.partialReasons['nodeProviderError'] = $true
+    $ctx.providerErrors += 1
+    return $true
+  }
+}
+
 function Build-Snapshot($entry, $A) {
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " (hwnd " + $entry.hwnd + ") is gone") }
@@ -1539,93 +1763,134 @@ function Build-Snapshot($entry, $A) {
   $entry.lastSeen = (TickNow)
   $script:W.stats.snapshots += 1
 
-  $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+  $walker = Get-SnapshotWalker
+  $req = Snapshot-CacheRequest
   $nodes = New-Object System.Collections.Generic.List[object]
-  $visited = 0
-  $truncated = $false
-  $partialReasons = @{}
-  $providerErrors = 0
   $siblingLimit = 512
   $stack = New-Object System.Collections.Generic.Stack[object]
   $stack.Push(@($ae, 0))
-  $started = TickNow
-  while ($stack.Count -gt 0) {
-    if ($nodes.Count -ge $maxNodes) { $truncated = $true; $partialReasons['maxNodes'] = $true; break }
-    Test-Deadline 'snapshot'
-    $pair = $stack.Pop()
-    $el = $pair[0]; $depth = [int]$pair[1]
-    # A single provider/property failure must not discard the rest of the snapshot. Keep
-    # walking this node's children as well: Current can fail while navigation still works.
+  # Shared mutable walk state: one hashtable, because the node builder is a script-scope function
+  # and cannot see this function's locals. Same fields the old loop locals carried.
+  $ctx = @{
+    entry          = $entry
+    nodes          = $nodes
+    visited        = 0
+    truncated      = $false
+    partialReasons = @{}
+    providerErrors = 0
+    fCtSet         = $fCtSet
+    fClass         = $fClass
+    fName          = $fName
+    incOff         = $incOff
+    wantPatterns   = $wantPatterns
+    wantValues     = $wantValues
+  }
+
+  # ---- one-shot subtree path ---------------------------------------------------------------
+  # ONE cross-process call (GetUpdatedCache at TreeScope=Subtree) materialises the whole subtree
+  # with every property, pattern availability and RuntimeId already cached; everything after it
+  # is in-memory (measured 0.10-0.16 ms/node vs ~1.5 ms/node for an Activate+FindAll shape and
+  # ~4.4 ms/node for the per-child walker). This is NOT a cost cap: the whole-tree materialisation
+  # is paid BEFORE any node cap is checked (a Chromium window materialises its full a11y tree in
+  # that one call and it cannot be interrupted) — the cap below only stops the in-memory walk from
+  # continuing on a pathological tree, and the walker fallback after it is loss control, not fee
+  # control. A provider that refuses the bulk cache (or any failure here) falls back to the
+  # per-child walker below, which carries the same emit contract.
+  $oneShot = $null
+  $subReq = Subtree-CacheRequest
+  if ($null -ne $subReq) {
     try {
-      $cp = $el.Current
-      if ($null -eq $cp) { throw 'provider returned no Current properties' }
-      $visited += 1
-      # Hoist each cross-process property read once; Current does not cache these reads.
-      $ctRaw = $cp.ControlType
-      $nm = [string]$cp.Name
-      $cls = [string]$cp.ClassName
-      $off = [bool]$cp.IsOffscreen
-      $ctn = ControlTypeName $ctRaw
-      $emit = $true
-      if ($fCtSet.Count -gt 0 -and -not $fCtSet.ContainsKey($ctn)) { $emit = $false }
-      # Literal, case-insensitive containment: -like treats * ? [ ] in a caller's text as
-      # wildcards, so a control whose name really contains brackets matched the wrong things.
-      if ($fClass -ne '' -and $cls.IndexOf($fClass, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $emit = $false }
-      if ($fName -ne '' -and $nm.IndexOf($fName, [StringComparison]::OrdinalIgnoreCase) -lt 0) { $emit = $false }
-      if (-not $incOff -and $off -and $depth -gt 0) { $emit = $false }
-      $patterns = @()
-      if ($emit) {
-        if ($wantPatterns) { $patterns = PatternsOf $el }
-        $aid = [string]$cp.AutomationId
-        $enabled = [bool]$cp.IsEnabled
-        $rc = RectOf $cp
-        $node = [ordered]@{
-          ref         = ('e' + ($script:W.refSeq + 1))
-          controlType = $ctn
-          name        = (TruncStr $nm 160)
-          className   = $cls
-          automationId = $aid
-          depth       = $depth
-          patterns    = @($patterns)
-          enabled     = $enabled
-          isOffscreen = $off
-          rect        = $rc
-        }
-        if ($wantValues -and -not $off) {
-          $v = Read-Value $el $patterns
-          if ($v -ne '') {
-            $node['value'] = (TruncStr $v 200)
-            if ($v.Length -gt 200) { $node['valueTruncated'] = $true }
+      $rootC = $ae.GetUpdatedCache($subReq)
+      if ($null -ne $rootC) {
+        $oneShot = New-Object System.Collections.Generic.List[object]
+        $nav = New-Object System.Collections.Generic.Stack[object]
+        $nav.Push(@($rootC, 0))
+        $hardCap = 3000
+        $tooBig = $false
+        while ($nav.Count -gt 0) {
+          $pair = $nav.Pop()
+          $oneShot.Add($pair) | Out-Null
+          if ($oneShot.Count -gt $hardCap) { $tooBig = $true; break }
+          $d = [int]$pair[1]
+          if ($d -ge $maxDepth) { $ctx.truncated = $true; $ctx.partialReasons['maxDepth'] = $true; continue }
+          try { $kids = $pair[0].CachedChildren } catch {
+            $ctx.truncated = $true; $ctx.partialReasons['childProviderError'] = $true; $ctx.providerErrors += 1
+            continue
           }
+          for ($j = $kids.Count - 1; $j -ge 0; $j--) { $nav.Push(@($kids[$j], ($d + 1))) }
         }
-        $null = New-Ref $entry $el $cp $node
-        $nodes.Add($node) | Out-Null
+        if ($tooBig) {
+          Log ('one-shot subtree exceeded ' + $hardCap + ' nodes; falling back to the walker path')
+          $oneShot = $null
+        }
       }
     } catch {
-      $truncated = $true; $partialReasons['nodeProviderError'] = $true; $providerErrors += 1
+      Log ('one-shot subtree cache failed, falling back to the walker: ' + $_.Exception.Message)
+      $oneShot = $null
     }
-    if ($depth -ge $maxDepth) { $truncated = $true; $partialReasons['maxDepth'] = $true; continue }
-    $kids = New-Object System.Collections.Generic.List[object]
-    $c = $null
-    try { $c = $walker.GetFirstChild($el) } catch {
-      $truncated = $true; $partialReasons['childProviderError'] = $true; $providerErrors += 1
-    }
-    while ($null -ne $c) {
-      if ($kids.Count -ge $siblingLimit) { $truncated = $true; $partialReasons['siblingLimit'] = $true; break }
-      $kids.Add($c) | Out-Null
-      try { $c = $walker.GetNextSibling($c) } catch {
-        $c = $null; $truncated = $true; $partialReasons['siblingProviderError'] = $true; $providerErrors += 1
+  }
+
+  if ($null -ne $oneShot) {
+    foreach ($pair in $oneShot) {
+      if ($nodes.Count -ge $maxNodes) { $ctx.truncated = $true; $ctx.partialReasons['maxNodes'] = $true; break }
+      Test-Deadline 'snapshot'
+      $el = $pair[0]; $depth = [int]$pair[1]
+      try {
+        # TreeScope=Subtree includes Element, so even the root carries its cache here — unlike the
+        # walker path below, where the depth-0 root is still read live.
+        $cp = $el.Cached
+        if ($null -eq $cp) { throw 'provider returned no Cached properties' }
+      } catch {
+        $ctx.truncated = $true; $ctx.partialReasons['nodeProviderError'] = $true; $ctx.providerErrors += 1
+        continue
       }
+      [void](Build-SnapshotNode $el $depth $cp $ctx)
     }
-    for ($j = $kids.Count - 1; $j -ge 0; $j--) { $stack.Push(@($kids[$j], ($depth + 1))) }
+  } else {
+    while ($stack.Count -gt 0) {
+      if ($nodes.Count -ge $maxNodes) { $ctx.truncated = $true; $ctx.partialReasons['maxNodes'] = $true; break }
+      Test-Deadline 'snapshot'
+      $pair = $stack.Pop()
+      $el = $pair[0]; $depth = [int]$pair[1]
+      # A single provider/property failure must not discard the rest of the snapshot. Keep
+      # walking this node's children as well: Current can fail while navigation still works.
+      try {
+        # Depth 0 is the live window element: the walker's cached overloads apply the request to the
+        # element they RETURN, so the root has no cached blob and one node's live reads are noise.
+        # Every node below it came back from GetFirstChild/GetNextSibling(el, request) and reads its
+        # seven properties from the cached blob with no cross-process round-trip. Same struct shape
+        # as Current, so the builder below is unchanged.
+        $cp = if ($null -ne $req -and $depth -gt 0) { $el.Cached } else { $el.Current }
+        if ($null -eq $cp) { throw 'provider returned no Current properties' }
+        [void](Build-SnapshotNode $el $depth $cp $ctx)
+      } catch {
+        $ctx.truncated = $true; $ctx.partialReasons['nodeProviderError'] = $true; $ctx.providerErrors += 1
+      }
+      if ($depth -ge $maxDepth) { $ctx.truncated = $true; $ctx.partialReasons['maxDepth'] = $true; continue }
+      $kids = New-Object System.Collections.Generic.List[object]
+      $c = $null
+      # The request overload returns the child WITH its properties already cached — one round-trip
+      # instead of one navigation call plus seven property reads (see Snapshot-CacheRequest).
+      try { $c = if ($null -ne $req) { $walker.GetFirstChild($el, $req) } else { $walker.GetFirstChild($el) } } catch {
+        $ctx.truncated = $true; $ctx.partialReasons['childProviderError'] = $true; $ctx.providerErrors += 1
+      }
+      while ($null -ne $c) {
+        if ($kids.Count -ge $siblingLimit) { $ctx.truncated = $true; $ctx.partialReasons['siblingLimit'] = $true; break }
+        $kids.Add($c) | Out-Null
+        try { $c = if ($null -ne $req) { $walker.GetNextSibling($c, $req) } else { $walker.GetNextSibling($c) } } catch {
+          $c = $null; $ctx.truncated = $true; $ctx.partialReasons['siblingProviderError'] = $true; $ctx.providerErrors += 1
+        }
+      }
+      for ($j = $kids.Count - 1; $j -ge 0; $j--) { $stack.Push(@($kids[$j], ($depth + 1))) }
+    }
   }
   $ms = MsFrom $snap.started
   $result = [ordered]@{
     revision      = $entry.revision
     windowId      = $entry.id
     nodeCount     = $nodes.Count
-    visited       = $visited
-    truncated     = [bool]$truncated
+    visited       = $ctx.visited
+    truncated     = [bool]$ctx.truncated
     maxNodesApplied = $maxNodes
     ceiling       = [int]$script:W.maxRefs
     totalRefs     = $script:W.totalRefs
@@ -1634,10 +1899,18 @@ function Build-Snapshot($entry, $A) {
     msPerNode     = if ($nodes.Count -gt 0) { [Math]::Round($ms / $nodes.Count, 3) } else { 0 }
     nodes         = $nodes
   }
-  if ($partialReasons.Count -gt 0) { $result['partialReason'] = (($partialReasons.Keys | Sort-Object) -join ',') }
-  if ($providerErrors -gt 0) { $result['providerErrors'] = $providerErrors }
+  if ($ctx.partialReasons.Count -gt 0) { $result['partialReason'] = (($ctx.partialReasons.Keys | Sort-Object) -join ',') }
+  if ($ctx.providerErrors -gt 0) { $result['providerErrors'] = $ctx.providerErrors }
   if ($evicted.Count -gt 0) { $result['evicted'] = $evicted }
   if ($nodes.Count -eq 0) { $result['detail'] = 'no nodes matched; check filter or take an unfiltered snapshot' }
+  # Position metadata: what is foreground and where the focus sits right now. Advisory,
+  # try/catch-guarded — a probe failure just omits the fields, it never fails the snapshot.
+  try {
+    $obsHeader = Window-ObservationHeader $entry
+    if ($null -ne $obsHeader) {
+      foreach ($k in @($obsHeader.Keys)) { $result[$k] = $obsHeader[$k] }
+    }
+  } catch { }
   return $result
 }
 
@@ -1719,22 +1992,24 @@ function Invoke-UiaAction($re, $action, $value, $step) {
   $via = 'uia'
   switch ($action) {
     'invoke' {
-      $p = GetPattern $el 'Invoke'
-      if ($null -eq $p) { $p = GetPattern $el 'LegacyIAccessible'; if ($null -ne $p) { $via = 'LegacyIAccessible.DoDefaultAction'; $p.DoDefaultAction(); return $via } ; Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Invoke") }
+      # No LegacyIAccessible fallback: the managed client has no LegacyIAccessiblePattern type, so
+      # GetPattern($el, 'LegacyIAccessible') always returned $null and this branch was unreachable.
+      # Patterns come from the ref's cache (Get-RefPattern): a set_value/focus reads the same
+      # pattern in before→action→after, which used to be three GetCurrentPattern round-trips.
+      $p = Get-RefPattern $re 'Invoke'
+      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Invoke") }
       $p.Invoke(); return $via
     }
     'set_value' {
-      $p = GetPattern $el 'Value'
+      $p = Get-RefPattern $re 'Value'
       if ($null -eq $p) {
-        $lp = GetPattern $el 'LegacyIAccessible'
-        if ($null -ne $lp) { $via = 'LegacyIAccessible.SetValue'; $lp.SetValue([string]$value); return $via }
         Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value")
       }
       try { if ($p.Current.IsReadOnly) { Err 'read_only' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' is read only") } } catch { }
       $p.SetValue([string]$value); return $via
     }
     'text_append' {
-      $p = GetPattern $el 'Value'
+      $p = Get-RefPattern $re 'Value'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value, cannot append") }
       try { if ($p.Current.IsReadOnly) { Err 'read_only' 'element is read only' } } catch { }
       $cur = ''
@@ -1742,34 +2017,34 @@ function Invoke-UiaAction($re, $action, $value, $step) {
       $p.SetValue($cur + [string]$value); return $via
     }
     'toggle' {
-      $p = GetPattern $el 'Toggle'
+      $p = Get-RefPattern $re 'Toggle'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support Toggle") }
       $p.Toggle(); return $via
     }
     'select' {
-      $p = GetPattern $el 'SelectionItem'
+      $p = Get-RefPattern $re 'SelectionItem'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
       $p.Select(); return $via
     }
     'expand' {
-      $p = GetPattern $el 'ExpandCollapse'
+      $p = Get-RefPattern $re 'ExpandCollapse'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support ExpandCollapse") }
       $p.Expand(); return $via
     }
     'collapse' {
-      $p = GetPattern $el 'ExpandCollapse'
+      $p = Get-RefPattern $re 'ExpandCollapse'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support ExpandCollapse") }
       $p.Collapse(); return $via
     }
     'scroll_up' {
-      $p = GetPattern $el 'Scroll'
+      $p = Get-RefPattern $re 'Scroll'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support Scroll") }
       try { if (-not [bool]$p.Current.VerticallyScrollable) { Err 'action_failed' ("element " + $re.controlType + " is not vertically scrollable") } } catch { }
       try { $p.ScrollVertical([System.Windows.Automation.ScrollAmount]::SmallDecrement) } catch { Err 'action_failed' ('ScrollVertical threw: ' + $_.Exception.Message) }
       return $via
     }
     'scroll_down' {
-      $p = GetPattern $el 'Scroll'
+      $p = Get-RefPattern $re 'Scroll'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support Scroll") }
       try { if (-not [bool]$p.Current.VerticallyScrollable) { Err 'action_failed' ("element " + $re.controlType + " is not vertically scrollable") } } catch { }
       try { $p.ScrollVertical([System.Windows.Automation.ScrollAmount]::SmallIncrement) } catch { Err 'action_failed' ('ScrollVertical threw: ' + $_.Exception.Message) }
@@ -1814,7 +2089,22 @@ function Target-Element($entry, $cond, $refMap) {
   return @{ synthetic = $true; ae = $el; windowId = $entry.id; hwnd = $entry.hwnd; patterns = (PatternsOf $el); name = [string]$el.Current.Name; controlType = (ControlTypeName $el.Current.ControlType); className = [string]$el.Current.ClassName; automationId = [string]$el.Current.AutomationId; ref = $null }
 }
 
-function Eval-Once($type, $entry, $cond, $before, $refMap) {
+# Vertical scroll percent for the scroll_percent_changed verify. $null means "no usable Scroll
+# reading" (pattern unsupported, element unreadable, or not scrollable - UIA reports -1 for the
+# percent then), so the caller can tell that apart from a genuine 0%. Routes through the ref's
+# pattern cache (Get-RefPattern) like every other before→action→after read.
+function Read-ScrollPercent($re) {
+  if ($null -eq $re) { return $null }
+  $sp = Get-RefPattern $re 'Scroll'
+  if ($null -eq $sp) { return $null }
+  try {
+    $pct = [double]$sp.Current.VerticalScrollPercent
+    if ($pct -lt 0) { return $null }
+    return $pct
+  } catch { return $null }
+}
+
+function Eval-Once($type, $entry, $cond, $before, $refMap, $scrollBefore) {
   $c = Dict $cond
   $expect = $c.Item('expect')
   switch ($type) {
@@ -1861,13 +2151,29 @@ function Eval-Once($type, $entry, $cond, $before, $refMap) {
       $e = [bool]$cp.IsEnabled
       return @{ matched = ($e -eq $want); observed = $e }
     }
+    'scroll_percent_changed' {
+      # 防循环的确定性判据："滚了但列表没动"（动作缓存不记结果的无限滚动）在这里有读数可依：
+      # ScrollPattern.VerticalScrollPercent 与动作前读数（$scrollBefore，动作步开始时读一次）
+      # 的差值 ≥ expect（默认 1）才命中。轮询复用上面的同一 Target-Element 管道。
+      $sp = Get-RefPattern $t 'Scroll'
+      if ($null -eq $sp) { return @{ matched = $false; observed = 'no Scroll pattern'; error = 'pattern_unsupported' } }
+      $pct = $null
+      try { $pct = [double]$sp.Current.VerticalScrollPercent } catch { $pct = $null }
+      if ($null -eq $pct -or $pct -lt 0) { return @{ matched = $false; observed = 'not scrollable'; error = 'pattern_unsupported' } }
+      $base = $scrollBefore
+      if ($null -eq $base) { $base = $pct }  # 无动作前基线（独立 wait）：首轮读数即基线
+      $want = 1.0
+      if ($null -ne $expect -and [string]$expect -ne '') { try { $want = [Math]::Abs([double]$expect) } catch { $want = 1.0 } }
+      $delta = [Math]::Abs($pct - [double]$base)
+      return @{ matched = ($delta -ge $want); observed = ('percent=' + $pct); before = ('percent=' + $base) }
+    }
     default {
       Err 'unknown_condition' ("unsupported condition type '" + $type + "'")
     }
   }
 }
 
-function Wait-Condition($entry, $cond, $timeoutMs, $before, $refMap) {
+function Wait-Condition($entry, $cond, $timeoutMs, $before, $refMap, $scrollBefore) {
   $c = Dict $cond
   $type = [string]$c.Item('type')
   if ($type -eq '') { Err 'missing_arg' 'condition needs a type' }
@@ -1880,7 +2186,7 @@ function Wait-Condition($entry, $cond, $timeoutMs, $before, $refMap) {
   $deadline = $st + ([Int64]$budget * 10000)
   $last = $null
   while ($true) {
-    $last = Eval-Once $type $entry $cond $before $refMap
+    $last = Eval-Once $type $entry $cond $before $refMap $scrollBefore
     if ($last.matched) { break }
     if ((TickNow) -ge $deadline) { break }
     Start-Sleep -Milliseconds 80
@@ -1894,22 +2200,17 @@ function Wait-Condition($entry, $cond, $timeoutMs, $before, $refMap) {
 }
 # ---------------------------------------------------------------- commands
 function Cmd-Ping($A) {
-  $w = 0; $h = 0
-  $logicalW = 0; $logicalH = 0
-  try {
-    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $logicalW = [int]$b.Width; $logicalH = [int]$b.Height
-  } catch { }
   if ($script:dpiMode -eq 0 -and $script:nativeLoaded) {
     try { $script:dpiMode = [Native]::MakeAware() } catch { }
   }
-  try {
-    $w = [Native]::PhysWidth     # SM_CXSCREEN, physical once MakeAware took effect
-    $h = [Native]::PhysHeight
-  } catch {
-    $w = $logicalW; $h = $logicalH
-  }
-  if ($w -le 0) { $w = $logicalW; $h = $logicalH }
+  # The station size comes from the ONE authoritative measurement (Get-VirtScreen: the virtual
+  # screen with its measured fallback chain). Ping used to re-derive it from its own SM_CXSCREEN
+  # read plus the WinForms primary-screen bounds, and also reported a dead "logical" pair no
+  # consumer ever read — a second opinion that disagreed with the pointer channel's answer on
+  # multi-monitor boxes, exactly the silent drift the "measure, never hardcode" rule exists for.
+  # MakeAware has already run at startup (and above), so the metrics are physical.
+  $v = Get-VirtScreen
+  $w = [int]$v.w; $h = [int]$v.h
   return [ordered]@{
     psVersion    = $PSVersionTable.PSVersion.ToString()
     station      = @{ width = $w; height = $h }
@@ -1920,7 +2221,6 @@ function Cmd-Ping($A) {
     startupMs    = [Math]::Round(([Diagnostics.Stopwatch]::GetTimestamp() - $script:W.startTick) / 10000.0, 1)
     nativeLoaded = [bool]$script:nativeLoaded
     dpiAware     = [int]$script:dpiMode
-    logical      = @{ width = $logicalW; height = $logicalH }
   }
 }
 
@@ -2018,9 +2318,18 @@ function Cmd-Snapshot($A) {
 function Cmd-Describe($A) {
   $ref = StrArg $A 'ref' ''
   $re = Resolve-Ref $ref $A
-  $d = DescriptorOf $re $true
-  if ($re.rebound) { $d['rebound'] = $true }
-  return $d
+  # The descriptor rides the ref record: New-Ref already cached controlType/name/className/
+  # automationId/patterns/enabled/isOffscreen/rect at snapshot time, and the only caller
+  # (computer_act's Node-side policy precheck) needs exactly those fields — the same
+  # cached-descriptor semantics Cmd-PrepareBatch has always judged policy on. The live COM re-read
+  # is confined to the cache-miss branch: a rebound ref's cached fields belong to the OLD element
+  # (Resolve-Ref swaps $re.ae without refreshing them), so only there is a re-read honest.
+  if ($re.rebound) {
+    $d = DescriptorOf $re $true
+    $d['rebound'] = $true
+    return $d
+  }
+  return DescriptorOf $re $false
 }
 
 function Cmd-DescriptorMatch($A) {
@@ -2037,6 +2346,24 @@ function Cmd-DescriptorMatch($A) {
       matchedBy = ''; ladder = ''; score = 0.0; degraded = $false; candidateCount = 0
       scanned = 'all'; nameExact = $true; reason = 'no_match'; tried = @(); candidates = @()
       ambiguityAt = ''; diagnosticTruncated = $false
+      candidateCountKnown = $true; fastCond = $null
+    }
+  }
+  # The strict fast path resolved through FindFirst, which stops at the first hit and leaves the
+  # real same-name count unknown (candidateCountKnown=false). This command is the read-only
+  # diagnostic, so it re-runs the EXACT condition the resolver used as a full enumeration: a
+  # same-name ambiguity surfaces here with its true candidate count instead of hiding behind a
+  # fabricated one. Reads only — no input, no refs.
+  if ($null -ne $el -and -not [bool]$lm.candidateCountKnown -and $null -ne $lm.fastCond) {
+    $aeD = Window-Ae $entry
+    if ($null -ne $aeD) {
+      $recount = @()
+      try { $recount = @($aeD.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lm.fastCond)) } catch { $recount = @() }
+      if ($recount.Count -ge 1) {
+        $lm.candidateCount = $recount.Count
+        $lm.candidateCountKnown = $true
+        if ($recount.Count -gt 1 -and [string]$lm.ambiguityAt -eq '') { $lm.ambiguityAt = [string]$lm.ladder }
+      }
     }
   }
   $r = [ordered]@{
@@ -2047,6 +2374,9 @@ function Cmd-DescriptorMatch($A) {
     score          = [double]$lm.score
     degraded       = [bool]$lm.degraded
     candidateCount = [int]$lm.candidateCount
+    # true = counted from a full enumeration (or the recount above); false = the resolver only
+    # ran FindFirst, so the count is "at least one" and a same-name ambiguity may still hide.
+    candidateCountKnown = [bool]$lm.candidateCountKnown
     scanned        = [string]$lm.scanned
     nameExact      = [bool]$lm.nameExact
     # NOT @($lm.tried)/@($lm.candidates): Windows PowerShell 5.1 throws "Argument types do not
@@ -2114,7 +2444,17 @@ function Cmd-Act($A) {
   if ($action -eq '') { Err 'missing_arg' 'act needs an action' }
   $value = ArgOf $A 'value'
   $re = Resolve-Ref $ref $A
-  $before = Read-Value $re.ae $re.patterns
+  # Third arg = the ref record: before/action/after then share ONE cached pattern object each
+  # instead of re-running GetCurrentPattern for the same pattern three times.
+  $before = Read-Value $re.ae $re.patterns $re
+  # scroll_percent_changed 的动作前基线：只有滚动动作或 verify 明确要它才多读一次（否则每个
+  # act 都白付一次跨进程 pattern 读）。
+  $scrollBefore = $null
+  $vpre = Dict (ArgOf $A 'verify')
+  $vpreType = if ($null -ne $vpre) { [string]$vpre.Item('type') } else { '' }
+  if ($action -eq 'scroll_up' -or $action -eq 'scroll_down' -or $vpreType -eq 'scroll_percent_changed') {
+    $scrollBefore = Read-ScrollPercent $re
+  }
   $cur0 = Cursor-Pos
   $fg0 = Foreground-Hwnd
   $st = TickNow
@@ -2122,7 +2462,7 @@ function Cmd-Act($A) {
   $script:W.stats.actionsPerformed += 1
   $ms = MsFrom $st
   $re2 = Resolve-Ref $ref $A
-  $after = Read-Value $re2.ae $re2.patterns
+  $after = Read-Value $re2.ae $re2.patterns $re2
   $cur1 = Cursor-Pos
   $fg1 = Foreground-Hwnd
   $r = [ordered]@{
@@ -2145,7 +2485,7 @@ function Cmd-Act($A) {
     # every post-action check reads "target missing" no matter how correct the action was.
     if (-not $v.ContainsKey('ref') -and $null -eq $v.Item('by')) { $v['ref'] = $ref }
     $vm = IntArg $v 'timeoutMs' 900
-    $vv = Wait-Condition $entry $v $vm $before $null
+    $vv = Wait-Condition $entry $v $vm $before $null $scrollBefore
     $r['verify'] = $vv
     $verdict = if ([bool]$vv.matched) { 'matched' } else { 'unmatched' }
     $r['detail'] = ('verify=' + [string]$vv.type + ':' + $verdict)
@@ -2211,6 +2551,9 @@ function Cmd-PrepareBatch($A) {
           $d['score'] = $loc['score']
           $d['degraded'] = $loc['degraded']
         }
+        # Same rule as DescriptorOf: only when the 160-cut display name differs from the real one,
+        # so a recipe rebuilt from this descriptor can carry a name that still resolves.
+        if ([string]$cp.Name -ne [string]$d['name']) { $d['fullName'] = [string]$cp.Name }
         $revSeen[$wid] = $entry.revision
       } else {
         Err 'missing_ref' ("step " + $i + " needs a ref or a by descriptor")
@@ -2236,6 +2579,15 @@ function Cmd-PrepareBatch($A) {
       $code, $msg = Split-Err $_
       $descs.Add([ordered]@{ index = $i; ref = $ref; action = [string]$s.Item('action'); error = $msg; code = $code }) | Out-Null
     }
+  }
+  # A batch is validated against ONE revision (commit compares every step against the single value
+  # returned here). Steps that span two snapshotted windows can never satisfy that: prepare passed
+  # on the first window's revision, commit then died on the second window's step — reported as
+  # "revision stale" when the real answer is "one batch per window". Refuse at the dry run, where
+  # nothing has been executed and the caller can restructure for free.
+  if ($revSeen.Count -gt 1) {
+    $script:W.stats.refused += 1
+    Err 'multi_window_batch' (("the steps span " + $revSeen.Count + " windows (" + ((@($revSeen.Keys) | Sort-Object) -join ',') + "); split them into one batch per window and run each batch with its own revision"))
   }
   $rev = 0
   if ($revSeen.Count -ge 1) { $rev = [int](@($revSeen.Values)[0]) }
@@ -2310,6 +2662,21 @@ function Cmd-CommitBatch($A) {
   $performed = 0
   $stoppedAt = -1
   $status = 'ok'
+  # ---- top-level window diff around phase 2 -----------------------------------------------
+  # A dialog that pops up mid-batch is invisible to the model until its NEXT observation, and its
+  # "确定/取消" text then hijacks the next find_text ranking. A read-only hwnd-set diff around
+  # phase 2 (RootWindows is one FindAll over ~9 desktop roots, ~20-30 ms) surfaces it with the
+  # result. The indicator overlay's own process is excluded when the caller passes its pid: the
+  # capsule lights asynchronously at activity.claim, so a cold first batch can genuinely see it
+  # appear — reporting our own overlay as a "new window" would be exactly the noise this diff
+  # exists to kill. The renderer filters the same pid again as a belt-and-braces.
+  $indicatorPid = IntArg $A 'indicatorPid' 0
+  $hwndsBefore = @{}
+  foreach ($w in (RootWindows)) {
+    $h = 0
+    try { $cpW = $w.Current; $h = [int]$cpW.NativeWindowHandle } catch { continue }
+    if ($h -ne 0) { $hwndsBefore[[string]$h] = $true }
+  }
   for ($k = 0; $k -lt $plan.Count; $k++) {
     $p = $plan[$k]
     if (Test-Escape) { $stoppedAt = $p.index; $status = 'cancelled'; break }
@@ -2319,7 +2686,16 @@ function Cmd-CommitBatch($A) {
     $value = $s.Item('value')
     $cur0 = Cursor-Pos
     $fg0 = Foreground-Hwnd
-    $before = Read-Value $re.ae $re.patterns
+    $before = Read-Value $re.ae $re.patterns $re
+    # scroll_percent_changed 的动作前基线：只在"这一步可能用它"时才读——本步是滚动动作，或
+    # verify 声明了该类型（含 check-only 步，其条件就是步本身）。无关节点每步多读一次就是
+    # 1-3ms × 步数的纯跨进程开销。
+    $scrollBefore = $null
+    $vpre = Dict $s.Item('verify')
+    $vpreType = if ($null -ne $vpre) { [string]$vpre.Item('type') } else { [string]$s.Item('type') }
+    if ($action -eq 'scroll_up' -or $action -eq 'scroll_down' -or $vpreType -eq 'scroll_percent_changed') {
+      $scrollBefore = Read-ScrollPercent $re
+    }
     $st = TickNow
     $res = [ordered]@{ index = $p.index; ref = $re.ref; action = $action; status = 'failed'; ms = 0; before = (TruncStr ([string]$before) 200); after = ''; performed = $false }
     # Same four fields the dry run reported, so the caller can see afterwards which steps were
@@ -2331,6 +2707,12 @@ function Cmd-CommitBatch($A) {
       $res['degraded'] = $p.loc['degraded']
     }
     try {
+      # Step-boundary budget check. The batch must stop ITSELF once its request budget is gone:
+      # Node aborts the CALL after 30 s while the worker kept executing steps and delivering
+      # actions, so a model that saw "timeout" retried a batch that was still landing (duplicate
+      # input). Throwing INSIDE the try means the existing catch records this step as failed with
+      # deadline_exceeded and the partial results return with an accurate performedCount.
+      Test-Deadline 'commit_batch'
       if ($null -ne $s.Item('foreground') -and (BoolArg $s 'foreground' $false)) { Raise-Foreground $p.entry }
       if ($p.verifyOnly) {
         # check-only step: performs NOTHING, it only evaluates the condition that follows the
@@ -2340,7 +2722,10 @@ function Cmd-CommitBatch($A) {
           if (-not $cond.ContainsKey('ref') -and $null -eq $cond.Item('by')) { $cond['ref'] = $re.ref }
         } else { $cond = $s }
         $vm = IntArg $s 'timeoutMs' 900
-        $vv = Wait-Condition $p.entry $cond $vm $before $null
+        # Same check right before the wait: budget that died mid-step must not enter a verify
+        # clamped to 0ms and report "unmatched" for a condition that was never measured.
+        Test-Deadline 'commit_batch'
+        $vv = Wait-Condition $p.entry $cond $vm $before $null $scrollBefore
         $res['verify'] = $vv
         if ($vv.Contains('observed')) { $res['after'] = (TruncStr ([string]$vv.observed) 200) }
         if ($vv.matched) {
@@ -2364,7 +2749,9 @@ function Cmd-CommitBatch($A) {
       $res['performed'] = $true
       $res['via'] = $via
       $after = ''
-      try { $after = Read-Value $re.ae (PatternsOf $re.ae) } catch { }
+      # $re.patterns, not a second PatternsOf scan: the ref already carries the pattern list taken
+      # when this step resolved, and $before above read the same list.
+      try { $after = Read-Value $re.ae $re.patterns $re } catch { }
       $res['after'] = (TruncStr ([string]$after) 200)
       $c1 = Cursor-Pos
       $res['cursorMoved'] = -not ($cur0.x -eq $c1.x -and $cur0.y -eq $c1.y)
@@ -2373,7 +2760,11 @@ function Cmd-CommitBatch($A) {
       if ($null -ne $v) {
         if (-not $v.ContainsKey('ref') -and $null -eq $v.Item('by')) { $v['ref'] = $re.ref }
         $vm = IntArg $v 'timeoutMs' 900
-        $vv = Wait-Condition $p.entry $v $vm $before $null
+        # Budget may have died inside the action; a 0ms-clamped verify would report "unmatched"
+        # for a condition that was never measured. deadline_exceeded says what actually happened
+        # (and the result already carries performed=true: the action WAS delivered).
+        Test-Deadline 'commit_batch'
+        $vv = Wait-Condition $p.entry $v $vm $before $null $scrollBefore
         $res['verify'] = $vv
         if (-not $vv.matched) {
           $res['status'] = 'verify_failed'
@@ -2400,12 +2791,53 @@ function Cmd-CommitBatch($A) {
       break
     }
   }
+  # Every step the batch never reached still gets a result entry, so the reply carries one line
+  # per step. Previously the tail was invisible: the model only had performedCount and one stop
+  # sentence, and could not tell which planned steps were skipped. not_executed means an earlier
+  # step failed or the run was cancelled; the fixed Chinese wording is rendered on the Node side
+  # (this file is parsed as ANSI, so Chinese string literals here would corrupt the parser).
+  if ($stoppedAt -ge 0) {
+    for ($k2 = ($stoppedAt + 1); $k2 -lt $steps.Count; $k2++) {
+      $p2 = $null
+      foreach ($pp in $plan) { if ($pp.index -eq $k2) { $p2 = $pp; break } }
+      if ($null -eq $p2) { continue }
+      $results.Add([ordered]@{
+        index     = $k2
+        ref       = $(if ($null -ne $p2.re) { $p2.re.ref } else { '' })
+        action    = $p2.action
+        status    = 'not_executed'
+        ms        = 0
+        before    = ''
+        after     = ''
+        performed = $false
+        detail    = 'not executed: an earlier step failed or the run was cancelled'
+      }) | Out-Null
+    }
+  }
   # The Node side reads "no stop" as stoppedAt === null (see tools.js allPassed check), so a
   # sentinel of -1 here would be mistaken for a stop at step -1 and would suppress the recipe
   # save on an otherwise clean batch. Emit the real index, or an explicit JSON null (DBNull, so
   # the generic serializer keeps the key instead of dropping it) when every step passed.
   $stoppedOut = if ($stoppedAt -lt 0) { [System.DBNull]::Value } else { $stoppedAt }
-  return [ordered]@{
+  # "after" half of the window diff: every top-level hwnd that did not exist before phase 2 is
+  # reported with its title/class/pid. Empty when nothing appeared — the key stays ABSENT then, so
+  # consumers can distinguish "no diff" from an empty diff without extra contract.
+  $newWindows = @()
+  foreach ($w in (RootWindows)) {
+    $h = 0
+    $cpW = $null
+    try { $cpW = $w.Current; $h = [int]$cpW.NativeWindowHandle } catch { continue }
+    if ($h -eq 0) { continue }
+    if ($hwndsBefore.ContainsKey([string]$h)) { continue }
+    if ($indicatorPid -gt 0 -and [int]$cpW.ProcessId -eq [int]$indicatorPid) { continue }
+    $newWindows += [ordered]@{
+      hwnd  = $h
+      pid   = [int]$cpW.ProcessId
+      title = (TruncStr ([string]$cpW.Name) 120)
+      class = (TruncStr ([string]$cpW.ClassName) 80)
+    }
+  }
+  $r = [ordered]@{
     results        = $results
     stoppedAt      = $stoppedOut
     performedCount = $performed
@@ -2414,6 +2846,8 @@ function Cmd-CommitBatch($A) {
     steps          = $steps.Count
     batchOk        = ($stoppedAt -lt 0)
   }
+  if ($newWindows.Count -gt 0) { $r['newWindows'] = $newWindows }
+  return $r
 }
 
 function Cmd-Wait($A) {
@@ -2612,6 +3046,7 @@ function Cmd-Ocr($A) {
 }
 
 function Cmd-FindText($A) {
+  $st = TickNow
   $entry = Window-Entry (StrArg $A 'windowId' '')
   $text = StrArg $A 'text' ''
   if ($text -eq '') { Err 'missing_arg' 'find_text needs text' }
@@ -2619,8 +3054,36 @@ function Cmd-FindText($A) {
   $max = IntArg $A 'max' 60
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " is gone") }
+  # ---- cached scan: Activate a PRIVATE request (same property/pattern shape as the snapshot
+  # request, incl. pattern availability + RuntimeId), so FindAll returns elements that already
+  # carry their cache and the per-element loop reads $c.Cached with no per-node round-trips
+  # (measured ~160 ms for a ~500-element tree vs ~650 ms of live Current reads). Deliberately a
+  # SEPARATE request object (Find-CacheRequest), never the shared $script:snapReq. Mode stays Full,
+  # so refs minted from these elements are still live elements and every later pattern call on
+  # them works. The scope is popped before the element loop: the cache stays materialised on the
+  # elements themselves. Any failure here falls back to the historical live scan below.
   $all = @()
-  try { $all = @($ae.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) } catch { Err 'uia_error' ('FindAll threw: ' + $_.Exception.Message) }
+  $usedCached = $false
+  $freq = Find-CacheRequest
+  if ($null -ne $freq) {
+    try {
+      # [void] on both Activate and Pop is load-bearing: Activate returns a CacheRequestActivation
+      # marker, and a bare expression inside a function joins the function's OUTPUT STREAM — the
+      # reply would then be [result, activation] and every consumer would read garbage.
+      [void]$freq.Activate()
+      try {
+        $all = @($ae.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition))
+        # One probe decides the batch: an element without a usable cache throws on .Cached, and
+        # then everything is re-enumerated through the live path below.
+        if ($all.Count -gt 0) { $null = $all[0].Cached; $usedCached = $true }
+      } finally {
+        try { [void]$freq.Pop() } catch { }
+      }
+    } catch { $usedCached = $false }
+  }
+  if (-not $usedCached) {
+    try { $all = @($ae.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) } catch { Err 'uia_error' ('FindAll threw: ' + $_.Exception.Message) }
+  }
   $out = New-Object System.Collections.Generic.List[object]
   # How many times each (name, controlType) pair has been emitted so far. A `by` descriptor is
   # resolved later by FindFirst, which always returns the first match — so without this, a window
@@ -2628,19 +3091,43 @@ function Cmd-FindText($A) {
   # silently lands on the wrong control ("点不准" with perfect coordinates). Carrying `nth` in the
   # descriptor makes each match individually addressable.
   $seen = @{}
+  $matchedTotal = 0
+  $truncated = $false
   foreach ($c in $all) {
-    if ($out.Count -ge $max) { break }
-    Test-Deadline 'find_text'
-    try { $cp = $c.Current } catch { continue }
+    # Same per-element guard as before, but a timeout no longer DISCARDS the command: every hit
+    # already collected is still true, so the partial list returns marked truncated (the old
+    # deadline_exceeded error threw away all of it — the model paid for a full scan and got
+    # nothing back).
+    if ($script:W.dl -ne [Int64]::MaxValue -and (TickNow) -gt $script:W.dl) { $truncated = $true; break }
+    try { $cp = if ($usedCached) { $c.Cached } else { $c.Current } } catch { continue }
     $n = [string]$cp.Name
-    if ($n -eq '') { try { $n = [string]$cp.Value } catch { $n = '' } }
+    $ctn = ''
+    if ($n -eq '') {
+      # A nameless Edit/Document/Text can still carry the text the caller is after (a label-less
+      # input box's content lives in its value, not its name). This used to read $cp.Value — a
+      # property AutomationElementInformation does not HAVE — so it silently returned '' forever
+      # and the documented value search never fired. Read the value from ValuePattern, for that
+      # narrow type set only, so the extra pattern call stays rare on container-heavy trees.
+      try { $ctn = ControlTypeName $cp.ControlType } catch { $ctn = '' }
+      if ($ctn -eq 'Edit' -or $ctn -eq 'Document' -or $ctn -eq 'Text') {
+        try {
+          $vp = $c.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+          if ($null -ne $vp) { $n = [string]$vp.Current.Value }
+        } catch { $n = '' }
+      }
+    }
     if ($n.Length -eq 0) { continue }
     # Literal, case-insensitive containment. -like treated * ? [ ] in the caller's text as
     # wildcards, so searching for a name containing brackets matched unrelated controls.
     $m = if ($exact) { $n.Equals($text, [StringComparison]::OrdinalIgnoreCase) } else { $n.IndexOf($text, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
     if (-not $m) { continue }
+    # The honest hit total, INCLUDING everything past max: the scan already walked the tree, so
+    # counting the tail costs one Name read per remaining element and turns the silent drop into
+    # a reported truncation (matchedTotal > count ⇔ the reply must say so).
+    $matchedTotal += 1
+    if ($out.Count -ge $max) { $truncated = $true; continue }
     $rc = RectOf $cp
-    $ctn = ControlTypeName $cp.ControlType
+    if ($ctn -eq '') { $ctn = ControlTypeName $cp.ControlType }
     $key = $ctn + '#' + $n
     $nth = 1
     if ($seen.ContainsKey($key)) { $nth = $seen[$key] + 1 }
@@ -2649,22 +3136,6 @@ function Cmd-FindText($A) {
     # from the display text: a name cut at 160 chars could never satisfy an exact match, and a
     # non-empty AutomationId is a stable anchor when the visible label changes or repeats.
     $selName = $n
-    $byDesc = @{ controlType = $ctn }
-    if ($selName.Length -gt 200) {
-      $byDesc['name'] = $selName.Substring(0, 200)
-      $byDesc['nameExact'] = $false
-    } else {
-      $byDesc['name'] = $selName
-    }
-    $aid = ''
-    try { $aid = [string]$cp.AutomationId } catch { $aid = '' }
-    if ($aid -ne '') { $byDesc['automationId'] = $aid }
-    if ($nth -gt 1) { $byDesc['nth'] = $nth }
-    # Issue a ref for every hit. find_text used to return only coordinates and a by-descriptor, so
-    # computer_act (which takes a ref and nothing else) could not be driven from a search result —
-    # the model had to fall back to a physical computer_click, moving the real cursor for what
-    # should have been a background action. Refs cost one table entry each and make the two tools
-    # compose.
     $pats = @()
     try { $pats = PatternsOf $c } catch { $pats = @() }
     $node = [ordered]@{
@@ -2678,17 +3149,36 @@ function Cmd-FindText($A) {
       rect         = $rc
       depth        = 0
     }
+    # Same convention the snapshot uses: when the node's 160-cut display name differs from the
+    # real one, carry the untruncated name so a recipe can re-resolve it strictly.
+    if ($n.Length -gt 160) { $node['fullName'] = $n }
+    $byDesc = @{ controlType = $ctn }
+    if ($selName.Length -gt 200) {
+      $byDesc['name'] = $selName.Substring(0, 200)
+      $byDesc['nameExact'] = $false
+    } else {
+      $byDesc['name'] = $selName
+    }
+    if ([string]$node.automationId -ne '') { $byDesc['automationId'] = [string]$node.automationId }
+    if ($nth -gt 1) { $byDesc['nth'] = $nth }
+    # Issue a ref for every hit. find_text used to return only coordinates and a by-descriptor, so
+    # computer_act (which takes a ref and nothing else) could not be driven from a search result —
+    # the model had to fall back to a physical computer_click, moving the real cursor for what
+    # should have been a background action. Refs cost one table entry each and make the two tools
+    # compose.
     $refRec = $null
     try { $refRec = New-Ref $entry $c $cp $node } catch { $refRec = $null }
+    # The item reads back what the node already holds — className/automationId/enabled/isOffscreen
+    # were each read TWICE before (once for $node, once for $item), one avoidable round-trip each.
     $item = [ordered]@{
-      name         = (TruncStr $n 160)
+      name         = $node.name
       controlType  = $ctn
-      className    = [string]$cp.ClassName
-      automationId = [string]$cp.AutomationId
+      className    = $node.className
+      automationId = $node.automationId
       rect         = $rc
-      enabled      = [bool]$cp.IsEnabled
-      isOffscreen  = [bool]$cp.IsOffscreen
-      patterns     = @($pats)
+      enabled      = $node.enabled
+      isOffscreen  = $node.isOffscreen
+      patterns     = $node.patterns
       ref          = $(if ($null -ne $refRec) { $refRec.ref } else { $null })
       center       = @{ x = ($rc.x + [int]($rc.w / 2)); y = ($rc.y + [int]($rc.h / 2)) }
       # nth is only meaningful once a duplicate exists; a unique hit keeps the old 1-field shape
@@ -2698,7 +3188,15 @@ function Cmd-FindText($A) {
     }
     $out.Add($item) | Out-Null
   }
-  return [ordered]@{ windowId = $entry.id; revision = $entry.revision; text = $text; matches = $out; count = $out.Count; scanned = $all.Count }
+  $r = [ordered]@{ windowId = $entry.id; revision = $entry.revision; text = $text; matches = $out; count = $out.Count; scanned = $all.Count; matchedTotal = $matchedTotal; truncated = [bool]$truncated; ms = (MsFrom $st) }
+  # Position metadata, same contract as snapshot's: advisory fields, omitted on failure.
+  try {
+    $obsHeader = Window-ObservationHeader $entry
+    if ($null -ne $obsHeader) {
+      foreach ($k in @($obsHeader.Keys)) { $r[$k] = $obsHeader[$k] }
+    }
+  } catch { }
+  return $r
 }
 
 function Resolve-LaunchTarget($app) {
@@ -2920,7 +3418,10 @@ function Remove-Window($entry) {
   foreach ($rk in $refs) {
     $r = $script:W.refs.Item($rk)
     if ($null -ne $r) {
-      try { if ($null -ne $r.ae) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($r.ae) } } catch { }
+      # No Marshal.ReleaseComObject here: managed UIA elements are not COM objects
+      # (IsComObject(AutomationElement::RootElement) is False), so the call always threw and an
+      # empty catch swallowed it. GC reclaims the wrappers once the last reference drops.
+      $r.ae = $null
       $script:W.refs.Remove($rk) | Out-Null
     }
     $i = $script:W.refOrder.IndexOf($rk)
@@ -3000,27 +3501,6 @@ function Cmd-CloseWindow($A) {
   return $r
 }
 
-function Cmd-Foreground($A) {
-  $entry = Window-Entry (StrArg $A 'windowId' '')
-  $restore = BoolArg $A 'restore' $false
-  $before = Foreground-Hwnd
-  if ($restore -or [Native]::IsIconic([IntPtr]$entry.hwnd)) {
-    try { [void][Native]::ShowWindow([IntPtr]$entry.hwnd, 9) } catch { }   # SW_RESTORE
-    Start-Sleep -Milliseconds 80
-  }
-  $ok = $false
-  try { $ok = [Native]::SetForegroundWindow([IntPtr]$entry.hwnd) } catch { }
-  Start-Sleep -Milliseconds 120
-  $after = Foreground-Hwnd
-  return [ordered]@{
-    windowId         = $entry.id
-    requested        = [bool]$ok
-    nowForeground    = ($after -eq [IntPtr]$entry.hwnd)
-    foregroundBefore = [int64]$before
-    foregroundAfter  = [int64]$after
-  }
-}
-
 function Cmd-Shutdown($A) {
   return [ordered]@{
     closed    = $true
@@ -3028,22 +3508,6 @@ function Cmd-Shutdown($A) {
     windows   = $script:W.windows.Count
     workerPid = [int]$PID
   }
-}
-
-function Split-Err($errRecord) {
-  $msg = $errRecord.Exception.Message
-  if ($null -eq $msg) { $msg = '' }
-  if ($msg.StartsWith('ERR|')) {
-    $parts = $msg.Split('|', 3)
-    if ($parts.Count -ge 3) { return @($parts[1], $parts[2]) }
-    if ($parts.Count -eq 2) { return @($parts[1], '') }
-  }
-  $ex = $errRecord.Exception
-  $code = 'internal_error'
-  if ($ex -is [System.Runtime.InteropServices.InvalidComObjectException]) { $code = 'element_gone' }
-  elseif ($ex -is [System.Runtime.InteropServices.COMException]) { $code = 'uia_error' }
-  elseif ($ex -is [System.Management.Automation.MethodInvocationException]) { $code = 'uia_error' }
-  return @($code, $msg)
 }
 
 # ---------------------------------------------------------------- physical pointer channel
@@ -3129,7 +3593,7 @@ function Pointer-Pos {
     $x = [int]$a[0]; $y = [int]$a[1]
     if ($x -eq -1 -and $y -eq -1) { return Cursor-Pos }
     if ($x -lt $v.x -or $x -ge ($v.x + $v.w) -or $y -lt $v.y -or $y -ge ($v.y + $v.h)) {
-      Log ('pointer_state: cursor (' + $x + ',' + $y + ') is outside the reported virtual screen')
+      Log ('pointer: cursor (' + $x + ',' + $y + ') is outside the reported virtual screen')
     }
     return @{ x = $x; y = $y }
   } catch { return Cursor-Pos }
@@ -3302,18 +3766,6 @@ function Test-Pointer-Target($exp, $x, $y) {
   return @{ under = $under; pass = $ok; reason = $why; expectation = ('hwnd=' + $exp.hwnd + ' titleContains=' + $exp.title) }
 }
 
-function Cmd-PointerState($A) {
-  Ensure-Pointer
-  $p = Pointer-Pos
-  $r = [ordered]@{ x = [int]$p.x; y = [int]$p.y; via = 'physical' }
-  if (BoolArg $A 'withWindow' $false) { $r['under'] = Window-Under-Info ([int]$p.x) ([int]$p.y) }
-  if (BoolArg $A 'withScreen' $false) {
-    $v = Get-VirtScreen
-    $r['screen'] = [ordered]@{ x = [int]$v.x; y = [int]$v.y; width = [int]$v.w; height = [int]$v.h; inputByteSize = [int][Native]::InputByteSize; dpiAware = [int]$script:dpiMode }
-  }
-  return $r
-}
-
 function Cmd-PointerTarget($A) {
   Ensure-Pointer
   $x = Req-Coord $A 'x' ''; $y = Req-Coord $A 'y' ''
@@ -3330,78 +3782,6 @@ function Cmd-PointerTarget($A) {
     under = (Window-Under-Info $x $y)
   }
   if ($null -ne $check) { $r['pass'] = [bool]$check.pass; $r['reason'] = [string]$check.reason }
-  return $r
-}
-
-function Cmd-PointerMove($A) {
-  Ensure-Pointer
-  $x = Req-Coord $A 'x' ''; $y = Req-Coord $A 'y' ''
-  Assert-In-Station $x $y
-  $ease = (StrArg $A 'ease' 'ease-in-out').ToLowerInvariant()
-  if ($ease -eq 'ease-in-out-cubic') { $ease = 'ease-in-out' }
-  if (@('ease-in-out', 'linear', 'ease-in', 'ease-out') -notcontains $ease) {
-    Err 'bad_arg' ("ease '" + $ease + "' is not one of ease-in-out|linear|ease-in|ease-out")
-  }
-  $teleport = BoolArg $A 'teleport' $false
-  $trace = BoolArg $A 'trace' $false
-  $exp = Expect-Of $A
-  $from = Pointer-Pos
-  $dx = [double]($x - [int]$from.x); $dy = [double]($y - [int]$from.y)
-  $dist = [Math]::Sqrt($dx * $dx + $dy * $dy)
-  $g = Glide-Duration $dist (IntArg $A 'durationMs' 0)
-  # refuse before touching the cursor when the glide cannot fit the request budget
-  if ($g.durationMs + 120 -gt (BudgetLeftMs)) {
-    Err 'deadline_exceeded' ("a " + $g.durationMs + " ms glide does not fit the " + (BudgetLeftMs) + " ms left in this request")
-  }
-  if ($exp.named) {
-    # Pre-flight: a move that cannot stay inside the declared window is refused before it starts.
-    # The origin is deliberately NOT probed: it is wherever the cursor already happened to be, not
-    # a place this request chose, and refusing because of it would make every first glide fail.
-    foreach ($tf in @(0.25, 0.5, 0.75, 1.0)) {
-      $px = [int][Math]::Round([double]$from.x + ([double]$x - [double]$from.x) * $tf)
-      $py = [int][Math]::Round([double]$from.y + ([double]$y - [double]$from.y) * $tf)
-      $c = Test-Pointer-Target $exp $px $py
-      if (-not $c.pass) {
-        $script:W.stats.refused += 1
-        Err 'target_mismatch' ("pointer_move refused before moving: " + $c.reason)
-      }
-    }
-  }
-  $st = TickNow
-  $p = Send-Pointer-Path ([int]$from.x) ([int]$from.y) $x $y $g.durationMs $ease $teleport
-  $at = Pointer-Pos
-  $script:W.stats.actionsPerformed += 1
-  $first = $p.points[0]
-  $last = $p.points[$p.points.Count - 1]
-  $r = [ordered]@{
-    from            = [ordered]@{ x = [int]$from.x; y = [int]$from.y }
-    to              = [ordered]@{ x = [int]$x; y = [int]$y }
-    via             = 'physical'
-    distance        = [Math]::Round($dist, 1)
-    durationMs      = [int]$p.durationMs
-    durationSource  = $g.source
-    ease            = $ease
-    samples         = [int]$p.sent
-    expectedSamples = [int]$p.expected
-    firstPoint      = [ordered]@{ x = [int]$first.x; y = [int]$first.y }
-    lastPoint       = [ordered]@{ x = [int]$last.x; y = [int]$last.y }
-    atCursor        = [ordered]@{ x = [int]$at.x; y = [int]$at.y }
-    ms              = [Math]::Round((MsFrom $st), 1)
-    teleport        = [bool]$teleport
-  }
-  if ($trace) {
-    $deltas = New-Object System.Collections.Generic.List[object]
-    $prev = $null
-    foreach ($pt in $p.points) {
-      if ($null -ne $prev) {
-        [void]$deltas.Add([Math]::Round([Math]::Sqrt([Math]::Pow([double]($pt.x - $prev.x), 2) + [Math]::Pow([double]($pt.y - $prev.y), 2)), 2))
-      }
-      $prev = $pt
-    }
-    $r['trace'] = $p.points
-    $r['deltas'] = $deltas
-  }
-  if ($exp.named) { $r['under'] = (Window-Under-Info $x $y) }
   return $r
 }
 
@@ -3608,6 +3988,13 @@ function Cmd-TypeText($A) {
   $text = [string]$text
   if ($text.Length -gt 4000) { Err 'too_long' 'type_text accepts at most 4000 characters' }
   if ($text -eq '') { return [ordered]@{ sent = 0; chars = 0; ms = 0 } }
+  # via = keyboard (default, per-character SendInput, semantics unchanged) | clipboard (write the
+  # whole text with Set-Clipboard — built into Windows PowerShell 5.1, zero dependencies — and
+  # deliver ONE ctrl+v through the same event pipeline Cmd-Key uses). The clipboard path is for
+  # long text / text with newlines: 4000 characters as keyboard events is 8000 SendInput events,
+  # one paste is 4. It deliberately does NOT save or restore the clipboard — documented loudly.
+  $via = (StrArg $A 'via' 'keyboard').ToLowerInvariant()
+  if (@('keyboard', 'clipboard') -notcontains $via) { Err 'bad_arg' ("via '" + (OneLine $via) + "' is not keyboard|clipboard") }
   $wid = StrArg $A 'windowId' ''
   if ($wid -ne '') {
     $entry = Window-Entry $wid
@@ -3615,6 +4002,27 @@ function Cmd-TypeText($A) {
     [Threading.Thread]::Sleep(30)
   }
   $st = TickNow
+  if ($via -eq 'clipboard') {
+    # Set-Clipboard can lose a race against a clipboard manager inspecting the same buffer —
+    # retry once, then refuse honestly instead of pasting garbage.
+    $clipOk = $false
+    $clipErr = ''
+    for ($attempt = 0; $attempt -lt 2 -and -not $clipOk; $attempt++) {
+      try { Set-Clipboard -Value $text; $clipOk = $true } catch { $clipErr = $_.Exception.Message; Start-Sleep -Milliseconds 60 }
+    }
+    if (-not $clipOk) { Err 'clipboard_failed' ('Set-Clipboard threw twice (clipboard manager contention?): ' + (OneLine $clipErr)) }
+    [Threading.Thread]::Sleep(30)   # let the write settle before the paste
+    # ctrl+v through the exact pipeline Cmd-Key uses (KeyDownVk/KeyUpVk + Sleep(15)). VK_CONTROL
+    # = 0x11, VK_V = 0x56; 'v' resolves to the same code in Resolve-KeyVk.
+    Begin-Precision
+    if ([Native]::KeyDownVk(0x11) -ne 1) { Err 'input_blocked' 'SendInput dropped the ctrl key-down' }
+    if ([Native]::KeyDownVk(0x56) -ne 1) { Err 'input_blocked' 'SendInput dropped the v key-down' }
+    [Threading.Thread]::Sleep(15)
+    if ([Native]::KeyUpVk(0x56) -ne 1) { Err 'input_blocked' 'SendInput dropped the v key-up' }
+    [void][Native]::KeyUpVk(0x11)
+    $script:W.stats.actionsPerformed += 1
+    return [ordered]@{ sent = 4; chars = [int]$text.Length; via = 'clipboard'; ms = [Math]::Round((MsFrom $st), 1) }
+  }
   $sent = [Native]::SendUnicode($text)
   if ($sent -lt 1) { Err 'input_blocked' 'SendInput accepted none of the key events (blocked input desktop?)' }
   $script:W.stats.actionsPerformed += 1
@@ -3675,121 +4083,6 @@ function Cmd-PointerScroll($A) {
   return [ordered]@{ at = [ordered]@{ x = [int]$x; y = [int]$y }; direction = $dir; clicks = [int]$sent; horizontal = [bool]$horiz; via = 'physical'; under = $g.under; ms = [Math]::Round((MsFrom $st), 1) }
 }
 
-function Cmd-TextCaret($A) {
-  $ref = StrArg $A 'ref' ''
-  $re = Resolve-Ref $ref $A
-  $el = $re.ae
-  $cp = $null
-  try { $cp = $el.Current } catch { Err 'element_gone' ("ref " + $ref + ' cannot be read anymore') }
-  $r = [ordered]@{
-    ref              = $ref
-    controlType      = [string]$re.controlType
-    className        = [string]$re.className
-    name             = (TruncStr ([string]$cp.Name) 80)
-    rect             = (RectOf $cp)
-    hasKeyboardFocus = [bool]$cp.HasKeyboardFocus
-    isFocusedElement = $false
-  }
-  $focused = $null
-  try {
-    $f = [System.Windows.Automation.AutomationElement]::FocusedElement
-    if ($null -ne $f) {
-      $fc = $f.Current
-      $focused = [ordered]@{
-        controlType  = (ControlTypeName $fc.ControlType)
-        className    = (TruncStr ([string]$fc.ClassName) 60)
-        name         = (TruncStr ([string]$fc.Name) 60)
-        hwnd         = [int64]$fc.NativeWindowHandle
-        windowHandle = [int64]$fc.WindowHandle
-      }
-      try {
-        $same = $false
-        try { $same = [bool]$f.Equals($el) } catch { }
-        if (-not $same) {
-          # empty runtime ids are normal for bridged providers, and '' -eq '' would claim the
-          # focused element is ours when nothing was actually compared
-          $ridF = RuntimeIdKey $f
-          $ridE = RuntimeIdKey $el
-          if ($ridF -ne '' -and $ridF -eq $ridE) { $same = $true }
-        }
-        $r['isFocusedElement'] = [bool]$same
-        $r['focusedSameWindow'] = (([int64]$fc.WindowHandle -ne 0) -and ([int64]$fc.WindowHandle -eq [int64]$re.hwnd))
-      } catch { }
-      $r['focusedElement'] = $focused
-    }
-  } catch { $r['focusedElementError'] = (OneLine $_.Exception.Message) }
-  $tx = GetPattern $el 'Text'
-  if ($null -ne $tx) {
-    $t = [ordered]@{ available = $true }
-    try {
-      $sel = $tx.GetSelection()
-      if ($null -ne $sel -and $sel.Count -gt 0) {
-        $s0 = $sel[0]
-        $br = $null
-        try { $br = $s0.GetBoundingRectangles() } catch { }
-        # the managed client hands back System.Windows.Rect[], not the double[4] the COM API uses
-        if ($null -ne $br -and $br.Length -ge 1) {
-          $rc = $br[0]
-          try {
-            $t['caret'] = [ordered]@{
-              x      = [Math]::Round([double]$rc.X, 1)
-              y      = [Math]::Round([double]$rc.Y, 1)
-              width  = [Math]::Round([double]$rc.Width, 1)
-              height = [Math]::Round([double]$rc.Height, 1)
-            }
-            $t['caretRectCount'] = [int]$br.Length
-          } catch { $t['caretRectError'] = (OneLine $_.Exception.Message) }
-        }
-        try {
-          $txt = $s0.GetText(64)
-          $t['selectedText'] = (TruncStr ([string]$txt) 64)
-          $t['selectionEmpty'] = ([string]$txt).Length -eq 0
-        } catch { }
-        try {
-          $doc = $tx.DocumentRange
-          $clone = $doc.Clone()
-          $clone.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $s0, [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start)
-          $head = $clone.GetText(-1)
-          $t['caretIndex'] = [int]([string]$head).Length
-          $t['documentLength'] = [int]([string]($doc.GetText(-1))).Length
-        } catch { $t['caretIndexError'] = (OneLine $_.Exception.Message) }
-        # Optional identity probe: the caller declares a string only its own document can contain
-        # and the worker proves it is in the text this element is showing (capped, so a 40 MB file
-        # cannot be dragged into a response).
-        $marker = StrArg $A 'marker' ''
-        if ($marker -ne '') {
-          try {
-            $full = [string]($tx.DocumentRange.GetText(200000))
-            $ix = $full.IndexOf($marker, [System.StringComparison]::Ordinal)
-            $t['markerFound'] = ($ix -ge 0)
-            $t['markerOffset'] = [int]$ix
-            $t['markerProbeChars'] = [int]$full.Length
-          } catch { $t['markerError'] = (OneLine $_.Exception.Message) }
-        }
-      } else { $t['available'] = $true; $t['selection'] = 'none' }
-    } catch { $t['error'] = (OneLine $_.Exception.Message) }
-    $r['text'] = $t
-  } else {
-    $r['text'] = [ordered]@{ available = $false }
-  }
-  if ($script:nativeLoaded -and $cp.ProcessId -gt 0) {
-    try {
-      $c = [Native]::FindCaret([int]$cp.ProcessId)
-      $r['win32'] = [ordered]@{
-        hasCaret   = [bool]$c.hasCaret
-        hwndCaret  = [int64]$c.hwndCaret
-        hwndFocus  = [int64]$c.hwndFocus
-        caret      = [ordered]@{ x = [int]$c.x; y = [int]$c.y; width = [int]$c.w; height = [int]$c.h }
-        caretScreen = [ordered]@{ x = [int]$c.sx; y = [int]$c.sy }
-        nativeWindowHandle = [int64]$cp.NativeWindowHandle
-        threadId   = [int64]$c.tid
-        windowHwnd = [int64]$re.hwnd
-      }
-    } catch { $r['win32Error'] = (OneLine $_.Exception.Message) }
-  }
-  return $r
-}
-
 # ---------------------------------------------------------------- dispatch
 $handlers = @{
   ping           = 'Cmd-Ping'
@@ -3810,16 +4103,12 @@ $handlers = @{
   find_text      = 'Cmd-FindText'
   launch         = 'Cmd-Launch'
   close_window   = 'Cmd-CloseWindow'
-  foreground     = 'Cmd-Foreground'
-  pointer_state  = 'Cmd-PointerState'
   pointer_target = 'Cmd-PointerTarget'
-  pointer_move   = 'Cmd-PointerMove'
   pointer_click  = 'Cmd-PointerClick'
   pointer_drag   = 'Cmd-PointerDrag'
   pointer_scroll = 'Cmd-PointerScroll'
   type_text      = 'Cmd-TypeText'
   key            = 'Cmd-Key'
-  text_caret     = 'Cmd-TextCaret'
   shutdown       = 'Cmd-Shutdown'
 }
 $defaultBudget = @{
@@ -3838,18 +4127,14 @@ $defaultBudget = @{
   set_pointer_mode = 3000
   escape_pressed = 2000
   list_windows   = 8000
-  pointer_move   = 4000
   pointer_click  = 5000
   pointer_drag   = 8000
   pointer_scroll = 8000
   type_text      = 8000
   key            = 5000
-  pointer_state  = 3000
   pointer_target = 3000
-  text_caret     = 6000
   describe       = 8000
   descriptor_match = 6000
-  foreground     = 8000
   ping           = 5000
 }
 
@@ -3899,9 +4184,12 @@ function Invoke-Request($line) {
 }
 
 function Cleanup-All {
+  # No Marshal.ReleaseComObject here either: managed UIA elements are not COM objects, so the
+  # call always threw and the empty catch swallowed it. Dropping every reference and letting the
+  # GC run below is the whole cleanup.
   foreach ($rk in @($script:W.refs.Keys)) {
     $r = $script:W.refs[$rk]
-    try { if ($null -ne $r.ae) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($r.ae) } } catch { }
+    if ($null -ne $r) { $r.ae = $null }
   }
   $script:W.refs.Clear()
   $script:W.refOrder.Clear()

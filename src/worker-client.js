@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const WORKER = fileURLToPath(new URL('../worker/uia-worker.ps1', import.meta.url));const POWERSHELL = 'powershell.exe';
+const WORKER = fileURLToPath(new URL('../worker/uia-worker.ps1', import.meta.url));
+const POWERSHELL = 'powershell.exe';
 const NOISE_LIMIT = 32;
 
 export class WorkerDeadError extends Error {
@@ -20,13 +21,29 @@ export class HaltedError extends Error {
   }
 }
 
+/** Read-only observation mode (DSH_NATIVE_UIA_READ_ONLY=1, the store sets it at activation): every
+ *  command that could put input on the desktop is refused at the call() choke point, while the
+ *  whole observation whitelist keeps working. This is the plugin-side stand-in for the isolation +
+ *  least-privilege consensus of unattended evaluation harnesses (OSWorld/AndroidWorld) when no VM
+ *  exists — an honest approximation ("防手滑不是防对抗"): it stops delivery, not a determined caller. */
+export class ReadOnlyError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'ReadOnlyError';
+    this.code = 'read_only_mode';
+  }
+}
+
 /** Every command that can put input on the desktop, so the control page switches
  *  are enforced here rather than remembered per tool. The pixel/keyboard commands belong
  *  here too: they move the real cursor and type, so they must claim the activity overlay and
  *  honour the kill latch exactly like act/commit_batch do. */
 const ACTION_COMMANDS = new Set([
-  'act', 'commit_batch', 'launch', 'close_window', 'foreground',
+  'act', 'commit_batch', 'launch', 'close_window',
   'pointer_click', 'pointer_drag', 'pointer_scroll', 'type_text', 'key',
+  // 'foreground' was removed with its worker command: no tool ever sent it, and an unsendable
+  // entry in the input whitelist is a policy blind spot (the worker command set dropped
+  // foreground/pointer_state/pointer_move/text_caret together).
 ]);
 
 /**
@@ -35,8 +52,8 @@ const ACTION_COMMANDS = new Set([
  * the renderer is not model activity and cannot extend it (that made runs immortal).
  *
  * This is a whitelist on purpose. Treating "not an action" as "an observation" looked equivalent
- * and was not: the Esc watchdog polls `escape_pressed` every 120 ms, so the else-branch fired a
- * beat ~8×/s. Each beat re-syncs the HWND, re-positions the pill and re-renders its text while
+ * and was not: the Esc watchdog polls `escape_pressed` every 40 ms, so the else-branch fired a
+ * beat ~25×/s. Each beat re-syncs the HWND, re-positions the pill and re-renders its text while
  * the pulse timer is pushing new opacity values every 100 ms, and the two interleave into a
  * visible flicker on the ring. Internal probes are not observations and must stay silent here.
  */
@@ -59,9 +76,9 @@ export class CuaWorker {
   pending = new Map();
   buffer = '';
   stderrTail = '';
-  stats = { started: 0, requests: 0, timeouts: 0, refused: 0, noise: 0, halted: 0 };
+  stats = { started: 0, requests: 0, timeouts: 0, refused: 0, noise: 0, halted: 0, readOnlyRefused: 0 };
 
-  constructor({ script, onEvent, logger, halt, busy, onActionStart, onObserve }) {
+  constructor({ script, onEvent, logger, halt, busy, onActionStart, onObserve, readOnly }) {
     this.scriptPath = script ?? WORKER;
     this.onEvent = onEvent ?? (() => {});
     this.log = logger ?? (() => {});
@@ -69,6 +86,9 @@ export class CuaWorker {
     this.busy = busy;
     this.onActionStart = onActionStart;
     this.onObserve = onObserve;
+    // Fixed for the session's lifetime: the flag is read once from the env at activation (Store)
+    // and wired in by index.js, so a plain boolean is enough — unlike halt it needs no callback.
+    this.readOnly = readOnly === true;
   }
 
   get running() {
@@ -97,11 +117,9 @@ export class CuaWorker {
   }
 
   #onExit(reason) {
-    const proc = this.proc;
     this.proc = null;
     for (const [, entry] of this.pending) entry.reject(new WorkerDeadError(reason));
     this.pending.clear();
-    if (proc) this.log(`worker stopped: ${reason}`);
     this.onEvent('worker', { epoch: this.epoch, started: false, reason });
   }
 
@@ -137,6 +155,14 @@ export class CuaWorker {
     this.stats.requests++;
     const isAction = ACTION_COMMANDS.has(cmd);
     if (isAction) {
+      // Read-only observation mode sits one layer ABOVE the halt latch: the refusal must not
+      // consume the one-shot latch (that message belongs to the first action after a real stop)
+      // and must never reach busy()/onActionStart — a read-only session claims nothing, so it
+      // never lights the overlay (the claim-lights/observe-renews two-state invariant holds).
+      if (this.readOnly === true) {
+        this.stats.readOnlyRefused++;
+        throw new ReadOnlyError(`当前为只读观察模式，快照/find_text/parse/ocr 可用，投递类动作一律拒绝（${cmd}）`);
+      }
       const message = typeof this.halt === 'function' ? this.halt() : null;
       if (typeof message === 'string' && message !== '') {
         this.stats.halted++;

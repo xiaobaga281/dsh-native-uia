@@ -545,73 +545,11 @@ try {
   [Console]::OutputEncoding = $script:utf8NoBom
 } catch { }
 
-# ASCII-only JSON escaping: chars > 0x7E become \uXXXX so the pipe is 7-bit clean.
-$script:escCache = @{}
-function Esc([string]$s) {
-  if ($null -eq $s) { return '' }
-  $t = $s.Replace('\', '\\').Replace('"', '\"')
-  $t = $t.Replace("`b", '\b').Replace("`f", '\f').Replace("`n", '\n').Replace("`r", '\r').Replace("`t", '\t')
-  if ($t.Length -gt 0 -and $t -notmatch '[^\x20-\x7E]') { return $t }
-  $sb = New-Object System.Text.StringBuilder
-  $chars = $t.ToCharArray()
-  for ($i = 0; $i -lt $chars.Length; $i++) {
-    $c = $chars[$i]
-    $code = [int]$c
-    if ($code -ge 32 -and $code -le 126) {
-      [void]$sb.Append($c)
-    } else {
-      $key = [string]$code
-      $rep = $script:escCache.Item($key)
-      if ($null -eq $rep) { $rep = '\u' + $code.ToString('x4'); $script:escCache[$key] = $rep }
-      [void]$sb.Append($rep)
-    }
-  }
-  return $sb.ToString()
-}
-
-function JsonOf($o) {
-  if ($null -eq $o) { return 'null' }
-  if ($o -is [bool]) { if ($o) { return 'true' } else { return 'false' } }
-  if ($o -is [string]) { return '"' + (Esc $o) + '"' }
-  if ($o -is [System.Collections.IDictionary]) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($k in $o.Keys) {
-      $v = $o[$k]
-      if ($v -is [System.DBNull]) { [void]$parts.Add('"' + (Esc ([string]$k)) + '":null'); continue }
-      # Reference equality only: PowerShell's `$null -eq $false`, `$null -eq 0` and
-      # `$null -eq @()` are all TRUE, so a value-equality test silently deletes every
-      # false / zero / empty-array field and the client cannot tell absent from no.
-      if ([Object]::ReferenceEquals($v, $null)) { continue }
-      [void]$parts.Add('"' + (Esc ([string]$k)) + '":' + (JsonOf $v))
-    }
-    if ($parts.Count -eq 0) { return '{}' }
-    return '{' + ([string]::Join(',', $parts)) + '}'
-  }
-  if ($o -is [System.Management.Automation.PSCustomObject]) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($kk in $o.PSObject.Properties) {
-      if ($null -eq $kk.Value) { continue }
-      [void]$parts.Add('"' + (Esc $kk.Name) + '":' + (JsonOf $kk.Value))
-    }
-    if ($parts.Count -eq 0) { return '{}' }
-    return '{' + ([string]::Join(',', $parts)) + '}'
-  }
-  if ($o -is [byte] -or $o -is [int16] -or $o -is [int32] -or $o -is [int64] -or $o -is [uint32] -or $o -is [uint16] -or $o -is [sbyte] -or $o -is [uint64]) {
-    return [string]([long]$o)
-  }
-  if ($o -is [double] -or $o -is [single] -or $o -is [decimal]) {
-    $d = [double]$o
-    if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return 'null' }
-    if ($d -eq [Math]::Floor($d) -and [Math]::Abs($d) -lt 9.0E+15) { return ([long]$d).ToString([System.Globalization.CultureInfo]::InvariantCulture) }
-    return $d.ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
-  }
-  if ($o -is [System.Collections.IEnumerable]) {
-    $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($it in $o) { [void]$parts.Add((JsonOf $it)) }
-    return '[' + ([string]::Join(',', $parts)) + ']'
-  }
-  return '"' + (Esc ([string]$o)) + '"'
-}
+# Esc/JsonOf/OneLine/Err/ArgOf/IntArg/StrArg/BoolArg/Dict/Split-Err are shared verbatim
+# with uia-worker.ps1 via ps-stdio.ps1 (the escaping contract is documented there).
+# Send-Ok/Send-Err stay here: they write $script:S.stats and decorate results with
+# exStyles/palette (Add-Ex below), which are indicator-owned contracts.
+. (Join-Path $PSScriptRoot 'ps-stdio.ps1')
 
 function ExHex($v) { return '0x' + (([int64]$v -band 0xFFFFFFFFL).ToString('x8')) }
 
@@ -673,51 +611,6 @@ function Send-Err($id, $code, $message) {
   [Console]::Out.Write((JsonOf $r))
   [Console]::Out.Write("`n")
   [Console]::Out.Flush()
-}
-
-function OneLine([string]$s) {
-  if ($null -eq $s) { return '' }
-  $t = $s.Replace("`r", ' ').Replace("`n", ' ')
-  if ($t.Length -gt 400) { $t = $t.Substring(0, 400) + '~' }
-  return $t
-}
-
-function Err($code, $m) { throw ('ERR|' + $code + '|' + $m) }
-
-function ArgOf($A, $name) { if ($null -eq $A) { return $null }; if (-not $A.Contains($name)) { return $null }; return $A[$name] }
-function IntArg($A, $name, $default) {
-  $v = ArgOf $A $name
-  if ($null -eq $v -or ($v -is [string] -and ([string]$v).Length -eq 0)) { return $default }
-  try { return [int][double]$v } catch { return $default }
-}
-function StrArg($A, $name, $default) {
-  $v = ArgOf $A $name
-  if ($null -eq $v) { return $default }
-  if ($v -is [string]) { return $v }
-  return [string]$v
-}
-function BoolArg($A, $name, $default) {
-  $v = ArgOf $A $name
-  if ($null -eq $v) { return $default }
-  if ($v -is [bool]) { return $v }
-  $s = ([string]$v).ToLowerInvariant()
-  if ($s -eq 'true' -or $s -eq '1' -or $s -eq 'yes') { return $true }
-  if ($s -eq 'false' -or $s -eq '0' -or $s -eq 'no') { return $false }
-  return $default
-}
-function Dict($o) {
-  if ($null -eq $o) { return $null }
-  if ($o -is [System.Collections.IDictionary]) { return $o }
-  if ($o -is [System.Management.Automation.PSCustomObject]) {
-    $h = @{}
-    foreach ($kk in $o.PSObject.Properties) {
-      $val = $kk.Value
-      if ($val -is [System.Management.Automation.PSCustomObject]) { $h[$kk.Name] = (Dict $val) }
-      else { $h[$kk.Name] = $val }
-    }
-    return $h
-  }
-  return $null
 }
 
 # ---------------------------------------------------------------- monitor model
@@ -1077,15 +970,6 @@ function Position-Halo {
     $script:S.haloOn = $false
     foreach ($it in $script:S.halo.items) { $it.Opacity = 0.0 }
   }
-}
-
-function Clear-Halo {
-  if ($null -ne $script:S.halo -and $null -ne $script:S.canvas) {
-    foreach ($it in $script:S.halo.items) { if ($null -ne $it) { $script:S.canvas.Children.Remove($it) } }
-  }
-  $script:S.halo = $null
-  $script:S.haloBlooms = @()
-  $script:S.haloOn = $false
 }
 
 function Build-Pill($ph) {
@@ -1757,21 +1641,6 @@ function Cmd-Phase($A) {
   }
 }
 
-function Cmd-Hide($A) {
-  $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
-  if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
-  Hide-Overlay 'hide command'
-  return [ordered]@{
-    visible        = [bool]$script:S.visible
-    hwnd           = [Int64]$script:S.hwnd
-    windowAlive    = (Test-HwndAlive)
-    phase          = [string]$script:S.phase
-    framesRendered = [Int64]$script:S.framesRendered
-    hideCount      = [Int64]$script:S.hideCount
-    ms             = (Elapsed $t0)
-  }
-}
-
 function Test-HwndAlive {
   if ($script:S.hwnd -eq 0) { return $false }
   if (-not $script:nativeLoaded) { return $true }
@@ -1803,61 +1672,6 @@ function Get-PillRect {
   }
 }
 
-function Cmd-State($A) {
-  Sync-Hwnd | Out-Null
-  $ph = $script:PH[$script:S.phase]
-  $period = 0
-  if ($null -ne $ph) { $period = [int]$ph.periodMs }
-  $bounds = $script:S.monitorBounds
-  if ($null -eq $bounds) { $bounds = [DBNull]::Value }
-  $wallNow = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  $lastPulse = [Int64]$script:S.lastPulseMsWall
-  return [ordered]@{
-    visible          = [bool]$script:S.visible
-    hwnd             = [Int64]$script:S.hwnd
-    windowAlive      = (Test-HwndAlive)
-    bounds           = $bounds
-    windowRect       = (Get-WindowRect)
-    monitorIndex     = [int]$script:S.monitorIndex
-    dpi              = [int]$script:S.dpi
-    scale            = [Math]::Round([double]$script:S.scale, 4)
-    phase            = [string]$script:S.phase
-    text             = (CurrentPillText)
-    subtext          = [string]$script:S.subtext
-    framesRendered   = [Int64]$script:S.framesRendered
-    renderCallbacks  = [Int64]$script:S.renderCallbacks
-    visualUpdates    = [Int64]$script:S.visualUpdates
-    renderLoopOn     = [bool]$script:S.renderOn
-    renderHookOn     = [bool]$script:S.renderHookOn
-    renderDriver     = [string]$script:S.renderDriver
-    renderIntervalMs = [int]$CFG.renderMs
-    lastPulseMs      = $lastPulse
-    msSincePulse     = [Math]::Round(([double]$wallNow - [double]$lastPulse), 1)
-    pulseAlpha       = [double]$script:S.pulseAlpha
-    pulseOffset      = [Math]::Round([double]$script:S.pulseOffset, 4)
-    periodMs         = $period
-    halo             = [ordered]@{ on = [bool]$script:S.haloOn; x = [int]$script:S.haloX; y = [int]$script:S.haloY; radiusPx = [int]$CFG.haloPx; curs = [ordered]@{ w = $(if ($script:S.haloCurs) { [int]$script:S.haloCurs.w } else { 0 }); h = $(if ($script:S.haloCurs) { [int]$script:S.haloCurs.h } else { 0 }); hot = $(if ($script:S.haloCurs) { "$($script:S.haloCurs.xHot),$($script:S.haloCurs.yHot)" } else { '' }) } }
-    topmost          = (Ex-Has $script:S.exStyles 0x8)
-    hitTestVisible   = $false
-    pillRect         = (Get-PillRect)
-    hwndCreateCount  = [Int64]$script:S.hwndCreateCount
-    hwndChanges      = [Int64]$script:S.hwndChanges
-    deviceScale      = [Math]::Round((Get-DeviceScale), 4)
-    fitPasses        = [int]$script:S.fitPasses
-    fitConverged     = [bool]$script:S.fitConverged
-    fitDelta         = $script:S.fitDelta
-    showCount        = [Int64]$script:S.showCount
-    hideCount        = [Int64]$script:S.hideCount
-    autoHides        = [Int64]$script:S.autoHides
-    fgThefts         = [Int64]$script:S.fgThefts
-    idleHideMs       = [int]$script:S.idleHideMs
-    msSinceCommand   = (SinceMs $script:S.lastCmdTick)
-    uptimeMs         = (NowMs)
-    foregroundNow    = (Get-Fg)
-    chosenFont       = [string]$script:S.chosenFont
-  }
-}
-
 function Cmd-Shutdown($A) {
   $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
   return [ordered]@{
@@ -1872,7 +1686,7 @@ function Cmd-Shutdown($A) {
 function Cmd-EscapePressed($A) {
   # Mirrors the worker's escape_pressed contract ({pressed: bool}), but latches instead of
   # sampling. The old probe read only the high bit ("is the key down at this instant"), so a
-  # normal tap shorter than the host's 120 ms poll interval could be pressed and released
+  # normal tap shorter than the host's 40 ms poll interval could be pressed and released
   # entirely between two probes and never seen - the "点 ESC 停止很慢" complaint. GetAsyncKeyState's
   # LOW bit means "the key was pressed since the previous call to this function", which is exactly
   # the edge we were missing: the next poll consumes it no matter how brief the press was.
@@ -1895,21 +1709,8 @@ $handlers = @{
   show     = 'Cmd-Show'
   beat     = 'Cmd-Beat'
   phase    = 'Cmd-Phase'
-  hide     = 'Cmd-Hide'
-  state    = 'Cmd-State'
   shutdown = 'Cmd-Shutdown'
   escape_pressed = 'Cmd-EscapePressed'
-}
-
-function Split-Err($errRecord) {
-  $msg = $errRecord.Exception.Message
-  if ($null -eq $msg) { $msg = '' }
-  if ($msg -like 'ERR|*') {
-    $parts = $msg.Split('|', 3)
-    if ($parts.Count -ge 3) { return @($parts[1], $parts[2]) }
-    if ($parts.Count -eq 2) { return @($parts[1], '') }
-  }
-  return @('internal_error', $msg)
 }
 
 function Invoke-Request($line) {

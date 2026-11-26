@@ -146,7 +146,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 }
 
 // --- 8: the choke point classifies commands, and internal probes stay silent ---------------------
-// This is the flicker regression: the Esc watchdog polls `escape_pressed` every 120 ms. When the
+// This is the flicker regression: the Esc watchdog polls `escape_pressed` every 40 ms. When the
 // client inferred "observation = not an action", each poll renewed the lease and beat the overlay
 // ~8×/s, which interleaved with the 100 ms pulse and made the ring visibly flicker.
 {
@@ -164,7 +164,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const fire = (cmd) => { worker.call(cmd, {}, { timeoutMs: 5 }).catch(() => {}); };
 
-  for (let i = 0; i < 20; i++) fire('escape_pressed');   // the 120 ms watchdog
+  for (let i = 0; i < 20; i++) fire('escape_pressed');   // the 40 ms watchdog
   fire('ping');
   fire('set_pointer_mode');
   fire('snapshot');
@@ -222,4 +222,87 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('✅ 心跳只喂渲染不续租：静默 run 在租约内必熄灭；动作在飞时过期推迟而非硬收');
 }
 
-console.log('\n全部通过：租约/心跳/观察续租/终止与重启/探针静默/静默自熄 行为符合预期（两态）');
+// --- 10: the subtext carries batch progress (appName · last step label (N steps)) ----------------
+// The pill's second line used to be just the target app name: store.step recorded every step's
+// label and the stepsRun counter, but none of it reached the overlay, so the person watching the
+// screen could not tell how far the batch had gotten. The composition lives in composeSubtext()
+// (activity-window.js, beside the palette — index.js only wires store into it via resolveLabel)
+// and the result must reach the overlay through EVERY send site: claim's show, a claim on a live
+// window (beat), observe's beat, the heartbeat beat, the stale-phase repaint, and the
+// withoutIndicator restore.
+{
+  const { composeSubtext } = await import('../src/activity-window.js');
+  const { Store } = await import('../src/state.js');
+
+  const store = new Store();
+  assert.equal(composeSubtext(store), '', 'a session with no target must keep the empty subtext');
+  store.setTarget({ windowId: 'w1', appName: '记事本', title: 't' });
+  assert.equal(composeSubtext(store), '记事本', 'with no steps yet the subtext stays the bare app name');
+  store.step({ label: '点击 确定', status: 'passed' });
+  store.step({ label: '输入 御屏', status: 'passed' });
+  assert.equal(composeSubtext(store), '记事本 · 输入 御屏（2 步）', 'the subtext must name the last step and the step count');
+
+  // The count is the RUN counter, not steps.length: the store trims steps at 200, so a long run
+  // would freeze the display at exactly 200 forever if the length were read instead.
+  for (let i = 0; i < 201; i++) store.step({ label: `s${i}`, status: 'passed' });
+  assert.equal(store.steps.length, 200, 'the store should have trimmed steps to its cap');
+  assert.equal(composeSubtext(store), '记事本 · s200（203 步）', 'the count must come from counters.stepsRun, not the trimmed steps.length');
+
+  // Real chain end to end: real Store → real composeSubtext → ActivityWindow's subtext at all
+  // six send sites. Timings: lease 600 ms keeps expiry out of the way, beat 40 ms fires one
+  // heartbeat inside the 50 ms pause below.
+  const composed = composeSubtext(store);
+  const indicator = fakeIndicator();
+  const activity = new ActivityWindow({ indicator, leaseMs: 600, beatMs: 40, resolveLabel: () => composeSubtext(store) });
+  activity.claim();                                  // show
+  activity.claim();                                  // beat (claim on a live acting window)
+  activity.observe();                                // beat (observation renew)
+  await sleep(50);                                   // beat (heartbeat)
+  activity.phase = 'stopped';
+  activity.claim();                                  // phase acting (stale-phase repaint)
+  await activity.withoutIndicator(async () => {});   // phase hidden + acting (restore branch)
+  const sent = indicator.calls.filter((c) => c.cmd === 'show' || c.cmd === 'beat' || (c.cmd === 'phase' && c.args.phase === 'acting'));
+  const kinds = { show: 0, beat: 0, acting: 0 };
+  for (const c of sent) {
+    kinds[c.cmd === 'show' ? 'show' : c.cmd === 'beat' ? 'beat' : 'acting']++;
+    assert.equal(c.args.subtext, composed, `${c.cmd} did not carry the progress subtext`);
+  }
+  assert(kinds.show >= 1 && kinds.beat >= 3 && kinds.acting >= 2, `a send site was not exercised: ${JSON.stringify(kinds)}`);
+  console.log('✅ 指示层 subtext 携带批次进度「appName · 最近一步（N 步）」：show/beat×3/相位重绘/恢复分支全透传，计数用 stepsRun');
+}
+
+// --- 11: read-only observation mode refuses input at the choke point and never lights the overlay
+// P-10: with readOnly, every ACTION_COMMANDS member is refused one layer ABOVE the halt latch —
+// before busy()/claim() — so a read-only session (unattended evaluation/demo, DSH_NATIVE_UIA_
+// READ_ONLY=1) cannot light the indicator at all, while the observation whitelist keeps working.
+{
+  const { CuaWorker } = await import('../src/worker-client.js');
+  const fired = { action: [], observe: [] };
+  const worker = new CuaWorker({
+    readOnly: true,
+    logger: () => {},
+    onActionStart: (cmd) => fired.action.push(cmd),
+    onObserve: (cmd) => fired.observe.push(cmd),
+  });
+  worker.start = () => {};
+  worker.proc = { stdin: { write: () => {} }, exitCode: null, killed: false };
+
+  // Every command that can put input on the desktop must answer read_only_mode…
+  const inputs = ['act', 'commit_batch', 'launch', 'close_window', 'pointer_click', 'pointer_drag', 'pointer_scroll', 'type_text', 'key'];
+  for (const cmd of inputs) {
+    await assert.rejects(worker.call(cmd, {}), (error) => error.code === 'read_only_mode',
+      `${cmd} was not refused in read-only mode`);
+  }
+  assert.equal(worker.stats.readOnlyRefused, inputs.length, 'read-only refusals are not counted in stats');
+  // …and none of them may reach the claim hook: 只读会话不点亮指示层（拒绝发生在 claim 之前）。
+  assert.equal(fired.action.length, 0, 'a read-only refusal claimed the overlay: 只读会话点亮了指示层');
+  // 观察照常：懒派生 worker（此处 stub 掉）后走 observe 分支，续租通道不受只读影响。
+  // fire-and-forget（同第 8 节）：stub 管道永不回包，await 会挂满 30 s 的 unref 超时；
+  // onObserve 在 call() 内同步触发，短超时让 promise 以可捕获的方式落定。
+  worker.call('snapshot', {}, { timeoutMs: 5 }).catch(() => {});
+  await sleep(20);
+  assert.deepEqual(fired.observe, ['snapshot'], 'an observation command did not ride the normal observe path in read-only mode');
+  console.log('✅ 只读观察模式：投递类动作在咽喉点拒绝（read_only_mode）且不点亮指示层，观察命令照常');
+}
+
+console.log('\n全部通过：租约/心跳/观察续租/终止与重启/探针静默/静默自熄/进度 subtext/只读咽喉点行为符合预期（两态）');

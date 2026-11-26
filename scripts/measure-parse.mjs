@@ -2,16 +2,16 @@ import { CuaWorker } from '../src/worker-client.js';
 import * as fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classify, classifyClose, classifyLaunch, POLICY } from '../src/guard.js';
+import { loadToolsSource } from './lib/load-tools-source.mjs';
 
 // A/B on ONE identical snapshot: the old rendering emitted one target per OCR word, the new one
 // emits one target per merged line, anchored on an uncovered character. Same coverers, same words,
 // same window => the delta is caused by the change, not by a different moment on screen.
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const source = await fs.readFile(join(root, 'src/tools.js'), 'utf8');
-const body = source.replace(/^import .*;\r?\n/gm, '').replace('export function registerTools', 'function registerTools').replace('export { POLICY };', '');
-const mod = new Function('deps', `const {writeFile,readdir,readFile,mkdir,unlink,join,defineTool,classify,classifyClose,classifyLaunch,POLICY}=deps;\n${body}\nreturn { registerTools, groupOcrWords, ocrTargets };`)({ ...fs, join, defineTool: (x) => x, classify, classifyClose, classifyLaunch, POLICY });
-const { registerTools, groupOcrWords, ocrTargets } = mod;
+const mod = await loadToolsSource('{ registerTools, groupOcrWords, ocrTargets, OCR_COVER }');
+const { registerTools, groupOcrWords, ocrTargets, OCR_COVER: COVER } = mod;
+// COVER is the production set imported straight from src/tools.js — a verbatim copy here used to
+// be the divergence risk (tools.js's list moves, the script's copy silently stays).
 
 const dataDir = join(root, '.test-output', 'measure');
 await fs.mkdir(dataDir, { recursive: true });
@@ -20,7 +20,6 @@ const tools = new Map();
 const store = { running: false, windows: [], pointerMode: 'background', counters: {}, step() {}, actionDone() {}, setTree() {}, setTarget() {} };
 const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker, store, dataDir, owned: new Map() });
 
-const COVER = new Set(['Button', 'Edit', 'Text', 'Hyperlink', 'ListItem', 'MenuItem', 'CheckBox', 'RadioButton', 'TabItem', 'ComboBox', 'Slider', 'Spinner', 'TreeItem', 'DataItem', 'HeaderItem', 'Link']);
 const inRect = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 
 let code = 0;

@@ -8,8 +8,6 @@
  * this module may reject into its caller.
  */
 
-const PHASES = ['acting', 'stopped', 'hidden'];
-
 /**
  * The overlay palette lives here, not in the renderer: colour is plugin data, so
  * changing the look is one edit in one place and the worker only consumes what it
@@ -24,6 +22,25 @@ export const PALETTE = {
   pillBorder: '#CDBCF3',
   pillText: '#E7DEFF',
 };
+
+/**
+ * The pill's second line: target app name plus the run's progress. `store.step` has always
+ * recorded the latest step's label and the `counters.stepsRun` total, but the subtext only ever
+ * carried the app name, so the person at the keyboard could not see how far the batch had gotten.
+ * The count must come from the counter, not from `steps.length`: the store trims `steps` (200 cap)
+ * and the display would freeze at that cap forever in a long run. Without a target, or before the
+ * first step, this degrades to exactly the old shape (bare app name, or '' for no target). The
+ * worker renders `subtext` as a free string (truncated at 120 chars), so this needs no renderer
+ * change — same deal as the palette above: plugin-owned overlay data, one edit in one place.
+ */
+export function composeSubtext(store) {
+  const appName = store?.target?.appName ?? '';
+  if (!appName) return '';
+  const last = store.steps?.[store.steps.length - 1];
+  const run = store.counters?.stepsRun ?? 0;
+  if (!last?.label || run === 0) return appName;
+  return `${appName} · ${last.label}（${run} 步）`;
+}
 
 export class ActivityWindow {
   constructor({ indicator, resolveBounds, resolveLabel, resolveMode, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
@@ -193,5 +210,3 @@ export class ActivityWindow {
     }
   }
 }
-
-export { PHASES };

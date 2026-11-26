@@ -94,6 +94,21 @@ function Initialize-WorkerSource {
   }
   $all = $script:workerAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
   foreach ($f in $all) { if (-not $script:fnAst.ContainsKey($f.Name)) { $script:fnAst[$f.Name] = $f } }
+  # 共享 stdio 框架在 worker/ps-stdio.ps1（worker 在运行时 dot-source 它）。按函数名抽取
+  # 也要把它的 FunctionDefinitionAst 并进来，否则 $workerDeps 里的 Dict/JsonOf/Split-Err/
+  # Esc 等会在 Get-WorkerFunctionSource 报"worker 里没有函数 X"。
+  $stdioPath = Join-Path (Split-Path -Parent $script:workerPath) 'ps-stdio.ps1'
+  if (Test-Path -LiteralPath $stdioPath) {
+    $t2 = $null
+    $e2 = $null
+    $stdioAst = [System.Management.Automation.Language.Parser]::ParseFile($stdioPath, [ref]$t2, [ref]$e2)
+    if ($e2.Count -gt 0) {
+      foreach ($e in $e2) { Write-Host ('PARSE  ps-stdio L' + $e.Extent.StartLineNumber + ': ' + $e.Message) }
+      throw ('ps-stdio.ps1 解析失败, ' + $e2.Count + ' 个语法错误')
+    }
+    $all2 = $stdioAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+    foreach ($f in $all2) { if (-not $script:fnAst.ContainsKey($f.Name)) { $script:fnAst[$f.Name] = $f } }
+  }
 }
 
 function Get-WorkerFunctionSource([string[]]$names) {
@@ -223,6 +238,132 @@ function Get-ItemCount($v) {
   return 1
 }
 
+
+
+
+# ---------------------------------------------------------------- 快照/扫描/窗口 mock（P-01/P-02/P-09）
+# 真正碰桌面的三处顶替（都不在 $workerDeps 里，所以不会被真实源码覆盖）：
+#   Get-SnapshotWalker        生产源码走 ControlViewWalker；这里给 mock walker，让 walker 回退
+#                             路径也能在内存里走完整棵树（一次性路径失败时的那条分支）。
+#   Window-ObservationHeader  位置元数据探测读真实前台/焦点（跨进程），不属于本文件的被测面。
+#   RootWindows               commit 窗口 diff 枚举桌面根窗口；由 $script:mockRootWindows 驱动两态。
+function Get-SnapshotWalker { return $script:mockWalker }
+function Window-ObservationHeader($entry) { return @{} }
+# RootWindows mock：commit_batch 在 phase 2 前后各枚举一次（每次调用一对），用奇偶切换返回
+# before/after 两个集合，让同一次 commit 内的 diff 可以构造出「新窗口」。
+$script:mockRootCalls = 0
+$script:mockRootBefore = @()
+$script:mockRootAfter = @()
+function RootWindows {
+  $script:mockRootCalls += 1
+  if (($script:mockRootCalls % 2) -eq 1) { return $script:mockRootBefore }
+  return $script:mockRootAfter
+}
+
+$script:mockWalker = [pscustomobject]@{}
+$script:mockWalker | Add-Member -MemberType ScriptMethod -Name GetFirstChild -Value {
+  param($el, $req)
+  if ($null -eq $el.Children -or $el.Children.Count -eq 0) { return $null }
+  $c = $el.Children[0]
+  $c.Parent = $el
+  return $c
+}
+$script:mockWalker | Add-Member -MemberType ScriptMethod -Name GetNextSibling -Value {
+  param($el, $req)
+  $p = $el.Parent
+  if ($null -eq $p) { return $null }
+  $idx = -1
+  for ($i = 0; $i -lt $p.Children.Count; $i++) { if ([object]::ReferenceEquals($p.Children[$i], $el)) { $idx = $i; break } }
+  if ($idx -lt 0 -or ($idx + 1) -ge $p.Children.Count) { return $null }
+  $n = $p.Children[$idx + 1]
+  $n.Parent = $p
+  return $n
+}
+
+# AutomationElementCollection 的最小替身：.Count + int 索引器 + GetEnumerator，让 worker 的
+# CachedChildren 消费代码（Count、[i]、for 反向 push）和 mock walker 的 Children 遍历都按真实
+# 形状工作。
+if (-not ('MockElementCollection' -as [type])) {
+  Add-Type -TypeDefinition 'public class MockElementCollection { private System.Collections.Generic.List<object> items = new System.Collections.Generic.List<object>(); public MockElementCollection(object[] src) { if (src != null) { foreach (object i in src) { items.Add(i); } } } public int Count { get { return items.Count; } } public object this[int i] { get { return items[i]; } } public System.Collections.IEnumerator GetEnumerator() { return items.GetEnumerator(); } }'
+}
+function New-MockElementCollection([object[]]$items = @()) {
+  return (New-Object MockElementCollection (,$items))
+}
+
+# 带缓存形状的 mock 元素：Current/Cached 同构、CachedChildren 导航、GetCachedPropertyValue 供
+# RuntimeIdKey 的缓存读（其余可用性一律 $false，避免牵动 Cached-PatternsOf 的列表内容）。
+$script:snapRid = 100
+function New-MockSnapElement([string]$name, [string]$ct, [object[]]$children = @()) {
+  $script:snapRid += 1
+  $ctObj = $null
+  $field = [System.Windows.Automation.ControlType].GetField($ct)
+  if ($null -ne $field) { $ctObj = $field.GetValue($null) }
+  $rect = [pscustomobject]@{ X = 5.0; Y = 5.0; Width = 100.0; Height = 20.0 }
+  $cp = [pscustomobject]@{ Name = $name; ControlType = $ctObj; ClassName = 'Mock'; AutomationId = ('aid-' + $script:snapRid); IsEnabled = $true; IsOffscreen = $false; BoundingRectangle = $rect }
+  $kidsCol = New-MockElementCollection $children
+  $el = [pscustomobject]@{ Current = $cp; Cached = $cp; Children = $kidsCol; Rid = $script:snapRid; Parent = $null }
+  $el | Add-Member -MemberType ScriptMethod -Name GetRuntimeId -Value { return @(77, $this.Rid) }
+  $el | Add-Member -MemberType ScriptMethod -Name GetCachedPropertyValue -Value {
+    param($prop)
+    if ([object]::ReferenceEquals($prop, [System.Windows.Automation.AutomationElement]::RuntimeIdProperty)) { return @(77, $this.Rid) }
+    return $false
+  }
+  # CachedChildren 必须是「属性访问」形状（真实 AutomationElement.CachedChildren 是 .NET 属性，
+  # worker 用无括号访问），不能用 ScriptMethod：PS 5.1 对 ScriptMethod 的无括号访问返回方法
+  # 对象本身而不调用它（实测），那会让一次性路径把方法对象当子元素推进队列。集合对象自带
+  # .Count 与索引器，与 AutomationElementCollection 的用法一致。
+  $el | Add-Member -MemberType NoteProperty -Name CachedChildren -Value (New-MockElementCollection $children)
+  return $el
+}
+
+# 快照/扫描 mock 窗口：GetUpdatedCache 返回整树缓存根（一次性路径，带调用计数）；FindAll 返回
+# 全部元素（find_text 扫描）。没有 GetUpdatedCache 的窗口对象（New-MockWindow）走 walker 回退。
+function New-MockSnapshotWindow($rootEl, [object[]]$findElements = @()) {
+  $ae = [pscustomobject]@{ CachedRoot = $rootEl; AllElements = @($findElements); GetUpdatedCalls = 0 }
+  $ae | Add-Member -MemberType ScriptMethod -Name GetUpdatedCache -Value {
+    param($req)
+    $this.GetUpdatedCalls = $this.GetUpdatedCalls + 1
+    return $this.CachedRoot
+  }
+  $ae | Add-Member -MemberType ScriptMethod -Name FindAll -Value { param($scope, $cond) return $this.AllElements }
+  return $ae
+}
+
+function New-MockRootWindow($hwnd, $procId, $title) {
+  $cp = [pscustomobject]@{ NativeWindowHandle = $hwnd; ProcessId = $procId; Name = $title; ClassName = 'MockRoot' }
+  return [pscustomobject]@{ Current = $cp }
+}
+
+function Reset-WorkerState {
+  # 每个 P-01/P-02/P-09 用例节的公共底座：worker 真实的 $script:W 形状 + 空表 + 无 deadline。
+  $script:W = Get-WorkerAssignmentValue '$script:W'
+  $script:W.dl = [Int64]::MaxValue
+  $script:W.lastMatch = $null
+  $script:W.windows = @{}
+  $script:W.winByHwnd = @{}
+  $script:W.refs = @{}
+  $script:W.refOrder = New-Object System.Collections.Generic.List[string]
+  $script:W.refSeq = 0
+  $script:W.totalRefs = 0
+  $script:nativeLoaded = $true
+  $script:escCache = @{}
+  $script:snapProps = Get-WorkerAssignmentValue '$script:snapProps'
+  $script:snapPatterns = Get-WorkerAssignmentValue '$script:snapPatterns'
+  $script:cachedPatProps = Get-WorkerAssignmentValue '$script:cachedPatProps'
+  $script:snapReq = $null
+  $script:subTreeReq = $null
+  $script:findReq = $null
+  $script:mockRootCalls = 0
+  $script:mockRootBefore = @()
+  $script:mockRootAfter = @()
+}
+
+# type_text 用例的 [Native] 桩：worker 源码按类名引用 [Native]，测试环境不编译原生助手，给一个
+# 纯内存实现（键盘路径返回固定计数），这样 via 缺省=keyboard 的正测也不会真发 SendInput。
+if (-not ('Native' -as [type])) {
+  Add-Type -TypeDefinition 'public static class Native { public static int SendUnicode(string s) { return s.Length * 2; } public static uint KeyDownVk(int vk) { return 1u; } public static uint KeyUpVk(int vk) { return 1u; } public static System.IntPtr GetForegroundWindow() { return System.IntPtr.Zero; } public static bool IsWindowVisible(System.IntPtr h) { return true; } }'
+}
+
 # 真实 worker 函数（不含任何桌面调用）
 Assert-SourceEncoding
 try {
@@ -239,7 +380,17 @@ $workerDeps = @(
   'Dict', 'ArgOf', 'Err', 'TruncStr', 'TickNow', 'Test-Deadline', 'RectOf', 'ControlTypeName',
   'Cmd-DescriptorMatch', 'Window-Entry', 'StrArg', 'JsonOf', 'Esc', 'OneLine',
   'Cmd-PrepareBatch', 'Cmd-CommitBatch', 'ListOf', 'IntArg', 'BoolArg', 'Split-Err', 'MsFrom',
-  'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg'
+  'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg',
+  # GetPattern 缓存层：Read-Value 第三参路由到这里，不加载就会在 commit 用例里 CommandNotFound。
+  'Get-RefPattern',
+  # verify 求值管道：Eval-Once（scroll_percent_changed 用例）/ Target-Element（其目标解析）/
+  # Read-ScrollPercent（滚动百分比动作前读数）。
+  'Eval-Once', 'Target-Element', 'Read-ScrollPercent',
+  # 快照/扫描/输入通道（P-01/P-02/P-05）：一次性子树路径 + walker 回退、缓存可用性、find_text
+  # 缓存扫描、type_text via 分支，全部走真实源码（walker/前台/根窗口由下面 mock 区顶替）。
+  'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',
+  'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
+  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation'
 )
 try {
   Invoke-Expression (Get-WorkerFunctionSource $workerDeps)
@@ -264,8 +415,13 @@ Assert-Equal '1.4 ladder=strict' $lm.ladder 'strict'
 Assert-Bool '1.5 degraded=false（未降级）' $lm.degraded $false
 Assert-Score '1.6 score=1.0' $lm.score 1.0
 Assert-Equal '1.7 scanned=first（strict 无消歧时走 FindFirst 快路径）' $lm.scanned 'first'
-Assert-Int '1.8 candidateCount=1' $lm.candidateCount 1
+# F: 快路径诚实化——FindFirst 只见第一个命中，真实命中数未知。旧行为伪造 candidateCount=1，
+# descriptor_match 读到的就是谎言。现在钉住：count 留 0（表示"未知"）且 candidateCountKnown=false，
+# 由只读诊断 descriptor_match 用同条件全量枚举补上真实数（见 1.10x 用例）。
+Assert-Int '1.8 快路径不伪造 candidateCount（未知=0）' $lm.candidateCount 0
 Assert-Bool '1.9 nameExact 记录为 true' $lm.nameExact $true
+Assert-Bool '1.10 candidateCountKnown=false（FindFirst 无法知道总数）' $lm.candidateCountKnown $false
+Assert-True '1.11 fastCond 保留（供 descriptor_match 重枚举）' ($null -ne $lm.fastCond) 'fastCond is null'
 
 Section '2. 动态时间戳：strict 失败 → normalizedName 命中并报告降级'
 $e2 = New-MockElement '会话 A 3分钟' 'Button' 'ChatRow' '' 10 10 200 24
@@ -656,6 +812,223 @@ $jc2 = $o15c.results[2]
 Assert-True '15.25 JSON commit ref 步无 matchedBy' ($null -eq $jc2.matchedBy) 'ref step has matchedBy in commit JSON'
 Write-Host ('      commit[1] normalizedName : ' + (JsonOf $r1))
 Write-Host ('      commit[2] ref (无置信度)  : ' + (JsonOf $r2))
+
+Section '16. Eval-Once scroll_percent_changed：滚动百分比的确定性判据（命中/未命中两例）'
+# mock 元素带 ScrollPattern，Current.VerticalScrollPercent 走 ScriptProperty 读
+# $script:mockScrollPct——同一个"元素"在动作前后能给出不同读数，才能测"滚了但列表没动"。
+# GetPattern mock 只认带 ScrollPattern 属性的元素，其余保持返回 $null（不影响已跑完的用例）。
+$script:mockScrollPct = 20.0
+$scrollCur16 = New-Object PSObject
+$scrollCur16 | Add-Member -MemberType ScriptProperty -Name VerticalScrollPercent -Value { return [double]$script:mockScrollPct }
+$scrollPat16 = New-Object PSObject
+$scrollPat16 | Add-Member -MemberType NoteProperty -Name Current -Value $scrollCur16
+function GetPattern($el, $name) {
+  if ($name -eq 'Scroll' -and $null -ne $el.PSObject.Properties['ScrollPattern']) { return $el.ScrollPattern }
+  return $null
+}
+$el16 = New-MockElement '列表' 'List' 'ListBox' 'list-1' 10 10 300 400
+$el16 | Add-Member -MemberType NoteProperty -Name ScrollPattern -Value $scrollPat16
+# 复用第 15 节搭好的 $script:W（窗口 w1 revision=3）：Resolve-Ref 要求 ref.revision 与窗口一致。
+$script:W.refs['s1'] = @{
+  ref          = 's1'
+  windowId     = 'w1'
+  revision     = 3
+  ae           = $el16
+  runtimeId    = '4242,16'
+  controlType  = 'List'
+  name         = '列表'
+  className    = 'ListBox'
+  automationId = 'list-1'
+  patterns     = @('Scroll')
+  enabled      = $true
+  isOffscreen  = $false
+  rect         = @{ x = 10; y = 10; w = 300; h = 400 }
+  depth        = 1
+  rebound      = $false
+  patCache     = @{}
+}
+$entry16 = $script:W.windows['w1']
+$cond16 = @{ type = 'scroll_percent_changed'; ref = 's1'; expect = 5 }
+# 命中：动作前 20%，动作后 40%——差值 20 ≥ expect 5。
+$before16 = Read-ScrollPercent $script:W.refs['s1']
+Assert-Equal '16.1 动作前滚动百分比读数=20' $before16 20
+$script:mockScrollPct = 40.0
+$r16a = Eval-Once 'scroll_percent_changed' $entry16 $cond16 $null $null $before16
+Assert-Bool '16.2 命中（差值 20 ≥ expect 5）' ([bool]$r16a['matched']) $true
+Assert-Equal '16.3 observed=percent=40' ([string]$r16a['observed']) 'percent=40'
+Assert-Equal '16.4 before=percent=20' ([string]$r16a['before']) 'percent=20'
+# 未命中：动作前 40%，"滚了"但读数没动——差值 0 < expect 5，这就是要拦的无效滚动。
+$script:mockScrollPct = 40.0
+$before16b = Read-ScrollPercent $script:W.refs['s1']
+Assert-Equal '16.5 动作前滚动百分比读数=40' $before16b 40
+$r16b = Eval-Once 'scroll_percent_changed' $entry16 $cond16 $null $null $before16b
+Assert-Bool '16.6 未命中（差值 0 < expect 5）' ([bool]$r16b['matched']) $false
+Assert-Equal '16.7 observed=percent=40' ([string]$r16b['observed']) 'percent=40'
+
+
+
+
+Section '17. snapshot 快照：一次性子树（GetUpdatedCache）与 walker 回退，契约不变（P-01）'
+Reset-WorkerState
+$g17 = New-MockSnapElement '孙' 'Button' @()
+$c17a = New-MockSnapElement '子甲' 'Button' @($g17)
+$c17b = New-MockSnapElement '子乙' 'Edit' @()
+$root17 = New-MockSnapElement '根窗' 'Window' @($c17a, $c17b)
+$entry17 = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17
+$script:mockAe = New-MockSnapshotWindow $root17
+$snap17 = Build-Snapshot $entry17 @{ windowId = 'w1' }
+Assert-Int '17.1 一次性路径节点数=整树 4 节点' ([int]$snap17['nodeCount']) 4
+Assert-Int '17.2 visited=4' ([int]$snap17['visited']) 4
+Assert-Bool '17.3 truncated=false' ([bool]$snap17['truncated']) $false
+Assert-Int '17.4 revision 已 bump' ([int]$snap17['revision']) 2
+Assert-True '17.5 无 partialReason' (-not $snap17.Contains('partialReason')) ('partialReason=' + [string]$snap17['partialReason'])
+Assert-Int '17.6 ref 登记数=节点数' ([int]$script:W.refs.Count) 4
+Assert-Int '17.7 refOrder 登记数=节点数' ([int]$script:W.refOrder.Count) 4
+Assert-True '17.8 GetUpdatedCache 恰好调用一次（一次性路径生效）' ([int]$script:mockAe.GetUpdatedCalls -eq 1) ('calls=' + $script:mockAe.GetUpdatedCalls)
+$n17 = $snap17['nodes']
+Assert-Equal '17.9 树序首节点=根' ([string]$n17[0]['name']) '根窗'
+Assert-Equal '17.10 首节点 ref=e1' ([string]$n17[0]['ref']) 'e1'
+Assert-Equal '17.11 第二节点=子甲' ([string]$n17[1]['name']) '子甲'
+Assert-Int '17.12 子甲 depth=1' ([int]$n17[1]['depth']) 1
+Assert-Equal '17.13 第三节点=孙' ([string]$n17[2]['name']) '孙'
+Assert-Int '17.14 孙 depth=2' ([int]$n17[2]['depth']) 2
+Assert-Equal '17.15 第四节点=子乙' ([string]$n17[3]['name']) '子乙'
+Assert-Equal '17.16 节点 patterns 来自 mock' ((@($n17[0]['patterns']) -join ',')) 'Invoke'
+Assert-Equal '17.17 ref 的 runtimeId 来自缓存' ([string]$script:W.refs['e2']['runtimeId']) '77,102'
+Assert-True '17.18 节点字段齐全' (($n17[1].Contains('controlType') -and $n17[1].Contains('automationId') -and $n17[1].Contains('enabled') -and $n17[1].Contains('isOffscreen') -and $n17[1].Contains('rect'))) 'missing node fields'
+
+# maxNodes 截断：emit 层契约不变（truncated + partialReason['maxNodes']，ref 只铸已产出节点）。
+Reset-WorkerState
+$entry17b = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17b
+$script:mockAe = New-MockSnapshotWindow $root17
+$snap17b = Build-Snapshot $entry17b @{ windowId = 'w1'; maxNodes = 2 }
+Assert-Int '17.19 maxNodes=2 截断到 2 节点' ([int]$snap17b['nodeCount']) 2
+Assert-Bool '17.20 truncated=true' ([bool]$snap17b['truncated']) $true
+Assert-True '17.21 partialReason 含 maxNodes' (([string]$snap17b['partialReason']).IndexOf('maxNodes') -ge 0) ('partialReason=' + [string]$snap17b['partialReason'])
+Assert-Int '17.22 ref 只铸已产出节点' ([int]$script:W.refs.Count) 2
+
+# maxDepth 截断：一次性路径在导航计数阶段剪枝，标记同 walker。
+Reset-WorkerState
+$entry17c = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17c
+$script:mockAe = New-MockSnapshotWindow $root17
+$snap17c = Build-Snapshot $entry17c @{ windowId = 'w1'; maxDepth = 1 }
+Assert-Int '17.23 maxDepth=1 收 3 节点（depth 0..1，孙不入树）' ([int]$snap17c['nodeCount']) 3
+Assert-Bool '17.24 truncated=true' ([bool]$snap17c['truncated']) $true
+Assert-True '17.25 partialReason 含 maxDepth' (([string]$snap17c['partialReason']).IndexOf('maxDepth') -ge 0) ('partialReason=' + [string]$snap17c['partialReason'])
+$n17c = $snap17c['nodes']
+Assert-True '17.23b 孙（depth=2）未入树' (($n17c | Where-Object { [string]$_['name'] -eq '孙' } | Measure-Object).Count -eq 0) 'grandchild emitted'
+
+# emit 过滤在内存层照旧（filter 只减 emit，不减 visited）。
+Reset-WorkerState
+$entry17d = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17d
+$script:mockAe = New-MockSnapshotWindow $root17
+$snap17d = Build-Snapshot $entry17d @{ windowId = 'w1'; filter = @{ controlType = 'Button' } }
+Assert-Int '17.26 filter=Button 只 emit 两个 Button' ([int]$snap17d['nodeCount']) 2
+Assert-Int '17.27 visited 不受 filter 影响' ([int]$snap17d['visited']) 4
+
+# walker 回退路径：窗口对象没有 GetUpdatedCache（mock 元素调用抛错）→ 沿用 per-child walker，
+# 契约一致。root17 本身就是快照 mock 元素形状（Current/Cached/Children 齐全，无 GetUpdatedCache）。
+Reset-WorkerState
+$entry17e = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17e
+$script:mockAe = $root17
+$snap17e = Build-Snapshot $entry17e @{ windowId = 'w1' }
+Assert-Int '17.28 回退路径节点数=4' ([int]$snap17e['nodeCount']) 4
+Assert-Bool '17.29 回退路径 truncated=false' ([bool]$snap17e['truncated']) $false
+Assert-Int '17.30 回退路径 ref 登记数=4' ([int]$script:W.refs.Count) 4
+Assert-True '17.31 回退路径无 childProviderError' (([string]$snap17e['partialReason']).IndexOf('childProviderError') -lt 0) ('partialReason=' + [string]$snap17e['partialReason'])
+
+Section '18. find_text：缓存扫描契约（命中/ref/nth/by/matchedTotal/truncated）（P-02）'
+Reset-WorkerState
+$ft1 = New-MockSnapElement '保存' 'Button' @()
+$ft2 = New-MockSnapElement '保存' 'Button' @()
+$ft3 = New-MockSnapElement '保存的草稿' 'Text' @()
+$root18 = New-MockSnapElement '' 'Window' @($ft1, $ft2, $ft3)
+$entry18 = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 5; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry18
+$script:mockAe = New-MockSnapshotWindow $root18 @($root18, $ft1, $ft2, $ft3)
+$ft = Cmd-FindText @{ windowId = 'w1'; text = '保存' }
+$ftMatches = $ft['matches']
+Assert-Int '18.1 count=3' ([int]$ft['count']) 3
+Assert-Int '18.2 matchedTotal=3（诚实总数）' ([int]$ft['matchedTotal']) 3
+Assert-Int '18.3 scanned=4（含根）' ([int]$ft['scanned']) 4
+Assert-Bool '18.4 truncated=false' ([bool]$ft['truncated']) $false
+Assert-True '18.5 首项带 ref' ($null -ne $ftMatches[0]['ref']) 'first match has no ref'
+Assert-Equal '18.6 首项 by.controlType=Button' ([string]$ftMatches[0]['by']['controlType']) 'Button'
+Assert-Int '18.7 次同名项 nth=2' ([int]$ftMatches[1]['nth']) 2
+Assert-True '18.8 by 携带 nth=2（回放可寻址）' ([int]$ftMatches[1]['by']['nth'] -eq 2) 'by.nth missing'
+Assert-Int '18.9 首项 center.x=55（rect 中心）' ([int]$ftMatches[0]['center']['x']) 55
+Assert-True '18.10 结果带 ms（采集耗时）' ([int]$ft['ms'] -ge 0) ('ms=' + [string]$ft['ms'])
+$ft1b = Cmd-FindText @{ windowId = 'w1'; text = '保存'; max = 1 }
+Assert-Int '18.11 max=1 只返回 1 个' ([int]$ft1b['count']) 1
+Assert-Bool '18.12 truncated=true' ([bool]$ft1b['truncated']) $true
+Assert-Int '18.13 matchedTotal 仍=3' ([int]$ft1b['matchedTotal']) 3
+$ft0 = Cmd-FindText @{ windowId = 'w1'; text = '不存在的词' }
+Assert-Int '18.14 无命中 count=0' ([int]$ft0['count']) 0
+Assert-Int '18.15 无命中 matchedTotal=0' ([int]$ft0['matchedTotal']) 0
+Assert-Int '18.16 ref 表登记=3+1（max 截断的不铸）' ([int]$script:W.refs.Count) 4
+
+Section '19. commit_batch：批次前后顶层窗口 diff（newWindows 两态 + 指示层 pid 排除）（P-09）'
+Reset-WorkerState
+$entry19 = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 3; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry19
+$el19 = New-MockElement '确定' 'Button' 'Dialog' 'btn-ok' 10 10 60 20
+$script:W.refs['e9'] = @{
+  ref          = 'e9'
+  windowId     = 'w1'
+  revision     = 3
+  ae           = $el19
+  runtimeId    = '4242,1'
+  controlType  = 'Button'
+  name         = '确定'
+  className    = 'Dialog'
+  automationId = 'btn-ok'
+  patterns     = @('Invoke')
+  enabled      = $true
+  isOffscreen  = $false
+  rect         = @{ x = 10; y = 10; w = 60; h = 20 }
+  depth        = 2
+  rebound      = $false
+  patCache     = @{}
+}
+$script:W.refOrder.Add('e9') | Out-Null
+$step19 = @{ ref = 'e9'; action = 'invoke' }
+$m19a = New-MockRootWindow 4200 4242 '目标窗'
+$m19b = New-MockRootWindow 9999 4243 '弹出对话框'
+# RootWindows mock 按调用奇偶切 before/after：commit A 前后同集（无新窗口）；commit B 的 after
+# 多出 9999（构造「新窗口」）。
+$script:mockRootBefore = @($m19a)
+$script:mockRootAfter = @($m19a)
+$comm19a = Cmd-CommitBatch @{ windowId = 'w1'; revision = 3; steps = @($step19) }
+Assert-Bool '19.1 无新窗口时结果无 newWindows 键' (-not $comm19a.Contains('newWindows')) $true
+$script:mockRootAfter = @($m19a, $m19b)
+$comm19b = Cmd-CommitBatch @{ windowId = 'w1'; revision = 3; steps = @($step19) }
+Assert-Bool '19.2 有新窗口时带 newWindows 键' $comm19b.Contains('newWindows') $true
+$nw19 = $comm19b['newWindows']
+Assert-Int '19.3 newWindows 一条' ([int]$nw19.Count) 1
+Assert-Equal '19.4 新窗口标题' ([string]$nw19[0]['title']) '弹出对话框'
+Assert-Int '19.5 新窗口 pid' ([int]$nw19[0]['pid']) 4243
+Assert-Int '19.6 新窗口 hwnd' ([int]$nw19[0]['hwnd']) 9999
+$script:mockRootAfter = @($m19a, $m19b)
+$comm19c = Cmd-CommitBatch @{ windowId = 'w1'; revision = 3; steps = @($step19); indicatorPid = 4243 }
+Assert-Bool '19.7 指示层 pid 被排除（无 newWindows 键）' (-not $comm19c.Contains('newWindows')) $true
+$json19 = JsonOf $comm19b
+$obj19 = ConvertFrom-Json $json19
+Assert-Equal '19.8 JSON newWindows[0].title' ([string]$obj19.newWindows[0].title) '弹出对话框'
+
+Section '20. type_text：via 非法值负测（不触桌面）（P-05）'
+Reset-WorkerState
+$code20 = ''
+try { Cmd-TypeText @{ text = 'hi'; via = 'mouse' } } catch { $c20, $m20 = Split-Err $_; $code20 = $c20 }
+Assert-Equal '20.1 via=mouse 报 bad_arg' $code20 'bad_arg'
+$code20 = ''
+try { $r20 = Cmd-TypeText @{ text = 'hi' } } catch { $code20 = 'threw' }
+Assert-Equal '20.2 缺省 via=keyboard 正常（[Native] 桩，不真发输入）' $code20 ''
+Assert-Int '20.3 键盘路径 chars=2' ([int]$r20['chars']) 2
 
 # ================================================================ 汇总
 $total = $script:pass + $script:fail

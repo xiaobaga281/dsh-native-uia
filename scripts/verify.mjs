@@ -8,18 +8,43 @@ import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { classify, classifyLaunch, classifyClose } from '../src/guard.js';
+import { classify, classifyBatch, classifyLaunch, classifyClose, classifyKeys } from '../src/guard.js';
+import { Store } from '../src/state.js';
+import { loadToolsSource } from './lib/load-tools-source.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const UI_ROOT = ROOT; // one package, multiple components: the panel lives inside the core package now
 const results = [];
 let failed = 0;
+const inflight = [];
 
 function gate(name, run) {
   let verdict;
   let detail = '';
+  const record = () => {
+    results.push({ name, verdict, detail });
+    console.log(`[${verdict}] ${name}${detail ? ` — ${detail}` : ''}`);
+  };
   try {
     const outcome = run();
+    if (outcome !== null && typeof outcome === 'object' && typeof outcome.then === 'function') {
+      // Async gate body: settled before the summary (top-level await below). Same contract as the
+      // synchronous path — resolved 'SKIP' is a SKIP, any other resolution a PASS, a rejection a FAIL.
+      inflight.push(outcome.then(
+        (value) => {
+          if (value === 'SKIP') { verdict = 'SKIP'; detail = 'precondition absent'; }
+          else { verdict = 'PASS'; detail = typeof value === 'string' ? value : ''; }
+          record();
+        },
+        (error) => {
+          verdict = 'FAIL';
+          detail = String(error?.message ?? error).split('\n')[0];
+          failed++;
+          record();
+        },
+      ));
+      return;
+    }
     if (outcome === 'SKIP') {
       verdict = 'SKIP';
       detail = 'precondition absent';
@@ -32,8 +57,7 @@ function gate(name, run) {
     detail = String(error?.message ?? error).split('\n')[0];
     failed++;
   }
-  results.push({ name, verdict, detail });
-  console.log(`[${verdict}] ${name}${detail ? ` — ${detail}` : ''}`);
+  record();
 }
 
 function assert(condition, message) {
@@ -54,6 +78,31 @@ gate('every source file parses', () => {
   }
   assert(bad.length === 0, bad.join(' | '));
   return `${sourceFiles.length} files`;
+});
+
+gate('the two PS processes share one stdio JSON framework via ps-stdio.ps1', () => {
+  const stdioPath = join(ROOT, 'worker', 'ps-stdio.ps1');
+  assert(existsSync(stdioPath), 'worker/ps-stdio.ps1 is missing: the stdio JSON framing must live once, not once per PS process');
+  const shared = readFileSync(stdioPath, 'utf8');
+  for (const fn of ['Esc', 'JsonOf', 'OneLine', 'Err', 'ArgOf', 'IntArg', 'StrArg', 'BoolArg', 'Dict', 'Split-Err']) {
+    assert(new RegExp(`function ${fn}\\(`).test(shared), `ps-stdio.ps1 does not define ${fn}`);
+  }
+  assert(!/function (Send-Ok|Send-Err)\b/.test(shared), 'Send-Ok/Send-Err must stay in their hosts: they write per-host stats and the indicator decorates results');
+  for (const host of ['uia-worker.ps1', 'indicator-server.ps1']) {
+    const text = readFileSync(join(ROOT, 'worker', host), 'utf8');
+    assert(text.includes(". (Join-Path $PSScriptRoot 'ps-stdio.ps1')"), `${host} no longer dot-sources ps-stdio.ps1`);
+    assert(!/function (JsonOf|Esc)\b/.test(text), `${host} re-inlines the shared stdio helpers instead of dot-sourcing ps-stdio.ps1`);
+  }
+  // Syntax check with the real PowerShell parser; degrade to SKIP where powershell.exe does
+  // not exist (SKIP is not a pass).
+  const script = "foreach($f in @('worker/ps-stdio.ps1','worker/uia-worker.ps1','worker/indicator-server.ps1')){ $e=$null;$t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location).Path $f),[ref]$t,[ref]$e); if($e.Count -gt 0){ $e | ForEach-Object { Write-Host ('PARSE '+$f+' L'+$_.Extent.StartLineNumber+': '+$_.Message) }; exit 2 } }";
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { cwd: ROOT, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch (error) {
+    if (error && (error.code === 'ENOENT' || error.code === 'EACCES')) return 'SKIP';
+    assert(false, `a worker PS file fails to parse: ${String(error?.stdout ?? error?.message ?? error).split('\n')[0]}`);
+  }
+  return 'shared helpers live once in ps-stdio.ps1; both hosts dot-source it; all three PS files parse';
 });
 
 gate('client bundle parses and speaks the module-loader protocol', () => {
@@ -125,6 +174,12 @@ gate('guard denies every category the user asked to block (MUST FIRE)', () => {
     { action: 'invoke', descriptor: { name: 'Close', controlType: 'Button' } },
     { action: 'invoke', descriptor: { name: '✕', controlType: 'Button' } },
     { action: 'invoke', descriptor: { name: '×', controlType: 'Button' } },
+    // Case variants: computer_run/replay accept free JSON, so a step can carry any case; the
+    // worker lower-cases before executing, so the guard must match the same way or "Invoke"
+    // sails past the text refusal while the step still runs (fixed 2026-11-16).
+    { action: 'Invoke', descriptor: { name: 'Shut down', controlType: 'Button' } },
+    { action: 'INVOKE', descriptor: { name: 'Exit', controlType: 'MenuItem' } },
+    { action: 'Toggle', descriptor: { name: 'Delete all history', controlType: 'Button' } },
   ];
   const leaks = [];
   for (const item of mustDeny) {
@@ -139,7 +194,51 @@ gate('guard denies every category the user asked to block (MUST FIRE)', () => {
   const mustAllow = ['确定', '取消', '保存', '最小化', '最大化', '关闭对话框', 'Close dialog', 'OK'];
   const overblocked = mustAllow.filter((name) => classify({ action: 'invoke', descriptor: { name, controlType: 'Button' } }).verdict !== 'allow');
   assert(overblocked.length === 0, `policy now blocks ordinary controls: ${overblocked.join(' | ')}`);
-  return `${mustDeny.length} refusals fired, ${mustAllow.length} ordinary controls still allowed`;
+  // Batch pre-checks have one home: computer_run and computer_replay must both route their
+  // per-step policy loop through guard.classifyBatch. The regex pins the inline-loop SHAPE
+  // (for over steps + a bare classify call), so a future batch entry cannot quietly grow a
+  // second copy of "check every step, refuse on first deny" — that copy drifts the first time
+  // someone edits one refusal wording and not the other. classifyPoint's single classify is
+  // not a loop and does not match.
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  assert(!/for \(let i = 0; i < steps\.length; i\+\+\) \{\s*const outcome = classify\(/.test(tools),
+    'tools.js inlines a batch classify loop again: batch pre-checks must go through guard.classifyBatch');
+  const batchCalls = [...tools.matchAll(/classifyBatch\(/g)].length;
+  assert(batchCalls >= 2, `classifyBatch is called ${batchCalls}x in tools.js; computer_run and computer_replay must both pre-check through it`);
+  const firstDeny = classifyBatch(
+    [{ action: 'invoke' }, { action: 'invoke' }],
+    [{ name: 'OK', controlType: 'Button' }, { name: '关机', controlType: 'Button' }],
+  );
+  assert(firstDeny?.verdict === 'deny' && firstDeny?.index === 1 && firstDeny?.category === 'shutdown',
+    `classifyBatch did not return the first deny tagged with its index: ${JSON.stringify(firstDeny)}`);
+  assert(classifyBatch([{ action: 'invoke' }], [{ name: 'OK', controlType: 'Button' }]) === null,
+    'classifyBatch denies an all-allow batch');
+  // 防循环护栏 (P-08)：AndroidWorld 的「动作缓存不记结果导致无限滚动」——同目标滚动步连续
+  // 重复 3 次且重复段内没有任何 verify，必须在第 3 次出现处拒绝并带 index（prepare 阶段就拒，
+  // computer_run 与 computer_replay 共用这一条 classifyBatch）。
+  const loopDeny = classifyBatch([
+    { action: 'scroll_down', ref: 'r7' },
+    { action: 'scroll_down', ref: 'r7' },
+    { action: 'scroll_down', ref: 'r7' },
+  ]);
+  assert(loopDeny?.verdict === 'deny' && loopDeny?.category === 'loop' && loopDeny?.index === 2,
+    `3 consecutive no-verify scrolls on one target must deny as loop at index 2: ${JSON.stringify(loopDeny)}`);
+  // 更长的卡死段也只报一次：deny 落在首次越线的位置（第 3 次出现处），不逐个重报。
+  const loopFive = classifyBatch([
+    { action: 'scroll_up', ref: 'r7' },
+    { action: 'scroll_up', ref: 'r7' },
+    { action: 'scroll_up', ref: 'r7' },
+    { action: 'scroll_up', ref: 'r7' },
+    { action: 'scroll_up', ref: 'r7' },
+  ]);
+  assert(loopFive?.verdict === 'deny' && loopFive?.category === 'loop' && loopFive?.index === 2,
+    `a longer stuck run must deny at the first crossing (index 2): ${JSON.stringify(loopFive)}`);
+  assert(classifyBatch([
+    { action: 'pointer_scroll', by: { name: '列表' } },
+    { action: 'pointer_scroll', by: { name: '列表' } },
+    { action: 'pointer_scroll', by: { name: '列表' } },
+  ])?.category === 'loop', 'the pointer scroll family is part of the loop guard too');
+  return `${mustDeny.length} refusals fired, ${mustAllow.length} ordinary controls still allowed, batch pre-checks via classifyBatch, loop guard fires on 3-in-a-row`;
 });
 
 gate('guard allows benign work (MUST NOT FIRE)', () => {
@@ -166,7 +265,37 @@ gate('guard allows benign work (MUST NOT FIRE)', () => {
     if (outcome.verdict !== 'allow') stuck.push(`${item.extra ?? item.descriptor.name}/${item.action}: ${outcome.refusal}`);
   }
   assert(stuck.length === 0, `policy over-fired and would break ordinary work: ${stuck.join(' | ')}`);
-  return `${mustAllow.length} benign actions all allowed`;
+  // 防循环护栏 MUST NOT FIRE：2 次重复是正常的「再滚一格」；重复段里带 verify 则循环已被
+  // 结果校验兜住（verify 未命中会硬停批次）；不连续（滚动-点击交替）或不同目标交替是轮询式
+  // 操作；非滚动动作连点同一条 invoke 是正常工作——都不拦。
+  const loopOk = [
+    [{ action: 'scroll_down', ref: 'r1' }, { action: 'scroll_down', ref: 'r1' }],
+    [
+      { action: 'scroll_down', ref: 'r1' },
+      { action: 'scroll_down', ref: 'r1' },
+      { action: 'scroll_down', ref: 'r1', verify: { type: 'scroll_percent_changed', expect: 5 } },
+    ],
+    [
+      { action: 'scroll_down', ref: 'r1' }, { action: 'invoke', ref: 'r2' },
+      { action: 'scroll_down', ref: 'r1' }, { action: 'invoke', ref: 'r2' },
+      { action: 'scroll_down', ref: 'r1' },
+    ],
+    [{ action: 'scroll_down', ref: 'r1' }, { action: 'scroll_down', ref: 'r2' }, { action: 'scroll_down', ref: 'r1' }],
+    [{ action: 'invoke', ref: 'r1' }, { action: 'invoke', ref: 'r1' }, { action: 'invoke', ref: 'r1' }],
+    [
+      { action: 'scroll_down', ref: 'r1' },
+      { action: 'scroll_down', ref: 'r1' },
+      { type: 'scroll_percent_changed', ref: 'r1' },
+      { action: 'scroll_down', ref: 'r1' },
+    ],
+  ];
+  const loopStuck = [];
+  for (const steps of loopOk) {
+    const outcome = classifyBatch(steps);
+    if (outcome !== null) loopStuck.push(JSON.stringify(steps.map((s) => `${s.action ?? s.type}/${s.ref ?? ''}`)) + ' -> ' + outcome.category);
+  }
+  assert(loopStuck.length === 0, `loop guard over-fired: ${loopStuck.join(' | ')}`);
+  return `${mustAllow.length} benign actions all allowed, loop guard stays quiet on 2 repeats / verified repeats / non-consecutive repeats`;
 });
 
 gate('the kill latch gates input, and every gated command is recognised as input', () => {
@@ -195,6 +324,44 @@ gate('an SSE fan-out frame cannot break the broadcast loop', () => {
   return 'per-frame try, dead clients dropped, cleanup on close';
 });
 
+gate('state-class SSE frames carry the data they announce, and the panel consumes them', () => {
+  // The F-03 regression: every state-class emit carried {reason} only. The live EventSource
+  // kept refreshing lastEventAt with frames the panel could not render anything from — the
+  // window list, tree, target chip, killed/busy/pointerMode all froze during live mode — while
+  // those same empty frames suppressed the 12 s idle polling fallback. Frames must carry real
+  // data (snapshot-shaped for arrays), and applyPartial must have a state branch for the rest.
+  const store = new Store();
+  const frames = [];
+  store.on('state', (p) => frames.push(p));
+  store.setWindows([{ windowId: 'w1', appName: 'App', title: 'Title', pid: 42, rect: { x: 1, y: 2, w: 3, h: 4 }, isForeground: true }]);
+  store.setTree([{ ref: 'r1', controlType: 'Button', name: 'N', className: 'C', depth: 2, patterns: ['Invoke'], enabled: false, isOffscreen: true, rect: { x: 0, y: 0, w: 9, h: 9 } }], { windowId: 'w1', revision: 7 });
+  store.setTarget({ windowId: 'w1', appName: 'App', title: 'Title' });
+  store.setKilled(true);
+  store.setPointerMode('auto');
+  const byReason = Object.fromEntries(frames.map((f) => [f.reason, f]));
+  assert(byReason.windows?.windows?.[0]?.windowId === 'w1', 'setWindows emits no windows array: the live panel never refreshes the window list');
+  assert(byReason.tree?.tree?.[0]?.ref === 'r1', 'setTree emits no tree array: the live panel never refreshes the element tree');
+  assert(byReason.target?.target?.windowId === 'w1', 'setTarget emits no target payload: the live panel never moves the target chip');
+  assert(byReason.killed?.killed === true, 'setKilled emits no killed value');
+  assert(byReason.pointerMode?.pointerMode === 'auto', 'setPointerMode emits no pointerMode value');
+  // Frame shapes must equal the snapshot shapes — the panel renders frames and /api/state
+  // through one code path, so a divergent frame shape would render as a second dialect.
+  const snap = store.snapshot({});
+  assert(JSON.stringify(byReason.windows.windows) === JSON.stringify(snap.windows), 'the windows frame shape diverged from the snapshot shape');
+  assert(JSON.stringify(byReason.tree.tree) === JSON.stringify(snap.tree), 'the tree frame shape diverged from the snapshot shape');
+  assert(JSON.stringify(byReason.target.target) === JSON.stringify(snap.session.target), 'the target frame shape diverged from the snapshot shape');
+  store.setTarget(null);
+  assert(frames[frames.length - 1].target === null, 'clearing the target no longer reaches the panel: computer_done would leave a stale target chip');
+  // The busy/running transitions are emitted from index.js, not Store.
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(/reason: 'busy', busy: value === true/.test(index), 'the busy frame carries no busy value');
+  assert(/reason: 'running', running: running === true/.test(index), 'the running frame carries no running value');
+  // And the panel must consume the small payloads it now receives.
+  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
+  assert(/applyPartial[\s\S]*?name === 'state'/.test(html), 'applyPartial has no state branch: target/killed/busy/pointerMode frames arrive and are dropped');
+  return 'windows/tree/target frames carry snapshot-shaped data; killed/busy/pointerMode/running carry values; applyPartial consumes them';
+});
+
 gate('hard refusals are not approvable from the control page', () => {
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   const approve = index.match(/if \(kind === 'approve'\) \{\s*return \{ ok: false/);
@@ -218,7 +385,7 @@ gate('screenshots never bypass the host image-route gate', () => {
   return 'capture returns a path; read_image stays the gate';
 });
 
-gate('every tool renders with the two-argument contract', () => {
+gate('every tool renders with the two-argument contract', async () => {
   const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
   const declared = [...tools.matchAll(/name: '(computer_[a-z_]+)'/g)].length;
   // Two spellings of the same contract are both in use: `(_args, value)` and the short `(_a, v)`.
@@ -229,7 +396,24 @@ gate('every tool renders with the two-argument contract', () => {
   const shorthand = [...tools.matchAll(/render: text[,}]/g)].length;
   assert(shorthand === 0, `${shorthand} tool(s) bind render to the 1-argument helper: the host calls render(args, value), so the model would receive the arguments object`);
   assert(correct === declared, `${declared} tools declared but ${correct} renderers match the (args, value) contract (${long} long + ${short} short)`);
-  return `${declared} renderers (${long} long-form, ${short} short-form)`;
+  // Batch-result four-state tally: feed renderResults a stub carrying all four statuses and
+  // require all four count labels in the output — the model must not have to re-count the lines.
+  const { renderResults } = await loadToolsSource('{ renderResults }');
+  const rendered = renderResults([
+    { index: 0, action: 'invoke', ref: 'e1', status: 'passed', performed: true, ms: 10 },
+    { index: 1, action: 'invoke', ref: 'e2', status: 'failed', performed: false, ms: 5, detail: 'element not found' },
+    { index: 2, action: 'invoke', ref: 'e3', status: 'verify_failed', performed: true, ms: 8, verify: { type: 'element_appears', matched: false } },
+    { index: 3, action: 'invoke', ref: 'e4', status: 'not_executed', performed: false, ms: 0 },
+  ], 2);
+  assert(/通过 1 \/ 失败 1（首条原因：第 1 步 element not found）/u.test(rendered), `renderResults tally lost the failed count or its first reason: ${rendered.split('\n').at(-1)}`);
+  assert(/校验未命中 1/.test(rendered), 'renderResults tally lost the verify-missed count');
+  assert(/未执行 1/.test(rendered), 'renderResults tally lost the not-executed count');
+  // The not_executed wording is single-source: the exported constant, referenced at the one
+  // render site — a second literal copy is exactly the drift this gate forbids.
+  const occurrences = tools.split('未执行：前序步骤失败/被取消').length - 1;
+  assert(occurrences === 1, `the not-executed wording appears ${occurrences} times in tools.js: it must exist only as the NOT_EXECUTED_TEXT constant`);
+  assert(/notExecuted \? NOT_EXECUTED_TEXT : r\.detail/.test(tools), 'renderResults no longer renders the not-executed tail from the shared constant');
+  return `${declared} renderers (${long} long-form, ${short} short-form); four-state tally verified on a stub; NOT_EXECUTED_TEXT single-source`;
 });
 
 gate('close authority is scoped to the window, not the process', () => {
@@ -363,8 +547,8 @@ gate('lease renewal is a whitelist, so internal probes cannot strobe the overlay
   };
   const actions = setOf('ACTION_COMMANDS');
   const observes = setOf('OBSERVE_COMMANDS');
-  // The regression this locks: `escape_pressed` is polled every 120 ms by the Esc watchdog. When
-  // observation was inferred as "not an action", that poll beat the overlay ~8×/s and the ring
+  // The regression this locks: `escape_pressed` is polled every 40 ms by the Esc watchdog. When
+  // observation was inferred as "not an action", that poll beat the overlay ~25×/s and the ring
   // flickered. Probes must be in neither set.
   for (const probe of ['escape_pressed', 'ping', 'set_pointer_mode']) {
     assert(!observes.has(probe), `${probe} renews the lease: an internal probe must not beat the overlay`);
@@ -385,6 +569,99 @@ gate('lease renewal is a whitelist, so internal probes cannot strobe the overlay
   return `${actions.size} input commands, ${observes.size} observation commands, probes silent`;
 });
 
+gate('read-only mode refuses every ACTION command at the choke point and lets every OBSERVE command through', async () => {
+  const { CuaWorker } = await import('../src/worker-client.js');
+  const client = readFileSync(join(ROOT, 'src', 'worker-client.js'), 'utf8');
+  const setOf = (name) => {
+    const body = client.match(new RegExp(`${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`))?.[1];
+    assert(body !== undefined, `${name} not found`);
+    // The literal carries historical comments ('foreground' was removed…) whose quoted words are
+    // NOT set members — parsing them would behaviourally test a command the Set rejects, and a
+    // non-member call just pends forever instead of refusing. Parse code lines only.
+    const code = body.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+    return [...code.matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  };
+  const actions = setOf('ACTION_COMMANDS');
+  const observes = setOf('OBSERVE_COMMANDS');
+  assert(actions.length > 0 && observes.length > 0, 'one of the whitelists parsed empty');
+  // Order invariant: the refusal sits at the halt-latch layer but ABOVE it, so it cannot consume
+  // the one-shot latch and cannot reach busy()/claim() — a read-only session lights no overlay.
+  const branch = client.match(/if \(isAction\) \{([\s\S]*?)\n    \}/)?.[1];
+  assert(branch !== undefined, 'the isAction branch is gone');
+  assert(branch.includes('this.readOnly'), 'the choke point has no read-only refusal inside the action branch');
+  assert(branch.indexOf('this.readOnly') < branch.indexOf('this.halt'), 'the read-only refusal moved below the halt check: it would consume the one-shot latch');
+  const makeWorker = () => {
+    const fired = { claim: [], observe: [] };
+    const w = new CuaWorker({
+      readOnly: true,
+      logger: () => {},
+      onActionStart: (cmd) => fired.claim.push(cmd),
+      onObserve: (cmd) => fired.observe.push(cmd),
+    });
+    // Stub the spawn — observation commands legitimately lazily-spawn the worker for UIA reads
+    // (do NOT assert zero spawns); a fake running proc keeps the whole check inside this process.
+    w.start = () => {};
+    w.proc = { stdin: { write: () => {} }, exitCode: null, killed: false };
+    return { w, fired };
+  };
+  // Every input command must be refused with read_only_mode, one by one, before any claim.
+  const { w: actionWorker, fired: actionFired } = makeWorker();
+  const leaked = [];
+  for (const cmd of actions) {
+    try {
+      await actionWorker.call(cmd, {});
+      leaked.push(`${cmd}: allowed`);
+    } catch (error) {
+      if (error?.code !== 'read_only_mode') leaked.push(`${cmd}: ${error?.code ?? error?.message}`);
+    }
+  }
+  assert(leaked.length === 0, `read-only mode did not refuse every input command: ${leaked.join(' | ')}`);
+  assert(actionFired.claim.length === 0, 'a refused action still claimed the overlay: a read-only session would light the screen');
+  assert(actionWorker.stats.readOnlyRefused === actions.length, 'read-only refusals are not counted in stats');
+  // Observation rides the normal path: the hook fires per command and the request reaches the
+  // (stubbed) pipe — no rejection may come back, least of all read_only_mode.
+  const { w: obsWorker, fired: obsFired } = makeWorker();
+  const bad = [];
+  for (const cmd of observes) {
+    obsWorker.call(cmd, {}).then(
+      () => {},
+      (error) => bad.push(`${cmd}: ${error?.code ?? error?.message}`),
+    );
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  assert(bad.length === 0, `an observation command did not pass the read-only choke point: ${bad.join(' | ')}`);
+  const missing = observes.filter((c) => !obsFired.observe.includes(c));
+  const extra = obsFired.observe.filter((c) => !observes.includes(c));
+  assert(missing.length === 0 && extra.length === 0, `observation hook mismatch: missing=[${missing}] extra=[${extra}]`);
+  assert(obsFired.claim.length === 0, 'an observation command claimed the overlay in read-only mode');
+  return `${actions.length} input commands refused (read_only_mode, no claim), ${observes.length} observation commands through (spawn stubbed)`;
+});
+
+gate('POLICY.note names the current mode, read-only included', async () => {
+  // The note is written from the activation env, so both branches are loaded as fresh module
+  // instances (a query string gives a separate module record) with the env controlled here —
+  // deterministic even if the ambient environment already carries the switch.
+  const prev = process.env.DSH_NATIVE_UIA_READ_ONLY;
+  const load = async (tag, value) => {
+    if (value === undefined) delete process.env.DSH_NATIVE_UIA_READ_ONLY;
+    else process.env.DSH_NATIVE_UIA_READ_ONLY = value;
+    try {
+      return (await import(`../src/guard.js?mode=${tag}`)).POLICY;
+    } finally {
+      if (prev === undefined) delete process.env.DSH_NATIVE_UIA_READ_ONLY;
+      else process.env.DSH_NATIVE_UIA_READ_ONLY = prev;
+    }
+  };
+  const normal = await load('normal', undefined);
+  const ro = await load('readonly', '1');
+  assert(/硬拒不可批准/.test(normal.note), 'the default POLICY.note no longer states the hard-refuse rule');
+  assert(/只读/.test(ro.note) && /一律拒绝/.test(ro.note), `POLICY.note ignores DSH_NATIVE_UIA_READ_ONLY: ${ro.note}`);
+  assert(/DSH_NATIVE_UIA_READ_ONLY/.test(ro.note), 'the read-only note does not name the switch that turns it on');
+  assert(JSON.stringify(ro.deniedCategories) === JSON.stringify(normal.deniedCategories), 'read-only mode re-derived the denial categories: it must layer on top of the policy, not replace it');
+  assert(ro.approvable === false && normal.approvable === false, 'read-only mode made refusals approvable');
+  return 'default note intact; env-set note announces 只读观察模式 with categories unchanged';
+});
+
 gate('the heartbeat feeds the renderer but cannot keep a run alive forever', () => {
   const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
   const hb = activity.match(/#startHeartbeat\(\) \{([\s\S]*?)\n  \}/)?.[1];
@@ -401,15 +678,28 @@ gate('an idle run closes itself instead of waiting out the whole lease', () => {
   const touch = tools.match(/const touch = \(\) => \{([\s\S]*?)\n  \};/)?.[1];
   assert(touch !== undefined, 'touch() is missing: nothing closes a run whose model simply stopped calling tools');
   assert(/store\.running !== true\) return/.test(touch), 'touch() arms a teardown even when no run is lit: a read-only session would schedule a stop for a run that never started');
-  assert(/finishRun\(/.test(touch), 'the idle timer no longer ends the run: the capsule stays up until the 300 s lease');
-  assert(!/renewLease|\.observe\(/.test(touch), 'the idle timer renews the overlay instead of ending it: that is the immortal-capsule bug again');
+  // The teardown body lives in fireIdle now (touch arms it, fireIdle decides); the busy guard is
+  // the F-22 fix: a 40 s OCR / long batch in flight is NOT silence, and firing under it finished
+  // the run out from under the action, then the next action re-claimed — the capsule flickered.
+  const fireIdle = tools.match(/const fireIdle = \(\) => \{([\s\S]*?)\n  \};/)?.[1];
+  assert(fireIdle !== undefined, 'fireIdle() is missing: the idle teardown body is gone');
+  assert(/finishRun\(/.test(fireIdle), 'the idle timer no longer ends the run: the capsule stays up until the 300 s lease');
+  assert(/store\.running !== true\) return/.test(fireIdle), 'fireIdle tears down a run that already ended');
+  assert(/store\.busy === true/.test(fireIdle) && /setTimeout\(fireIdle/.test(fireIdle), 'the idle timer has no busy guard: an in-flight action gets its run finished underneath it');
+  assert(!/renewLease|\.observe\(/.test(fireIdle), 'the idle timer renews the overlay instead of ending it: that is the immortal-capsule bug again');
+  // The idle finish must say WHO ended it (F-38): a silent teardown reported as 模型宣告完成
+  // misreads a dead run as a done one.
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(/reason: 'idle'/.test(tools), 'the idle teardown does not pass reason:"idle"');
+  assert(/reason === 'idle'/.test(index), 'index.js finishRun ignores the reason: an idle teardown still logs as 模型宣告完成');
+  assert(/Number\(process\.env\.DSH_NATIVE_UIA_IDLE_MS \?\? 20000\) \|\| 20000/.test(tools), 'idleMs lost its NaN guard: a malformed env value fires the timer immediately and kills a fresh run');
   // Every tool must pass through the one wrapper, or an untouched tool could be the last call of
   // a run and the countdown would never start.
   const raw = (tools.match(/ctx\.tools\.register\(defineTool\(\{/g) ?? []).length;
   const wrapped = (tools.match(/disposers\.push\(register\(defineTool\(\{/g) ?? []).length;
   assert(raw === 0, `${raw} tool(s) still bypass the touch wrapper and would not arm the idle timer`);
   assert(wrapped >= 18, `only ${wrapped} tools go through the wrapper`);
-  return `every tool (${wrapped}) touches the idle timer; it ends the run and never renews`;
+  return `every tool (${wrapped}) touches the idle timer; busy defers, idle reason reported, env guarded`;
 });
 
 gate('computer_done clears the target it was driving', () => {
@@ -419,6 +709,26 @@ gate('computer_done clears the target it was driving', () => {
   assert(/store\.setTarget\(null\)/.test(done), 'computer_done leaves the driven window as the session target: the panel keeps advertising a window the run no longer owns');
   assert(/disarmIdle\(\)/.test(done), 'computer_done does not disarm the idle timer: an explicit finish could be followed by a second teardown');
   return 'an explicit finish clears the target and the idle timer';
+});
+
+gate('computer_done declares the ending: done / blocked / failed', () => {
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const done = tools.match(/name: 'computer_done'([\s\S]*?)\n  \}\)\)\);/)?.[1];
+  assert(done !== undefined, 'computer_done is missing');
+  // The model needs a graceful exit for "the channel is stuck": without an outcome enum every
+  // ending renders as 已完成, and an infeasible task can only be signalled by retrying forever.
+  assert(/outcome: \{ type: 'string', enum: \['done', 'blocked', 'failed'\]/.test(done), 'computer_done has no outcome enum: the model cannot declare a blocked/failed ending');
+  assert(/finishRun\(\{ summary, outcome \}\)/.test(done), 'computer_done does not forward the outcome to finishRun');
+  // finishRun honours the outcome and defaults it to done.
+  assert(/outcome = 'done'/.test(index), 'finishRun does not default the outcome to done');
+  assert(/模型宣告受阻未完成/.test(index) && /模型宣告失败放弃/.test(index), 'finishRun collapses blocked/failed endings into 模型宣告完成 again');
+  // Only the done branch may say 已完成: the blocked/failed branch texts must not.
+  const blockedText = done.match(/blocked: \{[\s\S]*?text: `([^`]+)`/)?.[1] ?? '';
+  const failedText = done.match(/failed: \{[\s\S]*?text: `([^`]+)`/)?.[1] ?? '';
+  assert(blockedText !== '' && !/已完成/.test(blockedText), 'the blocked ending still renders as 已完成');
+  assert(failedText !== '' && !/已完成/.test(failedText), 'the failed ending still renders as 已完成');
+  return 'outcome enum on the tool, three finishRun verdicts, blocked/failed never say 已完成';
 });
 
 gate('Esc is watched on the always-idle overlay channel, so a long worker command cannot swallow it', () => {
@@ -432,6 +742,11 @@ gate('Esc is watched on the always-idle overlay channel, so a long worker comman
   assert(Number(interval) <= 60, `the Esc watchdog polls every ${interval} ms: a quick tap waits too long to be noticed`);
   assert(/indicator\.pending\.size === 0\s*\n?\s*\?\s*indicator/.test(block), 'the Esc watchdog no longer prefers the indicator channel: a tapped Esc during a long worker command goes unseen');
   assert(/worker\.pending\.size === 0 \? worker : null/.test(block), 'the worker fallback lost its queue-empty gate: probes would pile up behind real work');
+  // The watchdog must gate on the RUN, not on whether the overlay happens to be painted: the
+  // overlay self-closes after 20 s of tool silence, and gating on it made Esc dead exactly while a
+  // person watches the model think (measured 2026-11-21: no response at all, run still open).
+  assert(!/escBusy \|\| !activity\.active/.test(block), 'the Esc watchdog gates on activity.active again: a thinking pause makes Esc unresponsive');
+  assert(/store\.running !== true && store\.busy !== true/.test(block), 'the Esc watchdog no longer gates on the live run plus in-flight commands');
   const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
   assert(/escape_pressed\s*=\s*'Cmd-EscapePressed'/.test(server), 'the indicator does not answer escape_pressed');
   assert(/GetAsyncKeyState/.test(server), 'the indicator cannot sense the physical Esc key');
@@ -502,13 +817,39 @@ gate('a broken overlay can never fail a desktop action', () => {
   return 'overlay outage degrades to a log line';
 });
 
+gate('the stop latch expires instead of blocking the next instruction', () => {
+  // Measured 2026-11-21: Esc armed the latch, the next mutating call consumed it and was refused,
+  // the model read that as a dead session and never retried, so `killed` stayed true and the run
+  // could never light again - the overlay looked unresponsive after a stop the person asked for.
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  assert(/const HALT_LATCH_MS = \d+;/.test(index), 'the kill latch lost its expiry window');
+  assert(/killedAt/.test(index) && /HALT_LATCH_MS/.test(index), 'the halt callback no longer compares the latch age');
+  assert(/if \(ageMs > HALT_LATCH_MS\)/.test(index), 'a stale latch no longer releases the next instruction');
+  assert(/killedAt = 0;/.test(state), 'the store has no killedAt field to measure the latch age');
+  assert(/if \(value === true\) this\.killedAt = Date\.now\(\);/.test(state), 'arming the latch does not record when it was armed');
+  // Esc dismisses the overlay, so nothing else would ever consume a latch nobody read.
+  assert(/clearAt/.test(index), 'nothing clears a latch that no command ever consumed after Esc');
+  return 'window + timestamp + stale release + scheduled clear';
+})
+
 gate('indicator script is present for the overlay client', () => {
   const file = join(ROOT, 'worker', 'indicator-server.ps1');
   if (!existsSync(file)) return 'SKIP';
   const text = readFileSync(file, 'utf8');
-  for (const cmd of ['show', 'beat', 'phase', 'hide', 'state', 'shutdown', 'ping']) {
+  for (const cmd of ['show', 'beat', 'phase', 'shutdown', 'ping']) {
     assert(new RegExp(`['"]?${cmd}['"]?`).test(text), `indicator-server.ps1 never handles "${cmd}"`);
   }
+  // Negative half: the dead commands hide/state must not be re-registered. phase:'hidden' is
+  // the ONE entry that lowers the overlay, so a hide/state dispatch entry (or a client call)
+  // means a second indicator owner came back. The regex only matches a dispatch-table entry
+  // shaped `name = 'Cmd-...'`, so Hide-Overlay/hideCount and the phase:'hidden' payload
+  // cannot trip it.
+  assert(!/^\s*(hide|state)\s*=\s*'Cmd-/m.test(text), 'a hide/state handler came back in the indicator dispatch table: phase must stay the only hidden-entry');
+  const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
+  assert(!/#send\('(hide|state)'/.test(activity), 'the activity window sends the dead hide/state command again: phase is the only hidden-entry');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(!/indicator\.call\('(hide|state)'/.test(index), 'index.js calls the dead hide/state indicator command directly');
   assert(/WS_EX_TRANSPARENT/.test(text), 'the overlay window is not click-through, which would eat the user mouse');
   return `${text.split('\n').length} lines, click-through style declared`;
 });
@@ -690,6 +1031,19 @@ gate('the snapshot stays cheap and readable for a text model', () => {
   return 'default 200 nodes, actionable-only patterns, summary line before the tree';
 });
 
+gate('computer_snapshot exposes depth and passes it through as maxDepth', () => {
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const snap = tools.match(/name: 'computer_snapshot'([\s\S]*?)\n  \}\)\)\);/)?.[1];
+  assert(snap !== undefined, 'computer_snapshot is missing');
+  // The worker already honours maxDepth (uia-worker.ps1 Build-Snapshot, default 30); the tool
+  // layer must surface it as `depth` or the shallow-first rhythm stays unreachable.
+  assert(/depth: \{ \.\.\.INT,/.test(snap), 'computer_snapshot has no depth parameter: the shallow-first pass cannot be requested');
+  // Pass-through must reach the worker call, not just the schema.
+  assert(/maxDepth: args\.depth/.test(snap), 'computer_snapshot does not pass depth through as maxDepth to the worker');
+  assert(/depth=4-5/.test(snap), 'the snapshot description no longer teaches the shallow-first rhythm');
+  return 'depth parameter declared and forwarded as worker maxDepth';
+});
+
 gate('find_text ranks actionable hits first and labels containers', () => {
   // Searching a window title ("插件") matches the window's own Pane and Document first — both huge,
   // both clickable only in the "focus the window" sense. A model reading top-down picks #1 and
@@ -721,6 +1075,31 @@ gate('a no-op action tells the model it changed nothing', () => {
   // And before/after must not be shown when the element has no value at all.
   assert(/const hasValue =/.test(act), 'empty before/after is still printed, which reads as "nothing changed"');
   return 'incapability is judged from availablePatterns, not from an empty Value';
+});
+
+gate('computer_act describe rides the ref cache instead of re-reading the element', () => {
+  // describe+act is two round-trips by design (the policy decision stays in Node), but the
+  // describe leg used to pay a full COM property re-read inside the worker on top of
+  // Resolve-Ref. New-Ref already caches every descriptor field at snapshot time, and the batch
+  // path has always judged policy on that cached descriptor (Cmd-PrepareBatch →
+  // DescriptorOf $re $false) — so the single-call describe must do the same. The live re-read is
+  // allowed ONLY in the cache-miss branch: a rebound ref's cached fields belong to the OLD
+  // element (Resolve-Ref swaps the element without refreshing them).
+  const ps = readFileSync(worker, 'utf8');
+  const block = ps.match(/function Cmd-Describe[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(block !== '', 'Cmd-Describe is missing');
+  assert((block.match(/DescriptorOf \$re \$true/g) ?? []).length === 1,
+    'the live COM re-read appears more than once in Cmd-Describe: a cached hit must not re-read the element');
+  const rebind = block.indexOf('if ($re.rebound)');
+  const live = block.indexOf('DescriptorOf $re $true');
+  assert(rebind !== -1, 'Cmd-Describe no longer branches on the rebind flag: the cache-miss fallback is gone');
+  assert(live > rebind, 'the live COM re-read moved out of the cache-miss branch');
+  assert(/if \(\$re\.rebound\) \{[\s\S]{0,400}DescriptorOf \$re \$true/.test(block),
+    'the live COM re-read is not gated behind the rebind branch');
+  assert((block.match(/DescriptorOf \$re \$false/g) ?? []).length === 1,
+    'the cache-hit path no longer returns the ref-record descriptor');
+  assert(!/\.Current/.test(block), 'Cmd-Describe reads .Current directly: the cache-hit path touches the element again');
+  return 'cache hit returns the ref-record descriptor; only the rebound branch re-reads Current';
 });
 
 gate('a duplicate-named element can be addressed individually', () => {
@@ -821,6 +1200,25 @@ gate('no screen dimension is ever hardcoded', () => {
   const ps2 = ps.match(/public static CapResult CaptureScreen[\s\S]*?\n  \}/)?.[0] ?? '';
   assert(/GetSystemMetrics\(78\)/.test(ps2), 'CaptureScreen does not measure the virtual screen width');
   assert(/GetSystemMetrics\(76\)/.test(ps2), 'CaptureScreen assumes a 0,0 origin instead of measuring it');
+  // Cmd-Ping used to re-derive the station size from PhysWidth+PrimaryScreen.Bounds — a second
+  // measurement that silently drifted from Get-VirtScreen (the pointer channel's answer). Every
+  // reporter must read the ONE authoritative measurement.
+  const ping = ps.match(/function Cmd-Ping\(\$A\)[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(ping !== '', 'Cmd-Ping is missing');
+  assert(!/PhysWidth|PhysHeight/.test(ping), 'Cmd-Ping still measures the station size itself instead of reading Get-VirtScreen');
+  assert(/Get-VirtScreen/.test(ping), 'Cmd-Ping does not read the authoritative Get-VirtScreen measurement');
+  // The dead "logical" pair (a WinForms bounds read with no consumer anywhere in src/ or web/)
+  // must not come back inside Cmd-Ping. The check runs on the function body with line comments
+  // stripped: the function's own history note may mention "logical", only CODE may not.
+  const pingCode = ping.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  assert(!/\blogical\b/.test(pingCode), 'Cmd-Ping still reports the dead "logical" field no consumer reads');
+  // PrimaryScreen.Bounds may appear ONLY inside Get-VirtScreen's fallback chain: any other call
+  // site is a second measurement drifting from the authoritative one. Count non-comment lines
+  // and require every .Bounds occurrence to live inside the Get-VirtScreen block.
+  const codeOnly = ps.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
+  const virtBounds = (virt.match(/\.Bounds/g) ?? []).length;
+  const allBounds = (codeOnly.match(/\.Bounds/g) ?? []).length;
+  assert(allBounds > 0 && allBounds === virtBounds, `PrimaryScreen.Bounds call site(s) outside Get-VirtScreen's fallback chain: ${allBounds - virtBounds}`);
   return 'virtual screen is measured every time; no fallback resolution is assumed';
 });
 
@@ -862,20 +1260,75 @@ gate('find_text ranks by what can actually be clicked', () => {
   // Live run failures this pins:
   //  - the chat transcript (Text nodes, all offscreen) outranked the real MenuItem "设置";
   //  - sidebar session titles (TreeItem) outranked the real Button "花费".
+  // The tiers live in the module-level rankMatch() now, shared with computer_parse's operable
+  // list — two copies had already started to drift (F-07/F-42).
   const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
-  const block = tools.match(/const CONTAINERS = new Set[\s\S]*?\n      \};/)?.[0] ?? '';
-  assert(block !== '', 'the find_text ranking block is missing');
+  const block = tools.match(/function rankMatch\(m\) \{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(block !== '', 'the shared rankMatch ranking block is missing');
   assert(/isOffscreen === true\) return 5/.test(block), 'offscreen hits are no longer ranked last');
-  assert(/isContainer\(m\)\) return 4/.test(block), 'container hits no longer rank last');
-  assert(/isNavigation\(m\)\) return 3/.test(block), 'TreeItem/ListItem navigation rows are no longer demoted');
-  assert(/isCommand\(m\)\) return 0/.test(block), 'real command controls no longer rank first');
+  assert(/PASS_THROUGH\.has/.test(block), 'container hits no longer rank last');
+  assert(/NAVIGATION\.has/.test(block), 'TreeItem/ListItem navigation rows are no longer demoted');
+  assert(/COMMANDS\.has/.test(block), 'real command controls no longer rank first');
+  // find_text and computer_parse must both sort through the SAME ranking.
+  const find = tools.match(/name: 'computer_find_text'[\s\S]*?\n  \}\)\)\);/)?.[0] ?? '';
+  const parse = tools.match(/name: 'computer_parse'[\s\S]*?\n  \}\)\)\);/)?.[0] ?? '';
+  assert(/rankMatch\(/.test(find), 'find_text stopped sorting through the shared rankMatch');
+  assert(/rankMatch\(/.test(parse), 'computer_parse stopped sorting through the shared rankMatch');
+  assert(!/patterns\.length > 0/.test(parse), 'computer_parse lists every pattern-bearing node as operable again: Text paragraphs and containers compete with buttons, and auto mode pixel-clicks them');
   // Text must not count as an action: it carries the Text pattern.
   const verbs = tools.match(/const ACT_VERBS = new Set\(\[([^\]]*)\]\)/)?.[1] ?? '';
   assert(verbs !== '', 'ACT_VERBS is missing');
   assert(!/['"]Text['"]/.test(verbs), 'Text is back in ACT_VERBS: every paragraph competes with the real control');
   // And navigation types must not be commands.
   assert(!/NAVIGATION = new Set\(\[[^\]]*Button/.test(tools), 'navigation and command sets overlap');
-  return 'offscreen < navigation < commands ordering is pinned';
+  // One definition of "container whose click only focuses the window" (F-42): find_text references
+  // the module-level set instead of keeping a second literal.
+  assert(/const CONTAINERS = PASS_THROUGH/.test(find), 'find_text keeps its own container set literal again: two definitions can drift');
+  return 'offscreen < navigation < commands ordering pinned and shared by find_text and parse';
+});
+
+gate('the capability table only names patterns the worker can actually obtain', () => {
+  // NEEDED used to list LegacyIAccessible for invoke/set_value, but the managed UIAutomationClient
+  // has no such pattern type: the worker's GetPattern returned $null for it, its three
+  // LegacyIAccessible fallbacks were dead branches, and describe() reported the name via
+  // availablePatterns — so invoke/set_value on a LegacyIAccessible-only element read as "capable"
+  // while nothing could ever run. This gate compares the two tables so they cannot diverge again.
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const ps = readFileSync(worker, 'utf8');
+  const needed = tools.match(/const NEEDED = \{([\s\S]*?)\n      \};/)?.[1] ?? '';
+  assert(needed !== '', 'the NEEDED capability table is missing');
+  const used = [...new Set([...needed.matchAll(/['"]([A-Za-z]+)['"]/g)].map((m) => m[1]))];
+  assert(used.length > 0, 'the NEEDED table names no patterns');
+  const types = ps.match(/\$patternTypes = @\{([\s\S]*?)\n\}/)?.[1] ?? '';
+  assert(types !== '', 'the worker $patternTypes table is missing');
+  const known = [...new Set([...types.matchAll(/^\s*(\w+)\s+=/gm)].map((m) => m[1]))];
+  const unknown = used.filter((p) => !known.includes(p));
+  assert(unknown.length === 0, `NEEDED names patterns the worker's GetPattern can never resolve: ${unknown.join(', ')}`);
+  // focus needs no pattern at all (plain SetFocus on the element); listing patterns for it made
+  // every focus call read as incapable.
+  assert(!/focus:/.test(needed), 'focus is back in NEEDED: it requires no pattern and would always read as incapable');
+  // And the worker must not keep an unreachable LegacyIAccessible fallback either.
+  assert(!/GetPattern \$el 'LegacyIAccessible'/.test(ps), 'the worker still calls GetPattern for LegacyIAccessible: the managed client has no such pattern type, so every such branch is dead');
+  return `${used.length} patterns all obtainable; focus pattern-free; no dead LegacyIAccessible branches`;
+});
+
+gate('keyboard combos go through the same policy gate as elements', () => {
+  // The refusal used to be hand-written inside computer_key (README: guard.js is the only policy
+  // decision point), with its own refusal wording maintained separately from CATEGORIES.
+  const guard = readFileSync(join(ROOT, 'src', 'guard.js'), 'utf8');
+  assert(/export function classifyKeys\(/.test(guard), 'guard.js does not export classifyKeys');
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const key = tools.match(/name: 'computer_key'([\s\S]*?)\n  \}\)\)\);/)?.[0] ?? '';
+  assert(key !== '', 'computer_key is missing');
+  assert(/classifyKeys\(/.test(key), 'computer_key does not route through guard.classifyKeys');
+  assert(!/alt\+f4/.test(key), 'computer_key still hand-matches alt+f4: the hotkey policy moved into guard.js');
+  // Behaviour pins: the two dangerous combos still deny, ordinary work still passes.
+  assert(classifyKeys('alt+f4').verdict === 'deny' && classifyKeys('alt+f4').category === 'exit', 'alt+f4 no longer denies as exit');
+  assert(classifyKeys('win+l').verdict === 'deny' && classifyKeys('win+l').category === 'shutdown', 'win+l no longer denies as shutdown');
+  for (const ok of ['ctrl+c', 'ctrl+shift+s', 'alt+tab', 'enter', 'f5']) {
+    assert(classifyKeys(ok).verdict === 'allow', `classifyKeys now blocks ordinary combo ${ok}`);
+  }
+  return 'classifyKeys in guard.js; alt+f4=exit, win+l=shutdown, ordinary combos allowed';
 });
 
 gate('a native-scale capture says its coordinates are usable', () => {
@@ -911,5 +1364,96 @@ gate('screen capture never hardcodes display geometry', () => {
   return 'screen capture uses the measured virtual-screen rectangle';
 });
 
-console.log(`\n${results.filter((r) => r.verdict === 'PASS').length} PASS / ${results.filter((r) => r.verdict === 'SKIP').length} SKIP / ${failed} FAIL`);
+
+gate('the snapshot cache request carries pattern availability and runtime id, with a one-shot path and a walker fallback', () => {
+  const ps = readFileSync(worker, 'utf8');
+  // P-01 ①: one bulk cache must buy the pattern-availability bits AND the ref identity, so the
+  // per-node GetSupportedPatterns / GetRuntimeId round-trips stay gone.
+  assert(/'IsInvokePatternAvailableProperty'/.test(ps), 'the snapshot cache request lost IsInvokePatternAvailableProperty');
+  assert(/'RuntimeIdProperty'/.test(ps), 'the snapshot cache request lost RuntimeIdProperty');
+  // ② one-shot subtree path (GetUpdatedCache -> CachedChildren) and the walker fallback
+  // (GetFirstChild request overload) must BOTH exist, plus the fallback catch branch.
+  const snap = ps.match(/function Build-Snapshot\(\$entry, \$A\) \{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(snap !== '', 'Build-Snapshot is missing');
+  assert(/GetUpdatedCache\(/.test(snap), 'Build-Snapshot lost the one-shot GetUpdatedCache subtree path');
+  assert(/CachedChildren/.test(snap), 'Build-Snapshot no longer walks CachedChildren');
+  assert(/GetFirstChild\(/.test(snap), 'Build-Snapshot lost the walker fallback (GetFirstChild request overload)');
+  assert(/catch/.test(snap), 'Build-Snapshot lost its fallback catch branch');
+  // ③ cached availability first, live fallback kept; snapshot value reads go through the cache,
+  // the act/verify path stays live.
+  assert(/function Cached-PatternsOf/.test(ps), 'the cached pattern-availability helper is missing');
+  assert(/GetSupportedPatterns/.test(ps), 'the live GetSupportedPatterns fallback is gone');
+  assert(/function Read-Value\(\$el, \$patterns, \$refRec, \$useCached\)/.test(ps), 'Read-Value lost its cached-snapshot flag');
+  assert(/function Cached-ValueOf/.test(ps), 'the cached value reader is missing');
+  return 'cache request carries IsInvoke+RuntimeId; one-shot + walker fallback + catch + cached value reader all present';
+});
+
+gate('find_text reads the cache it built and keeps the live fallback', () => {
+  const ps = readFileSync(worker, 'utf8');
+  const ft = ps.match(/function Cmd-FindText[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(ft !== '', 'Cmd-FindText is missing');
+  // P-02: the scan enumerates inside an Activate()d private request and reads $c.Cached; the
+  // historical live path ($c.Current after a plain FindAll) must stay as the fallback — deleting
+  // it would turn one provider quirk into a dead tool.
+  assert(/Activate\(\)/.test(ft), 'find_text does not activate its own cache request');
+  assert(/\$c\.Cached/.test(ft), 'find_text lost the cached read path');
+  assert(/\$c\.Current/.test(ft), 'find_text lost the live Current fallback path');
+  assert(/\$usedCached/.test(ft), 'find_text lost the cached/live switch');
+  assert(/function Find-CacheRequest/.test(ps), 'find_text has no private request builder');
+  // Refs minted from cached elements stay live elements (AutomationElementMode=Full) — the
+  // ref-issuance contract must not regress while the scan gets faster.
+  assert(/New-Ref \$entry \$c \$cp \$node/.test(ft), 'find_text no longer issues a ref for each hit');
+  return 'cached scan + live fallback + private request object + ref issuance all pinned';
+});
+
+gate('observations carry position metadata and the renderer truncates it', () => {
+  const ps = readFileSync(worker, 'utf8');
+  // P-04 worker half: the helper reads foreground + UIA focus and is advisory (try/catch-guarded).
+  assert(/function Window-ObservationHeader/.test(ps), 'the worker has no observation header helper');
+  assert(/FocusedElement/.test(ps), 'the observation header does not read the UIA focus');
+  assert(/focusInWindow/.test(ps), 'the observation header does not compare the focus pid with the window');
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const line = tools.match(/function observationLine\([\s\S]*?\n\}/)?.[0] ?? '';
+  assert(line !== '', 'tools.js has no observationLine renderer');
+  assert(/foreground/.test(line) && /focusInWindow/.test(line), 'observationLine ignores the focus/foreground fields');
+  assert(/str\(/.test(line), 'observationLine does not truncate through str(): a long title would blow the line');
+  assert(/observationLine\(result\)/.test(tools), 'the snapshot head never renders the observation line');
+  return 'worker probes foreground+focus; renderer truncates through str() and renders on the head';
+});
+
+gate('computer_type offers the clipboard channel', () => {
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  // P-05 ①: the tool advertises the via enum, and the description must warn about the one
+  // destructive side effect (the clipboard is overwritten and not restored).
+  assert(/via: \{ type: 'string', enum: \['keyboard', 'clipboard'\]/.test(tools), 'computer_type has no via keyboard|clipboard parameter');
+  assert(/OVERWRITES the user/.test(tools) || /覆盖.*剪贴板/.test(tools), 'the via description does not warn that the clipboard is overwritten');
+  const ps = readFileSync(worker, 'utf8');
+  const tt = ps.match(/function Cmd-TypeText[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(tt !== '', 'Cmd-TypeText is missing');
+  assert(/Set-Clipboard/.test(tt), 'the worker clipboard path does not use Set-Clipboard');
+  assert(/'keyboard', 'clipboard'/.test(tt), 'Cmd-TypeText does not branch on via');
+  assert(/bad_arg/.test(tt), 'Cmd-TypeText does not refuse an unknown via');
+  assert(/KeyDownVk\(0x11\)/.test(tt) && /KeyDownVk\(0x56\)/.test(tt), 'the clipboard path does not paste with ctrl+v through the Cmd-Key event pipeline');
+  return 'via enum on the tool with overwrite warning; Set-Clipboard + ctrl+v + bad_arg refusal in the worker';
+});
+
+gate('commit_batch diffs top-level windows and the renderer warns without noise', () => {
+  const ps = readFileSync(worker, 'utf8');
+  const cb = ps.match(/function Cmd-CommitBatch[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(cb !== '', 'Cmd-CommitBatch is missing');
+  // P-09: one read-only RootWindows sweep before AND after phase 2, diffed by hwnd.
+  assert((cb.match(/RootWindows/g) ?? []).length >= 2, 'commit_batch no longer enumerates root windows around phase 2');
+  assert(/newWindows/.test(cb), 'commit_batch does not report newWindows');
+  assert(/indicatorPid/.test(cb), 'commit_batch cannot exclude the indicator overlay process from the diff');
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const note = tools.match(/function newWindowNote\([\s\S]*?\n\}/)?.[0] ?? '';
+  assert(note !== '', 'tools.js has no newWindowNote renderer');
+  assert(/dsh-yuping-indicator/.test(note), 'newWindowNote does not exclude the indicator overlay window');
+  assert(/indicatorPid/.test(note), 'newWindowNote does not filter the indicator pid');
+  assert(/newWindowNote\(committed\.newWindows/.test(tools), 'computer_run never renders the window diff');
+  return 'hwnd diff around phase 2 with indicator-pid exclusion; renderer filters again and renders nothing when clean';
+});
+
+await Promise.all(inflight); // async gates must settle before the summary counts them
+console.log(`\n${results.length} gates: ${results.filter((r) => r.verdict === 'PASS').length} PASS / ${results.filter((r) => r.verdict === 'SKIP').length} SKIP / ${failed} FAIL`);
 process.exit(failed > 0 ? 1 : 0);

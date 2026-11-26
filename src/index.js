@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { CuaWorker } from './worker-client.js';
-import { ActivityWindow } from './activity-window.js';
+import { ActivityWindow, composeSubtext } from './activity-window.js';
 import { Store } from './state.js';
 import { Dashboard } from './dashboard.js';
 import { registerTools, POLICY } from './tools.js';
@@ -12,6 +12,18 @@ export const name = 'dsh-native-uia/desktop';
 export const inject = ['tools', 'systemPrompt'];
 
 const INDICATOR_SCRIPT = fileURLToPath(new URL('../worker/indicator-server.ps1', import.meta.url));
+
+/**
+ * How long a kill (Esc / control page) keeps refusing input.
+ *
+ * The latch exists to stop the command that was ALREADY in flight when the person hit stop —
+ * killing the worker is what surfaces that pending commit as WorkerDeadError. It must not
+ * outlive that purpose: a person who presses Esc and then immediately asks for something else
+ * is issuing a new instruction, not repeating the stopped one. 1.5 s covers a mid-flight commit
+ * being torn down (the worker shutdown resolves in ms) while staying far below the time it takes
+ * a model to plan and emit its next tool call.
+ */
+const HALT_LATCH_MS = 1500;
 
 const GUIDANCE = `Native UIA computer-use tools operate this Windows desktop. Observe with the element tree, not with pictures: computer_windows to find a window, computer_snapshot to read its interactive elements as refs (e1, e2, ...) with a revision number, then act on those refs. Refs belong to one revision: after a newer snapshot of that window the older refs are rejected, so re-snapshot rather than guessing. To locate one control in a big window without pulling the whole tree, computer_find_text searches by text and returns click-ready centers and by descriptors.
 
@@ -74,7 +86,10 @@ export function apply(ctx, config = {}) {
     indicator,
     logger,
     resolveBounds: () => store.target?.rect ?? null,
-    resolveLabel: () => store.target?.appName ?? '',
+    // subtext = 「目标应用名 · 最近一步 label（N 步）」：store.step 一直在记步骤与 stepsRun
+    // 计数，屏幕上的人此前只看得到应用名。claim（每个动作触发）即时刷新，beat（30 s）补
+    // think gap；渲染端把 subtext 当自由字符串，无需改动。见 activity-window.js composeSubtext。
+    resolveLabel: () => composeSubtext(store),
     resolveMode: () => store.pointerMode,
     // The lease IS the auto-stop backstop, and it renews only on real tool traffic (actions claim,
     // observations observe) — the plugin's own heartbeat feeds the renderer but cannot extend it.
@@ -85,27 +100,42 @@ export function apply(ctx, config = {}) {
     canEnd: () => store.busy !== true,
     onState: (running) => {
       store.running = running;
-      store.emit('state', { reason: 'running' });
+      store.emit('state', { reason: 'running', running: running === true });
     },
   });
 
   const worker = new CuaWorker({
     logger,
-    // One latch, not two: after the person kills a run (control page or Esc) the first mutating
-    // command is refused at this choke point, and the latch clears HERE. Clearing it inside
-    // onActionStart was unreachable: call() throws HaltedError before onActionStart ever runs,
-    // so the flag stayed true forever and every later action — and with it the overlay restart
-    // (claim respawns a crashed indicator lazily) — was blocked until a plugin reload.
-    // One-shot: this refusal is the message; the NEXT action passes and restarts the worker.
+    // 只读观察模式（DSH_NATIVE_UIA_READ_ONLY=1，Store 激活时置位）：投递类动作在 worker-client
+    // 的 call() 咽喉点被拒（read_only_mode），观察命令照常——一刀切在咽喉点，不逐工具加开关。
+    readOnly: store.readOnly === true,
+    // The kill latch refuses the ONE command that was already in flight when the run was stopped.
+    // It is not a session-wide block: a stop the person asked for must not cost them the next
+    // action too.
+    //
+    // Measured failure this fixes (2026-11-21): the latch was armed by Esc, consumed by the next
+    // mutating call, and that call was then refused with HaltedError. The model reads "本轮已被
+    // 终止" as a dead session and does not retry, so `killed` stayed true and the run could never
+    // light again — the overlay looked unresponsive and every later action was rejected once.
+    // A second Esc re-armed it, so each stop kept poisoning one more action.
+    //
+    // The latch now has a deadline: it covers only the stop instant. Anything after that window
+    // is a NEW instruction from the person and must be delivered normally, respawning the worker.
     halt: () => {
       if (!store.killed) return null;
+      const ageMs = Date.now() - (store.killedAt ?? 0);
+      if (ageMs > HALT_LATCH_MS) {
+        // Stale: this is a fresh instruction, not the in-flight command the stop was meant for.
+        store.setKilled(false);
+        return null;
+      }
       store.setKilled(false);
       logger('上一轮已被终止：本次动作被拦下，闩锁已清除，下一次桌面操作将重新派生 worker');
       return '本轮已被终止：本次没有在桌面上执行任何动作。再发起一次桌面操作即可重新派生 worker。';
     },
     busy: (value) => {
       store.busy = value;
-      store.emit('state', { reason: 'busy' });
+      store.emit('state', { reason: 'busy', busy: value === true });
     },
     // Single owner of the overlay: input claims it, observation (already-lit runs only) renews
     // its lease. Both fire from the worker client's one choke point, so no tool drives it.
@@ -151,6 +181,15 @@ export function apply(ctx, config = {}) {
         store.emit('state', { reason: 'blocked' });
         return { ok: true };
       }
+      if (kind === 'rescan') {
+        // 控制页「重扫」：对当前目标窗口重跑一次 snapshot 并写回 store.tree —— 与
+        // computer_snapshot 同一条观察通道（observe 续租，不会点亮新的 run）。
+        const win = store.target;
+        if (!win?.windowId) return { ok: false, error: '当前没有目标窗口，无法重扫' };
+        const result = await worker.call('snapshot', { windowId: win.windowId, maxNodes: 200 });
+        store.setTree(result.nodes ?? [], { windowId: win.windowId, revision: result.revision });
+        return { ok: true, revision: result.revision, count: (result.nodes ?? []).length };
+      }
       if (kind === 'approve') {
         return { ok: false, error: '策略拒绝不可批准；只能用「忽略」清掉这条记录' };
       }
@@ -163,16 +202,17 @@ export function apply(ctx, config = {}) {
   // instead of fetching a loopback port, so it inherits host theme tokens and locale.
   // Imported lazily and guarded: a resolution or decorator failure must not take
   // the plugin down, and the reason has to be readable from the panel's own log.
-  let remoteService = null;
   store.remoteChannel = 'pending';
   const mountRemoteChannel = async () => {
     try {
       const { NativeUiaRemote } = await import('./native-uia-remote.js');
-      remoteService = new NativeUiaRemote(ctx, { store, commands, policy: POLICY });
+      // The instance self-registers inside the base constructor (TypertRemoteService mounts it on
+      // ctx.remote); nothing reads the handle afterwards — the mount-state carrier is
+      // store.remoteChannel, so a bare `new` keeps the guard shape without a dead variable.
+      new NativeUiaRemote(ctx, { store, commands, policy: POLICY });
       store.remoteChannel = 'mounted';
       logger('宿主通道已挂载：ctx.remote.nativeUia');
     } catch (error) {
-      remoteService = null;
       store.remoteChannel = { failed: true, reason: String(error?.message ?? error) };
       logger(`宿主通道挂载失败，面板回退回环页：${store.remoteChannel.reason}`, 'error');
       // Control experiment: both specifiers sit at the same level of the app's own
@@ -192,17 +232,30 @@ export function apply(ctx, config = {}) {
     }
     store.emit('state', { reason: 'remote' });
   };
-  void remoteService;
   const unregisterTools = registerTools(ctx, {
     worker,
     store,
     dataDir,
     owned,
     activity,
-    // The tool says "the run is over"; the overlay's owner decides what that looks like.
-    finishRun: ({ summary = '' } = {}) => activity.end({
-      reason: summary ? `模型宣告完成：${summary}` : '模型宣告完成',
-    }),
+    // The tool says "the run is over"; the overlay's owner decides what that looks like. The
+    // reason distinguishes WHO ended it: an idle-timeout teardown (reason:'idle') is not the
+    // model declaring completion — logging it as 模型宣告完成 misread a silent run as a done one.
+    // The outcome (from computer_done) distinguishes HOW it ended: only outcome:'done' may be
+    // logged as 模型宣告完成 — a blocked/failed declaration logged as completion reads the panel
+    // and the log as a run that succeeded.
+    finishRun: ({ summary = '', reason = 'done', outcome = 'done' } = {}) => {
+      const verdict = outcome === 'blocked'
+        ? '模型宣告受阻未完成'
+        : outcome === 'failed'
+          ? '模型宣告失败放弃'
+          : '模型宣告完成';
+      return activity.end({
+        reason: reason === 'idle'
+          ? `静默超时自动收尾${summary ? `：${summary}` : ''}`
+          : summary ? `${verdict}：${summary}` : verdict,
+      });
+    },
   });
 
   return ctx.effect(async () => {
@@ -231,20 +284,20 @@ export function apply(ctx, config = {}) {
       text: GUIDANCE,
     });
 
-    try {
-      await worker.call('ping', {}, { timeoutMs: 20000 });
-      logger('worker 握手成功');
-    } catch (error) {
-      logger(`worker 握手失败：${error?.message ?? error}`, 'error');
-      throw error;
-    }
+    // Cold-start handshake must NOT gate activation: it pays a full powershell spawn + Add-Type
+    // compile (~0.9 s measured on the review machine) before the effect could return, and a
+    // port/environment failure used to fail the whole plugin activation. worker-client already
+    // starts lazily and self-heals, so the first real desktop command waits for the same worker
+    // anyway. The handshake now warms the worker in the background; a failure is only logged
+    // (warn) and the next command retries the spawn.
+    void worker.call('ping', {}, { timeoutMs: 20000 })
+      .then(() => logger('worker 握手成功'))
+      .catch((error) => logger(`worker 握手失败（激活不受影响，下一次桌面命令会自动重试派生）：${error?.message ?? error}`, 'warn'));
 
     try {
       const screens = await indicator.call('ping', {}, { timeoutMs: 20000 });
       logger(`屏幕指示层就绪（${(screens.screens ?? []).length} 块屏）`);
-      store.indicatorReady = true;
     } catch (error) {
-      store.indicatorReady = false;
       logger(`屏幕指示层不可用，桌面动作照常执行：${error?.message ?? error}`, 'warn');
     }
 
@@ -253,18 +306,31 @@ export function apply(ctx, config = {}) {
     // The INDICATOR process is the primary channel: it is idle by design and answers in ms, while
     // the worker may sit inside a 40 s OCR or a long batch, where a queued probe cannot even run —
     // a tapped Esc is released long before that queue drains. The worker stays as fallback for
-    // when the overlay itself is down. A batch already mid-flight is still aborted by the worker's
-    // own per-step Esc check (that one needs the key held across a step boundary).
+    // when the overlay itself is down. A batch already mid-flight gets NO help from the worker's
+    // own per-step Esc check: that one reads "held right now" only at step boundaries, so a tap
+    // released mid-step is invisible to it and the batch would run to completion, come back
+    // "all passed" and save a recipe for a run the user just stopped. That is why the handler
+    // below shuts the worker down exactly like the control-page kill — the pending commit comes
+    // back as WorkerDeadError, which computer_run reports as "user stopped, nothing rolled back".
     let escBusy = false;
     const escTimer = setInterval(() => {
       // 40 ms, not 120: the probe is one user32 call on an idle process, and the latch (low bit)
       // only helps if something reads it soon after the tap. The old 120 ms interval plus queueing
-      // is what made "点 ESC 停止" feel slow even when the press was caught.
-      if (escBusy || !activity.active) return;
+      // is what made "点 ESC 停止" feel slow even when the press was caught. Keep this a literal
+      // number: verify.mjs pins the interval digits directly.
+      //
+      // Probe while the RUN is live, not while the overlay happens to be lit. Measured failure
+      // (2026-11-21): the overlay self-closes after 20 s without a tool call, so any model thinking
+      // pause set activity.active=false and this gate skipped every tick — a person watching the
+      // agent work and pressing Esc got no response at all, even though the run was still open and
+      // the next tool call would have landed on their screen. activity.active is a RENDERING fact;
+      // store.running is the run. Gate on the run, and also while a command is in flight.
+      if (escBusy) return;
+      if (store.running !== true && store.busy !== true) return;
       // Never queue a probe behind real work on both channels: a probe stuck behind an OCR on the
       // worker (or behind a beat on the indicator) reports the key long after the press, which is
       // how quick Esc taps went unseen. Both queues empty → probe the always-fast indicator;
-      // indicator busy but worker idle → the worker; both busy → skip this 120 ms tick.
+      // indicator busy but worker idle → the worker; both busy → skip this 40 ms tick.
       const probe = indicator.pending.size === 0
         ? indicator
         : (worker.pending.size === 0 ? worker : null);
@@ -275,7 +341,22 @@ export function apply(ctx, config = {}) {
           if (r && r.pressed === true) {
             store.setKilled(true);
             void activity.end({ reason: '用户按下 Esc' });
+            // Same closing sequence as the control-page kill above: a batch already mid-flight
+            // cannot see a tap (its per-step check needs the key held across a boundary), so
+            // without the shutdown it runs to completion and saves a recipe. Killing the worker
+            // surfaces the pending commit as WorkerDeadError. The latch is armed WITH a timestamp
+            // and expires (see HALT_LATCH_MS), so it refuses only that in-flight command and the
+            // person's next instruction still reaches the desktop.
+            void worker.shutdown();
             logger('检测到 Esc：已停止本轮并收起指示层', 'warn');
+            // The overlay is gone, so nothing else will ever clear a latch nobody consumed: if the
+            // stopped command never came back (the common case — the model just stops), the panel
+            // kept showing 已终止 and the next session inherited a dead-looking run. Clearing after
+            // the latch window makes the state match reality: stopped, and ready for new work.
+            const clearAt = setTimeout(() => {
+              if (store.killed && Date.now() - (store.killedAt ?? 0) >= HALT_LATCH_MS) store.setKilled(false);
+            }, HALT_LATCH_MS + 250);
+            clearAt.unref?.();
           }
         })
         .catch(() => { /* channel died or timed out; its exit is logged and the next poll retargets */ })

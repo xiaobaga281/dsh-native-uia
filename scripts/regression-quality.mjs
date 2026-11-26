@@ -1,21 +1,10 @@
 import assert from 'node:assert/strict';
-import * as fs from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { classify, classifyClose, classifyLaunch, POLICY } from '../src/guard.js';
+import { loadToolsSource } from './lib/load-tools-source.mjs';
 
 // Unit-level checks for the two observation-quality transforms and the effect report.
 // They run against the PRODUCTION source (no copy), with no desktop input.
-const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const source = await fs.readFile(join(root, 'src/tools.js'), 'utf8');
-const body = source
-  .replace(/^import .*;\r?\n/gm, '')
-  .replace('export function registerTools', 'function registerTools')
-  .replace('export { POLICY };', '');
-const mod = new Function('deps', `const {writeFile,readdir,readFile,mkdir,unlink,join,defineTool,classify,classifyClose,classifyLaunch,POLICY}=deps;\n${body}\nreturn { registerTools, groupOcrWords, elideRedundantContainers, renderResults, renderTree, ocrTargets, locatorNotes };`)({
-  ...fs, join, defineTool: (x) => x, classify, classifyClose, classifyLaunch, POLICY,
-});
-const { groupOcrWords, elideRedundantContainers, renderResults, renderTree, ocrTargets, locatorNotes } = mod;
+const mod = await loadToolsSource('{ registerTools, groupOcrWords, elideRedundantContainers, renderResults, renderTree, ocrTargets, locatorNotes, observationLine, newWindowNote }');
+const { groupOcrWords, elideRedundantContainers, renderResults, renderTree, ocrTargets, locatorNotes, observationLine, newWindowNote } = mod;
 
 let passed = 0;
 function test(name, fn) {
@@ -110,7 +99,20 @@ test('effect report distinguishes verified, changed and unobservable', () => {
     { index: 0, action: 'invoke', performed: true, status: 'passed', before: '', after: '' },
   ], 1);
   assert.match(blind, /无可观测属性变化/);
-  assert.match(blind, /请再快照确认界面/);
+  // Button verbs have no assertable reading, so they get NO verify suggestion — a suggested
+  // value_changed there would only produce verify checks that never match. The old blanket
+  // "请再快照确认界面" is gone: the performedCount tail already carries the
+  // "已送达不代表界面已改变" guidance for every unverified step.
+  assert.doesNotMatch(blind, /verify:\{type/);
+  assert.doesNotMatch(blind, /请再快照确认界面/);
+  // Verbs with an observable effect suggest an inline verify (aligned with the worker's
+  // Eval-Once evaluator) so one call settles it instead of another snapshot round-trip.
+  const hinted = renderResults([
+    { index: 0, action: 'set_value', performed: true, status: 'passed', before: '', after: '' },
+    { index: 1, action: 'toggle', performed: true, status: 'passed', before: '', after: '' },
+  ], 2);
+  assert.match(hinted, /verify:\{type:"value_equals"\}/);
+  assert.match(hinted, /verify:\{type:"value_changed"\}（或 enabled_is）/);
 });
 
 
@@ -153,4 +155,53 @@ test('a degraded locator is surfaced with its rung and score', () => {
   assert.equal(locatorNotes([{ index: 0, degraded: false }]), '', 'a clean batch must stay silent');
 });
 
-console.log(`\n${passed}/13 quality regressions passed (no desktop input)`);
+
+// P-04: the observation head renders only what the worker actually probed, truncates everything
+// through str(), and renders nothing when every field is absent. Render-stub assertions on the
+// PRODUCTION function (P-04 gate ②: 新增字段必走 str() 截断).
+test('observation line renders foreground/focus and truncates through str()', () => {
+  const full = observationLine({
+    ms: 812.4,
+    foreground: { title: '  一段非常长的窗口标题——远超四十个字符的长度——必须被截断而不能撑爆这一行  ', class: 'Chrome_WidgetWin_1', pid: 5016, isTarget: false },
+    focus: { controlType: 'Button', name: '一个非常非常非常非常非常非常非常长的按钮名必须被截断到二十四字符', pid: 4242 },
+    focusInWindow: false,
+  });
+  assert.match(full, /前台="/);
+  assert.match(full, /焦点=Button/);
+  assert.match(full, /不在本窗/);
+  assert.match(full, /resolve_window 或带 windowId 聚焦/);
+  assert.match(full, /采集 812ms/);
+  assert.ok(!full.includes('远超四十个字符的长度——必须被截断而不能撑爆这一行'.slice(0, 20) + '不能撑爆'), 'the foreground title must be cut at 40 chars');
+  // 焦点在本窗时给「在本窗」标记，不给修正指引。
+  const inWin = observationLine({ ms: 5, foreground: { title: '记事本', pid: 1, isTarget: true }, focus: { controlType: 'Edit', name: '文本', pid: 1 }, focusInWindow: true });
+  assert.match(inWin, /在本窗/);
+  assert.doesNotMatch(inWin, /resolve_window/);
+  // worker 探测失败（字段缺省）→ 零输出，绝不渲染半个空行。
+  assert.equal(observationLine({}), '', 'absent fields must render nothing');
+  assert.equal(observationLine(null), '', 'a null result must render nothing');
+});
+
+// P-09: newWindows renders the warning line ONLY when the diff is non-empty, and never reports
+// the plugin's own indicator capsule (pid filter + fixed title filter).
+test('newWindowNote warns on real new windows and stays silent otherwise', () => {
+  const rows = [
+    { hwnd: 9999, pid: 4243, title: '弹出对话框', class: '#32770' },
+  ];
+  const note = newWindowNote(rows, 0);
+  assert.match(note, /批次期间出现新窗口/);
+  assert.match(note, /弹出对话框/);
+  assert.match(note, /pid=4243/);
+  assert.match(note, /避免它的按钮文本混进下一次定位/);
+  // our own overlay pid → filtered → zero output (the cold-first-batch self-report case)
+  assert.equal(newWindowNote([{ hwnd: 8888, pid: 7777, title: '随便什么标题', class: 'X' }], 7777), '');
+  // the overlay's fixed title → filtered even when the pid filter misses (worker never learned it)
+  assert.equal(newWindowNote([{ hwnd: 8888, pid: 1, title: 'dsh-yuping-indicator', class: 'X' }], 0), '');
+  // no diff → zero output (the two-state contract: absent key and empty array both stay silent)
+  assert.equal(newWindowNote([], 0), '');
+  assert.equal(newWindowNote(undefined, 0), '');
+  // long window titles go through str(), not raw
+  const long = newWindowNote([{ hwnd: 1, pid: 2, title: '一'.repeat(120), class: 'X' }], 0);
+  assert.ok(long.length < 120, 'the new-window title must be truncated');
+});
+
+console.log(`\n${passed}/15 quality regressions passed (no desktop input)`);

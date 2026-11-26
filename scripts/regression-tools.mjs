@@ -2,13 +2,11 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { classify, classifyClose, classifyLaunch, POLICY } from '../src/guard.js';
+import { loadToolsSource } from './lib/load-tools-source.mjs';
 
 // Exercise production tool definitions with a fake host and fake worker: no desktop input.
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const source = await fs.readFile(join(root, 'src/tools.js'), 'utf8');
-const body = source.replace(/^import .*;\r?\n/gm, '').replace('export function registerTools', 'function registerTools').replace('export { POLICY };', '');
-const registerTools = new Function('deps', `const {writeFile,readdir,readFile,mkdir,unlink,join,defineTool,classify,classifyClose,classifyLaunch,POLICY}=deps;\n${body}\nreturn registerTools;`)({ ...fs, join, defineTool: (x) => x, classify, classifyClose, classifyLaunch, POLICY });
+const registerTools = await loadToolsSource('registerTools');
 const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
 function fixture(call) {
@@ -43,5 +41,48 @@ await test('recipe retains substring, duplicate index and proximity selector', a
 await test('verification failure reports delivered action without object-string noise', async () => {
   const f = fixture(async (cmd) => cmd === 'prepare_batch' ? { allResolved: true, revision: 1, descriptors: [{ name: 'Submit', controlType: 'Button' }] } : { stoppedAt: 0, performedCount: 1, results: [{ index: 0, action: 'invoke', performed: true, status: 'verify_failed', verify: { type: 'element_appears', matched: false } }] });
   try { const result = await f.execute('computer_run', { windowId: 'w1', goal: 'verify', steps: [{ by: { name: 'Submit' }, action: 'invoke' }] }); assert.match(result, /performedCount=1/); assert.match(result, /勿直接重试/); assert.match(result, /未命中\(element_appears\)/); assert.doesNotMatch(result, /\[object Object\]/); } finally { f.dispose(); }
+});
+await test('computer_snapshot depth is an optional integer forwarded as maxDepth', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => { calls.push({ cmd, body }); return { nodes: [], revision: 1 }; });
+  try {
+    const def = f.tools.get('computer_snapshot');
+    assert.ok(def, 'computer_snapshot is not registered');
+    // DSL shape: depth stays optional (omitted = worker default maxDepth 30) and integer-typed.
+    const depth = def.parameters.depth;
+    assert.ok(depth, 'depth parameter missing from the computer_snapshot schema');
+    assert.equal(depth.type, 'integer');
+    assert.notEqual(depth.required, true);
+    // Behaviour: an omitted depth must not smuggle a maxDepth into the worker call (the worker
+    // keeps its own default), while a given depth is forwarded verbatim.
+    await f.execute('computer_snapshot', { windowId: 'w1' });
+    assert.equal(calls.at(-1).body.maxDepth, undefined, 'omitted depth must not reach the worker as a maxDepth key');
+    await f.execute('computer_snapshot', { windowId: 'w1', depth: 5 });
+    assert.equal(calls.at(-1).body.maxDepth, 5);
+  } finally { f.dispose(); }
+});
+await test('computer_done declares done/blocked/failed endings distinctly', async () => {
+  const steps = [];
+  const f = fixture(async () => ({}));
+  f.store.step = (s) => steps.push(s);
+  try {
+    const done = await f.execute('computer_done', { summary: '打开记事本并输入内容' });
+    assert.match(done, /已完成并收起御屏指示层/);
+    assert.doesNotMatch(done, /受阻未完成|失败放弃/);
+    const blocked = await f.execute('computer_done', { outcome: 'blocked', reason: '通道权限不足，无法点击目标' });
+    assert.match(blocked, /受阻未完成/);
+    assert.match(blocked, /原因：通道权限不足，无法点击目标/);
+    assert.doesNotMatch(blocked, /已完成/, 'a blocked ending must not render as 已完成');
+    const failed = await f.execute('computer_done', { outcome: 'failed', reason: '目标窗口持续失焦' });
+    assert.match(failed, /失败放弃/);
+    assert.doesNotMatch(failed, /已完成/, 'a failed ending must not render as 已完成');
+    // The panel step carries the three statuses verbatim (control.html already colours
+    // blocked/failed as bad); only the done ending counts as passed.
+    assert.deepEqual(steps.map((s) => s.status), ['passed', 'blocked', 'failed']);
+    assert.deepEqual(steps.map((s) => s.label), ['任务完成，收起指示层', '受阻未完成，收起指示层', '失败放弃，收起指示层']);
+    // An unknown/omitted outcome falls back to done.
+    const fallback = await f.execute('computer_done', {});
+    assert.match(fallback, /已完成并收起御屏指示层/);
+  } finally { f.dispose(); }
 });
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);
