@@ -31,7 +31,7 @@ const EXPECTED = [
 const registered = [];
 const store = {
   windows: [], steps: [], counters: { refused: 0 }, running: false, busy: false, blocked: [],
-  line() {}, block() { return { id: 1 }; }, step() {},
+  line() {}, block() { return { id: 1 }; }, step() {}, actionDone() {},
 };
 let disposed = false;
 const dispose = registerTools(
@@ -52,4 +52,22 @@ const extra = names.filter((n) => !EXPECTED.includes(n));
 if (missing.length) { console.error(`missing tools: ${missing.join(', ')}`); process.exit(1); }
 if (extra.length) { console.error(`unexpected tools: ${extra.join(', ')}`); process.exit(1); }
 if (typeof dispose === 'function') { dispose(); disposed = true; }
+
+// Registration only proves the module graph links. A helper that ended up in the wrong domain
+// module (classifyPoint lived in act.js while the pointer tools called it) still registers fine and
+// only dies when a tool runs, so every handler is invoked once with empty args: argument guards
+// answer with a string, and a missing binding throws ReferenceError, which fails this test.
+const broken = [];
+for (const definition of registered) {
+  if (typeof definition.execute !== 'function') continue;
+  try {
+    await definition.execute({}, { signal: undefined });
+  } catch (error) {
+    if (error instanceof ReferenceError) broken.push(`${definition.name}: ${error.message}`);
+  }
+}
+if (broken.length) {
+  console.error(`handlers reference names their module does not define:\n${broken.join('\n')}`);
+  process.exit(1);
+}
 console.log(`${names.length}/${EXPECTED.length} tools registered, module graph loads, dispose=${disposed}`);

@@ -13,6 +13,19 @@ export function registerPointer(d) {
   // against the single-file source) still match the concatenated view byte for byte.
 
 
+  // ---- physical (foreground) action tools: the human-action set -------------------------------
+  // These drive the real cursor/keyboard and are visible. Coordinates are physical screen pixels, the
+  // same space snapshot rects and find_text centers use. Every click/drag/scroll MUST name the window
+  // it lands in (expect.windowId) so it can never click blind across the whole desktop, and the point
+  // is run through the same destructive-text guard by resolving what is actually under it first.
+  const classifyPoint = async (x, y) => {
+    const t = await worker.call('pointer_target', { x, y });
+    const under = t?.under ?? t;
+    return classify({ action: 'invoke', descriptor: { title: under?.title, className: under?.class ?? under?.hitClass, name: under?.app } });
+  };
+  const pointArgs = (args) => ({ x: Number(args.x), y: Number(args.y) });
+  const needPoint = (args) => (typeof args.x !== 'number' || typeof args.y !== 'number' ? '需要数值坐标 x、y（物理像素，和快照 rect / find_text center 同一坐标空间）' : null);
+
 
   d.disposers.push(register(defineTool({
     name: 'computer_click',
