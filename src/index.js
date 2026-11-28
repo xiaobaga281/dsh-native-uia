@@ -4,7 +4,7 @@ import { CuaWorker } from './worker-client.js';
 import { ActivityWindow, composeSubtext } from './activity-window.js';
 import { Store } from './state.js';
 import { Dashboard } from './dashboard.js';
-import { registerTools, POLICY, idleTimeoutMs } from './tools.js';
+import { registerTools, POLICY, idleTimeoutMs } from './tools/index.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 

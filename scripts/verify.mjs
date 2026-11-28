@@ -7,6 +7,7 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { toolsSource } from './lib/sources.mjs';
 import { execFileSync } from 'node:child_process';
 import { classify, classifyBatch, classifyLaunch, classifyClose, classifyKeys } from '../src/guard.js';
 import { Store } from '../src/state.js';
@@ -200,7 +201,7 @@ gate('guard denies every category the user asked to block (MUST FIRE)', () => {
   // second copy of "check every step, refuse on first deny" — that copy drifts the first time
   // someone edits one refusal wording and not the other. classifyPoint's single classify is
   // not a loop and does not match.
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(!/for \(let i = 0; i < steps\.length; i\+\+\) \{\s*const outcome = classify\(/.test(tools),
     'tools.js inlines a batch classify loop again: batch pre-checks must go through guard.classifyBatch');
   const batchCalls = [...tools.matchAll(/classifyBatch\(/g)].length;
@@ -374,7 +375,7 @@ gate('the action surface offers no way to approve a policy refusal', () => {
 });
 
 gate('the tool set the model sees matches what the plugin registers', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const names = [...tools.matchAll(/name: '(computer_[a-z_]+)'/g)].map((m) => m[1]);
   assert(names.length >= 6, `only ${names.length} computer_* tools registered`);
   assert(new Set(names).size === names.length, 'duplicate tool name');
@@ -383,14 +384,14 @@ gate('the tool set the model sees matches what the plugin registers', () => {
 });
 
 gate('screenshots never bypass the host image-route gate', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(!/saveImage|attachments/.test(tools), 'tools.js attaches images itself; the host gate would be bypassed');
   assert(/read_image/.test(tools), 'the capture tool must point at read_image for image-capable routes');
   return 'capture returns a path; read_image stays the gate';
 });
 
 gate('every tool renders with the two-argument contract', async () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const declared = [...tools.matchAll(/name: '(computer_[a-z_]+)'/g)].length;
   // Two spellings of the same contract are both in use: `(_args, value)` and the short `(_a, v)`.
   // What matters is that the renderer takes (args, value) rather than the 1-argument helper.
@@ -421,7 +422,7 @@ gate('every tool renders with the two-argument contract', async () => {
 });
 
 gate('close authority is scoped to the window, not the process', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(!/launched\.has\(/.test(tools), 'tools.js still keys close authority on a pid set: a single-process store app would let the model close unrelated user windows');
   assert(/owned\.get\(`\$\{worker\.epoch\}:\$\{args\.windowId\}`\)/.test(tools), 'the close check does not bind windowId to the worker epoch');
   assert(/owned\.set\(`\$\{worker\.epoch\}:\$\{result\.windowId\}`/.test(tools), 'launch does not claim a per-epoch window identity');
@@ -532,7 +533,7 @@ gate('the overlay is driven from the one choke point that performs input', () =>
   assert(branch !== undefined, 'worker-client no longer has the isAction branch');
   assert(/this\.onActionStart\?\.\(cmd\)/.test(branch), 'the claim is not fired inside the action branch, so some input would go unreported');
   assert(/onActionStart:[\s\S]{0,260}?activity\.claim\(/.test(index), 'index.js does not wire the claim to the activity window');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   // A capture may ask ActivityWindow to hide itself for the sampling window; that is a read-only
   // suspension owned by ActivityWindow, not a second indicator owner. Direct indicator calls remain
   // forbidden in tools.js.
@@ -561,7 +562,7 @@ gate('lease renewal is a whitelist, so internal probes cannot strobe the overlay
   }
   // Every command the tools actually send must be classified, so a new tool cannot silently land
   // in neither bucket (an unclassified read would just stop renewing the lease).
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const sent = new Set([...tools.matchAll(/worker\.call\('([a-z_]+)'/g)].map((m) => m[1]));
   const runtimeOnly = new Set(['set_pointer_mode', 'escape_pressed']); // index.js drives the worker directly
   for (const cmd of sent) {
@@ -676,7 +677,7 @@ gate('the heartbeat feeds the renderer but cannot keep a run alive forever', () 
 });
 
 gate('an idle run closes itself instead of waiting out the whole lease', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const touch = tools.match(/const touch = \(\) => \{([\s\S]*?)\n  \};/)?.[1];
   assert(touch !== undefined, 'touch() is missing: nothing closes a run whose model simply stopped calling tools');
   assert(/store\.running !== true\) return/.test(touch), 'touch() arms a teardown even when no run is lit: a read-only session would schedule a stop for a run that never started');
@@ -705,7 +706,7 @@ gate('an idle run closes itself instead of waiting out the whole lease', () => {
 });
 
 gate('computer_done clears the target it was driving', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const done = tools.match(/name: 'computer_done'([\s\S]*?)\n  \}\)\)\);/)?.[1];
   assert(done !== undefined, 'computer_done is missing');
   assert(/store\.setTarget\(null\)/.test(done), 'computer_done leaves the driven window as the session target: the panel keeps advertising a window the run no longer owns');
@@ -714,7 +715,7 @@ gate('computer_done clears the target it was driving', () => {
 });
 
 gate('computer_done declares the ending: done / blocked / failed', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   const done = tools.match(/name: 'computer_done'([\s\S]*?)\n  \}\)\)\);/)?.[1];
   assert(done !== undefined, 'computer_done is missing');
@@ -761,7 +762,7 @@ gate('Esc is watched on the always-idle overlay channel, so a long worker comman
 });
 
 gate('find_text is a first-class tool, not just a worker command', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/name: 'computer_find_text'/.test(tools), 'computer_find_text is not registered: the worker implements find_text and the click guidance names it, but the model cannot call it');
   const client = readFileSync(join(ROOT, 'src', 'worker-client.js'), 'utf8');
   assert(/'find_text'/.test(client), 'find_text is not in the observation whitelist, so it would neither renew the lease nor beat the overlay');
@@ -772,7 +773,7 @@ gate('every worker command the error messages name is reachable', () => {
   // The regression: worker error text told the model to "call list_windows or resolve_window
   // first" while resolve_window was never exposed as a tool — the advice pointed at a door that
   // did not exist. Any command the worker names in an error must be model-callable.
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const workerSrc = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
   const named = [...workerSrc.matchAll(/Err '[a-z_]+' \([^)]*?([a-z_]+) first/g)].map((m) => m[1]);
   for (const cmd of new Set(named)) {
@@ -925,7 +926,7 @@ gate('the config block is keyed to this package and only writes what it can pers
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/config: \(\) => \(\{ host, port, readOnly/.test(index), 'index.js no longer publishes the bind/read-only facts');
   // One definition for the idle window: the countdown and the report must not drift.
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/idleMs: idleTimeoutMs\(\)/.test(index), 'index.js re-derives the idle window instead of reading idleTimeoutMs()');
   assert(/const idleMs = idleTimeoutMs\(\);/.test(tools), 'the countdown no longer reads idleTimeoutMs(): the number printed would drift from the one enforced');
   return 'keyed by package name; writes pointerMode only; the rest is reported, not editable';
@@ -1056,7 +1057,7 @@ gate('the two snapshot crash sites cannot regress to a null Hashtable key', () =
 });
 
 gate('the snapshot stays cheap and readable for a text model', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   // Default node budget: every node is a COM round-trip AND tokens, so the default must not creep
   // back to the old 300 without someone noticing.
   assert(/maxNodes: args\.maxNodes \?\? 200/.test(tools), 'the snapshot default node budget changed: 200 is the measured speed/size trade');
@@ -1067,7 +1068,7 @@ gate('the snapshot stays cheap and readable for a text model', () => {
 });
 
 gate('computer_snapshot exposes depth and passes it through as maxDepth', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const snap = tools.match(/name: 'computer_snapshot'([\s\S]*?)\n  \}\)\)\);/)?.[1];
   assert(snap !== undefined, 'computer_snapshot is missing');
   // The worker already honours maxDepth (uia-worker.ps1 Build-Snapshot, default 30); the tool
@@ -1083,7 +1084,7 @@ gate('find_text ranks actionable hits first and labels containers', () => {
   // Searching a window title ("插件") matches the window's own Pane and Document first — both huge,
   // both clickable only in the "focus the window" sense. A model reading top-down picks #1 and
   // reports "点不准", even though the coordinates were exact (measured 0 px error on this box).
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const block = tools.match(/const matches = result\.matches \?\? \[\];[\s\S]*?return `\$\{head\}/)?.[0] ?? '';
   assert(block !== '', 'the find_text result block was not found');
   assert(/isContainer/.test(block), 'find_text no longer distinguishes whole-window containers');
@@ -1098,7 +1099,7 @@ gate('a no-op action tells the model it changed nothing', () => {
   // element's Value, and a Button has none — so every successful invoke on a normal button was
   // flagged as a no-op (live report: invoke on e7 "最小化" printed a false warning). The honest
   // test is whether the element exposes a pattern for the requested verb.
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const act = tools.match(/name: 'computer_act'[\s\S]*?\n  \}\)\)\);/)?.[0] ?? '';
   assert(act !== '', 'computer_act is missing');
   assert(!/JSON\.stringify\(result\.before\) === JSON\.stringify\(result\.after\)/.test(act),
@@ -1169,13 +1170,13 @@ gate('locator degradation is reported instead of silently guessed', () => {
   assert(/descriptor_match\s*=\s*'Cmd-DescriptorMatch'/.test(ps), 'descriptor_match is not registered in the handler table');
   assert(/descriptor_match\s*=\s*\d+/.test(ps), 'descriptor_match has no request budget');
   assert(/read-only|Read-only|只读/i.test(ps.match(/function Cmd-DescriptorMatch[\s\S]*?\n\}/)?.[0] ?? ''), 'descriptor_match no longer documents itself as read-only');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(!/worker\.call\('descriptor_match'/.test(tools) || /describeLocator/.test(tools), 'tools.js needs to surface locator confidence when it uses it');
   return 'ladder rungs + matchedBy/degraded/score + read-only probe';
 });
 
 gate('the plan is scored on accuracy, not just speed', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/可作=/.test(tools), 'find_text no longer states which actions a hit supports');
   assert(/容器/.test(tools), 'container hits are no longer labelled');
   assert(/同名/.test(tools), 'same-name collisions are no longer called out');
@@ -1196,7 +1197,7 @@ gate('prepare_batch refuses a bad verb instead of deferring it to commit', () =>
 });
 
 gate('the wait tool asks for a target instead of timing out', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const wait = tools.match(/name: 'computer_wait'[\s\S]*?\n  \}\)\)\);/)?.[0] ?? '';
   assert(wait !== '', 'computer_wait is missing');
   assert(/needsTarget/.test(wait), 'computer_wait no longer checks that a measuring condition names an element');
@@ -1216,7 +1217,7 @@ gate('the whole desktop can be captured, not just one window', () => {
   assert(fn !== '', 'Cmd-CaptureScreen is missing');
   assert(/Get-VirtScreen/.test(fn), 'the screen capture does not read the measured virtual screen');
   assert(/coordinateMap/.test(fn), 'the screen capture publishes no image->screen mapping');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/scope === 'screen'/.test(tools), 'computer_capture has no screen scope');
   assert(/capture_screen/.test(tools), 'computer_capture never calls capture_screen');
   return 'scope="screen" captures every monitor through the measured virtual screen';
@@ -1271,7 +1272,7 @@ gate('a window capture is native 1:1 unless the caller asks for less', () => {
   const screen = ps.match(/function Cmd-CaptureScreen\(\$A\)[\s\S]*?\n\}/)?.[0] ?? '';
   assert(screen !== '', 'Cmd-CaptureScreen is missing');
   assert(/IntArg \$A 'maxDim' 0/.test(screen), 'the desktop capture silently downscales by default again');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(!/\? capArgs\.maxDim : 1600/.test(tools), 'the screen scope still forces a 1600 default on the caller');
   return 'both scopes default to native 1:1; downscaling is opt-in';
 });
@@ -1286,7 +1287,7 @@ gate('find_text issues refs so computer_act can be driven from a search', () => 
   assert(/New-Ref \$entry \$c \$cp \$node/.test(ft), 'find_text no longer issues a ref for each hit');
   assert(/ref\s*=\s*\$\(if \(\$null -ne \$refRec\)/.test(ft), 'find_text does not publish the issued ref on the item');
   assert(/patterns\s*=\s*@\(\$pats\)/.test(ft), 'find_text no longer reports patterns, so the ranking cannot tell commands from text');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/refStr/.test(tools), 'the rendered find_text line does not show the ref');
   return 'every hit carries a usable ref';
 });
@@ -1297,7 +1298,7 @@ gate('find_text ranks by what can actually be clicked', () => {
   //  - sidebar session titles (TreeItem) outranked the real Button "花费".
   // The tiers live in the module-level rankMatch() now, shared with computer_parse's operable
   // list — two copies had already started to drift (F-07/F-42).
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const block = tools.match(/function rankMatch\(m\) \{[\s\S]*?\n\}/)?.[0] ?? '';
   assert(block !== '', 'the shared rankMatch ranking block is missing');
   assert(/isOffscreen === true\) return 5/.test(block), 'offscreen hits are no longer ranked last');
@@ -1328,7 +1329,7 @@ gate('the capability table only names patterns the worker can actually obtain', 
   // LegacyIAccessible fallbacks were dead branches, and describe() reported the name via
   // availablePatterns — so invoke/set_value on a LegacyIAccessible-only element read as "capable"
   // while nothing could ever run. This gate compares the two tables so they cannot diverge again.
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const ps = readFileSync(worker, 'utf8');
   const needed = tools.match(/const NEEDED = \{([\s\S]*?)\n      \};/)?.[1] ?? '';
   assert(needed !== '', 'the NEEDED capability table is missing');
@@ -1352,7 +1353,7 @@ gate('keyboard combos go through the same policy gate as elements', () => {
   // decision point), with its own refusal wording maintained separately from CATEGORIES.
   const guard = readFileSync(join(ROOT, 'src', 'guard.js'), 'utf8');
   assert(/export function classifyKeys\(/.test(guard), 'guard.js does not export classifyKeys');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const key = tools.match(/name: 'computer_key'([\s\S]*?)\n  \}\)\)\);/)?.[0] ?? '';
   assert(key !== '', 'computer_key is missing');
   assert(/classifyKeys\(/.test(key), 'computer_key does not route through guard.classifyKeys');
@@ -1369,7 +1370,7 @@ gate('keyboard combos go through the same policy gate as elements', () => {
 gate('a native-scale capture says its coordinates are usable', () => {
   // scale=1 means image pixels ARE screen pixels; telling the model "已缩放、不能直接当屏幕坐标点"
   // there is false and makes it do arithmetic it does not need.
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/const native = result\.scaleX === 1/.test(tools), 'the capture no longer detects a 1:1 image');
   assert(/可以直接点击图像中的坐标/.test(tools), 'the native capture no longer tells the model coordinates are direct');
   assert(!/已缩放到 maxDim，不能直接当屏幕坐标点/.test(tools), 'the unconditional "cannot be used as screen coordinates" text is back');
@@ -1378,7 +1379,7 @@ gate('a native-scale capture says its coordinates are usable', () => {
 
 gate('desktop capture hides the indicator while sampling', () => {
   const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   assert(/async withoutIndicator\(fn\)/.test(activity), 'ActivityWindow has no capture suspension');
   assert(/phase: 'hidden'/.test(activity), 'capture suspension does not hide the indicator');
   assert(/phase: this\.phase === 'stopped' \? 'stopped' : 'acting'/.test(activity), 'capture suspension does not restore the run phase');
@@ -1447,7 +1448,7 @@ gate('observations carry position metadata and the renderer truncates it', () =>
   assert(/function Window-ObservationHeader/.test(ps), 'the worker has no observation header helper');
   assert(/FocusedElement/.test(ps), 'the observation header does not read the UIA focus');
   assert(/focusInWindow/.test(ps), 'the observation header does not compare the focus pid with the window');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const line = tools.match(/function observationLine\([\s\S]*?\n\}/)?.[0] ?? '';
   assert(line !== '', 'tools.js has no observationLine renderer');
   assert(/foreground/.test(line) && /focusInWindow/.test(line), 'observationLine ignores the focus/foreground fields');
@@ -1457,7 +1458,7 @@ gate('observations carry position metadata and the renderer truncates it', () =>
 });
 
 gate('computer_type offers the clipboard channel', () => {
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   // P-05 ①: the tool advertises the via enum, and the description must warn about the one
   // destructive side effect (the clipboard is overwritten and not restored).
   assert(/via: \{ type: 'string', enum: \['keyboard', 'clipboard'\]/.test(tools), 'computer_type has no via keyboard|clipboard parameter');
@@ -1480,13 +1481,28 @@ gate('commit_batch diffs top-level windows and the renderer warns without noise'
   assert((cb.match(/RootWindows/g) ?? []).length >= 2, 'commit_batch no longer enumerates root windows around phase 2');
   assert(/newWindows/.test(cb), 'commit_batch does not report newWindows');
   assert(/indicatorPid/.test(cb), 'commit_batch cannot exclude the indicator overlay process from the diff');
-  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  const tools = toolsSource();
   const note = tools.match(/function newWindowNote\([\s\S]*?\n\}/)?.[0] ?? '';
   assert(note !== '', 'tools.js has no newWindowNote renderer');
   assert(/dsh-yuping-indicator/.test(note), 'newWindowNote does not exclude the indicator overlay window');
   assert(/indicatorPid/.test(note), 'newWindowNote does not filter the indicator pid');
   assert(/newWindowNote\(committed\.newWindows/.test(tools), 'computer_run never renders the window diff');
   return 'hwnd diff around phase 2 with indicator-pid exclusion; renderer filters again and renders nothing when clean';
+});
+
+gate('the split tool modules actually resolve and register as a graph', () => {
+  // Text gates read the concatenation; this one loads the real ESM graph (host SDK stubbed) and
+  // registers every tool, so a missing import or a wrong relative depth fails here instead of
+  // killing the plugin on the next host start.
+  const out = execFileSync(process.execPath, [join(ROOT, 'scripts', 'load-tools.mjs')], { encoding: 'utf8', timeout: 60000 });
+  assert(/18\/18 tools registered/.test(out), `the module graph did not register all tools: ${out.trim().slice(0, 300)}`);
+  const tools = toolsSource();
+  for (const rel of ['src/tools/runtime.js', 'src/tools/format.js', 'src/tools/ocr.js', 'src/tools/recipes.js', 'src/tools/defs/observe.js', 'src/tools/defs/act.js', 'src/tools/defs/pointer.js', 'src/tools/defs/lifecycle.js', 'src/tools/index.js']) {
+    assert(existsSync(join(ROOT, rel)), `${rel} is missing from the split`);
+  }
+  assert(!existsSync(join(ROOT, 'src', 'tools.js')), 'src/tools.js came back: one tool source or the other, not both');
+  assert(/TOOLS_FILES/.test(readFileSync(join(ROOT, 'scripts', 'lib', 'sources.mjs'), 'utf8')), 'sources.mjs no longer declares the concatenation order');
+  return `graph loads: ${out.trim().split('\n').pop()}`;
 });
 
 await Promise.all(inflight); // async gates must settle before the summary counts them

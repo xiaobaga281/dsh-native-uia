@@ -189,13 +189,25 @@ find_text 或提高 depth/maxNodes 深挖。
 ## 架构
 
 ```
-cordis apply()  ──►  src/tools.js   模型面工具 + defineTool
+cordis apply()  ──►  src/tools/index.js   工具清单 + 注册包装（touch/自熄/dispose）
+                        defs/observe.js     窗口列表 / 快照 / 找字 / 解析 / 截图
+                        defs/act.js         act / run / wait / resolve_window / replay
+                        defs/pointer.js     click / drag / scroll / type / key
+                        defs/lifecycle.js   launch / close / done
+                        format.js           观测文本渲染（纯函数）
+                        ocr.js              OCR 行重组与覆盖判定（纯函数）
+                        recipes.js          配方落盘 / 读取 / 占位替换（纯函数 + fs）
+                        runtime.js          STR/INT 等 schema 常量、str()、windowOf()
                     src/guard.js    唯一的策略判定点（含 classifyKeys/classifyBatch/classifyLoop，worker 不含策略）
                     src/worker-client.js  stdio JSON-lines，ASCII 转义
                     src/dashboard.js     127.0.0.1 状态接口（/api/state、/api/summary、/api/action）
                     worker/uia-worker.ps1  PowerShell 5.1 + System.Windows.Automation
                     worker/ps-stdio.ps1    两 PS 进程共享的 stdio JSON 框架（dot-source，Send-Ok/Send-Err 留在各自宿主）
 ```
+
+工具源码按域拆分，但**只有一份**：`scripts/lib/sources.mjs` 用 `TOOLS_FILES` 规定拼接顺序，
+回归用的 `loadToolsSource` 和 70 道静态闸门都读同一份拼接结果，所以"某个规则只在被拆走的
+文件里成立"这种漂移不可能悄悄发生。
 
 worker 是**独立进程**：UIA 调用能阻塞，进程内跑会拖死宿主事件循环；官方
 `dsh-host-directory-picker-native` 出于同一理由也把 Win32/COM 调用放进子进程。

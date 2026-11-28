@@ -1,0 +1,420 @@
+import { classify, classifyBatch } from '../../guard.js';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { defineTool } from '@deepseek-ai/dsh-tools';
+import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
+import { renderResults, stoppedNote, newWindowNote, preparationFailure, locatorNotes } from '../format.js';
+import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
+
+/**
+ * Tools of the act domain. Every one takes the shared `d` bundle built by registerTools: the
+ * register wrapper (idle touch + dispose tracking), the worker, the store and the run's finish
+ * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
+ */
+export function registerAct(d) {
+  const { worker, store, activity, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
+  // The blocks below keep their original indentation so the gate regexes (which were written
+  // against the single-file source) still match the concatenated view byte for byte.
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_act',
+    description: 'Perform one UI Automation action on one element by its ref from a current snapshot: invoke | set_value | toggle | select | expand | collapse | scroll_up | scroll_down | focus | text_append. Delivered in the background: the cursor does not move and focus is not stolen.',
+    parameters: {
+      windowId: { ...STR, required: true },
+      ref: { ...STR, required: true, description: 'Element ref from the newest snapshot of this window' },
+      action: { type: 'string', enum: ['invoke', 'set_value', 'toggle', 'select', 'expand', 'collapse', 'scroll_up', 'scroll_down', 'focus', 'text_append'], required: true },
+      value: { ...STR, description: 'Text for set_value / text_append' },
+      revision: { ...INT, description: 'The revision the ref came from; omit to use the newest snapshot' },
+      verify: { type: 'json', description: 'Optional {type, expect, timeoutMs} check run locally right after the action' },
+    },
+    output: { schema: STR, render: (_args, value) => text(value) },
+    timeoutMs: 60000,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      const label = `${args.action} ${args.ref}${args.value ? ` "${str(args.value, 30)}"` : ''}`;
+      const described = await worker.call('describe', { ref: args.ref });
+      const outcome = classify({ action: args.action, descriptor: described });
+      if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_act', ...args, descriptor: described });
+      const result = await worker.call('act', {
+        ref: args.ref,
+        action: args.action,
+        value: args.value,
+        revision: args.revision,
+        verify: args.verify,
+        mode: store.pointerMode,
+        // Node's 30 s default is the only hard cap otherwise: the worker widens its own budget to
+        // args.timeoutMs+2500, so a verify window near the tool cap would hit the Node timeout
+        // first and the late reply would be dropped as an unknown id.
+      }, { timeoutMs: 68000 });
+      store.actionDone(1);
+      // A missed verify must not read as a passed step: applied stays true (the action WAS
+      // delivered), but the step status, the opening word and the follow-up advice all have to
+      // say "delivered, not confirmed" — otherwise the model retries a click that may already
+      // have fired (the batch path hard-stops on verify_failed; the single path used to sail on).
+      const verifyMissed = result.verify != null && result.verify.matched !== true;
+      store.step({
+        label,
+        status: verifyMissed ? 'verify_failed' : (result.status ?? (result.applied === false ? 'failed' : 'passed')),
+        ms: result.ms,
+        verify: result.verify?.type ? `${result.verify.type}:${result.verify.matched === true ? 'matched' : 'unmatched'}` : null,
+        detail: result.detail,
+      });
+      // Only show before/after when the element actually has a value to show. A Button reports an
+      // empty Value, and printing before="" after="" invites the reader to think "nothing changed".
+      const hasValue = (v) => v !== undefined && v !== null && String(v) !== '';
+      const state = (hasValue(result.before) || hasValue(result.after))
+        ? ` before=${JSON.stringify(result.before ?? null)} after=${JSON.stringify(result.after ?? null)}`
+        : '';
+      // The verify verdict in the same Chinese shape the batch path renders (the old English
+      // "verify=value_equals:unmatched" detail was a third format for the same data), plus the
+      // observed reading the worker captured while waiting — that is what tells "还没生效" apart
+      // from "值就不对".
+      const verifyText = result.verify ? ` 校验=${result.verify.matched === true ? '命中' : '未命中'}(${result.verify.type ?? '?'})` : '';
+      const effect = result.verify ? (result.verify.matched === true ? ' 效果=校验命中' : ' 效果=校验未命中') : '';
+      const observed = verifyMissed && result.verify.observed !== undefined && result.verify.observed !== null
+        ? ` 当前读数=${JSON.stringify(result.verify.observed)}`
+        : '';
+      const missNote = verifyMissed
+        ? '\n⚠ 校验未命中（动作已送达）：可原样重试一次；仍不生效就用 computer_find_text 重新定位（同名元素加 nth）或重新 computer_snapshot 后再操作，不要连续盲重试。'
+        : '';
+      // A warning must name a real failure. before===after is NOT one: `before`/`after` read the
+      // element's Value, and a Button has no Value at all — so every successful invoke on a normal
+      // button reported before="" after="" and got flagged as "no state change". The honest test is
+      // the element's own capabilities: if it exposes no pattern for this verb, the call could not
+      // have done anything; if it does, the pattern ran and the caller should verify with `verify`
+      // (or a fresh snapshot) rather than be told its action was a no-op.
+      // Only patterns the managed UIA client can actually obtain (they must exist in the worker's
+      // $patternTypes table, which has no LegacyIAccessible entry — there is no managed type for
+      // it, so listing it here made the invoke/set_value checks pass on a name GetPattern could
+      // never resolve; the same logic rules out ScrollItem, which the worker's scroll path does
+      // not fetch either). focus is deliberately absent: it needs no pattern at all (plain
+      // SetFocus), and requiring one made every focus call read as incapable.
+      const NEEDED = {
+        invoke: ['Invoke'],
+        set_value: ['Value'],
+        text_append: ['Value'],
+        toggle: ['Toggle'],
+        select: ['SelectionItem'],
+        expand: ['ExpandCollapse'],
+        collapse: ['ExpandCollapse'],
+        scroll_up: ['Scroll'],
+        scroll_down: ['Scroll'],
+      };
+      const have = Array.isArray(described?.availablePatterns) ? described.availablePatterns : [];
+      const need = NEEDED[String(args.action)] ?? [];
+      const capable = need.length === 0 || need.some((p) => have.includes(p));
+      const noop = result.applied === false || !capable;
+      // Two different failures get two different words: "applied=false" is the worker saying the
+      // action was NOT delivered; a missing pattern in the capability table means it WAS delivered
+      // (via=uia) but may have done nothing — saying "已执行…没有真正执行" to that case read as a
+      // contradiction, so the honest wording names the uncertainty instead.
+      const warn = noop
+        ? (result.applied === false
+          ? `\n⚠ 这一步没有真正执行：worker 报告动作未送达（applied=false）。`
+          : `\n⚠ 能力存疑：${args.ref}（${described?.controlType ?? '未知类型'}）的能力表里没有 ${args.action} 所需的 pattern（需要 ${need.join(' 或 ')}），它支持 [${have.join(',') || '无'}]。`
+            + `动作已按 ${result.via ?? 'uia'} 送达，但可能没有生效——请加 verify 或重新快照确认界面后再继续；`
+            + `或改用支持该动作的元素（例如这类元素通常用 focus 或直接 click 坐标）。`)
+        : '';
+      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}`;
+    },
+  })));
+
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_run',
+    description: 'Execute a planned batch of desktop actions in one call. All targets must already exist before the batch starts; split a menu-opening action from actions on its newly created items. Use refs or by descriptors with name, nameExact (default true), controlType, className, automationId, nth or nearPoint. For changing labels, use a stable substring with nameExact:false. Every step is policy-checked; performedCount counts delivered actions even if their verification fails.',
+    parameters: {
+      windowId: { ...STR, required: true },
+      goal: { ...STR, required: true, description: 'One sentence describing the outcome this batch produces; stored with the recipe' },
+      steps: { ...JSON_ARR, required: true, description: '[{ref|by, action, value?, verify?, timeoutMs?}]' },
+      saveRecipe: { ...BOOL, description: 'Save a replayable recipe when every step passes (default true)' },
+    },
+    output: { schema: STR, render: (_args, value) => text(value) },
+    timeoutMs: 180000,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      const steps = Array.isArray(args.steps) ? args.steps : [];
+      if (steps.length === 0) return 'computer_run 需要非空的 steps 数组';
+      const prepared = await worker.call('prepare_batch', { steps, windowId: args.windowId }, { timeoutMs: 188000 });
+      const prepError = preparationFailure(prepared, steps.length);
+      if (prepError) {
+        store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'failed', detail: prepError });
+        return prepError;
+      }
+      const descriptors = prepared.descriptors ?? [];
+      const batchDeny = classifyBatch(steps, descriptors);
+      if (batchDeny) {
+        store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'blocked', detail: `第 ${batchDeny.index} 步：${batchDeny.refusal}` });
+        return `${refuse(batchDeny, { tool: 'computer_run', goal: args.goal, stepIndex: batchDeny.index, step: steps[batchDeny.index], descriptor: descriptors[batchDeny.index] ?? null })}\n这一批一个动作都没执行（performedCount=0）。`
+          + '\n去掉或替换被拒的那一步，再重新提交整批。';
+      }
+      // commit_batch Err 之前裸抛给模型：面板 step 缺一条记录，自纠引导只能靠模型自己猜。
+      // 按 code 翻译成下一步该做什么。
+      let committed;
+      try {
+        // indicatorPid lets the worker's window diff exclude our own overlay capsule (it lights
+        // asynchronously at claim, so a cold first batch can genuinely "see" it appear). 0 when
+        // the overlay is down — the diff then just reports what it saw.
+        committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId: args.windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 188000 });
+      } catch (error) {
+        const code = String(error?.code ?? '');
+        // 用户在批次在飞时按 Esc / 面板终止（index.js 的 Esc 路径与 kill 同一收尾：关掉 worker），
+        // 在飞的 commit_batch 以 WorkerDeadError 落到这里。这批不是「一个动作都没有执行」：
+        // 已送达的步骤不回滚，剩余步骤不再执行，也绝不能回话「通过」或落配方。
+        if (code === 'worker_dead') {
+          const byUser = store.killed === true;
+          const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：批次在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定怎么继续。`;
+          store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'failed', detail });
+          return detail;
+        }
+        const guide = code === 'stale_revision' || code === 'revision_mismatch'
+          ? '批次修订号已过期（界面在此期间更新过，一个动作都没有执行）。直接重新发起同样的 computer_run 即可——会自动重新 prepare，不需要手动刷新。'
+          : code === 'descriptor_unresolved'
+            ? '至少一个步骤的描述符解析不到元素，一个动作都没有执行。先用 find_text / computer_snapshot 更新定位；目标若由前一步才生成，请拆成两批执行。'
+            : code === 'unknown_window'
+              ? `窗口 ${args.windowId} 已不存在或尚未登记。先用 computer_windows / computer_resolve_window 拿到有效 windowId 再重发。`
+              : `commit_batch 失败（${code || 'worker_error'}）：${error?.message ?? error}。一个动作都没有执行；先重新观察窗口再重试。`;
+        const detail = `批量未执行（performedCount=0）：${guide}`;
+        store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'failed', detail });
+        return detail;
+      }
+      // 轻点 Esc 未必来得及杀掉 worker：单线程的 worker 把排队的 shutdown 命令放在批次之后，
+      // 批次可能先跑完、结果正常返回。此时 killed 闩锁仍亮着，是「用户在本批在飞期间要求停止」
+      // 的唯一可靠信号——必须挡住配方落盘，并把回话从「通过」改成「已终止」。
+      const userStopped = store.killed === true;
+      const results = committed.results ?? [];
+      for (const r of results) {
+        store.step({ label: `第 ${r.index} 步 ${r.action} ${r.ref ?? ''}`, status: r.status, ms: r.ms, verify: r.verify, detail: r.detail });
+      }
+      store.actionDone(committed.performedCount ?? results.filter((r) => r.performed === true).length);
+      const allPassed = !userStopped && committed.stoppedAt === null && results.length === steps.length && results.every((r) => r.status === 'passed');
+      let recipeNote = '';
+      if (allPassed && args.saveRecipe !== false) {
+        const name = await saveRecipe(recipeDir, {
+          goal: args.goal,
+          window: descriptors[0]?.ownerWindow ?? windowOf(store, args.windowId),
+          revision: prepared.revision,
+          steps: steps.map((step, i) => ({
+            action: step.action,
+            value: step.value,
+            verify: step.verify,
+            by: step.by ? structuredClone(step.by) : recipeBy(descriptors[i]),
+          })),
+        });
+        recipeNote = `\n已存配方：${name}（之后用 computer_replay 回放）`;
+      }
+      const cancelledNote = (userStopped || committed.status === 'cancelled')
+        ? '\n用户已终止本轮（Esc/面板）：已完成的动作不回滚。'
+        : '';
+      // stoppedNote branches on committed.status: a user Esc gets "pause and ask", not the
+      // "re-observe and continue" wording a failed/verify_failed stop gets.
+      const stopped = stoppedNote(committed);
+      // A dialog that popped mid-batch must not wait for the model's next observation —
+      // render the hwnd diff (worker already excluded our overlay pid; this filters again).
+      return `${renderResults(results, committed.performedCount ?? 0)}${stopped}${cancelledNote}${recipeNote}${newWindowNote(committed.newWindows, activity?.indicator?.proc?.pid ?? 0)}${locatorNotes(descriptors, results)}`;
+    },
+  })));
+
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_wait',
+    description: 'Wait for a desktop condition instead of guessing sleeps: {type:"element_appears"|"element_gone"|"name_contains"|"value_equals"|"value_changed"|"no_change"|"enabled_is", by|ref, expect}. element_appears/element_gone take a `by` descriptor and need no ref; every other type must name its target with `ref` or `by`, otherwise the wait has nothing to measure and fails with "target missing". Resolves locally inside the worker. Example: after a submit action, {type:"no_change", ref:"e5"} means "the UI has settled" — it matches when the element keeps its current value for the whole window, so you stop guessing sleep durations before taking the next observation.',
+    parameters: {
+      windowId: { ...STR, required: true },
+      condition: { type: 'json', required: true, description: '{type, expect?, by?, ref?} — see the tool description for which types need a target' },
+      timeoutMs: { ...INT, description: 'How long to keep polling the condition (default 10000). Effective cap ~90s: a longer value is cut off by this tool budget.' },
+    },
+    output: { schema: STR, render: (_args, value) => text(value) },
+    timeoutMs: 90000,
+    async execute(args) {
+      const cond = args.condition ?? {};
+      const type = String(cond.type ?? '');
+      // Catch the mistake before the worker burns its whole timeout: the four measurement types
+      // read a property of ONE element, so without ref/by there is nothing to measure. The old
+      // path returned "matched:false, error:element_gone" after waiting the full budget, which
+      // reads as "the element disappeared" rather than "you never named one".
+      const needsTarget = ['name_contains', 'value_equals', 'value_changed', 'no_change', 'enabled_is'].includes(type);
+      const hasTarget = [cond.ref, cond.by].some((v) => v !== undefined && v !== null && (typeof v === 'string' ? v !== '' : true));
+      if (needsTarget && !hasTarget) {
+        return `条件 type="${type}" 需要指定 ref 或 by（它要读某个元素的属性来判定）。
+例如：{type:"name_contains", by:{controlType:"Button", name:"确定"}, expect:"确定"}
+或先 snapshot 拿到 ref，再用 {type:"value_equals", ref:"e12", expect:"..."}。
+如果只是想等元素出现/消失，用 type:"element_appears" 或 "element_gone"（它们只需要 by）。`;
+      }
+      // Pass the budget down (tool cap 90s + 8s headroom): the worker widens its own budget to
+      // args.timeoutMs+2500, so with the Node 30 s default a long wait died on the Node side while
+      // the worker kept polling, and the late reply was dropped.
+      const result = await worker.call('wait', { windowId: args.windowId, condition: cond, timeoutMs: args.timeoutMs ?? 10000 }, { timeoutMs: 98000 });
+      const detail = [];
+      if (result.observed !== undefined) detail.push(`observed=${JSON.stringify(result.observed)}`);
+      if (result.error !== undefined) detail.push(`error=${result.error}`);
+      if (result.observedName !== undefined) detail.push(`name=${JSON.stringify(result.observedName)}`);
+      const tail = detail.length === 0 ? '' : `（${detail.join(' ')}）`;
+      const verdict = result.matched === true ? '条件命中' : '等待超时';
+      // A timeout with "target missing" means the target was never resolvable, not that it was slow.
+      const shape = result.matched !== true && result.error === 'element_gone'
+        ? '：目标元素始终没解析到——检查 by 描述符是否与元素实际的名字/类型一致'
+        : '';
+      return `${verdict}，耗时 ${result.ms}ms${tail}${shape}`;
+    },
+  })));
+
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_resolve_window',
+    description: 'Resolve (or wait for) a window by pid, title, class, or titleRegex and get its current windowId. Use it after a window restarts, retitles, or when a snapshot-era windowId went stale: windowIds are per-worker-generation, so a relaunched app gets a new one. This is the lookup the worker error messages refer to.',
+    parameters: {
+      windowId: { ...STR, description: 'a known windowId to re-resolve (e.g. "w1")' },
+      pid: { ...INT, description: 'process id to match' },
+      title: { ...STR, description: 'window title substring (case-insensitive)' },
+      titleRegex: { ...STR, description: 'regular expression to match the title against' },
+      class: { ...STR, description: 'window class name substring' },
+      titleExact: { ...BOOL, description: 'title must equal the given string instead of containing it' },
+      timeoutMs: { ...INT, description: 'how long to keep polling for the window to appear (default 4000, max bounded by the tool budget)' },
+    },
+    output: { schema: STR, render: (_args, value) => text(value) },
+    isConcurrencySafe: true,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      const given = [args.windowId, args.pid, args.title, args.titleRegex, args.class].some((v) => v !== undefined && String(v) !== '');
+      if (!given) return 'computer_resolve_window 需要 windowId / pid / title / titleRegex / class 之一';
+      const result = await worker.call('resolve_window', {
+        windowId: args.windowId ? String(args.windowId) : '',
+        pid: args.pid,
+        title: args.title,
+        titleRegex: args.titleRegex,
+        class: args.class,
+        titleExact: args.titleExact === true,
+        timeoutMs: args.timeoutMs,
+        // The worker widens its budget to args.timeoutMs+2500; keep that inside the Node default
+        // instead of letting a huge caller timeout die on this side.
+      }, { timeoutMs: Math.min((Number(args.timeoutMs) || 4000) + 8000, 28000) });
+      store.setTarget(result);
+      // Window state decides the next move: a minimized window has no usable screen rect (pixel
+      // coordinates from a stale snapshot point at nothing), and a background window cannot take
+      // focus/pixel actions without being raised first. Name the state and the fix in one line.
+      const states = [result.isForeground ? '前台' : '不在前台', result.isMinimized === true ? '已最小化' : ''].filter(Boolean).join('、');
+      const advice = result.isMinimized === true
+        ? '（已最小化，建议先最大化/恢复窗口再取坐标或做像素操作）'
+        : (result.isForeground ? '' : '（当前不在前台；需要 focus 或像素路径时先把它带到前台）');
+      return `已解析窗口 ${result.windowId}：pid=${result.pid} "${str(result.title, 50)}" ${Math.round(result.rect?.w ?? 0)}x${Math.round(result.rect?.h ?? 0)}${states ? `  [${states}]` : ''}${advice}`;
+    },
+  })));
+
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_replay',
+    description: 'Re-run a saved recipe from a previous successful batch. Element identity is resolved by descriptor, so it survives layout drift; every step still passes the same policy check.',
+    parameters: {
+      name: { ...STR, required: true, description: 'Recipe name from computer_run output, or list them with names="list"' },
+      params: { type: 'json', description: 'Values substituted for {{placeholders}} in the recipe step values' },
+      names: { ...STR, description: 'Pass "list" to see the saved recipes instead of running one' },
+    },
+    output: { schema: STR, render: (_args, value) => text(value) },
+    timeoutMs: 180000,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      if (args.names === 'list') {
+        const names = await listRecipes(recipeDir);
+        return names.length === 0 ? '还没有保存任何配方' : names.join('\n');
+      }
+      if (!args.name) return 'computer_replay 需要 name，或者用 names="list" 先看清单';
+      const recipe = await loadRecipe(recipeDir, args.name);
+      if (recipe === null) return `没有名为 "${args.name}" 的配方（用 names="list" 查看）`;
+      const steps = recipe.steps.map((step) => ({
+        action: step.action,
+        value: substitute(step.value, args.params ?? {}),
+        verify: step.verify,
+        by: step.by,
+      }));
+      const windowId = recipe.window?.windowId ?? null;
+      const prepared = await worker.call('prepare_batch', { steps, windowId, rebindBy: true });
+      const prepError = preparationFailure(prepared, steps.length);
+      if (prepError) {
+        // A failed replay used to return invisibly to the control page: without a store.step the
+        // console showed nothing about the replay the model just attempted.
+        store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail: prepError });
+        return prepError;
+      }
+      const descriptors = prepared.descriptors ?? [];
+      const batchDeny = classifyBatch(steps, descriptors);
+      if (batchDeny) return refuse(batchDeny, { tool: 'computer_replay', recipe: args.name, stepIndex: batchDeny.index, descriptor: descriptors[batchDeny.index] ?? null });
+      let committed;
+      try {
+        // mode rides on every act/commit_batch (the worker's declared contract): without it a
+        // replay after a control-page kill always ran background and UIA-hostile elements lost
+        // their pixel fallback.
+        committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 });
+      } catch (error) {
+        // 与 computer_run 同一条在飞批次被终止路径（Esc/面板关 worker）：worker_dead 不裸抛，
+        // 已送达的步骤不回滚，剩余步骤不再执行。其余 Err（revision/descriptor/unknown_window）
+        // 也按 code 翻译成自纠指引，而不是把裸 WorkerCommandError 丢给模型。
+        if (!['worker_dead', 'stale_revision', 'revision_mismatch', 'descriptor_unresolved', 'unknown_window'].includes(String(error?.code ?? ''))) throw error;
+        const code = String(error?.code ?? '');
+        // worker_dead 是「在飞回放被打断」，与「一个动作都没有执行」的预检类错误不同框：
+        // performedCount 未知，不能套「回放未执行（performedCount=0）」的话术。
+        if (code === 'worker_dead') {
+          const byUser = store.killed === true;
+          const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：回放在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定是否重放。`;
+          store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
+          return detail;
+        }
+        const guide = code === 'stale_revision' || code === 'revision_mismatch'
+          ? '配方修订号已过期（界面在此期间更新过，一个动作都没有执行）。直接重新发起同样的 computer_replay 即可——会自动重新 prepare。'
+          : code === 'descriptor_unresolved'
+            ? '配方里至少一个步骤解析不到元素，一个动作都没有执行。先 computer_find_text / computer_snapshot 找到目标，必要时用 computer_run 重新执行并保存新配方。'
+            : code === 'unknown_window'
+              ? '配方记录的窗口已不存在或尚未登记。先用 computer_windows / computer_resolve_window 找到该应用的新 windowId。'
+              : `${error?.message ?? error}。`;
+        const detail = `回放未执行（performedCount=0）：${guide}`;
+        store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
+        return detail;
+      }
+      const replayResults = committed.results ?? [];
+      for (const r of replayResults) {
+        store.step({ label: `回放 ${args.name} 第 ${r.index} 步 ${r.action}`, status: r.status, ms: r.ms, verify: r.verify, detail: r.detail });
+      }
+      store.actionDone(committed.performedCount ?? 0);
+      const replayCancelled = (store.killed === true || committed.status === 'cancelled')
+        ? '\n用户已终止本轮（Esc/面板）：已完成的动作不回滚。'
+        : '';
+      // A replay that stopped mid-way is the moment the recipe's locators are proven stale — the
+      // one event that should feed the new positions BACK into the recipe (sediment was one-way).
+      // Descriptors that only matched by relaxing the match carry the fresh identity; write them
+      // into the failed recipe so the next replay starts from the updated locator.
+      let rebindNote = '';
+      if ((committed.stoppedAt ?? null) !== null && committed.status !== 'cancelled') {
+        let touched = 0;
+        for (const d of descriptors) {
+          if (d && d.matchedBy && d.matchedBy !== 'strict' && Number.isInteger(d.index) && recipe.steps[d.index]) {
+            const by = recipeBy(d);
+            if (by) { recipe.steps[d.index].by = by; touched++; }
+          }
+        }
+        if (touched > 0) {
+          try {
+            await writeFile(join(recipeDir, `${args.name}.json`), JSON.stringify({ ...recipe, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+            rebindNote = `\n已把 ${touched} 步的新定位写回配方「${args.name}」（下次回放从新位置解析）。`;
+          } catch { /* best-effort sediment: a failed write must not fail the replay report */ }
+        }
+      }
+      // Same stop wording as computer_run, including the Esc branch: a replay that stops must
+      // tell the model to re-observe (or pause for the user) instead of just listing the tail.
+      return `回放「${args.name}」（目标：${str(recipe.goal, 70)}）\n${renderResults(replayResults, committed.performedCount ?? 0)}${stoppedNote(committed)}${replayCancelled}${rebindNote}${newWindowNote(committed.newWindows, activity?.indicator?.proc?.pid ?? 0)}${locatorNotes(descriptors, replayResults)}`;
+    },
+  })));
+
+  // ---- physical (foreground) action tools: the human-action set -------------------------------
+  // These drive the real cursor/keyboard and are visible. Coordinates are physical screen pixels, the
+  // same space snapshot rects and find_text centers use. Every click/drag/scroll MUST name the window
+  // it lands in (expect.windowId) so it can never click blind across the whole desktop, and the point
+  // is run through the same destructive-text guard by resolving what is actually under it first.
+  const classifyPoint = async (x, y) => {
+    const t = await worker.call('pointer_target', { x, y });
+    const under = t?.under ?? t;
+    return classify({ action: 'invoke', descriptor: { title: under?.title, className: under?.class ?? under?.hitClass, name: under?.app } });
+  };
+  const pointArgs = (args) => ({ x: Number(args.x), y: Number(args.y) });
+  const needPoint = (args) => (typeof args.x !== 'number' || typeof args.y !== 'number' ? '需要数值坐标 x、y（物理像素，和快照 rect / find_text center 同一坐标空间）' : null);
+
+}
