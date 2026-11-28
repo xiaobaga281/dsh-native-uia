@@ -9,6 +9,13 @@ import { STR, INT, BOOL, text, str, aborted } from '../runtime.js';
  */
 export function registerPointer(d) {
   const { worker, store, register, refuse, touch } = d;
+  // One normaliser for every tool that takes held keys: array or "ctrl+shift" string both work, and
+  // the worker re-validates (an unknown modifier becomes bad_arg there, not a silent no-op here).
+  const normMods = (value) => {
+    if (value === undefined || value === null || value === '') return [];
+    const list = Array.isArray(value) ? value : String(value).split('+');
+    return list.map((m) => String(m).trim().toLowerCase()).filter(Boolean);
+  };
   // The blocks below keep their original indentation so the gate regexes (which were written
   // against the single-file source) still match the concatenated view byte for byte.
 
@@ -35,6 +42,8 @@ export function registerPointer(d) {
       x: { ...INT, required: true }, y: { ...INT, required: true },
       button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'default left' },
       double: { ...BOOL, description: 'double-click' },
+      triple: { ...BOOL, description: 'triple-click (select a paragraph / whole line); implies not double' },
+      modifiers: { type: 'array', items: { type: 'string' }, description: 'held during the click: ctrl / shift / alt / win — e.g. ["ctrl"] to add to a selection' },
       durationMs: { ...INT, description: 'cursor glide time (default auto by distance)' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
@@ -45,10 +54,12 @@ export function registerPointer(d) {
       const { x, y } = pointArgs(args);
       const outcome = await classifyPoint(x, y);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_click', ...args });
-      const r = await worker.call('pointer_click', { x, y, button: args.button, double: args.double, durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });
+      const r = await worker.call('pointer_click', { x, y, button: args.button, double: args.double, triple: args.triple, mods: normMods(args.modifiers), durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });
       store.actionDone(1);
       store.step({ label: `点击 (${x},${y})`, kind: 'pointer', status: 'passed', ms: r.ms, detail: `via=${r.via} under=${str(r.under?.title ?? r.under?.class, 40)}` });
-      return `已点击 (${x},${y}) ${args.button || 'left'}${args.double ? ' 双击' : ''}，耗时 ${r.ms}ms，落点窗口 "${str(r.under?.title ?? '', 50)}"`;
+      const held = r.mods ? ` 按住 ${r.mods}` : '';
+      const kind = r.triple ? ' 三击' : r.double ? ' 双击' : '';
+      return `已点击 (${x},${y}) ${args.button || 'left'}${kind}${held}，耗时 ${r.ms}ms，落点窗口 "${str(r.under?.title ?? '', 50)}"`;
     },
   })));
 
@@ -87,6 +98,7 @@ export function registerPointer(d) {
       x: { ...INT, required: true }, y: { ...INT, required: true },
       direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
       clicks: { ...INT, description: 'wheel notches, 1..50' },
+      modifiers: { type: 'array', items: { type: 'string' }, description: 'held during the scroll: ["ctrl"] = zoom, ["shift"] = horizontal pan' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 20000,
@@ -96,10 +108,11 @@ export function registerPointer(d) {
       const { x, y } = pointArgs(args);
       const outcome = await classifyPoint(x, y);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_scroll', ...args });
-      const r = await worker.call('pointer_scroll', { x, y, direction: args.direction, clicks: args.clicks, expect: { windowId: String(args.windowId) } });
+      const r = await worker.call('pointer_scroll', { x, y, direction: args.direction, clicks: args.clicks, mods: normMods(args.modifiers), expect: { windowId: String(args.windowId) } });
       store.actionDone(1);
       store.step({ label: `滚动 ${args.direction || 'down'} @(${x},${y})`, kind: 'pointer', status: 'passed', ms: r.ms });
-      return `已在 (${x},${y}) ${args.direction || 'down'} 滚动 ${r.clicks} 格，耗时 ${r.ms}ms`;
+      const held = r.mods ? `（按住 ${r.mods}）` : '';
+      return `已在 (${x},${y}) ${args.direction || 'down'} 滚动 ${r.clicks} 格${held}，耗时 ${r.ms}ms`;
     },
   })));
 
@@ -136,6 +149,8 @@ export function registerPointer(d) {
     description: 'Press one key or a hotkey combo on the physical keyboard: "enter", "tab", "esc", "f5", "down", "ctrl+c", "ctrl+shift+s", "alt+tab". Letters/digits and named keys (see worker) supported.',
     parameters: {
       keys: { ...STR, required: true, description: 'single key or modifiers joined by +, e.g. "ctrl+c"' },
+      repeat: { ...INT, description: 'press the combo N times in one call (1..100, default 1) — tab/tab/tab without three round trips' },
+      holdMs: { ...INT, description: 'hold the main key down this long before releasing (1..30000, default 15) — space to pan, shift to range-select' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 15000,
@@ -148,10 +163,66 @@ export function registerPointer(d) {
       // there with the shared CATEGORIES wording, ordinary combos pass. No policy is matched here.
       const outcome = classifyKeys(combo);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_key', keys: combo });
-      const r = await worker.call('key', { keys: combo });
+      const r = await worker.call('key', { keys: combo, repeat: args.repeat, holdMs: args.holdMs });
       store.actionDone(1);
-      store.step({ label: `按键 ${combo}`, kind: 'pointer', status: 'passed', ms: r.ms });
-      return `已按下 ${combo}，耗时 ${r.ms ?? '?'}ms`;
+      store.step({ label: `按键 ${combo}${r.repeat > 1 ? ` ×${r.repeat}` : ''}`, kind: 'pointer', status: 'passed', ms: r.ms });
+      return `已按下 ${combo}${r.repeat > 1 ? ` ${r.repeat} 次` : ''}，耗时 ${r.ms ?? '?'}ms`;
+    },
+  })));
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_mouse',
+    description: 'Everything a click cannot express: hover (action:"move" and release nothing), press-and-hold across calls (action:"down" then a later action:"up" — marquee select, staged drag, holding a scrollbar), and reading where the cursor is (action:"position"). down/up act at the current cursor; the store tracks the pairing so a dangling press is visible.',
+    parameters: {
+      action: { type: 'string', enum: ['move', 'down', 'up', 'position'], required: true, description: 'move = hover to (x,y); down/up = press or release a button at the current cursor; position = read the cursor' },
+      x: { ...INT, description: 'move only: physical x' },
+      y: { ...INT, description: 'move only: physical y' },
+      button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'down/up only, default left' },
+      durationMs: { ...INT, description: 'move only: glide time (default auto by distance)' },
+      windowId: { ...STR, description: 'gates the point: the window that must be under the cursor / destination' },
+    },
+    output: { schema: STR, render: (_a, v) => text(v) },
+    timeoutMs: 30000,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      const action = String(args.action ?? 'position').toLowerCase();
+      // Every cursor-moving/pressing branch needs the target gate. The worker refuses an unnamed
+      // target on purpose (that is what stops a stray physical click), so say so here instead of
+      // forwarding windowId:'' and surfacing the worker's generic refusal.
+      const gate = args.windowId === undefined || String(args.windowId) === ''
+        ? 'computer_mouse 的 move/down/up 需要 windowId：它声明光标下应当是哪个窗口，worker 用它挡住误落到别的窗口上的点击。只是想读光标位置用 action:"position"。'
+        : null;
+      if (action === 'move') {
+        if (gate) return gate;
+        const bad = needPoint(args); if (bad) return bad;
+        const { x, y } = pointArgs(args);
+        const outcome = await classifyPoint(x, y);
+        if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_mouse', ...args });
+        const r = await worker.call('pointer_mouse', { action, x, y, durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });
+        store.actionDone(1);
+        store.step({ label: `悬停 (${r.atCursor?.x},${r.atCursor?.y})`, kind: 'pointer', status: 'passed', ms: r.ms, detail: `hover=${str(r.hover?.title ?? r.hover?.class, 40)}` });
+        return `光标已移到 (${r.atCursor?.x},${r.atCursor?.y})，耗时 ${r.ms}ms，下方窗口 "${str(r.hover?.title ?? '', 50)}"（悬停才出现的菜单/提示现在会展开）`;
+      }
+      if (action === 'position') {
+        const r = await worker.call('pointer_mouse', { action });
+        return `光标在 (${r.x},${r.y})，屏幕 ${r.screen?.w}x${r.screen?.h}，下方窗口 "${str(r.under?.title ?? r.under?.class ?? '', 50)}"`;
+      }
+      // down / up: the worker checks that the declared window holds at the cursor, and the store
+      // tracks the pairing so a dangling press is visible instead of silent.
+      if (gate) return gate;
+      const r = await worker.call('pointer_mouse', { action, button: args.button, expect: { windowId: String(args.windowId) } });
+      store.actionDone(1);
+      const button = args.button ?? 'left';
+      if (action === 'down') {
+        store.holdButton(button);
+        store.step({ label: `按下 ${button} @(${r.atCursor?.x},${r.atCursor?.y})`, kind: 'pointer', status: 'passed', ms: r.ms });
+        return `已按下 ${button} 键于 (${r.atCursor?.x},${r.atCursor?.y})，它保持按下；用完必须用 action:"up" 释放。`;
+      }
+      const wasHeld = store.releaseButton(button);
+      store.step({ label: `释放 ${button} @(${r.atCursor?.x},${r.atCursor?.y})`, kind: 'pointer', status: 'passed', ms: r.ms });
+      return wasHeld
+        ? `已释放 ${button} 键于 (${r.atCursor?.x},${r.atCursor?.y})`
+        : `已释放 ${button} 键于 (${r.atCursor?.x},${r.atCursor?.y})（本轮没有记录到对应按下，释放仍已发送）`;
     },
   })));
 

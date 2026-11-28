@@ -100,6 +100,45 @@ export function registerLifecycle(d) {
 
 
   d.disposers.push(register(defineTool({
+    name: 'computer_window',
+    description: 'Change a window\'s state instead of its contents: activate (bring to front — the one deliberate focus theft, and the fix when a background delivery is refused), restore from minimized, minimize, maximize, move (x,y keeps the size) or resize (w,h at the current position). Only windows already in computer_windows can be addressed; the caller never supplies an hwnd.',
+    parameters: {
+      windowId: { ...STR, required: true, description: 'windowId from computer_windows / computer_resolve_window' },
+      action: { type: 'string', enum: ['activate', 'restore', 'minimize', 'maximize', 'move', 'resize'], required: true },
+      x: { ...INT, description: 'move only: new physical left edge' },
+      y: { ...INT, description: 'move only: new physical top edge' },
+      w: { ...INT, description: 'resize only: new width (>=80)' },
+      h: { ...INT, description: 'resize only: new height (>=60)' },
+    },
+    output: { schema: STR, render: (_a, v) => text(v) },
+    timeoutMs: 20000,
+    async execute(args) {
+      const win = windowOf(store, args.windowId);
+      if (win === null) {
+        return `windowId ${args.windowId} 不在当前窗口列表里——先 computer_windows 拿有效 id（窗口可能已关闭或改了标题）。`;
+      }
+      // A move/resize with no destination would silently keep the old rect; say so instead.
+      if (args.action === 'move' && (args.x === undefined || args.y === undefined)) return 'move 需要 x 和 y（物理坐标）。';
+      if (args.action === 'resize' && (args.w === undefined || args.h === undefined)) return 'resize 需要 w 和 h（至少 80x60）。';
+      const r = await worker.call('window_action', { windowId: String(args.windowId), action: args.action, x: args.x, y: args.y, w: args.w, h: args.h });
+      const labels = { activate: '切到前台', restore: '还原', minimize: '最小化', maximize: '最大化', move: '移动', resize: '调整大小' };
+      const label = labels[r.action ?? args.action] ?? args.action;
+      const rect = r.after?.rect;
+      const where = rect ? `，现在位于 (${rect.x},${rect.y}) ${rect.w}x${rect.h}` : '';
+      store.step({
+        label: `${label}窗口 ${args.windowId}`,
+        kind: 'lifecycle',
+        status: r.applied === false ? 'failed' : 'passed',
+        ms: r.ms,
+        detail: where ? where.replace(/^，/, '') : undefined,
+      });
+      if (r.applied === false) return `${label}窗口 ${args.windowId} 未生效（worker 报告 applied=false）${where}；activate 失败通常是对前台锁，等一次真实用户输入后再试。`;
+      return `已${label}窗口 ${args.windowId}${where}，耗时 ${r.ms}ms`;
+    },
+  })));
+
+
+  d.disposers.push(register(defineTool({
     name: 'computer_done',
     description: 'Call this as your FINAL step to end the run. It dismisses the on-screen control overlay immediately instead of leaving it up until the idle lease expires. Do not rely on the overlay timing out on its own. outcome declares HOW the run ends: done = the task completed; blocked = you could NOT finish because something outside your control is in the way (permission refused, focus keeps being stolen, target never becomes visible); failed = you tried and give up. When you recognise the task is infeasible or the channel is stuck, declaring outcome=blocked/failed with a one-line reason is better than retrying the same failing action forever.',
     parameters: {

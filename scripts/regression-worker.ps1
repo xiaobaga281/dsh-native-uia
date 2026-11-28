@@ -383,6 +383,8 @@ $workerDeps = @(
   'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg',
   # GetPattern 缓存层：Read-Value 第三参路由到这里，不加载就会在 commit 用例里 CommandNotFound。
   'Get-RefPattern',
+  # 屏外元素先滚动到可见：Cmd-CommitBatch 每步动作前都会调用它，缺了就在 15.x 里整批失败。
+  'Ensure-InView',
   # verify 求值管道：Eval-Once（scroll_percent_changed 用例）/ Target-Element（其目标解析）/
   # Read-ScrollPercent（滚动百分比动作前读数）。
   'Eval-Once', 'Target-Element', 'Read-ScrollPercent',

@@ -40,7 +40,7 @@ export class ReadOnlyError extends Error {
  *  honour the kill latch exactly like act/commit_batch do. */
 const ACTION_COMMANDS = new Set([
   'act', 'commit_batch', 'launch', 'close_window',
-  'pointer_click', 'pointer_drag', 'pointer_scroll', 'type_text', 'key',
+  'pointer_click', 'pointer_drag', 'pointer_scroll', 'pointer_mouse', 'type_text', 'key', 'window_action',
   // 'foreground' was removed with its worker command: no tool ever sent it, and an unsendable
   // entry in the input whitelist is a policy blind spot (the worker command set dropped
   // foreground/pointer_state/pointer_move/text_caret together).

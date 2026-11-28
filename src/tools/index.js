@@ -8,7 +8,7 @@ import { registerAct } from './defs/act.js';
 import { registerPointer } from './defs/pointer.js';
 import { registerLifecycle } from './defs/lifecycle.js';
 
-export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, activity }) {
+export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity }) {
   const recipeDir = join(dataDir, 'recipes');
   const disposers = [];
 
@@ -87,6 +87,23 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
     return ctx.tools.register(definition);
   };
 
+  // A held mouse button outliving the run turns the whole desktop into a drag surface, so every
+  // path that ends a run (computer_done, the panel's stop, idle self-close) releases first. The
+  // wrapper is the only place that sees all of them.
+  const releaseHeldButtons = async () => {
+    for (const button of [...store.heldButtons]) {
+      try { await worker.call('pointer_mouse', { action: 'up', button }, { timeoutMs: 4000 }); } catch { /* worker gone: nothing to release */ }
+      store.heldButtons.delete(button);
+    }
+  };
+  const finishRun = async (args) => {
+    await releaseHeldButtons();
+    // The host always supplies the owner callback; the test fixtures do not, and computer_done has
+    // always tolerated that (a run with no owner simply has nothing to collapse).
+    if (typeof finishRunInner !== 'function') return undefined;
+    return finishRunInner(args);
+  };
+
   const d = { ctx, worker, store, dataDir, owned, finishRun, activity, recipeDir, register, refuse, touch, disarmIdle, saveRecipe, listRecipes, loadRecipe, disposers };
   registerObserve(d);
   registerAct(d);
@@ -94,6 +111,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
   registerLifecycle(d);
 
   return () => {
+    void releaseHeldButtons();
     for (const dispose of disposers) dispose();
     disposers.length = 0;
   };

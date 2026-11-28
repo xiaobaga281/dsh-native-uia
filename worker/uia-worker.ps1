@@ -92,6 +92,9 @@ public static class Native {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  // Window geometry: MoveWindow is enough for move and resize (same call, different intent) and
+  // avoids SetWindowPos flags that differ per DPI awareness context.
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hgt, bool repaint);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
@@ -2437,6 +2440,24 @@ function Cmd-EscapePressed($A) {
   }
 }
 
+function Ensure-InView($re) {
+  # A ref can be valid and still be scrolled out of the viewport (the tree carries offscreen nodes,
+  # that is the point of UIA). Before acting, ask the provider to scroll it in: ScrollItem.ScrollIntoView
+  # is the non-destructive, focus-free way, and it is exactly what a human does before clicking.
+  # Returns $true when it actually scrolled, so the caller can report it instead of pretending the
+  # click landed where the model thought.
+  try {
+    $cp = $re.ae.Current
+    if (-not [bool]$cp.IsOffscreen) { return $false }
+    $p = $null
+    try { $p = $re.ae.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern) } catch { $p = $null }
+    if ($null -eq $p) { return $false }
+    $p.ScrollIntoView()
+    Start-Sleep -Milliseconds 120
+    return $true
+  } catch { return $false }
+}
+
 function Cmd-Act($A) {
   Apply-ModeArg $A
   $ref = StrArg $A 'ref' ''
@@ -2444,6 +2465,10 @@ function Cmd-Act($A) {
   if ($action -eq '') { Err 'missing_arg' 'act needs an action' }
   $value = ArgOf $A 'value'
   $re = Resolve-Ref $ref $A
+  # Offscreen refs are acted on, not refused: scroll the element into view first unless the caller
+  # turned it off. Reported as `scrolled` so the reply can say the viewport moved.
+  $scrolled = $false
+  if (-not (BoolArg $A 'noScrollIntoView' $false)) { $scrolled = Ensure-InView $re }
   # Third arg = the ref record: before/action/after then share ONE cached pattern object each
   # instead of re-running GetCurrentPattern for the same pattern three times.
   $before = Read-Value $re.ae $re.patterns $re
@@ -2473,6 +2498,7 @@ function Cmd-Act($A) {
     via               = $via
     ref               = $ref
     action            = $action
+    scrolled          = [bool]$scrolled
     cursorMoved       = -not ($cur0.x -eq $cur1.x -and $cur0.y -eq $cur1.y)
     foregroundChanged = ($fg0 -ne $fg1)
     revision          = $re.revision
@@ -2742,6 +2768,7 @@ function Cmd-CommitBatch($A) {
         $status = 'verify_failed'
         break
       }
+      if (-not (BoolArg $s 'noScrollIntoView' $false)) { $res['scrolled'] = [bool](Ensure-InView $re) }
       $via = Do-Action $re $action $value $s
       # Delivery has happened even if a later read/verify fails. Count it immediately.
       $performed += 1
@@ -2922,6 +2949,45 @@ function Cmd-CaptureScreen($A) {
   return $r
 }
 
+function Parse-Region($A, $wr) {
+  # region = [x0,y0,x1,y1] in WINDOW physical pixels (the space snapshot rects live in), so a model
+  # that zoomed by cropping can keep using the same numbers it read from the tree. Returns $null
+  # when absent; clamps to the window and refuses a degenerate box instead of silently cropping 0px.
+  $raw = ArgOf $A 'region'
+  if ($null -eq $raw) { return $null }
+  $arr = @()
+  if ($raw -is [System.Collections.IEnumerable] -and -not ($raw -is [string])) { foreach ($v in $raw) { $arr += [double]$v } }
+  else { $arr = @(([string]$raw) -split ',' | ForEach-Object { [double]$_.Trim() }) }
+  if ($arr.Count -ne 4) { Err 'bad_arg' 'region must be [x0,y0,x1,y1]' }
+  $x0 = [int][Math]::Max([double]$wr.x, [Math]::Min($arr[0], $arr[2]))
+  $y0 = [int][Math]::Max([double]$wr.y, [Math]::Min($arr[1], $arr[3]))
+  $x1 = [int][Math]::Min([double]($wr.x + $wr.w), [Math]::Max($arr[0], $arr[2]))
+  $y1 = [int][Math]::Min([double]($wr.y + $wr.h), [Math]::Max($arr[1], $arr[3]))
+  if ($x1 - $x0 -lt 8 -or $y1 - $y0 -lt 8) { Err 'bad_arg' 'region is empty or smaller than 8x8 inside the window' }
+  return [ordered]@{ x = $x0; y = $y0; w = ($x1 - $x0); h = ($y1 - $y0) }
+}
+
+function Crop-PngBox($bytes, $x, $y, $w, $h) {
+  $ms = New-Object System.IO.MemoryStream(, $bytes)
+  $img = [System.Drawing.Image]::FromStream($ms)
+  try {
+    if ($x -lt 0 -or $y -lt 0 -or ($x + $w) -gt $img.Width -or ($y + $h) -gt $img.Height) {
+      Err 'bad_arg' ('crop box ' + $x + ',' + $y + ' ' + $w + 'x' + $h + ' exceeds the ' + $img.Width + 'x' + $img.Height + ' capture')
+    }
+    $bmp = New-Object System.Drawing.Bitmap($w, $h)
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    try {
+      $g.DrawImage($img, (New-Object System.Drawing.Rectangle(0, 0, $w, $h)), (New-Object System.Drawing.Rectangle($x, $y, $w, $h)), [System.Drawing.GraphicsUnit]::Pixel)
+    } finally { $g.Dispose() }
+    $out = New-Object System.IO.MemoryStream
+    try { $bmp.Save($out, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $bmp.Dispose() }
+    return $out.ToArray()
+  } finally {
+    $img.Dispose()
+    $ms.Dispose()
+  }
+}
+
 function Cmd-Capture($A) {
   $entry = Window-Entry (StrArg $A 'windowId' '')
   # Native 1:1 by default. A downscaled window capture silently changes what the model can read —
@@ -2946,17 +3012,31 @@ function Cmd-Capture($A) {
     $r['pngBytes'] = $cap.png.Length
     if (BoolArg $A 'inline' $true) { $r['pngBase64'] = [Convert]::ToBase64String($cap.png) }
   }
-  # The PNG is window-relative and downscaled to maxDim, so its pixels are NOT click-space. Expose the
-  # exact image->screen transform (in the same physical space pointer_click consumes) so a vision model
-  # converts mechanically instead of guessing a factor: screenX = windowRect.x + imgX * scaleX.
+  # region crops the capture to a window-space box (zoom for small text). The crop happens in image
+  # pixels, but the reported rect stays in the caller's coordinate space, so coordinateMap keeps
+  # producing click/tree coordinates without the model doing region arithmetic.
   $wr = RectOf (Window-Ae $entry).Current
-  if ($cap.width -gt 0 -and $cap.height -gt 0 -and $wr.w -gt 0 -and $wr.h -gt 0) {
-    $r['windowRect'] = $wr
+  $reg = Parse-Region $A $wr
+  if ($null -ne $reg -and $null -ne $cap.png -and [int]$cap.width -gt 0 -and [int]$cap.height -gt 0 -and $wr.w -gt 0 -and $wr.h -gt 0) {
+    $sx0 = [double]$wr.w / [double]$cap.width
+    $sy0 = [double]$wr.h / [double]$cap.height
+    $ix = [int][Math]::Max(0, [Math]::Round(([double]$reg.x - [double]$wr.x) / $sx0))
+    $iy = [int][Math]::Max(0, [Math]::Round(([double]$reg.y - [double]$wr.y) / $sy0))
+    $iw = [int][Math]::Max(1, [Math]::Min([int]$cap.width - $ix, [Math]::Round([double]$reg.w / $sx0)))
+    $ih = [int][Math]::Max(1, [Math]::Min([int]$cap.height - $iy, [Math]::Round([double]$reg.h / $sy0)))
+    $cap.png = Crop-PngBox $cap.png $ix $iy $iw $ih
+    $cap.width = $iw; $cap.height = $ih
+    $r['cropped'] = $true
+    $r['regionRect'] = $reg
+  }
+  $eff = if ($null -ne $reg) { $reg } else { $wr }
+  if ($cap.width -gt 0 -and $cap.height -gt 0 -and $eff.w -gt 0 -and $eff.h -gt 0) {
+    $r['windowRect'] = $eff
     $r['imageWidth'] = [int]$cap.width
     $r['imageHeight'] = [int]$cap.height
-    $r['scaleX'] = [Math]::Round([double]$wr.w / [double]$cap.width, 4)
-    $r['scaleY'] = [Math]::Round([double]$wr.h / [double]$cap.height, 4)
-    $r['coordinateMap'] = ('screenX = ' + [int]$wr.x + ' + imgX * ' + [string]$r['scaleX'] + ' ; screenY = ' + [int]$wr.y + ' + imgY * ' + [string]$r['scaleY'])
+    $r['scaleX'] = [Math]::Round([double]$eff.w / [double]$cap.width, 4)
+    $r['scaleY'] = [Math]::Round([double]$eff.h / [double]$cap.height, 4)
+    $r['coordinateMap'] = ('screenX = ' + [int]$eff.x + ' + imgX * ' + [string]$r['scaleX'] + ' ; screenY = ' + [int]$eff.y + ' + imgY * ' + [string]$r['scaleY'])
   }
   $note = [string]$cap.error
   if ($cap.blank) { $note += ('capture came back blank (distinct colors=' + [int]$cap.distinct + '); the window is not rendering into the PrintWindow DC') }
@@ -3003,6 +3083,19 @@ function Cmd-Ocr($A) {
   if ($null -eq $cap.png -or [bool]$cap.blank) {
     Err 'capture_blank' ('window did not render into the capture (method=' + [string]$cap.method + ' distinct=' + [int]$cap.distinct + ')')
   }
+  # OCR a region when asked: cropping first is what makes small text readable, because the OCR engine
+  # sees the pixels at full size instead of inside a 1400-px-wide window shot.
+  $reg = Parse-Region $A $wr
+  if ($null -ne $reg -and [int]$cap.width -gt 0 -and [int]$cap.height -gt 0) {
+    $sx0 = [double]$wr.w / [double]$cap.width
+    $sy0 = [double]$wr.h / [double]$cap.height
+    $ix = [int][Math]::Max(0, [Math]::Round(([double]$reg.x - [double]$wr.x) / $sx0))
+    $iy = [int][Math]::Max(0, [Math]::Round(([double]$reg.y - [double]$wr.y) / $sy0))
+    $iw = [int][Math]::Max(1, [Math]::Min([int]$cap.width - $ix, [Math]::Round([double]$reg.w / $sx0)))
+    $ih = [int][Math]::Max(1, [Math]::Min([int]$cap.height - $iy, [Math]::Round([double]$reg.h / $sy0)))
+    $cap.png = Crop-PngBox $cap.png $ix $iy $iw $ih
+    $wr = $reg
+  }
   $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('yuping-ocr-' + $PID + '-' + (Get-Random) + '.png')
   [System.IO.File]::WriteAllBytes($tmp, $cap.png)
   $imgW = [int]$cap.width; $imgH = [int]$cap.height
@@ -3036,6 +3129,7 @@ function Cmd-Ocr($A) {
     imageWidth  = $imgW
     imageHeight = $imgH
     windowRect  = $wr
+    cropped     = [bool]($null -ne $reg)
     scaleX      = [Math]::Round($sx, 4)
     scaleY      = [Math]::Round($sy, 4)
     text        = [string]$parsed.text
@@ -3785,6 +3879,34 @@ function Cmd-PointerTarget($A) {
   return $r
 }
 
+function Resolve-Mods($A, $name) {
+  # Modifiers travel either as an array ("mods":["ctrl","shift"]) or as a "+"-joined string; both
+  # shapes exist because the Node tools and the worker's own key parser speak different dialects.
+  # Only the four modifier families are allowed: a full key here would silently become a chord.
+  $raw = ArgOf $A $name
+  if ($null -eq $raw) { return @() }
+  $items = @()
+  if ($raw -is [System.Collections.IEnumerable] -and -not ($raw -is [string])) {
+    foreach ($x in $raw) { $items += [string]$x }
+  } else {
+    $items = @(([string]$raw).ToLowerInvariant() -split '\+' | Where-Object { $_ -ne '' })
+  }
+  $vks = New-Object System.Collections.Generic.List[int]
+  $names = New-Object System.Collections.Generic.List[string]
+  foreach ($m in $items) {
+    $t = ([string]$m).Trim().ToLowerInvariant()
+    if ($t -eq '') { continue }
+    if (@('ctrl', 'control', 'shift', 'alt', 'option', 'win', 'meta', 'super', 'cmd') -notcontains $t) {
+      Err 'bad_arg' ("modifier '" + (OneLine $t) + "' is not ctrl|shift|alt|win")
+    }
+    $vks.Add([int](Resolve-KeyVk $t)) | Out-Null
+    # Report the caller's own modifier names back, not VK numbers: "17" in a reply is unreadable and
+    # made the Node side print 按住 17.
+    $names.Add($t) | Out-Null
+  }
+  return [ordered]@{ vks = @($vks); names = @($names) }
+}
+
 function Cmd-PointerClick($A) {
   Ensure-Pointer
   $x = Req-Coord $A 'x' ''; $y = Req-Coord $A 'y' ''
@@ -3793,6 +3915,11 @@ function Cmd-PointerClick($A) {
   if ($button -eq '') { $button = 'left' }
   if (@('left', 'right', 'middle') -notcontains $button) { Err 'bad_arg' ("button '" + $button + "' is not left|right|middle") }
   $double = BoolArg $A 'double' $false
+  # triple = three presses (text selection in an edit, paragraph select). Anthropic's computer tool
+  # exposes triple_click; without it a text-only model has no way to select a line.
+  $triple = BoolArg $A 'triple' $false
+  $mres = Resolve-Mods $A 'mods'
+  $mods = @($mres.vks); $modNames = @($mres.names)
   $moveFirst = BoolArg $A 'moveFirst' $true
   $ease = (StrArg $A 'ease' 'ease-in-out').ToLowerInvariant()
   if (@('ease-in-out', 'linear', 'ease-in', 'ease-out') -notcontains $ease) { $ease = 'ease-in-out' }
@@ -3835,17 +3962,21 @@ function Cmd-PointerClick($A) {
   $v = Get-VirtScreen
   $n = To-Norm $x $y $v
   $presses = 0
+  $pressesWanted = if ($triple) { 3 } elseif ($double) { 2 } else { 1 }
   Begin-Precision
-  if ([Native]::AbsButtonDown($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' 'SendInput dropped the button-down event' }
-  $presses++
-  [Threading.Thread]::Sleep($pressMs)
-  if ([Native]::AbsButtonUp($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' 'SendInput dropped the button-up event' }
-  if ($double) {
-    [Threading.Thread]::Sleep(50)
-    if ([Native]::AbsButtonDown($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' 'SendInput dropped the second button-down event' }
-    $presses++
-    [Threading.Thread]::Sleep($pressMs)
-    if ([Native]::AbsButtonUp($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' 'SendInput dropped the second button-up event' }
+  # Modifiers are held for the WHOLE press sequence and released in finally: an Err thrown mid-press
+  # (input_blocked) must never leave ctrl latched down system-wide.
+  foreach ($m in $mods) { if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
+  try {
+    for ($p = 0; $p -lt $pressesWanted; $p++) {
+      if ($p -gt 0) { [Threading.Thread]::Sleep(50) }
+      if ([Native]::AbsButtonDown($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' ('SendInput dropped the button-down event at press ' + ($p + 1)) }
+      [Threading.Thread]::Sleep($pressMs)
+      if ([Native]::AbsButtonUp($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' ('SendInput dropped the button-up event at press ' + ($p + 1)) }
+      $presses++
+    }
+  } finally {
+    for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
   }
   $at = Pointer-Pos
   $script:W.stats.actionsPerformed += 1
@@ -3858,6 +3989,8 @@ function Cmd-PointerClick($A) {
     ms       = [Math]::Round((MsFrom $st), 1)
     presses  = [int]$presses
     double   = [bool]$double
+    triple   = [bool]$triple
+    mods     = [string]($modNames -join '+')
     pressMs  = [int]$pressMs
     moved    = [bool]($null -ne $glide)
     under    = $g2.under
@@ -4043,14 +4176,30 @@ function Cmd-Key($A) {
     if ($i -lt $tokens.Count - 1) { $mods.Add([int]$vk) | Out-Null } else { $main = [int]$vk }
   }
   $st = TickNow
+  # repeat: tab/tab/tab/tab is one call instead of four round trips (Anthropic's key tool has the
+  # same knob). holdMs: a held key (space to pan, shift to range-select) — capped so a held modifier
+  # cannot outlive the request budget.
+  $repeat = IntArg $A 'repeat' 1
+  if ($repeat -lt 1) { $repeat = 1 }; if ($repeat -gt 100) { $repeat = 100 }
+  $holdMs = IntArg $A 'holdMs' 15
+  if ($holdMs -lt 1) { $holdMs = 1 }; if ($holdMs -gt 30000) { $holdMs = 30000 }
   Begin-Precision
-  foreach ($m in $mods) { if ([Native]::KeyDownVk($m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
-  if ([Native]::KeyDownVk($main) -ne 1) { Err 'input_blocked' 'SendInput dropped the key-down' }
-  [Threading.Thread]::Sleep(15)
-  if ([Native]::KeyUpVk($main) -ne 1) { Err 'input_blocked' 'SendInput dropped the key-up' }
-  for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
+  foreach ($m in $mods) { if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
+  try {
+    for ($n = 0; $n -lt $repeat; $n++) {
+      if ([Native]::KeyDownVk($main) -ne 1) { Err 'input_blocked' 'SendInput dropped the key-down' }
+      [Threading.Thread]::Sleep($holdMs)
+      if ([Native]::KeyUpVk($main) -ne 1) { Err 'input_blocked' 'SendInput dropped the key-up' }
+      if ($n -lt $repeat - 1) { [Threading.Thread]::Sleep(20) }
+    }
+  } finally {
+    for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
+  }
   $script:W.stats.actionsPerformed += 1
-  return [ordered]@{ keys = $combo; via = 'physical'; ms = [Math]::Round((MsFrom $st), 1) }
+  # Field name is `combo`, not `keys`: a dictionary field literally named "keys" is shadowed by
+  # PowerShell member lookup ($dict.Keys) and used to serialize as {}. JsonOf now uses an enumerator,
+  # and the name stays clear of the collision anyway.
+  return [ordered]@{ combo = $combo; via = 'physical'; repeat = [int]$repeat; holdMs = [int]$holdMs; ms = [Math]::Round((MsFrom $st), 1) }
 }
 
 function Cmd-PointerScroll($A) {
@@ -4067,20 +4216,171 @@ function Cmd-PointerScroll($A) {
   $g = Test-Pointer-Target $exp $x $y
   if (-not $g.pass) { $script:W.stats.refused += 1; Err 'target_mismatch' ('pointer_scroll refused: ' + $g.reason) }
   $v = Get-VirtScreen; $n = To-Norm $x $y $v
+  $mres = Resolve-Mods $A 'mods'
+  $mods = @($mres.vks); $modNames = @($mres.names)
   Begin-Precision
   $st = TickNow
   if ([Native]::AbsMove($n.x, $n.y) -ne 1) { Err 'input_blocked' 'scroll move refused by SendInput' }
   $sent = 0
-  for ($i = 0; $i -lt $clicks; $i++) {
-    if (Test-Escape) { break }
-    $d = $sign * 120
-    $r = if ($horiz) { [Native]::AbsHWheel($n.x, $n.y, $d) } else { [Native]::AbsWheel($n.x, $n.y, $d) }
-    if ($r -ne 1) { Err 'input_blocked' ('SendInput dropped the wheel event at ' + ($i + 1) + ' of ' + $clicks) }
-    $sent++
-    [Threading.Thread]::Sleep(12)
+  # ctrl+wheel = zoom, shift+wheel = horizontal in most apps; held for the whole notch sequence and
+  # released in finally so a mid-sequence Err cannot latch a modifier down.
+  foreach ($m in $mods) { if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
+  try {
+    for ($i = 0; $i -lt $clicks; $i++) {
+      if (Test-Escape) { break }
+      $d = $sign * 120
+      $r = if ($horiz) { [Native]::AbsHWheel($n.x, $n.y, $d) } else { [Native]::AbsWheel($n.x, $n.y, $d) }
+      if ($r -ne 1) { Err 'input_blocked' ('SendInput dropped the wheel event at ' + ($i + 1) + ' of ' + $clicks) }
+      $sent++
+      [Threading.Thread]::Sleep(12)
+    }
+  } finally {
+    for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
   }
   $script:W.stats.actionsPerformed += 1
-  return [ordered]@{ at = [ordered]@{ x = [int]$x; y = [int]$y }; direction = $dir; clicks = [int]$sent; horizontal = [bool]$horiz; via = 'physical'; under = $g.under; ms = [Math]::Round((MsFrom $st), 1) }
+  return [ordered]@{ at = [ordered]@{ x = [int]$x; y = [int]$y }; direction = $dir; clicks = [int]$sent; horizontal = [bool]$horiz; mods = [string]($modNames -join '+'); via = 'physical'; under = $g.under; ms = [Math]::Round((MsFrom $st), 1) }
+}
+
+function Cmd-PointerMouse($A) {
+  # The pieces a single click cannot express: hover (move only), press-and-hold across calls
+  # (down/up), marquee/table selections, and reading where the cursor is. Anthropic's computer tool
+  # splits mouse_move / left_mouse_down / left_mouse_up / cursor_position for exactly these cases.
+  Ensure-Pointer
+  $action = (StrArg $A 'action' 'position').ToLowerInvariant()
+  if (@('move', 'down', 'up', 'position') -notcontains $action) {
+    Err 'bad_arg' ("action '" + (OneLine $action) + "' is not move|down|up|position")
+  }
+  $button = (StrArg $A 'button' 'left').ToLowerInvariant()
+  if (@('left', 'right', 'middle') -notcontains $button) { Err 'bad_arg' ("button '" + $button + "' is not left|right|middle") }
+  $exp = Expect-Of $A
+  $st = TickNow
+
+  if ($action -eq 'position') {
+    $p = Pointer-Pos
+    $v = Get-VirtScreen
+    $n = To-Norm $p.x $p.y $v
+    return [ordered]@{
+      action = 'position'
+      x      = [int]$p.x; y = [int]$p.y
+      norm   = [ordered]@{ x = [int]$n.x; y = [int]$n.y }
+      under  = (Window-Under-Info $p.x $p.y)
+      screen = [ordered]@{ x = [int]$v.x; y = [int]$v.y; w = [int]$v.w; h = [int]$v.h }
+      ms     = [Math]::Round((MsFrom $st), 1)
+    }
+  }
+
+  if ($action -eq 'move') {
+    $x = Req-Coord $A 'x' ''; $y = Req-Coord $A 'y' ''
+    Assert-In-Station $x $y
+    $g1 = Test-Pointer-Target $exp $x $y
+    if (-not $g1.pass) {
+      $script:W.stats.refused += 1
+      Err 'target_mismatch' ('pointer_mouse move refused without moving: ' + $g1.reason)
+    }
+    $start = Pointer-Pos
+    $dist = [Math]::Sqrt([Math]::Pow([double]($x - [int]$start.x), 2) + [Math]::Pow([double]($y - [int]$start.y), 2))
+    $g = Glide-Duration $dist (IntArg $A 'durationMs' 0)
+    if ($g.durationMs + 200 -gt (BudgetLeftMs)) {
+      Err 'deadline_exceeded' ('the glide (' + $g.durationMs + ' ms) does not fit the ' + (BudgetLeftMs) + ' ms left in this request')
+    }
+    Begin-Precision
+    [void](Send-Pointer-Path ([int]$start.x) ([int]$start.y) $x $y $g.durationMs 'ease-in-out' $false)
+    $at = Pointer-Pos
+    $g2 = Test-Pointer-Target $exp $x $y
+    $script:W.stats.actionsPerformed += 1
+    return [ordered]@{
+      action = 'move'
+      atCursor = [ordered]@{ x = [int]$at.x; y = [int]$at.y }
+      hover  = (Window-Under-Info $at.x $at.y)
+      distance = [Math]::Round($dist, 1)
+      ms     = [Math]::Round((MsFrom $st), 1)
+      gate   = [ordered]@{ before = [bool]$g1.pass; after = [bool]$g2.pass }
+    }
+  }
+
+  # down / up act at the CURRENT cursor: the caller may have moved it in an earlier call, and the
+  # pair has to bracket whatever gesture happens in between. The declared window is still checked.
+  $p = Pointer-Pos
+  Assert-In-Station $p.x $p.y
+  $check = Test-Pointer-Target $exp $p.x $p.y
+  if (-not $check.pass) {
+    $script:W.stats.refused += 1
+    Err 'target_mismatch' ('pointer_mouse ' + $action + ' refused: ' + $check.reason)
+  }
+  $v = Get-VirtScreen
+  $n = To-Norm $p.x $p.y $v
+  Begin-Precision
+  $ok = if ($action -eq 'down') { [Native]::AbsButtonDown($n.x, $n.y, $button) } else { [Native]::AbsButtonUp($n.x, $n.y, $button) }
+  if ($ok -ne 1) { Err 'input_blocked' ('SendInput dropped the button-' + $action + ' event') }
+  $script:W.stats.actionsPerformed += 1
+  return [ordered]@{
+    action = $action
+    atCursor = [ordered]@{ x = [int]$p.x; y = [int]$p.y }
+    button = $button
+    under  = $check.under
+    ms     = [Math]::Round((MsFrom $st), 1)
+  }
+}
+
+function Cmd-WindowAction($A) {
+  # Window state is part of operating a desktop: a minimized window has no usable rect, and a model
+  # that cannot restore it is stuck with "坐标指向虚空". Only acts on windows already resolved by
+  # the worker (windowId), never on an hwnd the caller supplies.
+  $entry = Window-Entry (StrArg $A 'windowId' '')
+  $action = (StrArg $A 'action' 'activate').ToLowerInvariant()
+  if (@('activate', 'restore', 'minimize', 'maximize', 'move', 'resize') -notcontains $action) {
+    Err 'bad_arg' ("action '" + (OneLine $action) + "' is not activate|restore|minimize|maximize|move|resize")
+  }
+  $h = [IntPtr]$entry.hwnd
+  $st = TickNow
+  $before = $null
+  try { $before = [ordered]@{ iconic = [bool][Native]::IsIconic($h); rect = (RectOf ([System.Windows.Automation.AutomationElement]::FromHandle($h)).Current) } } catch { }
+  Begin-Precision
+  $applied = $false
+  switch ($action) {
+    'activate' {
+      if ([Native]::IsIconic($h)) { [void][Native]::ShowWindow($h, 9); Start-Sleep -Milliseconds 90 }
+      $applied = [bool][Native]::SetForegroundWindow($h)
+      if (-not $applied) { Err 'activation_refused' 'the foreground window did not switch (another process holds the foreground lock); retry after a user input event' }
+    }
+    'restore' { $applied = [bool][Native]::ShowWindow($h, 9) }
+    'minimize' { $applied = [bool][Native]::ShowWindow($h, 6) }
+    'maximize' { $applied = [bool][Native]::ShowWindow($h, 3) }
+    'move' {
+      $r = Get-WindowRectOf $h
+      $x = IntArg $A 'x' ([int]$r.x); $y = IntArg $A 'y' ([int]$r.y)
+      Assert-In-Station $x $y
+      $applied = [bool][Native]::MoveWindow($h, [int]$x, [int]$y, [int]$r.w, [int]$r.h, $true)
+    }
+    'resize' {
+      $r = Get-WindowRectOf $h
+      $w = IntArg $A 'w' ([int]$r.w); $hh = IntArg $A 'h' ([int]$r.h)
+      if ($w -lt 80 -or $hh -lt 60) { Err 'bad_arg' 'w/h must be at least 80x60' }
+      $applied = [bool][Native]::MoveWindow($h, [int]$r.x, [int]$r.y, [int]$w, [int]$hh, $true)
+    }
+  }
+  Start-Sleep -Milliseconds 90
+  $after = $null
+  try { $after = [ordered]@{ iconic = [bool][Native]::IsIconic($h); rect = (RectOf ([System.Windows.Automation.AutomationElement]::FromHandle($h)).Current); foreground = ([Native]::GetForegroundWindow() -eq $h) } } catch { }
+  if ($applied) { $script:W.stats.actionsPerformed += 1 }
+  return [ordered]@{
+    windowId = [string]$entry.id
+    action   = $action
+    applied  = [bool]$applied
+    before   = $before
+    after    = $after
+    ms       = [Math]::Round((MsFrom $st), 1)
+  }
+}
+
+function Get-WindowRectOf($h) {
+  # RECT is nested in the Native class, so its PowerShell type name is 'Native+RECT'; a bare
+  # `New-Object RECT` throws "找不到类型 [RECT]" (a plain, non-terminating-by-default cmdlet error
+  # that still aborted every move/resize).
+  $rect = New-Object 'Native+RECT'
+  $ok = [Native]::GetWindowRect($h, [ref]$rect)
+  if (-not $ok) { Err 'window_unreadable' 'GetWindowRect failed for this hwnd' }
+  return [ordered]@{ x = [int]$rect.Left; y = [int]$rect.Top; w = [int]($rect.Right - $rect.Left); h = [int]($rect.Bottom - $rect.Top) }
 }
 
 # ---------------------------------------------------------------- dispatch
@@ -4107,6 +4407,8 @@ $handlers = @{
   pointer_click  = 'Cmd-PointerClick'
   pointer_drag   = 'Cmd-PointerDrag'
   pointer_scroll = 'Cmd-PointerScroll'
+  pointer_mouse  = 'Cmd-PointerMouse'
+  window_action  = 'Cmd-WindowAction'
   type_text      = 'Cmd-TypeText'
   key            = 'Cmd-Key'
   shutdown       = 'Cmd-Shutdown'
@@ -4130,6 +4432,8 @@ $defaultBudget = @{
   pointer_click  = 5000
   pointer_drag   = 8000
   pointer_scroll = 8000
+  pointer_mouse  = 8000
+  window_action  = 8000
   type_text      = 8000
   key            = 5000
   pointer_target = 3000

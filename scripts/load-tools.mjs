@@ -24,14 +24,14 @@ const { registerTools } = await import(pathToFileURL(join(root, 'src', 'tools', 
 const EXPECTED = [
   'computer_windows', 'computer_snapshot', 'computer_find_text', 'computer_parse', 'computer_capture',
   'computer_act', 'computer_run', 'computer_wait', 'computer_resolve_window', 'computer_replay',
-  'computer_click', 'computer_drag', 'computer_scroll', 'computer_type', 'computer_key',
-  'computer_launch', 'computer_close', 'computer_done',
+  'computer_click', 'computer_drag', 'computer_scroll', 'computer_type', 'computer_key', 'computer_mouse',
+  'computer_launch', 'computer_close', 'computer_window', 'computer_done',
 ];
 
 const registered = [];
 const store = {
-  windows: [], steps: [], counters: { refused: 0 }, running: false, busy: false, blocked: [],
-  line() {}, block() { return { id: 1 }; }, step() {}, actionDone() {},
+  windows: [], steps: [], counters: { refused: 0 }, running: false, busy: false, blocked: [], heldButtons: new Set(),
+  line() {}, block() { return { id: 1 }; }, step() {}, actionDone() {}, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); },
 };
 let disposed = false;
 const dispose = registerTools(

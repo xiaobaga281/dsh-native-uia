@@ -26,6 +26,7 @@ export function registerAct(d) {
       value: { ...STR, description: 'Text for set_value / text_append' },
       revision: { ...INT, description: 'The revision the ref came from; omit to use the newest snapshot' },
       verify: { type: 'json', description: 'Optional {type, expect, timeoutMs} check run locally right after the action' },
+      scrollIntoView: { ...BOOL, description: 'when the element is offscreen, scroll it into view first (default true); false acts without moving the viewport' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 60000,
@@ -41,6 +42,7 @@ export function registerAct(d) {
         value: args.value,
         revision: args.revision,
         verify: args.verify,
+        noScrollIntoView: args.scrollIntoView === false,
         mode: store.pointerMode,
         // Node's 30 s default is the only hard cap otherwise: the worker widens its own budget to
         // args.timeoutMs+2500, so a verify window near the tool cap would hit the Node timeout
@@ -115,7 +117,10 @@ export function registerAct(d) {
             + `动作已按 ${result.via ?? 'uia'} 送达，但可能没有生效——请加 verify 或重新快照确认界面后再继续；`
             + `或改用支持该动作的元素（例如这类元素通常用 focus 或直接 click 坐标）。`)
         : '';
-      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}`;
+      // An offscreen target is normal in long lists: the worker scrolls it into view before acting,
+      // and saying so keeps the fresh snapshot (new scroll position) from looking unexplained.
+      const scrollNote = result.scrolled === true ? ' 已先滚动到可见位置' : '';
+      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}`;
     },
   })));
 

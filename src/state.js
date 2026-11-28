@@ -26,6 +26,9 @@ export class Store extends EventEmitter {
   running = false;
   visionRoute = false;
   counters = { stepsRun: 0, actions: 0, blocked: 0, refused: 0, stepMsTotal: 0, stepSamples: 0 };
+  // Mouse buttons currently held down by computer_mouse action:"down". A dangling press is a stuck
+  // desktop (every later click becomes a drag), so it is tracked here and released on run end.
+  heldButtons = new Set();
 
   /* Views shared by snapshot() and the state-class SSE frames: a partial frame must carry
      the same mapped shape a full snapshot delivers, or the panel would render two dialects.
@@ -95,6 +98,15 @@ export class Store extends EventEmitter {
 
   actionDone(n = 1) {
     this.counters.actions += n;
+  }
+
+  holdButton(button) {
+    this.heldButtons.add(String(button || 'left'));
+    return true;
+  }
+
+  releaseButton(button) {
+    return this.heldButtons.delete(String(button || 'left'));
   }
 
   block(entry) {
