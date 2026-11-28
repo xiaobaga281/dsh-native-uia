@@ -1562,6 +1562,35 @@ gate('the P0 action surface is wired end to end, not just declared', () => {
   return 'click mods/triple, mouse hold, key repeat, scroll mods, region crop, scroll-into-view, window state, injection wording';
 });
 
+gate('a lazy batch resolves each step at execution time, and the repetition watchdog speaks', () => {
+  const tools = toolsSource();
+  const ps = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  // #9 逐段提交: the whole point is that step N+1 may target what step N created, so a lazy run must
+  // not resolve the batch up front — prepare and commit are called once per step, in order.
+  const lazy = tools.match(/const runLazy = async[\s\S]*?\n  \};/)?.[0] ?? '';
+  assert(lazy !== '', 'runLazy is gone: a menu-opening flow is back to "split it yourself"');
+  assert(/prepare_batch/.test(lazy) && /commit_batch/.test(lazy), 'runLazy does not resolve and deliver per step');
+  assert(/steps\.length/.test(lazy) && /for \(let i = 0; i < steps\.length; i\+\+\)/.test(lazy), 'runLazy does not walk the steps');
+  assert(/stopIndex/.test(lazy) && /剩余 \$\{steps\.length - stopIndex - 1\} 步未执行/.test(lazy), 'a stopped lazy run does not say which steps never ran');
+  assert(/lazy: \{ \.\.\.BOOL/.test(tools), 'computer_run lost the lazy parameter');
+  // #10 window waits: a dialog appearing is a window event, not an element one.
+  const waitWin = ps.match(/function Wait-Window[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(waitWin !== '', 'Wait-Window is gone: waiting for a dialog is back to sleep + list_windows');
+  for (const t of ['window_appears', 'window_gone', 'window_title_contains']) {
+    assert(waitWin.includes(`'${t}'`), `Wait-Window does not implement ${t}`);
+  }
+  assert(/windowId'\] = \$hitId/.test(waitWin), 'window_appears does not return the window it found');
+  assert(/windowId: \{ \.\.\.STR, description:/.test(tools) && !/windowId: \{ \.\.\.STR, required: true \},\n      condition/.test(tools), 'computer_wait still demands a windowId for window_appears');
+  // #11 stuck detection: two free retries, then the reply names the loop and the exit.
+  const fmt = readFileSync(join(ROOT, 'src', 'tools', 'format.js'), 'utf8');
+  assert(/export function stuckNote/.test(fmt), 'stuckNote is gone');
+  assert(/count >= 3/.test(fmt) && /count >= 4/.test(fmt), 'the watchdog thresholds drifted from 3 misses / 4 repeats');
+  assert(/computer_done outcome="blocked"/.test(fmt), 'the watchdog does not offer the blocked ending');
+  assert(/noteAttempt/.test(tools) && /stuckNote\('repeat'/.test(tools) && /'verify' : 'repeat'/.test(tools), 'no tool consults the watchdog');
+  assert(/noteAttempt/.test(readFileSync(join(ROOT, 'src', 'state.js'), 'utf8')), 'the store does not keep attempt tallies');
+  return 'lazy per-step prepare/commit, window_appears|gone|title_contains, watchdog 3 misses / 4 repeats';
+});
+
 gate('the split tool modules actually resolve and register as a graph', () => {
   // Text gates read the concatenation; this one loads the real ESM graph (host SDK stubbed) and
   // registers every tool, so a missing import or a wrong relative depth fails here instead of

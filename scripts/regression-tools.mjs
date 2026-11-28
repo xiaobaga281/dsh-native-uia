@@ -11,7 +11,7 @@ const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
 function fixture(call) {
   const tools = new Map();
-  const store = { running: false, windows: [], pointerMode: 'background', counters: {}, heldButtons: new Set(), step() {}, actionDone() {}, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
+  const store = { running: false, windows: [], pointerMode: 'background', counters: {}, heldButtons: new Set(), attempts: new Map(), step() {}, actionDone() {}, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
   const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker: { call, epoch: 1 }, store, dataDir, owned: new Map() });
   return { tools, store, dispose, execute: (name, args) => tools.get(name).execute(args, { signal: new AbortController().signal }) };
 }
@@ -83,6 +83,40 @@ await test('computer_done declares done/blocked/failed endings distinctly', asyn
     // An unknown/omitted outcome falls back to done.
     const fallback = await f.execute('computer_done', {});
     assert.match(fallback, /已完成并收起御屏指示层/);
+  } finally { f.dispose(); }
+});
+await test('lazy batches resolve and deliver one step at a time', async () => {
+  const calls = [];
+  const f = fixture(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'prepare_batch') return { allResolved: true, revision: 7, descriptors: [{ index: 0, name: '确定', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } }] };
+    if (cmd === 'commit_batch') return { results: [{ index: 0, status: 'passed', performed: true, action: 'invoke', ms: 2 }], performedCount: 1 };
+    return {};
+  });
+  try {
+    const res = await f.execute('computer_run', { windowId: 'w1', goal: '两级菜单', lazy: true, saveRecipe: false, steps: [{ by: { name: '文件' }, action: 'invoke' }, { by: { name: '新建' }, action: 'invoke' }] });
+    assert.deepEqual(calls, ['prepare_batch', 'commit_batch', 'prepare_batch', 'commit_batch'], 'lazy mode must not pre-resolve the whole batch');
+    assert.match(res, /逐段模式/);
+    assert.match(res, /performedCount=2/);
+    assert.doesNotMatch(res, /逐段执行在第/);
+  } finally { f.dispose(); }
+});
+
+await test('repeating the same failing action is called out instead of invited', async () => {
+  let n = 0;
+  const f = fixture(async (cmd) => {
+    if (cmd === 'describe') return { name: '确定', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } };
+    if (cmd === 'act') { n += 1; return { applied: true, via: 'uia', ms: 2, verify: { type: 'value_equals', matched: false, observed: 'unchanged' } }; }
+    return {};
+  });
+  try {
+    const runs = [];
+    for (let i = 0; i < 4; i += 1) runs.push(await f.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' }));
+    assert.doesNotMatch(runs[0], /停止重复调用/);
+    assert.doesNotMatch(runs[1], /停止重复调用/);
+    assert.match(runs[2], /连续 3 次校验未命中/);
+    assert.match(runs[2], /computer_done outcome="blocked"/);
+    assert.equal(n, 4, 'the watchdog must not suppress the action itself');
   } finally { f.dispose(); }
 });
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

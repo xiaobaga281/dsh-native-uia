@@ -29,6 +29,24 @@ export class Store extends EventEmitter {
   // Mouse buttons currently held down by computer_mouse action:"down". A dangling press is a stuck
   // desktop (every later click becomes a drag), so it is tracked here and released on run end.
   heldButtons = new Set();
+  // Repetition watchdog: signature -> {total, misses}. A model that keeps clicking the same point
+  // (or re-invoking the same ref after a missed verify) needs to be told to change approach; the
+  // alternative is an unbounded loop that looks like progress in the step list.
+  attempts = new Map();
+
+  noteAttempt(sig, ok) {
+    const key = String(sig);
+    const cur = this.attempts.get(key) ?? { total: 0, misses: 0 };
+    cur.total += 1;
+    cur.misses = ok ? 0 : cur.misses + 1;
+    if (this.attempts.size > 80 && !this.attempts.has(key)) this.attempts.clear();
+    this.attempts.set(key, cur);
+    return cur;
+  }
+
+  clearAttempts() {
+    this.attempts.clear();
+  }
 
   /* Views shared by snapshot() and the state-class SSE frames: a partial frame must carry
      the same mapped shape a full snapshot delivers, or the panel would render two dialects.

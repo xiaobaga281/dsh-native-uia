@@ -1,6 +1,7 @@
 import { classifyKeys } from '../../guard.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, text, str, aborted } from '../runtime.js';
+import { stuckNote } from '../format.js';
 
 /**
  * Tools of the pointer domain. Every one takes the shared `d` bundle built by registerTools: the
@@ -59,7 +60,10 @@ export function registerPointer(d) {
       store.step({ label: `点击 (${x},${y})`, kind: 'pointer', status: 'passed', ms: r.ms, detail: `via=${r.via} under=${str(r.under?.title ?? r.under?.class, 40)}` });
       const held = r.mods ? ` 按住 ${r.mods}` : '';
       const kind = r.triple ? ' 三击' : r.double ? ' 双击' : '';
-      return `已点击 (${x},${y}) ${args.button || 'left'}${kind}${held}，耗时 ${r.ms}ms，落点窗口 "${str(r.under?.title ?? '', 50)}"`;
+      // Same point, same button, over and over: the third repeat is a stuck loop, not a retry.
+      const tally = store.noteAttempt(`click:${x},${y}:${args.button ?? 'left'}`, true);
+      const stuck = stuckNote('repeat', tally.total);
+      return `已点击 (${x},${y}) ${args.button || 'left'}${kind}${held}，耗时 ${r.ms}ms，落点窗口 "${str(r.under?.title ?? '', 50)}"${stuck}`;
     },
   })));
 

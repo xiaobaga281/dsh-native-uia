@@ -3,7 +3,7 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
-import { renderResults, stoppedNote, newWindowNote, preparationFailure, locatorNotes } from '../format.js';
+import { renderResults, stoppedNote, newWindowNote, preparationFailure, locatorNotes, stuckNote } from '../format.js';
 import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
 
 /**
@@ -120,18 +120,106 @@ export function registerAct(d) {
       // An offscreen target is normal in long lists: the worker scrolls it into view before acting,
       // and saying so keeps the fresh snapshot (new scroll position) from looking unexplained.
       const scrollNote = result.scrolled === true ? ' 已先滚动到可见位置' : '';
-      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}`;
+      // Repetition watchdog: a missed verify on the same ref+action is retried at most twice for
+      // free; the third time the reply says the approach is not working instead of inviting a loop.
+      const tally = store.noteAttempt(`act:${args.action}:${args.ref}`, !verifyMissed && result.applied !== false);
+      const stuck = stuckNote(verifyMissed ? 'verify' : 'repeat', verifyMissed ? tally.misses : tally.total);
+      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}${stuck}`;
     },
   })));
 
 
+  // Lazy mode: resolve → policy-check → deliver each step on its own, so step N+1 may target UI that
+  // step N just created (menu items, dialogs, a row that only exists after a search). The classic
+  // batch must resolve every target up front and therefore cannot express that flow at all.
+  const runLazy = async (args, steps, exec) => {
+    const results = [];
+    const descriptors = [];
+    const newWindows = [];
+    let performed = 0;
+    let stopReason = '';
+    let stopIndex = -1;
+    for (let i = 0; i < steps.length; i++) {
+      await aborted(exec.signal);
+      if (store.killed === true) { stopReason = '用户已终止本轮（Esc/面板）'; stopIndex = i; break; }
+      const one = [steps[i]];
+      const label = `第 ${i + 1} 步 ${steps[i]?.action ?? '?'}`;
+      let prep = null;
+      try {
+        prep = await worker.call('prepare_batch', { steps: one, windowId: args.windowId }, { timeoutMs: 60000 });
+      } catch (error) {
+        const detail = `resolve 失败（${error?.code ?? 'worker_error'}）：${error?.message ?? error}。这一步没有执行。`;
+        results.push({ index: i, action: steps[i]?.action, status: 'failed', detail });
+        store.step({ label, kind: 'batch', status: 'failed', detail });
+        stopReason = detail; stopIndex = i; break;
+      }
+      const prepError = preparationFailure(prep, 1);
+      if (prepError) {
+        results.push({ index: i, action: steps[i]?.action, status: 'failed', detail: prepError });
+        store.step({ label, kind: 'batch', status: 'failed', detail: prepError });
+        stopReason = prepError; stopIndex = i; break;
+      }
+      const desc = prep.descriptors ?? [];
+      descriptors.push(desc[0] ?? null);
+      const deny = classifyBatch(one, desc);
+      if (deny) {
+        const detail = `策略拒绝：${deny.refusal}`;
+        results.push({ index: i, action: steps[i]?.action, status: 'blocked', detail });
+        store.step({ label, kind: 'batch', status: 'blocked', detail });
+        stopReason = `${refuse(deny, { tool: 'computer_run', goal: args.goal, stepIndex: i, step: steps[i], descriptor: desc[0] ?? null })}`;
+        stopIndex = i; break;
+      }
+      let commit = null;
+      try {
+        commit = await worker.call('commit_batch', { revision: prep.revision, steps: one, windowId: args.windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 60000 });
+      } catch (error) {
+        const code = String(error?.code ?? '');
+        const detail = code === 'worker_dead'
+          ? `${store.killed === true ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：这一步在飞时被打断，已完成动作不回滚。`
+          : `deliver 失败（${code || 'worker_error'}）：${error?.message ?? error}。这一步未送达。`;
+        results.push({ index: i, action: steps[i]?.action, status: 'failed', detail });
+        store.step({ label, kind: 'batch', status: 'failed', detail });
+        stopReason = detail; stopIndex = i; break;
+      }
+      const r = (commit.results ?? [])[0] ?? { status: 'failed', detail: 'no result' };
+      results.push({ ...r, index: i });
+      if (Array.isArray(commit.newWindows)) newWindows.push(...commit.newWindows);
+      performed += commit.performedCount ?? (r.performed === true ? 1 : 0);
+      store.step({ label: `${label} ${r.ref ?? ''}`, status: r.status, ms: r.ms, verify: r.verify, detail: r.detail });
+      if (r.status !== 'passed') { stopReason = `第 ${i + 1} 步未通过（${r.status}）`; stopIndex = i; break; }
+    }
+    store.actionDone(performed);
+    const allPassed = stopIndex === -1 && results.length === steps.length && results.every((r) => r.status === 'passed');
+    let recipeNote = '';
+    if (allPassed && args.saveRecipe !== false) {
+      const name = await saveRecipe(recipeDir, {
+        goal: args.goal,
+        window: descriptors[0]?.ownerWindow ?? windowOf(store, args.windowId),
+        revision: null,
+        steps: steps.map((step, i) => ({
+          action: step.action,
+          value: step.value,
+          verify: step.verify,
+          by: step.by ? structuredClone(step.by) : recipeBy(descriptors[i] ?? {}),
+        })),
+      });
+      recipeNote = `\n已存配方：${name}（之后用 computer_replay 回放）`;
+    }
+    const stop = stopIndex === -1
+      ? ''
+      : `\n逐段执行在第 ${stopIndex + 1} 步停止：${str(stopReason, 200)}\n剩余 ${steps.length - stopIndex - 1} 步未执行；已送达的动作不回滚，重新观察后从第 ${stopIndex + 1} 步续跑。`;
+    const mode = '\n（逐段模式：每步单独解析与校验，后一步可以用前一步刚创建的元素）';
+    return `${renderResults(results, performed)}${stop}${recipeNote}${newWindowNote(newWindows, activity?.indicator?.proc?.pid ?? 0)}${locatorNotes(descriptors, results)}${mode}`;
+  };
+
   d.disposers.push(register(defineTool({
     name: 'computer_run',
-    description: 'Execute a planned batch of desktop actions in one call. All targets must already exist before the batch starts; split a menu-opening action from actions on its newly created items. Use refs or by descriptors with name, nameExact (default true), controlType, className, automationId, nth or nearPoint. For changing labels, use a stable substring with nameExact:false. Every step is policy-checked; performedCount counts delivered actions even if their verification fails.',
+    description: 'Execute a planned batch of desktop actions in one call. All targets must already exist before the batch starts; split a menu-opening action from actions on its newly created items — or set lazy:true, which resolves and delivers one step at a time so a later step can target what an earlier step just created. Use refs or by descriptors with name, nameExact (default true), controlType, className, automationId, nth or nearPoint. For changing labels, use a stable substring with nameExact:false. Every step is policy-checked; performedCount counts delivered actions even if their verification fails.',
     parameters: {
       windowId: { ...STR, required: true },
       goal: { ...STR, required: true, description: 'One sentence describing the outcome this batch produces; stored with the recipe' },
       steps: { ...JSON_ARR, required: true, description: '[{ref|by, action, value?, verify?, timeoutMs?}]' },
+      lazy: { ...BOOL, description: 'resolve→check→deliver each step separately (default false). Costs one round trip per step; use it when step N+1 targets UI that step N creates (menu items, dialogs)' },
       saveRecipe: { ...BOOL, description: 'Save a replayable recipe when every step passes (default true)' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
@@ -140,6 +228,7 @@ export function registerAct(d) {
       await aborted(exec.signal);
       const steps = Array.isArray(args.steps) ? args.steps : [];
       if (steps.length === 0) return 'computer_run 需要非空的 steps 数组';
+      if (args.lazy === true) return runLazy(args, steps, exec);
       const prepared = await worker.call('prepare_batch', { steps, windowId: args.windowId }, { timeoutMs: 188000 });
       const prepError = preparationFailure(prepared, steps.length);
       if (prepError) {
@@ -223,10 +312,10 @@ export function registerAct(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_wait',
-    description: 'Wait for a desktop condition instead of guessing sleeps: {type:"element_appears"|"element_gone"|"name_contains"|"value_equals"|"value_changed"|"no_change"|"enabled_is", by|ref, expect}. element_appears/element_gone take a `by` descriptor and need no ref; every other type must name its target with `ref` or `by`, otherwise the wait has nothing to measure and fails with "target missing". Resolves locally inside the worker. Example: after a submit action, {type:"no_change", ref:"e5"} means "the UI has settled" — it matches when the element keeps its current value for the whole window, so you stop guessing sleep durations before taking the next observation.',
+    description: 'Wait for a desktop condition instead of guessing sleeps: {type:"element_appears"|"element_gone"|"name_contains"|"value_equals"|"value_changed"|"no_change"|"enabled_is", by|ref, expect} for elements, or {type:"window_appears"|"window_gone"|"window_title_contains", titleContains?|class?|pid?} for windows. element_appears/element_gone take a `by` descriptor and need no ref; every other element type must name its target with `ref` or `by`, otherwise the wait has nothing to measure and fails with "target missing". window_appears returns the new windowId, so you can act without a second resolve. Resolves locally inside the worker. Example: after a submit action, {type:"no_change", ref:"e5"} means "the UI has settled" — it matches when the element keeps its current value for the whole window, so you stop guessing sleep durations before taking the next observation.',
     parameters: {
-      windowId: { ...STR, required: true },
-      condition: { type: 'json', required: true, description: '{type, expect?, by?, ref?} — see the tool description for which types need a target' },
+      windowId: { ...STR, description: 'window to observe; not needed for window_appears, required for window_title_contains and every element type' },
+      condition: { type: 'json', required: true, description: '{type, expect?, by?, ref?, titleContains?, class?, pid?} — see the tool description for which types need a target' },
       timeoutMs: { ...INT, description: 'How long to keep polling the condition (default 10000). Effective cap ~90s: a longer value is cut off by this tool budget.' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
@@ -234,6 +323,7 @@ export function registerAct(d) {
     async execute(args) {
       const cond = args.condition ?? {};
       const type = String(cond.type ?? '');
+      const isWindowType = ['window_appears', 'window_gone', 'window_title_contains'].includes(type);
       // Catch the mistake before the worker burns its whole timeout: the four measurement types
       // read a property of ONE element, so without ref/by there is nothing to measure. The old
       // path returned "matched:false, error:element_gone" after waiting the full budget, which
@@ -245,6 +335,14 @@ export function registerAct(d) {
 例如：{type:"name_contains", by:{controlType:"Button", name:"确定"}, expect:"确定"}
 或先 snapshot 拿到 ref，再用 {type:"value_equals", ref:"e12", expect:"..."}。
 如果只是想等元素出现/消失，用 type:"element_appears" 或 "element_gone"（它们只需要 by）。`;
+      }
+      // Window waits: window_appears needs no windowId (the point is that the window does not exist
+      // yet), window_title_contains does (it reads one window's title), window_gone accepts either.
+      if (type === 'window_title_contains' && (args.windowId === undefined || String(args.windowId) === '')) {
+        return 'window_title_contains 需要 windowId：它读的是某个已知窗口的标题。等新窗口出现用 window_appears。';
+      }
+      if (!isWindowType && (args.windowId === undefined || String(args.windowId) === '')) {
+        return `条件 type="${type}" 需要 windowId（元素类条件要在某个窗口里解析）。`;
       }
       // Pass the budget down (tool cap 90s + 8s headroom): the worker widens its own budget to
       // args.timeoutMs+2500, so with the Node 30 s default a long wait died on the Node side while
@@ -260,7 +358,12 @@ export function registerAct(d) {
       const shape = result.matched !== true && result.error === 'element_gone'
         ? '：目标元素始终没解析到——检查 by 描述符是否与元素实际的名字/类型一致'
         : '';
-      return `${verdict}，耗时 ${result.ms}ms${tail}${shape}`;
+      const found = result.windowId ? `，窗口=${result.windowId}${result.title ? ` "${str(result.title, 40)}"` : ''}` : '';
+      if (found) store.setTarget(windowOf(store, result.windowId) ?? { windowId: String(result.windowId), title: result.title });
+      const advised = isWindowType && result.matched !== true && type !== 'window_gone'
+        ? '：窗口没出现——确认应用真的启动了（computer_launch / 用户手动打开），而不是只查错了标题。'
+        : '';
+      return `${verdict}，耗时 ${result.ms}ms${tail}${found}${shape}${advised}`;
     },
   })));
 

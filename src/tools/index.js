@@ -98,6 +98,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
   };
   const finishRun = async (args) => {
     await releaseHeldButtons();
+    store.clearAttempts?.();
     // The host always supplies the owner callback; the test fixtures do not, and computer_done has
     // always tolerated that (a run with no owner simply has nothing to collapse).
     if (typeof finishRunInner !== 'function') return undefined;

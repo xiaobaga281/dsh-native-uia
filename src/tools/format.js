@@ -217,6 +217,21 @@ export function preparationFailure(prepared, stepCount) {
  * is the one closest to the moment of the action, so it wins; prepare-only drift is still reported
  * with its stage named, instead of the caller reading a stale prepare judgement after commit.
  */
+/**
+ * The repetition watchdog's voice. Repeating one action is sometimes right (a retry after a lag),
+ * so the first two are silent; past that the honest reading is "this approach is not working", and
+ * the model is told to change method or declare the run blocked instead of burning the session.
+ */
+export function stuckNote(kind, count) {
+  if (kind === 'verify' && count >= 3) {
+    return `\n⚠ 同一个目标同一动作已连续 ${count} 次校验未命中：这条路大概率不通。停止重复调用——重新 computer_snapshot 观察界面（元素可能已换、值已被别处改动），或改用别的元素/动作；确实被卡住就用 computer_done outcome="blocked" 说明原因。`;
+  }
+  if (kind === 'repeat' && count >= 4) {
+    return `\n⚠ 同一动作已重复 ${count} 次且没有新证据：继续重复不会有新结果。先观察一次（snapshot / find_text），再换目标或换方法；被卡住就 computer_done outcome="blocked"。`;
+  }
+  return '';
+}
+
 export function locatorNotes(descriptors, results = []) {
   const fmt = (d) => `第 ${d.index} 步 ${d.matchedBy ?? '降级'}(${Math.round((Number(d.score) || 0) * 100)}%)`;
   const drift = (rows) => (rows ?? []).filter((d) => d && d.degraded === true);

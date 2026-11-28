@@ -2907,8 +2907,91 @@ function Cmd-Wait($A) {
       return [ordered]@{ matched = $matched; ms = [Math]::Round((MsFrom $st), 1); type = $type; windowId = $hitWin; scannedWindows = $script:W.windows.Count }
     }
   }
+  if ($type -eq 'window_appears' -or $type -eq 'window_gone' -or $type -eq 'window_title_contains') {
+    return Wait-Window $entry $cond $timeoutMs
+  }
   if ($null -eq $entry) { Err 'missing_arg' 'wait needs windowId for this condition type' }
   return Wait-Condition $entry $cond $timeoutMs $null $null
+}
+
+function Wait-Window($entry, $cond, $timeoutMs) {
+  # Window-level waits. "did the dialog appear" was previously only expressible as a sleep plus a
+  # list_windows round trip, which is exactly the guesswork computer_wait exists to remove.
+  #   window_appears        — a top-level window matching titleContains/class/pid exists; returns its windowId
+  #   window_gone           — the given windowId closed, or no window matches the criteria any more
+  #   window_title_contains — one known window's title now contains the text (retitle, save-as path)
+  $c = $cond
+  $type = [string]$c.Item('type')
+  if (@('window_appears', 'window_gone', 'window_title_contains') -notcontains $type) {
+    Err 'unknown_condition' ("Wait-Window does not handle '" + (OneLine $type) + "'")
+  }
+  if ($needle -eq '') { $needle = [string]$c.Item('title') }
+  $wantClass = [string]$c.Item('class')
+  $wantPid = 0
+  try { $wantPid = [int]$c.Item('pid') } catch { $wantPid = 0 }
+  $hasCriteria = ($needle -ne '' -or $wantClass -ne '' -or $wantPid -ne 0)
+  if ($type -eq 'window_title_contains' -and $null -eq $entry) { Err 'missing_arg' 'window_title_contains needs windowId' }
+  if ($type -ne 'window_title_contains' -and $null -eq $entry -and -not $hasCriteria) {
+    Err 'bad_arg' ($type + ' needs titleContains, class or pid (or a windowId, for window_gone)')
+  }
+  $budget = $timeoutMs
+  $left = BudgetLeftMs
+  if ($left -lt $budget) { $budget = [int]$left }
+  if ($budget -lt 0) { $budget = 0 }
+  $st = TickNow
+  $deadline = $st + ([Int64]$budget * 10000)
+  $matched = $false
+  $hitId = ''
+  $hitTitle = ''
+  $obs = ''
+  while ($true) {
+    $hit = $null
+    if ($type -eq 'window_title_contains') {
+      $ae = Window-Ae $entry
+      $nm = ''
+      if ($null -ne $ae) { try { $nm = [string]$ae.Current.Name } catch { } }
+      $obs = 'title="' + (TruncStr $nm 60) + '"'
+      if ($nm -ne '' -and ($needle -eq '' -or $nm.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -ge 0)) { $hit = $entry; $hitTitle = $nm }
+    } elseif ($type -eq 'window_gone' -and $null -ne $entry -and -not $hasCriteria) {
+      $ae = Window-Ae $entry
+      if ($null -eq $ae) { $matched = $true; $obs = 'window closed' } else { $obs = 'still open' }
+    } else {
+      foreach ($w in (RootWindows)) {
+        $cp = $null
+        try { $cp = $w.Current } catch { continue }
+        $title = [string]$cp.Name
+        if ($needle -ne '' -and $title.IndexOf($needle, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        $hwnd = [int]$cp.NativeWindowHandle
+        if ($hwnd -eq 0) { continue }
+        if ($wantClass -ne '') {
+          $cls = ''
+          try { $cls = [string]$cp.ClassName } catch { }
+          if ($cls.IndexOf($wantClass, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+        }
+        if ($wantPid -ne 0) {
+          $wpid = 0
+          try { $wpid = [int]$cp.ProcessId } catch { $wpid = 0 }
+          if ($wpid -ne $wantPid) { continue }
+        }
+        $e = Ensure-Window $hwnd $w
+        if ($null -ne $e) { $hit = $e; $hitTitle = $title; break }
+      }
+      if ($type -eq 'window_gone') {
+        $matched = ($null -eq $hit)
+        $obs = if ($matched) { 'no matching window' } else { 'still ' + $hit.id }
+      } else {
+        $obs = if ($null -ne $hit) { 'found ' + $hit.id } else { 'not found' }
+      }
+    }
+    if ($type -ne 'window_gone' -and $null -ne $hit) { $matched = $true; $hitId = [string]$hit.id }
+    if ($matched) { break }
+    if ((TickNow) -ge $deadline) { break }
+    Start-Sleep -Milliseconds 120
+  }
+  $r = [ordered]@{ type = $type; matched = [bool]$matched; ms = [Math]::Round((MsFrom $st), 1); observed = $obs }
+  if ($hitId -ne '') { $r['windowId'] = $hitId }
+  if ($hitTitle -ne '') { $r['title'] = (TruncStr $hitTitle 80) }
+  return $r
 }
 
 function Cmd-CaptureScreen($A) {
