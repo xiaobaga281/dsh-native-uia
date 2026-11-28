@@ -430,6 +430,14 @@ async function aborted(signal) {
   }
 }
 
+/**
+ * The idle self-close window, in ms. One definition because two readers need the same number: the
+ * countdown itself, and the config block on the plugin page that reports what is in force.
+ */
+export function idleTimeoutMs() {
+  return Math.max(1000, Number(process.env.DSH_NATIVE_UIA_IDLE_MS ?? 20000) || 20000);
+}
+
 export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, activity }) {
   const recipeDir = join(dataDir, 'recipes');
   const disposers = [];
@@ -450,7 +458,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
    */
   // `|| 20000` keeps a malformed env value (NaN) from making setTimeout fire immediately and tear
   // down a run the moment it starts; the floor keeps negative values from doing the same.
-  const idleMs = Math.max(1000, Number(process.env.DSH_NATIVE_UIA_IDLE_MS ?? 20000) || 20000);
+  const idleMs = idleTimeoutMs();
   let idleTimer = null;
   const disarmIdle = () => {
     if (idleTimer !== null) clearTimeout(idleTimer);
@@ -848,7 +856,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
         return `${refuse(batchDeny, { tool: 'computer_run', goal: args.goal, stepIndex: batchDeny.index, step: steps[batchDeny.index], descriptor: descriptors[batchDeny.index] ?? null })}\n这一批一个动作都没执行（performedCount=0）。`
           + '\n去掉或替换被拒的那一步，再重新提交整批。';
       }
-      // commit_batch Err 之前裸抛给模型：控制页 step 缺一条记录，自纠引导只能靠模型自己猜。
+      // commit_batch Err 之前裸抛给模型：面板 step 缺一条记录，自纠引导只能靠模型自己猜。
       // 按 code 翻译成下一步该做什么。
       let committed;
       try {
@@ -858,12 +866,12 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
         committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId: args.windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 188000 });
       } catch (error) {
         const code = String(error?.code ?? '');
-        // 用户在批次在飞时按 Esc / 控制页终止（index.js 的 Esc 路径与 kill 同一收尾：关掉 worker），
+        // 用户在批次在飞时按 Esc / 面板终止（index.js 的 Esc 路径与 kill 同一收尾：关掉 worker），
         // 在飞的 commit_batch 以 WorkerDeadError 落到这里。这批不是「一个动作都没有执行」：
         // 已送达的步骤不回滚，剩余步骤不再执行，也绝不能回话「通过」或落配方。
         if (code === 'worker_dead') {
           const byUser = store.killed === true;
-          const detail = `${byUser ? '用户已终止本轮（Esc/控制页）' : 'worker 进程中途停止'}：批次在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定怎么继续。`;
+          const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：批次在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定怎么继续。`;
           store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'failed', detail });
           return detail;
         }
@@ -904,7 +912,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
         recipeNote = `\n已存配方：${name}（之后用 computer_replay 回放）`;
       }
       const cancelledNote = (userStopped || committed.status === 'cancelled')
-        ? '\n用户已终止本轮（Esc/控制页）：已完成的动作不回滚。'
+        ? '\n用户已终止本轮（Esc/面板）：已完成的动作不回滚。'
         : '';
       // stoppedNote branches on committed.status: a user Esc gets "pause and ask", not the
       // "re-observe and continue" wording a failed/verify_failed stop gets.
@@ -953,7 +961,6 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
       const file = join(dataDir, `${scope === 'screen' ? 'screen' : 'capture'}-${Date.now()}.png`);
       await mkdir(dataDir, { recursive: true });
       await writeFile(file, png);
-      store.setScreenshot({ path: file, windowId: args.windowId, scope, width: result.width, height: result.height, method: result.method, blank: result.blank === true, bytes: png.length });
       // Captures are throwaway observations, but each call wrote a new timestamped file with no
       // cleanup — unbounded growth on a tight disk. Prune to the newest few (best-effort: a failed
       // delete must never fail the capture the user asked for).
@@ -1197,7 +1204,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
         // their pixel fallback.
         committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 });
       } catch (error) {
-        // 与 computer_run 同一条在飞批次被终止路径（Esc/控制页关 worker）：worker_dead 不裸抛，
+        // 与 computer_run 同一条在飞批次被终止路径（Esc/面板关 worker）：worker_dead 不裸抛，
         // 已送达的步骤不回滚，剩余步骤不再执行。其余 Err（revision/descriptor/unknown_window）
         // 也按 code 翻译成自纠指引，而不是把裸 WorkerCommandError 丢给模型。
         if (!['worker_dead', 'stale_revision', 'revision_mismatch', 'descriptor_unresolved', 'unknown_window'].includes(String(error?.code ?? ''))) throw error;
@@ -1206,7 +1213,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
         // performedCount 未知，不能套「回放未执行（performedCount=0）」的话术。
         if (code === 'worker_dead') {
           const byUser = store.killed === true;
-          const detail = `${byUser ? '用户已终止本轮（Esc/控制页）' : 'worker 进程中途停止'}：回放在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定是否重放。`;
+          const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：回放在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定是否重放。`;
           store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
           return detail;
         }
@@ -1227,7 +1234,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun, a
       }
       store.actionDone(committed.performedCount ?? 0);
       const replayCancelled = (store.killed === true || committed.status === 'cancelled')
-        ? '\n用户已终止本轮（Esc/控制页）：已完成的动作不回滚。'
+        ? '\n用户已终止本轮（Esc/面板）：已完成的动作不回滚。'
         : '';
       // A replay that stopped mid-way is the moment the recipe's locators are proven stale — the
       // one event that should feed the new positions BACK into the recipe (sediment was one-way).

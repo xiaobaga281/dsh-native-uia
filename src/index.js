@@ -4,11 +4,11 @@ import { CuaWorker } from './worker-client.js';
 import { ActivityWindow, composeSubtext } from './activity-window.js';
 import { Store } from './state.js';
 import { Dashboard } from './dashboard.js';
-import { registerTools, POLICY } from './tools.js';
+import { registerTools, POLICY, idleTimeoutMs } from './tools.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export const name = 'dsh-native-uia/desktop';
+export const name = 'dsh-native-uia';
 export const inject = ['tools', 'systemPrompt'];
 
 const INDICATOR_SCRIPT = fileURLToPath(new URL('../worker/indicator-server.ps1', import.meta.url));
@@ -44,6 +44,9 @@ export function apply(ctx, config = {}) {
   mkdirSync(join(dataDir, 'recipes'), { recursive: true });
 
   const store = new Store();
+  // One definition per tunable: the activity window, the worker and the config block on the
+  // plugin page all have to report the same number that is actually in force.
+  const leaseMs = Number(config.leaseMs ?? process.env.DSH_NATIVE_UIA_LEASE_MS ?? 300000) || 300000;
   // The chosen action-delivery mode must survive an app restart; without this the store resets to
   // its hardcoded default ('background') every launch, so the control-page toggle looked like it
   // forgot the user's pick.
@@ -96,7 +99,7 @@ export function apply(ctx, config = {}) {
     // A think gap under leaseMs keeps the capsule lit; a run the model forgot to close with
     // computer_done goes out within leaseMs instead of beating forever. Expiry defers while one
     // command is still in flight. DSH_NATIVE_UIA_LEASE_MS overrides both ends.
-    leaseMs: Number(config.leaseMs ?? process.env.DSH_NATIVE_UIA_LEASE_MS ?? 300000) || 300000,
+    leaseMs,
     canEnd: () => store.busy !== true,
     onState: (running) => {
       store.running = running;
@@ -149,6 +152,11 @@ export function apply(ctx, config = {}) {
   });
 
   const commands = {
+    /**
+     * The two things a person can do from the plugin-page panel: switch how input is delivered,
+     * and stop the run. Everything else about the desktop is the model's channel, not the panel's —
+     * a stopped run is restarted by the next action, exactly like Esc.
+     */
     async action(body) {
       const kind = String(body?.kind ?? '');
       if (kind === 'mode') {
@@ -163,41 +171,26 @@ export function apply(ctx, config = {}) {
       }
       if (kind === 'kill') {
         store.setKilled(true);
-        await activity.end({ reason: '已在控制页终止' });
+        await activity.end({ reason: '已从插件面板终止' });
         await worker.shutdown();
-        logger('已在控制页终止：worker 停止，在飞动作中断', 'error');
+        logger('已从插件面板终止：worker 停止，在飞动作中断', 'error');
         return { ok: true };
       }
-      if (kind === 'setTarget') {
-        const win = store.windows.find((w) => w.windowId === String(body?.windowId));
-        if (win === undefined) return { ok: false, error: `windowId ${body?.windowId} 不在当前窗口列表里` };
-        store.setTarget(win);
-        return { ok: true };
-      }
-      if (kind === 'deny') {
-        const index = store.blocked.findIndex((b) => b.id === body?.blockedId);
-        if (index < 0) return { ok: false, error: '这条拦截记录已经不在了' };
-        store.blocked.splice(index, 1);
-        store.emit('state', { reason: 'blocked' });
-        return { ok: true };
-      }
-      if (kind === 'rescan') {
-        // 控制页「重扫」：对当前目标窗口重跑一次 snapshot 并写回 store.tree —— 与
-        // computer_snapshot 同一条观察通道（observe 续租，不会点亮新的 run）。
-        const win = store.target;
-        if (!win?.windowId) return { ok: false, error: '当前没有目标窗口，无法重扫' };
-        const result = await worker.call('snapshot', { windowId: win.windowId, maxNodes: 200 });
-        store.setTree(result.nodes ?? [], { windowId: win.windowId, revision: result.revision });
-        return { ok: true, revision: result.revision, count: (result.nodes ?? []).length };
-      }
-      if (kind === 'approve') {
-        return { ok: false, error: '策略拒绝不可批准；只能用「忽略」清掉这条记录' };
-      }
-      return { ok: false, error: `未知操作 "${kind}"` };
+      return { ok: false, error: `未知操作 "${kind}"（mode|kill）` };
     },
   };
 
-  const dashboard = new Dashboard({ host, port, store, policy: POLICY, commands, dataDir });
+  const dashboard = new Dashboard({
+    host,
+    port,
+    store,
+    policy: POLICY,
+    commands,
+    // What the plugin page reports but cannot change from there: the bind address, the read-only
+    // switch (activation env), and the two timeouts. The only writable setting is pointerMode, and
+    // it goes through the same action the detail panel uses.
+    config: () => ({ host, port, readOnly: store.readOnly === true, leaseMs, idleMs: idleTimeoutMs() }),
+  });
   // The native client channel: the panel component calls ctx.remote.nativeUia.*
   // instead of fetching a loopback port, so it inherits host theme tokens and locale.
   // Imported lazily and guarded: a resolution or decorator failure must not take
@@ -214,7 +207,7 @@ export function apply(ctx, config = {}) {
       logger('宿主通道已挂载：ctx.remote.nativeUia');
     } catch (error) {
       store.remoteChannel = { failed: true, reason: String(error?.message ?? error) };
-      logger(`宿主通道挂载失败，面板回退回环页：${store.remoteChannel.reason}`, 'error');
+      logger(`宿主通道挂载失败，面板回退回环接口：${store.remoteChannel.reason}`, 'error');
       // Control experiment: both specifiers sit at the same level of the app's own
       // node_modules. If one resolves and the other does not, the host resolver is
       // composition-scoped, not Node-scoped, and a plugin cannot import a library
@@ -260,7 +253,7 @@ export function apply(ctx, config = {}) {
 
   return ctx.effect(async () => {
     await dashboard.listen();
-    logger(`控制页地址：${dashboard.url}`);
+    logger(`本机状态接口：${dashboard.url}（插件详情页的面板从这里取状态）`);
     // Code-generation banner: every contract fix lives in the plugin process, and the running
     // host only carries it after a restart. Logging it at activation makes "did the loaded
     // build really change?" answerable from /api/state instead of from memory (verify-live

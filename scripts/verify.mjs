@@ -140,17 +140,17 @@ gate('the client bundle requires only declared modules and matches the server po
   return `requires [${required.join(', ')}], port :${clientPort}`;
 });
 
-gate('control page exists and serves the contract it is written against', () => {
-  const file = join(ROOT, 'web', 'control.html');
-  assert(existsSync(file), 'web/control.html is absent');
-  const html = readFileSync(file, 'utf8');
-  const missing = ['/api/state', '/api/action', '/api/stream', '/api/screenshot'].filter((e) => !html.includes(e));
-  assert(missing.length === 0, `page never calls ${missing.join(' ')}`);
+gate('the panel and the loopback service agree on the endpoints they use', () => {
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
   const server = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
   const serverPaths = [...server.matchAll(/url\.pathname === '([^']+)'/g)].map((m) => m[1]);
-  const orphan = ['/api/state', '/api/action', '/api/stream', '/api/screenshot'].filter((e) => !serverPaths.includes(e));
-  assert(orphan.length === 0, `page calls endpoints the server never registers: ${orphan.join(' ')}`);
-  return `4 endpoints on both sides`;
+  const orphan = ['/api/summary', '/api/action'].filter((e) => !serverPaths.includes(e));
+  assert(orphan.length === 0, `the panel calls endpoints the service never registers: ${orphan.join(' ')}`);
+  const unused = ['/api/summary', '/api/action'].filter((e) => !client.includes(e));
+  assert(unused.length === 0, `the panel never calls ${unused.join(' ')}: its controls are dead`);
+  assert(!server.includes('control.html'), 'the service still serves the removed control page');
+  assert(!existsSync(join(ROOT, 'web')), 'web/ came back: the panel lives in the plugin detail page now');
+  return `${serverPaths.length} endpoints served, panel uses summary + action`;
 });
 
 gate('guard denies every category the user asked to block (MUST FIRE)', () => {
@@ -309,27 +309,24 @@ gate('the kill latch gates input, and every gated command is recognised as input
   return `gated commands: ${set.join(', ')}`;
 });
 
-gate('an SSE fan-out frame cannot break the broadcast loop', () => {
-  // Measured: Node's http layer absorbs a write to a destroyed socket (no uncaughtException; the
-  // req 'close' handler removes the client anyway). This gate locks the cheap defense-in-depth —
-  // per-frame try + immediate drop — so a future change that throws synchronously inside the
-  // fan-out (this runs inside a store event, outside #handle's try) cannot take the loop down.
+gate('the loopback service answers JSON and serves no files', () => {
+  // The plugin no longer ships a page: the panel is a host React component in the plugin detail
+  // page. The service therefore has no business reading from disk, and anything that is not one of
+  // its three endpoints has to answer with a JSON 404 rather than a half-built page.
   const dash = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
-  const body = dash.match(/#broadcast\(event, payload\) \{([\s\S]*?)\n  \}/)?.[1];
-  assert(body !== undefined, '#broadcast is missing');
-  assert(/try\s*\{[\s\S]*?res\.write\(frame\)/.test(body), 'the SSE frame write is not guarded');
-  assert(/clients\.delete/.test(body), 'a failing client is not dropped from the broadcast set');
-  const stream = dash.match(/\/api\/stream'\) \{([\s\S]*?)\n      \}/)?.[1];
-  assert(stream !== undefined && /req\.on\('close'/.test(stream), 'the SSE endpoint does not clean clients up on close');
-  return 'per-frame try, dead clients dropped, cleanup on close';
+  assert(!/readFile|createReadStream|sendFile|CONTROL_HTML/.test(dash), 'the service reads a file from disk again: the page it served was removed');
+  assert(!/event-stream|res\.write\(frame\)/.test(dash), 'an SSE stream came back: the panel polls a summary instead');
+  assert(/url\.pathname === '\/api\/action' && req\.method === 'POST'/.test(dash), 'the action endpoint no longer requires POST');
+  assert(/unknown endpoint/.test(dash), 'unknown paths no longer answer with a JSON 404');
+  return 'three JSON endpoints, no static file serving, no stream';
 });
 
-gate('state-class SSE frames carry the data they announce, and the panel consumes them', () => {
-  // The F-03 regression: every state-class emit carried {reason} only. The live EventSource
-  // kept refreshing lastEventAt with frames the panel could not render anything from — the
-  // window list, tree, target chip, killed/busy/pointerMode all froze during live mode — while
-  // those same empty frames suppressed the 12 s idle polling fallback. Frames must carry real
-  // data (snapshot-shaped for arrays), and applyPartial must have a state branch for the rest.
+gate('state-class frames carry the data they announce, and the panel reads the summary it needs', () => {
+  // The F-03 regression: every state-class emit carried {reason} only. The live stream kept
+  // refreshing lastEventAt with frames the panel could not render anything from — the window list,
+  // tree, target chip, killed/busy/pointerMode all froze during live mode — while those same empty
+  // frames suppressed the 12 s idle polling fallback. Frames must carry real data (snapshot-shaped
+  // for arrays); the panel draws the summary, which must publish the same run facts.
   const store = new Store();
   const frames = [];
   store.on('state', (p) => frames.push(p));
@@ -356,17 +353,24 @@ gate('state-class SSE frames carry the data they announce, and the panel consume
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/reason: 'busy', busy: value === true/.test(index), 'the busy frame carries no busy value');
   assert(/reason: 'running', running: running === true/.test(index), 'the running frame carries no running value');
-  // And the panel must consume the small payloads it now receives.
-  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
-  assert(/applyPartial[\s\S]*?name === 'state'/.test(html), 'applyPartial has no state branch: target/killed/busy/pointerMode frames arrive and are dropped');
-  return 'windows/tree/target frames carry snapshot-shaped data; killed/busy/pointerMode/running carry values; applyPartial consumes them';
+  // And the panel must draw the same run facts from the summary it polls.
+  const summary = store.summary();
+  assert(summary.killed === true && summary.pointerMode === 'auto', 'summary() does not publish the run state the panel draws');
+  assert(typeof summary.steps === 'number' && 'lastStep' in summary && Array.isArray(summary.log), 'summary() is missing a field the panel renders');
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  const consumed = ['/api/summary', 'pointerMode', 'lastStep', 'api/action'].filter((k) => !client.includes(k));
+  assert(consumed.length === 0, `the panel no longer reads ${consumed.join(', ')}`);
+  assert(!/applyPartial/.test(client), 'the panel renders partial state frames again: it draws one summary per poll');
+  return 'frames carry snapshot-shaped data; summary publishes killed/mode/steps/lastStep/log; panel reads it';
 });
 
-gate('hard refusals are not approvable from the control page', () => {
+gate('the action surface offers no way to approve a policy refusal', () => {
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
-  const approve = index.match(/if \(kind === 'approve'\) \{\s*return \{ ok: false/);
-  assert(approve !== null, 'the approve action does not refuse: a policy denial would become clickable');
-  return 'approve returns ok:false';
+  const kinds = [...new Set([...index.matchAll(/kind === '([a-z]+)'/g)].map((m) => m[1]))];
+  assert(!kinds.includes('approve'), 'an approve action came back: a policy denial would become clickable');
+  assert(kinds.includes('mode') && kinds.includes('kill'), `the panel lost a control it needs: ${kinds.join(', ') || 'none'}`);
+  assert(/未知操作/.test(index), 'unknown action kinds must be refused by name');
+  return `actions: ${kinds.join(', ')}`;
 });
 
 gate('the tool set the model sees matches what the plugin registers', () => {
@@ -434,14 +438,13 @@ gate('manifest satisfies the host bundle contract', () => {
   assert(existsSync(join(ROOT, patchRel)), `declared patch layer ${patchRel} does not exist`);
   const patch = readFileSync(join(ROOT, patchRel), 'utf8');
   assert(/insert:/.test(patch), 'the patch layer has no insert list, so it contributes no plugin');
-  assert(/name:\s*'dsh-native-uia'/.test(patch), 'the patch must insert by package name so the host can attribute the component row to this package');
+  assert(/name:\s*'dsh-native-uia'/.test(patch), "the patch must insert by the package name itself, never a subpath: client-modules only scans the manifest of a row whose specifier is the bare package root, so a subpath row silently drops the browser half");
   assert(!/name:\s*'\.\//.test(patch), 'the patch inserts a relative module path: the row loses package attribution and shows a bare file:// URL');
   assert(manifest.type === 'module', 'package.json must declare type: module');
-  assert(manifest.exports?.['.'] === './src/panel-face.js', 'the . export must be the bare-name row entry (the panel face)');
-  assert(manifest.exports?.['./desktop'] === './src/index.js', 'the ./desktop export must be the tools row entry');
+  assert(manifest.exports?.['.'] === './src/index.js', 'the . export must be the tools entry: there is no panel row to mount');
   assert(manifest.exports?.['./package.json'] === './package.json', 'exports ./package.json is required for host metadata reads');
   assert(manifest.exports?.['./locale/*.json'] === './locale/*.json', 'exports ./locale/*.json is required for the display title');
-  assert(manifest.exports?.['./desktop/locale/*.json'] === './locale/desktop/*.json', 'exports ./desktop/locale/*.json is required for the tools row title');
+  assert(manifest.exports?.['./desktop'] === undefined, 'exports ./desktop came back: the row must stay the bare package root or the client is never discovered');
   return `patch=${patchRel}`;
 });
 
@@ -473,53 +476,52 @@ gate('display name and icon are real files the card can read without activating'
   return `title="${zh}", icon=${iconRel} (${bytes.length} B)`;
 });
 
-gate('the panel is its own row under the same package (one package, multiple components)', () => {
+gate('one row under the card, and the client rides on its manifest', () => {
   const core = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  // 灵犀同构：一个包两行组件 —— 裸名行 = 卡片 + 面板（client 源唯一挂点），
-  // /desktop 子路径行 = 桌面操控工具（provider 在前），两行的开关相互独立。
-  assert(core.dsh?.bundle?.patch !== undefined, 'the core package lost its bundle patch');
+  // 一行组件，行名就是包名。client-modules 只在 loader 行的 specifier 是
+  // 包根（bareSpecifier 对子路径返回 undefined）时才去读该行所在包的清单里的
+  // dsh.client；写成 /desktop 子路径时宿主半侧照常启动，浏览器半侧却根本进不了
+  // 启动图——面板因此永远不出现。这一条闸门守住"行必须是包名本身"。
+  assert(core.dsh?.bundle?.patch !== undefined, 'the package lost its bundle patch');
   assert(core.dsh?.client?.platform === 'web', 'the package does not declare dsh.client');
   assert(core.exports?.['./client'] === './client/client.js', 'the package does not export ./client');
-  assert(core.exports?.['./desktop'] === './src/index.js', 'the package does not export ./desktop (the tools row)');
-  assert(core.main === './src/panel-face.js', 'main (the bare-name row) must be the panel face, not the tools entry');
+  assert(core.main === './src/index.js', 'main must be the tools entry: there is no panel row to mount');
+  assert(!existsSync(join(ROOT, 'src', 'panel-face.js')), 'src/panel-face.js came back: it existed only to host the removed panel row');
   const clientPath = join(ROOT, 'client', 'client.js');
   assert(existsSync(clientPath), 'the client/client.js panel bundle is absent');
   for (const locale of ['en', 'zh']) {
     const meta = JSON.parse(readFileSync(join(ROOT, 'locale', `${locale}.json`), 'utf8')).meta;
     assert(typeof meta?.title === 'string' && typeof meta?.description === 'string', `the package has no locale/${locale}.json meta`);
-    const desktop = JSON.parse(readFileSync(join(ROOT, 'locale', 'desktop', `${locale}.json`), 'utf8')).meta;
-    assert(typeof desktop?.title === 'string' && typeof desktop?.description === 'string', `the desktop row has no locale/desktop/${locale}.json meta`);
-    assert(desktop?.title !== meta.title, 'the panel row and the desktop row share one title: rows would be indistinguishable');
   }
+  assert(!existsSync(join(ROOT, 'locale', 'desktop')), 'locale/desktop came back: there is no second row to title');
   const installer = readFileSync(join(ROOT, 'scripts', 'install.mjs'), 'utf8');
   assert(!/bundles\.push\(pkg\.name\)/.test(installer), 'install.mjs still pushes every package into bundles: a component would render as its own plugin card');
   const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
   const rows = [...patch.matchAll(/-\s*id:\s*([a-z0-9-]+)\s*\n\s*name:\s*'([^']+)'/g)].map((m) => ({ id: m[1], name: m[2] }));
-  const panelRow = rows.find((r) => r.name === core.name);
-  const desktopRow = rows.find((r) => r.name === `${core.name}/desktop`);
-  assert(panelRow, 'the patch does not insert the bare-name row: the panel would have no mounted entry to declare dsh.client on');
-  assert(desktopRow, 'the patch does not insert the /desktop row: the tools would not appear as a switchable component');
-  assert(rows.indexOf(desktopRow) < rows.indexOf(panelRow), 'the tools row must precede the panel row (provider before consumer)');
+  assert(rows.length === 1, `the patch inserts ${rows.length} rows (${rows.map((r) => r.id).join(', ')}): the panel row was removed on purpose, the panel lives in the detail page`);
+  assert(rows[0].name === core.name, `the only row must be the bare package name ${core.name}, not ${rows[0].name}`);
   // The client bundle registers under the package name: client-modules keys each
   // package to exactly one client source, and registration ids must match its graph row.
   const client = readFileSync(clientPath, 'utf8');
   assert(client.includes(`id: '${core.name}'`), `the client bundle does not register as "${core.name}"`);
-  // The tools entry must own its row identity.
+  assert(/plugins\.detail\.section/.test(client), 'the client no longer registers the panel into the plugin detail page');
+  // The Host half must own the same identity the row mounts, or the row page and the
+  // tools entry disagree about which plugin they are.
   const toolsEntry = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
-  assert(toolsEntry.includes(`export const name = '${core.name}/desktop'`), 'src/index.js does not claim the /desktop row name');
+  assert(toolsEntry.includes(`export const name = '${core.name}'`), 'src/index.js does not claim the bare package name the row mounts');
   assert(!core.dependencies?.['dsh-native-uia-ui'], 'the package still links the old panel package');
-  return 'two rows under one card: /desktop (tools) + bare name (card = panel)';
+  return 'one row (the package root) carrying both the tools and the detail-page panel';
 });
 
-gate('the page really sends the header the server demands', () => {
-  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
+gate('the panel sends the header the service demands', () => {
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
   const server = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
   const header = server.match(/API_HEADER = '([^']+)'/)?.[1];
   assert(header !== undefined, 'dashboard.js no longer names its API header constant');
-  const postBodies = [...html.matchAll(/method\s*:\s*'POST'[\s\S]{0,220}/g)].map((m) => m[0]);
-  assert(postBodies.length > 0, 'the page no longer issues any POST, so the control switches are dead');
-  const missing = postBodies.filter((b) => !b.includes(`'${header}'`) && !b.includes(`"${header}"`));
-  assert(missing.length === 0, `${missing.length} POST site(s) omit ${header}: every panel button would 403 while still looking wired`);
+  const postBodies = [...client.matchAll(/method: 'POST'[\s\S]{0,240}/g)].map((m) => m[0]);
+  assert(postBodies.length > 0, 'the panel no longer issues any POST, so its switches are dead');
+  const missing = postBodies.filter((b) => !b.includes('[API_HEADER]') && !b.includes(`'${header}'`));
+  assert(missing.length === 0, `${missing.length} POST site(s) omit ${header}: every panel switch would 403 while still looking wired`);
   return `${postBodies.length} POST site(s) all send ${header}`;
 });
 
@@ -854,15 +856,13 @@ gate('indicator script is present for the overlay client', () => {
   return `${text.split('\n').length} lines, click-through style declared`;
 });
 
-gate('the panel offers exactly one control: Esc stops the run', () => {
-  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
-  const resurrected = ['btnPause', 'btnKillCancel', 'btnKill', 'doPauseToggle', 'setKillArmed'].filter((id) => html.includes(id));
-  assert(resurrected.length === 0, `the panel grew controls back: ${resurrected.join(', ')}`);
-  assert(/function stopRun\(/.test(html), 'stopRun is gone, so Esc has nothing to call');
-  assert(/e\.key === 'Escape'[\s\S]{0,200}?stopRun\(\)/.test(html), 'Esc no longer stops the run');
-  assert(/id="runState"/.test(html) && /sess\(\)\.running === true/.test(html), 'the run state chip is missing or not driven by the claim lease');
+gate('the panel offers one way to stop and no pause switch', () => {
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  assert(/kind: 'kill'/.test(client), 'the panel lost its stop control: the person has no way to stop a run from the page');
+  assert(!/pause|resume/i.test(client), 'a pause switch came back: the product has no pause state');
+  assert(!/kind: 'approve'/.test(client), "the panel POSTs kind:'approve' again");
   const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
-  assert(/running: this\.running === true/.test(state), 'the snapshot does not publish the run lease');
+  assert(/running: this\.running === true/.test(state), 'the summary does not publish the run lease');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/store\.setKilled\(false\)/.test(index), 'the next action does not clear the stopped flag');
   assert(!/setPaused|store\.paused/.test(index), 'a pause state came back: the product has no pause switch');
@@ -872,29 +872,63 @@ gate('the panel offers exactly one control: Esc stops the run', () => {
   assert(/halt: \(\) => \{[\s\S]{0,300}?!?store\.killed[\s\S]{0,300}?store\.setKilled\(false\)/.test(index)
       || /halt: \(\) => \{[\s\S]{0,300}?store\.killed[\s\S]{0,300}?store\.setKilled\(false\)/.test(index),
     'the kill latch is not a one-shot gate cleared at the choke point');
-  return 'Esc only; two states; a stopped run can be restarted by the next action';
+  return 'one stop control plus Esc; two states; a stopped run can be restarted by the next action';
 });
 
-gate('the panel never offers to approve what policy hard-refuses', () => {
-  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
-  assert(!/data-ap=/.test(html), 'the page renders an approve button again: the server answers every approve with ok:false');
-  assert(!/kind:\s*'approve'/.test(html), "the page still POSTs kind:'approve'");
-  assert(/硬拒不可批准/.test(html), 'the refusal row lost its non-approvable note');
-  return 'deny only, and the row says why';
+gate('a policy refusal is stated where it happens, never offered as a button', () => {
+  const guard = readFileSync(join(ROOT, 'src', 'guard.js'), 'utf8');
+  assert(/不可批准/.test(guard), 'POLICY.note lost its non-approvable wording: the rule would read as a suggestion');
+  assert(/approvable: false/.test(guard), 'POLICY no longer declares refusals non-approvable');
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  assert(!/data-ap=|approve|deny/.test(client), 'the panel grew an approval control for something the policy hard-refuses');
+  return 'refusals carry 不可批准 from POLICY; the panel has no approval path';
 });
 
 gate('the panel injects the module that declares the slot it registers into', () => {
+  // Slot -> the package whose client declares it. A registration that runs before that module
+  // loaded would never render, so the package must be listed in dsh.client.inject.
+  const DECLARED_BY = {
+    'plugins.detail.section': '@deepseek-ai/dsh-client-ui-plugin-manager',
+    'plugins.bundle.config': '@deepseek-ai/dsh-client-ui-plugin-manager',
+  };
   const ui = JSON.parse(readFileSync(join(UI_ROOT, 'package.json'), 'utf8'));
   const client = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
   const slots = [...new Set([...client.matchAll(/ctx\.slots\.(?:inject|register)\(\s*'([a-z.]+)'/g)].map((m) => m[1]))];
   assert(slots.length > 0, 'the panel registers into no slot');
   const inject = ui.dsh?.client?.inject ?? [];
   const missing = slots.filter((slot) => {
-    const owner = slot.split('.')[0];
-    return !inject.some((pkg) => pkg.endsWith(`-${owner}`) || pkg.endsWith(`-${owner}-slots`));
+    const pkg = DECLARED_BY[slot];
+    return pkg === undefined || !inject.includes(pkg);
   });
-  assert(missing.length === 0, `slot(s) ${missing.join(', ')} are declared by a module this package does not inject: registration can run before the slot exists and the tab never appears`);
-  return `${slots.join(', ')} covered by ${inject.length} inject entries`;
+  assert(missing.length === 0, `slot(s) ${missing.join(', ')} are declared by a module this package does not inject: registration can run before the slot exists and the panel never appears`);
+  const allowed = ['plugins.detail.section', 'plugins.bundle.config'];
+  const stray = slots.filter((slot) => !allowed.includes(slot));
+  assert(stray.length === 0, `the panel registers outside the plugin page: ${stray.join(', ')}`);
+  assert(!inject.includes('@deepseek-ai/dsh-client-ui-conversation'), 'the client still injects the conversation view it no longer renders into');
+  return `${slots.join(', ')} declared by plugin-manager, listed in ${inject.length} inject entries`;
+});
+
+gate('the config block is keyed to this package and only writes what it can persist', () => {
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  const block = client.match(/ctx\.slots\.inject\('plugins\.bundle\.config'[\s\S]{0,260}?\n      \}, /)?.[0] ?? '';
+  assert(/key:\s*PKG/.test(block), 'the bundle config is not keyed by the package name: it would render on every plugin page');
+  // A parent renders plugins.bundle.config only for a page it has a key for, so the key has to be
+  // the manifest name the host keys the card by.
+  assert(/const PKG = 'dsh-native-uia'/.test(client), 'the client no longer pins the manifest package name');
+  // The one writable setting has to reach the same action the status panel uses, and the rest are
+  // read back as facts — a fake disabled control invites the reader to look for a save button.
+  const posts = [...client.matchAll(/void send\((\{[^}]*\})\)/g)].map((m) => m[1]);
+  assert(posts.some((p) => /kind: 'mode'/.test(p)), 'the config block no longer writes pointerMode');
+  assert(posts.every((p) => /kind: '(mode|kill)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
+  const dash = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
+  assert(/config: this\.config\?\.\(\)/.test(dash), 'the summary no longer carries the config facts the block prints');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(/config: \(\) => \(\{ host, port, readOnly/.test(index), 'index.js no longer publishes the bind/read-only facts');
+  // One definition for the idle window: the countdown and the report must not drift.
+  const tools = readFileSync(join(ROOT, 'src', 'tools.js'), 'utf8');
+  assert(/idleMs: idleTimeoutMs\(\)/.test(index), 'index.js re-derives the idle window instead of reading idleTimeoutMs()');
+  assert(/const idleMs = idleTimeoutMs\(\);/.test(tools), 'the countdown no longer reads idleTimeoutMs(): the number printed would drift from the one enforced');
+  return 'keyed by package name; writes pointerMode only; the rest is reported, not editable';
 });
 
 gate('the icon cannot blob at the size the card renders it', () => {
@@ -943,16 +977,18 @@ gate('every inserted row has a host-resolvable entry module', () => {
   return `${rows.length} rows: ${rows.map((r) => r.id).join(', ')}`;
 });
 
-gate('the panel keeps a slim status strip and no title block', () => {
-  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
-  const resurrected = ['class="brand"', 'id="uptime"', 'id="policyChip"', 'id="busyChip"', 'class="mark"'].filter((s) => html.includes(s));
-  assert(resurrected.length === 0, `the title block grew back: ${resurrected.join(', ')}`);
-  const bar = html.indexOf('topbar slim');
-  const grid = html.indexOf('<main class="grid"');
-  assert(bar > 0 && grid > bar, 'the status strip is not above the grid: it should sit at the top, thin');
-  assert(/\.topbar\.slim\{[^}]*padding:3px/.test(html), 'the slim strip has no compressed padding rule, so it inherits the old 10px header height');
-  assert(/id="runState"/.test(html) && /id="connText"/.test(html) && /id="targetChip"/.test(html), 'the strip lost connection, target, or run state');
-  return 'one thin strip on top; brand, uptime, policy and busy chips are gone';
+gate('the plugin-page panel draws only what a person acts on', () => {
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  assert(!/iframe/.test(client), 'the panel is an iframe again: it must be a host React component inside the plugin page');
+  assert(!/api\/state|api\/stream|api\/screenshot/.test(client), 'the panel polls the full snapshot or a stream again: the summary is what it draws');
+  const drawn = ['/api/summary', 'lastStep', 'pointerMode', 'stopped'];
+  const missing = drawn.filter((k) => !client.includes(k));
+  assert(missing.length === 0, `the panel lost ${missing.join(', ')}`);
+  assert(!/createElement\('table'|'<table'/.test(client), 'the panel grew a window/tree table: the element tree belongs to the model, not this page');
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  assert(/log: this\.log\.slice\(-3\)/.test(state), 'the summary no longer caps the log tail at three lines');
+  assert(!/screenshot/.test(state), 'the store carries a screenshot again: nothing in the panel displays one');
+  return 'state chip, target, steps, last step, mode, stop, three log lines';
 });
 
 gate('the overlay palette is plugin-owned data and is lavender', () => {
@@ -977,19 +1013,18 @@ gate('the overlay palette is plugin-owned data and is lavender', () => {
   return Object.entries(hexes).map(([k, v]) => `${k}=#${v}`).join(' ');
 });
 
-gate('every alias the dark theme defines is re-mapped for light', () => {
-  const html = readFileSync(join(ROOT, 'web', 'control.html'), 'utf8');
-  const root = html.match(/:root\{([\s\S]*?)\n  \}/)?.[1] ?? '';
-  const light = html.match(/prefers-color-scheme: light[\s\S]*?:root\{([\s\S]*?)\n    \}/)?.[1];
-  assert(light !== undefined, 'the page has no light media block: it renders dark in a light host (measured on the user\'s screen)');
-  const darkVars = [...new Set([...root.matchAll(/(--dsw-alias-[a-z0-9-]+):/g)].map((m) => m[1]))];
-  const lightVars = new Set([...light.matchAll(/(--dsw-alias-[a-z0-9-]+):/g)].map((m) => m[1]));
-  const missing = darkVars.filter((v) => !lightVars.has(v));
-  assert(missing.length === 0, `light theme leaves ${missing.join(', ')} at dark values`);
-  assert(/color-scheme:\s*light dark/.test(html), 'no color-scheme declaration, so prefers-color-scheme may not resolve as the host expects');
+gate('the panel colours come from host alias tokens, so light and dark both work', () => {
+  // The old page carried its own palettes and needed a light media block to stay legible. A panel
+  // rendered inside the host reads the host's own tokens instead: one stylesheet, no theme fork.
   const client = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
-  assert(!/#151517|#1b2027/.test(client), 'the panel container hard-codes a dark surface again: it shows as a dark frame in light mode');
-  return `${darkVars.length} aliases mapped in both themes`;
+  const tokens = [...new Set([...client.matchAll(/var\(--dsw-alias-([a-z0-9-]+)\)/g)].map((m) => m[1]))];
+  assert(tokens.length >= 6, `only ${tokens.length} host token(s) used: the panel is painting its own theme`);
+  const needed = ['label-primary', 'label-tertiary', 'border-l2', 'state-error-primary'];
+  const missing = needed.filter((t) => !tokens.includes(t));
+  assert(missing.length === 0, `the panel lost a semantic colour it needs: ${missing.join(', ')}`);
+  assert(!/#[0-9A-Fa-f]{6}\b/.test(client), 'the panel hardcodes a hex colour again: it would ignore the host theme');
+  assert(!/prefers-color-scheme/.test(client), 'the panel forks the theme again: host tokens already follow light and dark');
+  return `${tokens.length} alias tokens`;
 });
 
 const worker = join(ROOT, 'worker', 'uia-worker.ps1');

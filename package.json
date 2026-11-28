@@ -1,23 +1,20 @@
 {
   "name": "dsh-native-uia",
-  "version": "0.2.0",
-  "displayName": "御屏 · 桌面操控",
+  "version": "0.3.1",
+  "displayName": "御屏",
   "description": "以 Windows UI Automation 控件树为主观测通道的桌面操控插件：纯文本模型即可操控桌面，后台投递动作（不动鼠标、不抢焦点），一次调用批量执行并逐步校验，成功批次自动存为可回放配方。",
   "type": "module",
   "icon": "./icon.svg",
-  "main": "./src/panel-face.js",
+  "main": "./src/index.js",
   "exports": {
-    ".": "./src/panel-face.js",
-    "./desktop": "./src/index.js",
+    ".": "./src/index.js",
     "./client": "./client/client.js",
     "./package.json": "./package.json",
-    "./locale/*.json": "./locale/*.json",
-    "./desktop/locale/*.json": "./locale/desktop/*.json"
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "src",
     "worker",
-    "web",
     "client",
     "scripts",
     "locale",
@@ -61,10 +58,8 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-api-remotes",
-        "@deepseek-ai/dsh-client-ui-renderer",
-        "@deepseek-ai/dsh-client-ui-slots",
-        "@deepseek-ai/dsh-client-ui-conversation"
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-slots"
       ]
     }
   },

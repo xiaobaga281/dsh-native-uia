@@ -31,7 +31,7 @@
    这个脚本只改 profile `package.json` 的两个键（`dsh.profile.bundles` 与 `dependencies`），
    写入的是 **`link:<本目录绝对路径>`**，并在改动前留一份 `.bak-<时间戳>` 备份。
    它从脚本自身位置推导安装路径，因此放在哪都能装，不依赖用户名或盘符。
-3. **重启 DeepSeek Harness**。重启后 `127.0.0.1:3099` 起控制页服务，会话视图出现「电脑操控」标签。
+3. **重启 DeepSeek Harness**。重启后 `127.0.0.1:3099` 起状态接口，**设置 → 插件 → 御屏** 的详情页出现状态面板。
 
 需要 `node`（≥18）。若 `DSH_PROFILE` 指向非默认 profile，可显式指定：
 
@@ -48,8 +48,10 @@ node scripts/install.mjs status
 node scripts/install.mjs remove      # 只删自己那两条，其它条目不动
 ```
 
-安装后**重启 DeepSeek Harness**。重启后插件在 `127.0.0.1:3099` 起一个控制页服务，
-会话视图里出现「电脑操控」标签（iframe 嵌本地服务，与 LSE 插件同构）。
+安装后**重启 DeepSeek Harness**。重启后插件在 `127.0.0.1:3099` 起一个状态接口，
+面板长在**插件自己的详情页**里（设置 → 插件 → 御屏）：上面是配置区（投递方式可改，
+监听/只读/租约/自熄按启动配置只读展示），下面是状态区（状态、目标窗口、步数、最近一步、
+停止本轮、最近三行日志）。桌面上没有常驻面板，插件也没有会话页签——没人在看的时候不画东西。
 
 端口被占用时插件拒绝激活（这个绑定同时是本机单实例锁）；宿主日志会给出失败原因。
 
@@ -190,7 +192,7 @@ find_text 或提高 depth/maxNodes 深挖。
 cordis apply()  ──►  src/tools.js   模型面工具 + defineTool
                     src/guard.js    唯一的策略判定点（含 classifyKeys/classifyBatch/classifyLoop，worker 不含策略）
                     src/worker-client.js  stdio JSON-lines，ASCII 转义
-                    src/dashboard.js     127.0.0.1 控制页 API/SSE
+                    src/dashboard.js     127.0.0.1 状态接口（/api/state、/api/summary、/api/action）
                     worker/uia-worker.ps1  PowerShell 5.1 + System.Windows.Automation
                     worker/ps-stdio.ps1    两 PS 进程共享的 stdio JSON 框架（dot-source，Send-Ok/Send-Err 留在各自宿主）
 ```
@@ -201,7 +203,7 @@ worker 是**独立进程**：UIA 调用能阻塞，进程内跑会拖死宿主�
 
 批量动作走两阶段：`prepare_batch` 只解析描述符不做任何事，Node 侧经 `guard.classifyBatch`
 逐条过策略（先查防循环，再查逐步策略），全绿才 `commit_batch`（带 `revision`，不匹配就
-0 动作拒收）。控制页的 PAUSE/KILL 不靠约定，卡在 `worker.call()` 这个所有输入的必经点上；
+0 动作拒收）。面板的「停止本轮」不靠约定，卡在 `worker.call()` 这个所有输入的必经点上；
 只读观察模式（激活时 `DSH_NATIVE_UIA_READ_ONLY=1` 置位）也在同一个咽喉点、claim 之前拒绝
 全部投递类命令（`read_only_mode`，不点亮指示层），观察命令照常。
 
@@ -213,9 +215,9 @@ worker 是**独立进程**：UIA 调用能阻塞，进程内跑会拖死宿主�
 | 相位 | 什么时候 | 胶囊文字 |
 |---|---|---|
 | `acting` | 一个会改动桌面的动作开始 | 御屏 · 正在操控（淡紫） |
-| `stopped` | 控制页终止 / Esc / `computer_done` | 御屏 · 已停止（红），1200 ms 后收起（`DSH_INDICATOR_STOPPED_MS` 可调） |
+| `stopped` | 面板「停止本轮」/ Esc / `computer_done` | 御屏 · 已停止（红），1200 ms 后收起（`DSH_INDICATOR_STOPPED_MS` 可调） |
 
-> 曾经有一个"暂停"态（`waiting`：御屏 · 等待确认，琥珀）——控制页的 PAUSE 按钮早已移除，
+> 曾经有一个"暂停"态（`waiting`：御屏 · 等待确认，琥珀）——暂停按钮早已移除，
 > 后端调用点也随之不存在，于是**整个暂停能力被删掉了**，包括 `store.paused`、`pause`/`resume`
 > 两个命令和渲染端的等待相位。停手由**终止**和 **Esc** 承担：二者都把 `killed` 闩住，下一个
 > 试图落盘的动作会在 `worker.call()` 咽喉点被拦下并回话（这一次拦截同时清除闩锁）；
@@ -276,14 +278,52 @@ node scripts/verify-live.mjs  # 重启宿主后：向运行中的插件进程要
 ## 发布包
 
 ```bash
-npm pack      # → dsh-native-uia-0.2.0.tgz（package/ 为根）
+npm pack      # → dsh-native-uia-0.3.0.tgz（package/ 为根）
 ```
 
-包内即 `files` 列表 + `README.md` + `LICENSE`：`src/`、`worker/`（含 `bin/ocr.exe`）、`web/`、`client/`、`scripts/`、`locale/`、`icon.svg`、`cordis.patch.yml`。
+包内即 `files` 列表 + `README.md` + `LICENSE`：`src/`、`worker/`（含 `bin/ocr.exe`）、`client/`、`scripts/`、`locale/`、`icon.svg`、`cordis.patch.yml`。
 
 源码仓库：<https://github.com/xiaobaga281/dsh-native-uia>
 
 ## 变更记录
+
+### 0.3.1
+
+装着看不到的那一版是错的：行名必须就是包名。
+
+- **行名从 `dsh-native-uia/desktop` 改成 `dsh-native-uia`**。`client-modules` 只在 loader 行的
+  specifier 是包根时才去读该行所在包清单里的 `dsh.client`（子路径的 `bareSpecifier` 是
+  `undefined`，扫描直接跳过）。所以 0.3.0 那一版宿主半侧一切正常、浏览器半侧根本没进启动图，
+  详情页面板自然一片空白。现在行名就是包名，`./desktop` 导出和 `locale/desktop/` 一起删掉。
+
+### 0.3.0
+
+前端收口：不再自己搭一套前端，面板搬进插件详情页。
+
+- **插件只剩一行**：删掉「会话面板」那一行（`native-uia-panel`）、只为挂它而存在的
+  `src/panel-face.js`，以及那一行的 locale。`client-modules` 按 loader 条目所在包的清单发现
+  `dsh.client`，所以这一行自己就能把面板带起来，不需要第二行。插件名与行名都是「御屏」。
+
+- **删掉会话视图页签与本地控制页**：`web/control.html`（76 KB 自带实现的自绘页面、iframe 嵌入、
+  双主题调色板、窗口/元素树表格、截图预览）整份移除。桌面上不再有第二个前端，也就没有第二套
+  主题、第二套状态机要跟宿主对齐。
+- **面板改为 `plugins.detail.section` 组件**：原生 React，走宿主 alias token，只在御屏自己的
+  详情页里渲染（`subject.pkg.name === 'dsh-native-uia'`），别的插件详情页不画任何东西。
+- **详情页加一块配置区（`plugins.bundle.config`，按包名取键）**：投递方式（后台/自动/前台）
+  是唯一能在运行时改的项，改完立即生效并写进 `settings.json`；监听地址、只读观察、租约、
+  空转自熄按启动配置**只读展示**——它们由环境变量决定，做成可点的假开关只会让人去找保存按钮。
+  空转时长与倒计时共用 `idleTimeoutMs()` 一处定义，印出来的就是正在生效的那个数。
+- **只留必要功能**：状态（空闲 / 正在执行 / 运行中 / 已停止）、目标窗口与步数、最近一步、
+  投递方式（后台 / 自动 / 前台）、停止本轮、最近三行日志。窗口列表、元素树、截图预览、拦截
+  记录的"忽略"按钮全部删除——那是模型要看的东西，不是坐在电脑前的人要看的。
+- **服务端随之收口**：`/api/state`（诊断用全量快照）、`/api/summary`（面板轮询的紧凑摘要，约
+  400 字节）、`/api/action`（只剩 `mode` 与 `kill`）。删除 `/control.html`、`/api/stream`
+  （SSE）、`/api/screenshot`；`store.screenshot` 与 step 里的 `screenshotUrl` 一并清掉。
+- **CORS 只为面板开读**：服务端回 `access-control-allow-origin: *` 并应答 preflight，因为面板
+  在宿主渲染进程里、与服务不同源；写入仍然必须带 `x-dsh-cua: 1`，端口仍只绑 127.0.0.1。
+- **闸门同步重写**：原来钉 control.html 的 10 道闸门改成钉新契约（端点两侧一致、服务只答 JSON、
+  面板只读 summary、无 iframe、只用一个停止控件、无批准路径、slot 与 inject 对应、颜色只用
+  host token），仍是 69 道全部通过。
 
 ### 0.2.0
 

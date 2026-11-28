@@ -4,7 +4,7 @@
  * asking the plugin's own loopback server. Nothing here passes on the strength
  * of a file existing — the answer has to come from the loaded process.
  */
-import { get, request } from 'node:http';
+import { request } from 'node:http';
 
 const BASE = process.env.UIA_CONTROL ?? 'http://127.0.0.1:3099';
 const WAIT_MS = Number(process.env.WAIT_MS ?? 90000);
@@ -54,8 +54,13 @@ check('policy refusals are marked non-approvable', snapshot.session?.policy?.app
 check('vision route reported as a measured fact', typeof snapshot.session?.stats?.visionRoute === 'boolean', `visionRoute=${snapshot.session?.stats?.visionRoute}`);
 check('target starts unclaimed', snapshot.session?.target === null, JSON.stringify(snapshot.session?.target));
 
-const page = await httpJson('/control.html');
-check('control page is served', page.status === 200 && page.body.length > 20000, `${page.status} ${page.body.length} bytes`);
+const summary = JSON.parse((await httpJson('/api/summary')).body);
+check('the summary the plugin page polls answers', typeof summary.running === 'boolean' && 'lastStep' in summary && Array.isArray(summary.log),
+  `running=${summary.running} steps=${summary.steps} log=${(summary.log ?? []).length}`);
+check('the summary carries no element tree or image', summary.tree === undefined && summary.windows === undefined && summary.screenshot === undefined,
+  Object.keys(summary).join(','));
+check('the config block has the facts the page prints', typeof summary.config?.port === 'number' && typeof summary.config?.leaseMs === 'number' && typeof summary.config?.idleMs === 'number' && typeof summary.config?.readOnly === 'boolean',
+  JSON.stringify(summary.config));
 
 const approve = await httpJson('/api/action', {
   method: 'POST',
@@ -71,7 +76,8 @@ const unheadered = await httpJson('/api/action', {
 });
 check('POST without the plugin header is refused (MUST FIRE)', unheadered.status === 403, `${unheadered.status} ${unheadered.body.slice(0, 90)}`);
 
-check('no CORS header, so other local pages cannot read state', headers?.['access-control-allow-origin'] === undefined, `access-control-allow-origin=${headers?.['access-control-allow-origin'] ?? 'none'}`);
+check('CORS is open to the app renderer, which is a different origin than the loopback port', headers?.['access-control-allow-origin'] === '*', `access-control-allow-origin=${headers?.['access-control-allow-origin'] ?? 'none'}`);
+check('the removed control page is not served any more (MUST FIRE)', (await httpJson('/control.html')).status === 404, 'GET /control.html');
 
 const liveState = JSON.parse((await httpJson('/api/state')).body);
 check('the snapshot publishes the kill latch and no pause state', liveState.session.killed === false && liveState.session.paused === undefined, `killed=${liveState.session.killed} paused=${liveState.session.paused}`);
@@ -83,20 +89,8 @@ const pauseGone = await httpJson('/api/action', {
 });
 check('the pause switch is gone (unknown kind, MUST FIRE)', /"ok"\s*:\s*false/.test(pauseGone.body), `${pauseGone.status} ${pauseGone.body.slice(0, 110)}`);
 
-const sse = await new Promise((resolve) => {
-  const req = get(`${BASE}/api/stream`, (res) => {
-    let body = '';
-    res.setEncoding('utf8');
-    const timer = setTimeout(() => {
-      req.destroy();
-      resolve(body);
-    }, 1200);
-    timer.unref?.();
-    res.on('data', (chunk) => (body += chunk));
-  });
-  req.on('error', () => resolve(''));
-});
-check('stream endpoint opens and announces a state frame', /^event: state/m.test(sse), `${sse.length} bytes before close`);
+const preflight = await httpJson('/api/action', { method: 'OPTIONS' });
+check('the preflight the panel needs is answered with the POST contract', preflight.status === 204 && String(preflight.headers['access-control-allow-methods'] ?? '').includes('POST'), `${preflight.status} ${preflight.headers['access-control-allow-methods'] ?? ''}`);
 
 // Code-generation gate: the running process must carry the lease/Esc/find_text contract fixes.
 // A restart is the only way the loaded build changes, so this answers "did it really happen?".

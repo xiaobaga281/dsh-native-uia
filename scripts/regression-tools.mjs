@@ -76,8 +76,8 @@ await test('computer_done declares done/blocked/failed endings distinctly', asyn
     const failed = await f.execute('computer_done', { outcome: 'failed', reason: '目标窗口持续失焦' });
     assert.match(failed, /失败放弃/);
     assert.doesNotMatch(failed, /已完成/, 'a failed ending must not render as 已完成');
-    // The panel step carries the three statuses verbatim (control.html already colours
-    // blocked/failed as bad); only the done ending counts as passed.
+    // The step records carry the three statuses verbatim (the panel colours blocked/failed as
+    // bad); only the done ending counts as passed.
     assert.deepEqual(steps.map((s) => s.status), ['passed', 'blocked', 'failed']);
     assert.deepEqual(steps.map((s) => s.label), ['任务完成，收起指示层', '受阻未完成，收起指示层', '失败放弃，收起指示层']);
     // An unknown/omitted outcome falls back to done.

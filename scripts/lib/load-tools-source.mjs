@@ -16,7 +16,7 @@ export async function loadToolsSource(returnExpr) {
   const body = source
     .replace(/^import .*;\r?\n/gm, '')
     .replace(/export const (\w+) =/g, 'const $1 =')
-    .replace('export function registerTools', 'function registerTools')
+    .replace(/export function /g, 'function ')
     .replace('export { POLICY };', '');
   return new Function('deps', `const {writeFile,readdir,readFile,mkdir,unlink,join,defineTool,classify,classifyBatch,classifyClose,classifyLaunch,classifyKeys,POLICY}=deps;\n${body}\nreturn ${returnExpr};`)({
     ...fs, join, defineTool: (x) => x, classify, classifyBatch, classifyClose, classifyLaunch, classifyKeys, POLICY,

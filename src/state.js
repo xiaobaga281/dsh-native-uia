@@ -12,7 +12,6 @@ export class Store extends EventEmitter {
   steps = [];
   blocked = [];
   log = [];
-  screenshot = null;
   target = null;
   killed = false;
   // When the kill latch was armed (ms epoch). index.js uses the age to decide whether a mutating
@@ -80,11 +79,6 @@ export class Store extends EventEmitter {
     this.tree = nodes.slice(0, LIMITS.tree);
     this.treeMeta = meta ?? null;
     this.emit('state', { reason: 'tree', tree: this.#treeView() });
-  }
-
-  setScreenshot(entry) {
-    this.screenshot = { ...entry, at: Date.now() };
-    this.emit('screenshot', this.screenshot);
   }
 
   step(step) {
@@ -163,7 +157,6 @@ export class Store extends EventEmitter {
         ms: s.ms ?? null,
         verify: s.verify ?? null,
         detail: s.detail ?? null,
-        screenshotUrl: s.screenshotUrl ?? null,
       })),
       blocked: this.blocked.map((b) => ({
         id: b.id,
@@ -172,6 +165,26 @@ export class Store extends EventEmitter {
         at: new Date(b.at).toISOString().slice(11, 19),
       })),
       log: this.log.map((l) => ({ at: new Date(l.at).toISOString().slice(11, 19), level: l.level, text: l.text })),
+    };
+  }
+
+  /**
+   * What the plugin-page panel polls: the run's state plus its most recent step and log lines.
+   * Deliberately not a slice of snapshot(): the panel does not draw the element tree, and polling
+   * a 900-node tree every couple of seconds would be paid for nothing.
+   */
+  summary() {
+    const last = this.steps[this.steps.length - 1] ?? null;
+    return {
+      running: this.running === true,
+      busy: this.busy === true,
+      killed: this.killed,
+      pointerMode: this.pointerMode,
+      target: this.#targetView(),
+      steps: this.counters.stepsRun,
+      blocked: this.counters.blocked,
+      lastStep: last === null ? null : { label: last.label ?? '', status: last.status ?? '' },
+      log: this.log.slice(-3).map((l) => ({ at: new Date(l.at).toISOString().slice(11, 19), level: l.level, text: l.text })),
     };
   }
 }
