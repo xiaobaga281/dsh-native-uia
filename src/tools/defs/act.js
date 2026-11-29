@@ -1,4 +1,5 @@
 import { classify, classifyBatch } from '../../guard.js';
+import { askConfirm } from '../../confirm.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
@@ -36,6 +37,17 @@ export function registerAct(d) {
       const described = await worker.call('describe', { ref: args.ref });
       const outcome = classify({ action: args.action, descriptor: described });
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_act', ...args, descriptor: described });
+      // confirm-worthy: ask the person, fail closed. The action is delivered only on an explicit
+      // ctrl+alt+y; a timeout or Esc hands back a refusal the model can route around.
+      let confirmed = '';
+      if (outcome.verdict === 'confirm') {
+        const gate = await askConfirm({
+          activity, worker, store, outcome, timeoutMs: store.confirmTimeoutMs,
+          label: `${args.action} ${str(described?.name ?? '', 40)}`,
+        });
+        if (!gate.allowed) return gate.reply;
+        confirmed = gate.note;
+      }
       const result = await worker.call('act', {
         ref: args.ref,
         action: args.action,
@@ -124,7 +136,7 @@ export function registerAct(d) {
       // free; the third time the reply says the approach is not working instead of inviting a loop.
       const tally = store.noteAttempt(`act:${args.action}:${args.ref}`, !verifyMissed && result.applied !== false);
       const stuck = stuckNote(verifyMissed ? 'verify' : 'repeat', verifyMissed ? tally.misses : tally.total);
-      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}${stuck}`;
+      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${confirmed}${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}${stuck}`;
     },
   })));
 
@@ -161,7 +173,22 @@ export function registerAct(d) {
       }
       const desc = prep.descriptors ?? [];
       descriptors.push(desc[0] ?? null);
-      const deny = classifyBatch(one, desc);
+      // One step is already the "stop and decide" granularity a batch cannot offer, so a
+      // confirm-worthy step is ASKED here instead of being refused with the batch wording.
+      const single = classify({ action: steps[i]?.action, descriptor: desc[0] });
+      if (single.verdict === 'confirm') {
+        const gate = await askConfirm({
+          activity, worker, store, outcome: single,
+          timeoutMs: store.confirmTimeoutMs,
+          label: `第 ${i + 1} 步 ${steps[i]?.action ?? '?'} ${str(desc[0]?.name ?? '', 40)}`,
+        });
+        if (!gate.allowed) {
+          results.push({ index: i, action: steps[i]?.action, status: 'blocked', detail: `等待确认未通过：${single.refusal}` });
+          store.step({ label, kind: 'batch', status: 'blocked', detail: `等待确认未通过：${single.refusal}` });
+          stopReason = gate.reply; stopIndex = i; break;
+        }
+      }
+      const deny = single.verdict === 'deny' ? { ...single, index: 0 } : null;
       if (deny) {
         const detail = `策略拒绝：${deny.refusal}`;
         results.push({ index: i, action: steps[i]?.action, status: 'blocked', detail });
@@ -236,7 +263,24 @@ export function registerAct(d) {
         return prepError;
       }
       const descriptors = prepared.descriptors ?? [];
-      const batchDeny = classifyBatch(steps, descriptors);
+      // One step is the single-call granularity: ask about a confirm-worthy step here rather than
+      // refusing it with the batch wording, then let classifyBatch treat it as already answered.
+      let confirmedSingle = false;
+      if (steps.length === 1) {
+        const single = classify({ action: steps[0]?.action, descriptor: descriptors[0] });
+        if (single.verdict === 'confirm') {
+          const gate = await askConfirm({
+            activity, worker, store, outcome: single, timeoutMs: store.confirmTimeoutMs,
+            label: `${steps[0]?.action ?? '?'} ${str(descriptors[0]?.name ?? '', 40)}`,
+          });
+          if (!gate.allowed) {
+            store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'blocked', detail: `等待确认未通过：${single.refusal}` });
+            return gate.reply;
+          }
+          confirmedSingle = true;
+        }
+      }
+      const batchDeny = classifyBatch(steps, descriptors, { allowConfirm: confirmedSingle });
       if (batchDeny) {
         store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'blocked', detail: `第 ${batchDeny.index} 步：${batchDeny.refusal}` });
         return `${refuse(batchDeny, { tool: 'computer_run', goal: args.goal, stepIndex: batchDeny.index, step: steps[batchDeny.index], descriptor: descriptors[batchDeny.index] ?? null })}\n这一批一个动作都没执行（performedCount=0）。`

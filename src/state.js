@@ -33,6 +33,10 @@ export class Store extends EventEmitter {
   // (or re-invoking the same ref after a missed verify) needs to be told to change approach; the
   // alternative is an unbounded loop that looks like progress in the step list.
   attempts = new Map();
+  // How long the overlay waits for ctrl+alt+y before the confirm gate treats silence as a refusal.
+  // Lives here because the settings file already persists the other per-user preference
+  // (pointerMode) and both panels read their numbers from this one object.
+  confirmTimeoutMs = 8000;
 
   noteAttempt(sig, ok) {
     const key = String(sig);

@@ -5,6 +5,7 @@ import { ActivityWindow, composeSubtext } from './activity-window.js';
 import { Store } from './state.js';
 import { Dashboard } from './dashboard.js';
 import { registerTools, POLICY, idleTimeoutMs } from './tools/index.js';
+import { configureConfirm } from './guard.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -35,7 +36,7 @@ When a gesture is more than a click, say so instead of chaining clicks: computer
 
 computer_parse exists for surfaces the element tree cannot describe (canvas, games, some Electron and Chromium content, custom-drawn controls): it fuses the UIA tree with OCR of the rendered pixels and returns clickable screen coordinates for any on-screen text UIA did not already expose — this is how you drive a self-drawn app when you cannot see the screen. Use those x,y with computer_click; use a ref with computer_act for real UIA elements. computer_capture returns a raw PNG path instead, for a model that can look at pictures.
 
-Policy is enforced before input, by this plugin and not by you: OS power or sign-out actions, application exit, and destructive deletes are refused outright, are not approvable, and the refusal names the step that triggered it. Remove that step and continue with an undoable route, or ask the user to perform it.
+Policy is enforced before input, by this plugin and not by you: OS power or sign-out actions, application exit, and destructive deletes are refused outright, are not approvable, and the refusal names the step that triggered it. Remove that step and continue with an undoable route, or ask the user to perform it. A second family — sending, paying, publishing, overwriting — is not refused but HELD: the overlay asks the person at the keyboard, who answers ctrl+alt+y (allow) or ctrl+alt+n / Esc (reject); silence for a few seconds counts as a rejection. Tell the user what is waiting and why instead of retrying, and never try to dismiss that prompt yourself.
 
 When the desktop task is finished (or you decide to stop), call computer_done as your final step: it dismisses the on-screen control overlay immediately. Do not rely on the overlay timing out on its own. The person at the keyboard can press Esc at any time to stop the run and hide the overlay.
 
@@ -55,13 +56,27 @@ export function apply(ctx, config = {}) {
   // its hardcoded default ('background') every launch, so the control-page toggle looked like it
   // forgot the user's pick.
   const settingsPath = join(dataDir, 'settings.json');
-  const saveSettings = () => { try { writeFileSync(settingsPath, JSON.stringify({ pointerMode: store.pointerMode })); } catch { /* best-effort */ } };
+  const saveSettings = () => {
+    try {
+      writeFileSync(settingsPath, JSON.stringify({
+        pointerMode: store.pointerMode,
+        confirmNames: confirmNames.length > 0 ? confirmNames : undefined,
+        confirmTimeoutMs: store.confirmTimeoutMs,
+      }));
+    } catch { /* best-effort */ }
+  };
+  let confirmNames = [];
   try {
     const saved = JSON.parse(readFileSync(settingsPath, 'utf8'));
     if (saved && (saved.pointerMode === 'auto' || saved.pointerMode === 'foreground' || saved.pointerMode === 'background')) {
       store.setPointerMode(saved.pointerMode);
     }
+    if (saved && Array.isArray(saved.confirmNames)) confirmNames = saved.confirmNames;
+    if (saved && Number.isFinite(saved.confirmTimeoutMs)) store.confirmTimeoutMs = saved.confirmTimeoutMs;
   } catch { /* no settings file yet */ }
+  // Extra names on top of guard.js's built-in send/pay/publish family. Configured here (and not
+  // read inside the policy module) so the pure text gates can still call classify() with no setup.
+  configureConfirm(confirmNames);
   const owned = new Map();
   // Optional services: the desktop profile mounts neither `computerUse` nor
   // `attachments`, and reading an unmounted service throws rather than returning

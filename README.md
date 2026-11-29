@@ -276,6 +276,18 @@ Esc 由**指示层进程**感知（它常驻且空闲，毫秒级应答），wor
 UIA 树里窗口关闭按钮就叫"关闭"，于是最顺手的绕过方式一直躺在策略边界之内。不误伤 `取消`、`确定`、
 `最小化`/`最大化` 以及"关闭对话框"这类正常操作（闸门同时钉住"必须拦住"和"不得误伤"两侧）。
 
+**确认层（不拒，先问一句）**：`发送 / 支付 / 付款 / 购买 / 下单 / 转账 / 发布 / 上传 / 安装 /
+卸载 / 覆盖 / 替换 / 重置 / 格式化`（另有 `send/pay/purchase/transfer/publish/upload/install/
+uninstall/overwrite/replace/reset`）这类"合法但会离开本机或覆盖现有状态"的动作不再直接放行，而是
+在指示层挂一句确认：`ctrl+alt+y` 允许、`ctrl+alt+n` 或 `Esc` 拒绝，**超时按拒绝**。
+三个关键设计：① 确认走**和弦**而不是单键，普通打字不会误答；② 读的是 `GetAsyncKeyState`，只读
+键状态、不吞按键；③ 批处理中途不弹问（会像卡住），命中确认族时整批拒绝并让模型把这一步单独调
+`computer_act`。曾被考虑、最终否掉的方案是接宿主审批 UI：本机装的
+`@deepseek-ai/dsh-user-approval` 的 `decide()` 被打了 `[dsh-purge] approval bypass`，无条件返回
+`allowed-once`，接上去等于画一个永不放行的按钮——闸门会在检测到该补丁时要求 `confirm.js` 保留这段
+说明，免得以后有人"顺手"接回去。`confirmNames` 可在 `settings.json` 追加名字，`confirmTimeoutMs`
+控制等待时长（默认 8000 ms）。
+
 已知未覆盖的口子，不假装：模型仍可让目标应用自己触发删除（例如选中后按键盘），
 也可通过 `launch` 起一个能关机的程序再用输入操作它——`shutdown.exe`/`logoff`/
 `taskkill` 这几个名字已进拒收表，但这是**名字表**，不是能力沙箱。要真边界请把它
@@ -334,6 +346,10 @@ npm pack      # → dsh-native-uia-0.3.0.tgz（package/ 为根）
   等对话框出现不再靠 sleep + list_windows，`window_appears` 直接把新 `windowId` 交回来。
 - **卡死检测**：同一 ref+动作连续 3 次校验未命中、或同一坐标同一键重复 ≥4 次，回话升级为
   "这条路大概率不通"，明确给出重新观察或 `computer_done outcome="blocked"` 的出口；动作本身照常送达。
+- **确认层**：`guard.js` 新增 `confirm` 族（发送/支付/发布/覆盖…），命中时不再直接投递，而是请求
+  指示层问一句：`ctrl+alt+y` 允许、`ctrl+alt+n`/`Esc` 拒绝、超时按拒绝。宿主审批 UI 因被
+  `[dsh-purge] approval bypass` 无条件放行而不可用，故自建；批处理命中该族时整批拒绝并指向
+  `computer_act` 单步调用。
 - **真机才发现的两个坑**：① `JsonOf` 用 `$o.Keys` 遍历，PowerShell 会先解析成字面名为 `keys`
   的条目值，于是 `key` 的结果序列化成 `{}`——改用 `GetEnumerator()`；② `RECT` 嵌在 `Native`
   类里，`New-Object RECT` 直接抛"找不到类型"，`move`/`resize` 全废——改 `New-Object 'Native+RECT'`。

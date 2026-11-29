@@ -64,6 +64,11 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
       reason: `策略拒绝：${outcome.refusal}`,
       raw: extra ?? null,
     });
+    // The confirm family is not banned, it is held for a person: saying "禁止" there would tell the
+    // model the action is impossible instead of telling it how the action can legitimately happen.
+    if (outcome.category === 'confirm') {
+      return `[已拦截 ${entry.id}] 「${outcome.refusal}」要先问过在场的人。${outcome.advice}`;
+    }
     return `[已拦截 ${entry.id}] ${outcome.refusal} 被本插件策略禁止。${outcome.advice}`;
   };
 

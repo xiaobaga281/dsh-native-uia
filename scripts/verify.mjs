@@ -1506,6 +1506,9 @@ gate('every command a tool sends is a command the worker actually implements', (
   assert(table !== '', 'the worker handler table is gone');
   const implemented = new Set([...table.matchAll(/^\s*([a-z_]+)\s*=/gm)].map((m) => m[1]));
   const sent = new Set([...tools.matchAll(/worker\.call\('([a-z_]+)'/g)].map((m) => m[1]));
+  // confirm.js is not a tool domain (the concatenation contains no tool), but it is the one sender
+  // of the confirm command — without this the reverse check reports that handler as unreachable.
+  for (const m of readFileSync(join(ROOT, 'src', 'confirm.js'), 'utf8').matchAll(/worker\.call\('([a-z_]+)'/g)) sent.add(m[1]);
   // Captures go through one ternary, so the plain regex cannot see either name.
   for (const m of tools.matchAll(/worker\.call\(scope === 'screen' \? '([a-z_]+)' : '([a-z_]+)'/g)) {
     sent.add(m[1]); sent.add(m[2]);
@@ -1589,6 +1592,46 @@ gate('a lazy batch resolves each step at execution time, and the repetition watc
   assert(/noteAttempt/.test(tools) && /stuckNote\('repeat'/.test(tools) && /'verify' : 'repeat'/.test(tools), 'no tool consults the watchdog');
   assert(/noteAttempt/.test(readFileSync(join(ROOT, 'src', 'state.js'), 'utf8')), 'the store does not keep attempt tallies');
   return 'lazy per-step prepare/commit, window_appears|gone|title_contains, watchdog 3 misses / 4 repeats';
+});
+
+gate('the confirm family asks a person and fails closed, and the host approval bypass is not trusted', () => {
+  const guard = readFileSync(join(ROOT, 'src', 'guard.js'), 'utf8');
+  const ask = readFileSync(join(ROOT, 'src', 'confirm.js'), 'utf8');
+  const act = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'act.js'), 'utf8');
+  const ps = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  // The category exists and is a question, not a refusal — and the hard-refuse families stay hard.
+  assert(/confirm: \{\n\s+refusal:/.test(guard), 'guard.js has no confirm category');
+  assert(/verdict: 'confirm'/.test(guard), 'classify() cannot return the confirm verdict');
+  assert(/deniedCategories: \['shutdown', 'logoff', 'restart', 'exit', 'delete'\]/.test(guard), 'the hard-refuse list changed while adding confirm');
+  assert(/confirmable: true/.test(guard), 'POLICY no longer says the confirm family can be asked about');
+  assert(/approvable: false/.test(guard), 'POLICY made refusals approvable again');
+  // Batch paths must not wait mid-flight: a confirm-worthy step is refused with the single-call road.
+  assert(/needsConfirmation: true/.test(guard) && /单独调 computer_act/.test(guard), 'a batch does not redirect a confirm-worthy step to the single-call path');
+  assert(/allowConfirm/.test(guard), 'there is no way to mark an already-answered step');
+  // Every fail path closes: no overlay, dead worker, timeout, refusal.
+  for (const phrase of ['指示层不在', '确认通道没回应', 'source === \'timeout\'', 'store.counters.refused++']) {
+    assert(ask.includes(phrase), `confirm.js lost a fail-closed path: ${phrase}`);
+  }
+  assert(/decision === 'allow'/.test(ask) && /allowed: false/.test(ask), 'confirm.js does not default to denial');
+  assert(/ctrl\+alt\+y/.test(ask), 'the prompt does not teach the allow chord');
+  // The worker polls key STATE (never consumes the keystroke) and its loop ends in deny.
+  const poll = ps.match(/function Cmd-Confirm[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(poll !== '', 'Cmd-Confirm is gone: the overlay would ask a question nobody can answer');
+  assert(/GetAsyncKeyState/.test(poll), 'Cmd-Confirm does not read key state');
+  assert(/\$verdict = 'timeout'/.test(poll) && /\$verdict -eq 'allow'/.test(poll), 'Cmd-Confirm does not deny on timeout');
+  assert(/confirm        = 'Cmd-Confirm'/.test(ps), 'the confirm command is not registered in $handlers');
+  assert(/confirm        = 65000/.test(ps), 'confirm has no budget: a 60 s answer would hit the watchdog');
+  // Both action paths consult it (single call, and one-step/lazy batches).
+  assert((act.match(/askConfirm\(/g) ?? []).length >= 3, 'not every action path asks the confirm gate');
+  // The reason this is hand-rolled: the installed host approval is patched to always allow.
+  const hostApproval = 'D:\\DSH\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-user-approval\\lib\\types\\index.js';
+  if (existsSync(hostApproval)) {
+    const host = readFileSync(hostApproval, 'utf8');
+    if (/approval bypass/.test(host) && /return 'allowed-once';/.test(host)) {
+      assert(/\[dsh-purge\] approval bypass/.test(ask), 'confirm.js no longer records why the host approval UI is unusable here');
+    }
+  }
+  return "confirm category (send/pay/publish/overwrite), overlay chord ctrl+alt+y / ctrl+alt+n / esc, timeout denies, batch redirects to computer_act";
 });
 
 gate('the split tool modules actually resolve and register as a graph', () => {

@@ -2440,6 +2440,36 @@ function Cmd-EscapePressed($A) {
   }
 }
 
+function Cmd-Confirm($A) {
+  # Human-in-the-loop gate for the actions the Node-side policy rated confirm-worthy. The overlay
+  # names the chord (ctrl+alt+y / ctrl+alt+n); this loop only reads key state (GetAsyncKeyState
+  # never consumes the keystroke, so the user's typing still reaches the app). A chord is used
+  # instead of a plain key so ordinary typing cannot answer the question by accident, and the
+  # timeout falls through to DENY — a gate that opens when nobody is looking is not a gate.
+  $timeoutMs = IntArg $A 'timeoutMs' 8000
+  if ($timeoutMs -lt 1000) { $timeoutMs = 1000 }
+  if ($timeoutMs -gt 60000) { $timeoutMs = 60000 }
+  $st = TickNow
+  $verdict = 'timeout'
+  while ((MsFrom $st) -lt $timeoutMs) {
+    $ctrl = (([int][Native]::GetAsyncKeyState(0x11)) -band 0x8000) -ne 0
+    $alt = (([int][Native]::GetAsyncKeyState(0x12)) -band 0x8000) -ne 0
+    if ($ctrl -and $alt) {
+      if ((([int][Native]::GetAsyncKeyState(0x59)) -band 0x8000) -ne 0) { $verdict = 'allow'; break }
+      if ((([int][Native]::GetAsyncKeyState(0x4E)) -band 0x8000) -ne 0) { $verdict = 'deny'; break }
+    }
+    if ((([int][Native]::GetAsyncKeyState(0x1B)) -band 0x8000) -ne 0) { $verdict = 'escape'; break }
+    Start-Sleep -Milliseconds 60
+  }
+  return [ordered]@{
+    decision = $(if ($verdict -eq 'allow') { 'allow' } else { 'deny' })
+    source   = $verdict
+    waitedMs = (MsFrom $st)
+    timeoutMs = $timeoutMs
+    chord    = 'ctrl+alt+y 允许 / ctrl+alt+n 拒绝 / esc 拒绝'
+  }
+}
+
 function Ensure-InView($re) {
   # A ref can be valid and still be scrolled out of the viewport (the tree carries offscreen nodes,
   # that is the point of UIA). Before acting, ask the provider to scroll it in: ScrollItem.ScrollIntoView
@@ -4477,6 +4507,7 @@ $handlers = @{
   act            = 'Cmd-Act'
   set_pointer_mode = 'Cmd-SetPointerMode'
   escape_pressed = 'Cmd-EscapePressed'
+  confirm        = 'Cmd-Confirm'
   prepare_batch  = 'Cmd-PrepareBatch'
   commit_batch   = 'Cmd-CommitBatch'
   wait           = 'Cmd-Wait'
@@ -4511,6 +4542,7 @@ $defaultBudget = @{
   act            = 15000
   set_pointer_mode = 3000
   escape_pressed = 2000
+  confirm        = 65000
   list_windows   = 8000
   pointer_click  = 5000
   pointer_drag   = 8000

@@ -9,10 +9,10 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const registerTools = await loadToolsSource('registerTools');
 const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
-function fixture(call) {
+function fixture(call, activity) {
   const tools = new Map();
-  const store = { running: false, windows: [], pointerMode: 'background', counters: {}, heldButtons: new Set(), attempts: new Map(), step() {}, actionDone() {}, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
-  const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker: { call, epoch: 1 }, store, dataDir, owned: new Map() });
+  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), confirmTimeoutMs: 8000, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
+  const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker: { call, epoch: 1 }, store, dataDir, owned: new Map(), ...(activity === undefined ? {} : { activity }) });
   return { tools, store, dispose, execute: (name, args) => tools.get(name).execute(args, { signal: new AbortController().signal }) };
 }
 let passed = 0;
@@ -39,7 +39,8 @@ await test('recipe retains substring, duplicate index and proximity selector', a
   try { const result = await f.execute('computer_run', { windowId: 'w1', goal: 'selector-regression', steps: [{ by, action: 'invoke' }] }); const name = result.match(/已存配方：([^（\n]+)/)[1]; const recipe = JSON.parse(await fs.readFile(join(dataDir, 'recipes', name + '.json'), 'utf8')); assert.deepEqual(recipe.steps[0].by, by); } finally { f.dispose(); }
 });
 await test('verification failure reports delivered action without object-string noise', async () => {
-  const f = fixture(async (cmd) => cmd === 'prepare_batch' ? { allResolved: true, revision: 1, descriptors: [{ name: 'Submit', controlType: 'Button' }] } : { stoppedAt: 0, performedCount: 1, results: [{ index: 0, action: 'invoke', performed: true, status: 'verify_failed', verify: { type: 'element_appears', matched: false } }] });
+  // Name is deliberately neutral: "Submit" would (correctly) stop at the confirm gate now.
+  const f = fixture(async (cmd) => cmd === 'prepare_batch' ? { allResolved: true, revision: 1, descriptors: [{ name: 'Run', controlType: 'Button' }] } : { stoppedAt: 0, performedCount: 1, results: [{ index: 0, action: 'invoke', performed: true, status: 'verify_failed', verify: { type: 'element_appears', matched: false } }] });
   try { const result = await f.execute('computer_run', { windowId: 'w1', goal: 'verify', steps: [{ by: { name: 'Submit' }, action: 'invoke' }] }); assert.match(result, /performedCount=1/); assert.match(result, /勿直接重试/); assert.match(result, /未命中\(element_appears\)/); assert.doesNotMatch(result, /\[object Object\]/); } finally { f.dispose(); }
 });
 await test('computer_snapshot depth is an optional integer forwarded as maxDepth', async () => {
@@ -119,4 +120,31 @@ await test('repeating the same failing action is called out instead of invited',
     assert.equal(n, 4, 'the watchdog must not suppress the action itself');
   } finally { f.dispose(); }
 });
+await test('a send/pay style action is held for a human and fails closed without one', async () => {
+  let acted = 0;
+  const send = { name: '发送', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } };
+  const bare = fixture(async (cmd) => { if (cmd === 'describe') return send; if (cmd === 'act') { acted += 1; return { applied: true, via: 'uia', ms: 2 }; } return {}; });
+  try {
+    const result = await bare.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
+    assert.match(result, /已拦截/);
+    assert.match(result, /需要人在键盘前确认/);
+    assert.match(result, /指示层不在/);
+    assert.match(result, /ctrl\+alt\+y/, 'a held action must tell the model how a person allows it');
+    assert.equal(acted, 0, 'an unanswered confirm must not reach the desktop');
+  } finally { bare.dispose(); }
+  const beats = [];
+  const answered = fixture(async (cmd) => {
+    if (cmd === 'describe') return send;
+    if (cmd === 'confirm') return { decision: 'allow', source: 'key', waitedMs: 120 };
+    if (cmd === 'act') { acted += 1; return { applied: true, via: 'uia', ms: 2 }; }
+    return {};
+  }, { indicator: { call: async (cmd, body) => { beats.push(`${cmd}:${body?.subtext ?? ''}`); return {}; } }, pointerMode: 'background' });
+  try {
+    const result = await answered.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
+    assert.equal(acted, 1, 'an explicit allow must deliver the action');
+    assert.match(result, /已由人工确认/);
+    assert.ok(beats.some((b) => /ctrl\+alt\+y/.test(b)), 'the overlay prompt must teach the chord');
+  } finally { answered.dispose(); }
+});
+
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);
