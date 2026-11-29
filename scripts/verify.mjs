@@ -1078,19 +1078,24 @@ gate('the capsule is built like an island, not a badge', () => {
   assert(/MinHeight = if \(\$twoLine\) \{ 56 \} else \{ 44 \}/.test(server), 'the capsule lost its 44/56 DIP height split');
   assert(/DropShadowEffect/.test(server) && /ShadowDepth = 0/.test(server), 'the capsule lost its even accent bloom');
   assert(/function Start-PillIntro/.test(server) && /BackEase/.test(server), 'the capsule no longer springs open');
-  // The orb is the motion: a radial silver ball would read as static if it spun, so a specular is
-  // what rotates, and the whole orb breathes on a separate scale transform.
-  assert(/function New-PillOrb/.test(server) && /RadialGradientBrush/.test(server), 'the silver orb is gone');
-  assert(/function Start-PillOrb/.test(server) && /RotateTransform\]::AngleProperty/.test(server), 'the orb no longer rotates its specular');
-  assert(/ScaleTransform\]::ScaleXProperty/.test(server), 'the orb no longer breathes');
-  // The iOS-like bead is layered: a soft halo behind the glass, a rim light, a blurred lozenge glint.
-  assert(/\$halo = New-Object System.Windows.Shapes.Ellipse/.test(server), 'the orb lost its soft halo');
-  assert(/pillOrbHalo/.test(server) && /\$halo\.BeginAnimation\(\[System.Windows.UIElement\]::OpacityProperty/.test(server), 'the halo is not breathing');
-  assert(/Width = 5\.4; \$glint\.Height = 3\.6/.test(server), 'the specular is a hard dot again');
-  assert(/FromMilliseconds\(24000\)/.test(server), 'the specular orbit is back to the mechanical 11 s loop');
-  // Selected #10: one bottom hairline, short and thin.
-  assert(/\$progressLine\.Width = 150/.test(server) && /\$progressLine\.Height = 0\.9/.test(server), 'the bottom progress hairline lost its 150 x 0.9 size');
-  assert(/\$progressLine\.HorizontalAlignment = \[System\.Windows\.HorizontalAlignment\]::Center/.test(server), 'the bottom hairline is full-width again');
+  // The orb is the DSH whale itself, cut out of the shell in silver. The vector comes from the host
+  // wordmark so the silhouette is the real mark, not a redrawn approximation.
+  assert(/function New-PillOrb/.test(server), 'the orb is gone');
+  assert(/Join-Path \$PSScriptRoot 'assets\\dsh-whale\.path'/.test(server), 'the orb no longer loads the DSH whale vector');
+  assert(/\[System\.Windows\.Media\.Geometry\]::Parse\(\$d\)/.test(server), 'the whale vector is not parsed into a WPF geometry');
+  assert(/\$silver = New-Object System\.Windows\.Media\.LinearGradientBrush/.test(server), 'the whale lost its silver fill');
+  assert(!/\$glint/.test(server) && !/FromMilliseconds\(24000\)/.test(server), 'the old specular orbit is back');
+  assert(/ScaleTransform\]::ScaleXProperty/.test(server), 'the whale no longer breathes');
+  // Selected #10 continues as a thin inner-floor mist: a short, centred layer pinned to the inner
+  // lip, with independent drifting lobes, never a progress bar and never a full-width rim.
+  assert(/function New-PillFloor/.test(server), 'the inner-floor mist is gone');
+  assert(/\$anchor\.Width = 64; \$anchor\.Height = 4\.5/.test(server), 'the mist base lost its short 64 x 4.5 size');
+  assert(/\$floor\.VerticalAlignment = \[System\.Windows\.VerticalAlignment\]::Bottom/.test(server), 'the mist is no longer pinned to the floor');
+  assert(/\$floor\.Margin = New-Object System\.Windows\.Thickness -ArgumentList 0, 0, 0, 0/.test(server), 'the mist is floating above the inner lip again');
+  assert(/\$root\.ClipToBounds = \$true/.test(server), 'the mist can bleed outside the shell');
+  assert(/\$floor = New-PillFloor/.test(server), 'the builder no longer mounts the floor layer');
+  assert(/\$specs = @\(/.test(server) && /\$ya\.To = -1\.2/.test(server), 'the mist lobes lost their drift');
+  assert(!/\$progressLine/.test(server), 'the old progress hairline is back');
   // All four shapes have to exist in the worker, not just in the catalog the panel draws.
   assert(/function New-PillBars/.test(server) && /function Start-PillBars/.test(server), 'the wave style has no bars');
   assert(/function New-PillMark/.test(server), 'the mark/inverse styles have no letter chip');
@@ -1102,7 +1107,7 @@ gate('the capsule is built like an island, not a badge', () => {
   assert(/\$dense = \(\$script:S\.pillStyle -eq 'wave' -or \$script:S\.pillStyle -eq 'inverse'\)/.test(server), 'the dense styles lost their second line');
   assert(/\$showSub = \$sub\.Length -gt 0 -and \(\$dense -or \$script:S\.textOverride -ne ''\)/.test(server), 'the confirm-only second line rule is gone');
   assert(/if \(\$null -ne \$script:S\.pillOrb\) \{ \$script:S\.pillOrb\.Opacity/.test(server), 'the pulse no longer reaches the orb, so the capsule is static while acting');
-  return '22/25 DIP island, 1px edge, accent bloom, springy intro, four shapes, breathing orb + staggered bars';
+  return '22/25 DIP island, silver DSH whale, inner-floor mist, springy intro, four shapes';
 });
 
 gate('the panel colours come from host alias tokens, so light and dark both work', () => {
