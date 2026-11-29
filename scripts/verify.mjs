@@ -1084,6 +1084,8 @@ gate('the capsule is built like an island, not a badge', () => {
   assert(/Join-Path \$PSScriptRoot 'assets\\dsh-whale\.path'/.test(server), 'the orb no longer loads the DSH whale vector');
   assert(/\[System\.Windows\.Media\.Geometry\]::Parse\(\$d\)/.test(server), 'the whale vector is not parsed into a WPF geometry');
   assert(/\$silver = New-Object System\.Windows\.Media\.LinearGradientBrush/.test(server), 'the whale lost its silver fill');
+  assert(/function New-WhaleWagGeometry/.test(server) && /PointAnimation/.test(server), 'the whale tail lost its vector wag');
+  assert(!/rootR/.test(server), 'the tail joint is a pasted circle again');
   assert(!/\$glint/.test(server) && !/FromMilliseconds\(24000\)/.test(server), 'the old specular orbit is back');
   assert(/ScaleTransform\]::ScaleXProperty/.test(server), 'the whale no longer breathes');
   // Selected #10 continues as a thin inner-floor mist: a short, centred layer pinned to the inner

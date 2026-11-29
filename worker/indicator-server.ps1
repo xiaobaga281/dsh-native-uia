@@ -984,6 +984,81 @@ function Position-Halo {
   }
 }
 
+function Get-WhaleWagPoint([System.Windows.Point]$p, [double]$angle, [double]$thr, [double]$tip, [double]$px, [double]$py) {
+  # Skinning weight along the body: zero at the peduncle, one at the fluke tip. The tail bends as a
+  # continuous outline instead of pivoting on a cut, so there is no seam and no extra joint shape.
+  $t = ($p.X - $thr) / ($tip - $thr)
+  if ($t -lt 0.0) { $t = 0.0 } elseif ($t -gt 1.0) { $t = 1.0 }
+  $w = [Math]::Pow($t, 1.6)
+  if ($w -le 0.0001) { return $p }
+  $rad = ($angle * $w) * [Math]::PI / 180.0
+  $c = [Math]::Cos($rad); $s = [Math]::Sin($rad)
+  $dx = $p.X - $px; $dy = $p.Y - $py
+  return New-Object System.Windows.Point -ArgumentList ($px + $dx * $c - $dy * $s), ($py + $dx * $s + $dy * $c)
+}
+
+function Add-WhaleWagAnimation($target, $dp, [System.Windows.Point]$p, [double]$swing, [double]$thr, [double]$tip, [double]$px, [double]$py, $ease) {
+  $from = Get-WhaleWagPoint $p (-$swing) $thr $tip $px $py
+  $to = Get-WhaleWagPoint $p $swing $thr $tip $px $py
+  if ([Math]::Abs($from.X - $to.X) -lt 0.0005 -and [Math]::Abs($from.Y - $to.Y) -lt 0.0005) {
+    $target.SetValue($dp, $p)
+    return
+  }
+  $anim = New-Object System.Windows.Media.Animation.PointAnimation
+  $anim.From = $from
+  $anim.To = $to
+  $anim.Duration = [TimeSpan]::FromMilliseconds(1300)
+  $anim.AutoReverse = $true
+  $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+  $anim.EasingFunction = $ease
+  $target.BeginAnimation($dp, $anim)
+}
+
+function New-WhaleWagGeometry([System.Windows.Media.PathGeometry]$source, [double]$swing) {
+  # WPF has no SMIL, so the same idea is applied to the vector itself: every Bezier control point in
+  # the tail gets a weighted PointAnimation. One closed figure stays one closed figure throughout.
+  $thr = 162.4; $tip = 168.7; $px = 163.8; $py = 20.6
+  $ease = New-Object System.Windows.Media.Animation.SineEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+  $pg = New-Object System.Windows.Media.PathGeometry
+  $pg.FillRule = $source.FillRule
+  foreach ($f in $source.Figures) {
+    $nf = New-Object System.Windows.Media.PathFigure
+    $nf.StartPoint = $f.StartPoint
+    $nf.IsClosed = $f.IsClosed
+    $nf.IsFilled = $f.IsFilled
+    Add-WhaleWagAnimation $nf ([System.Windows.Media.PathFigure]::StartPointProperty) $f.StartPoint $swing $thr $tip $px $py $ease
+    foreach ($seg in $f.Segments) {
+      if ($seg -is [System.Windows.Media.PolyBezierSegment]) {
+        $pts = $seg.Points
+        for ($i = 0; $i + 2 -lt $pts.Count; $i += 3) {
+          $bs = New-Object System.Windows.Media.BezierSegment -ArgumentList $pts[$i], $pts[$i + 1], $pts[$i + 2], $true
+          Add-WhaleWagAnimation $bs ([System.Windows.Media.BezierSegment]::Point1Property) $pts[$i] $swing $thr $tip $px $py $ease
+          Add-WhaleWagAnimation $bs ([System.Windows.Media.BezierSegment]::Point2Property) $pts[$i + 1] $swing $thr $tip $px $py $ease
+          Add-WhaleWagAnimation $bs ([System.Windows.Media.BezierSegment]::Point3Property) $pts[$i + 2] $swing $thr $tip $px $py $ease
+          [void]$nf.Segments.Add($bs)
+        }
+      } elseif ($seg -is [System.Windows.Media.PolyLineSegment]) {
+        foreach ($pt in $seg.Points) {
+          $ls = New-Object System.Windows.Media.LineSegment -ArgumentList $pt, $true
+          Add-WhaleWagAnimation $ls ([System.Windows.Media.LineSegment]::PointProperty) $pt $swing $thr $tip $px $py $ease
+          [void]$nf.Segments.Add($ls)
+        }
+      } elseif ($seg -is [System.Windows.Media.BezierSegment]) {
+        $bs = New-Object System.Windows.Media.BezierSegment -ArgumentList $seg.Point1, $seg.Point2, $seg.Point3, $true
+        Add-WhaleWagAnimation $bs ([System.Windows.Media.BezierSegment]::Point1Property) $seg.Point1 $swing $thr $tip $px $py $ease
+        Add-WhaleWagAnimation $bs ([System.Windows.Media.BezierSegment]::Point2Property) $seg.Point2 $swing $thr $tip $px $py $ease
+        Add-WhaleWagAnimation $bs ([System.Windows.Media.BezierSegment]::Point3Property) $seg.Point3 $swing $thr $tip $px $py $ease
+        [void]$nf.Segments.Add($bs)
+      } else {
+        [void]$nf.Segments.Add($seg.Clone())
+      }
+    }
+    [void]$pg.Figures.Add($nf)
+  }
+  return $pg
+}
+
 function New-PillOrb($ph) {
   # The identity mark is the DSH whale itself, cut out of the shell in silver: no glass bead, no
   # specular dot, no painted rim. The vector path is the same one the host uses in its welcome
@@ -998,8 +1073,9 @@ function New-PillOrb($ph) {
   $pathFile = Join-Path $PSScriptRoot 'assets\dsh-whale.path'
   if (Test-Path -LiteralPath $pathFile) {
     $d = (Get-Content -LiteralPath $pathFile -Raw).Trim()
+    $source = [System.Windows.Media.PathGeometry]::CreateFromGeometry([System.Windows.Media.Geometry]::Parse($d))
     $shape = New-Object System.Windows.Shapes.Path
-    $shape.Data = [System.Windows.Media.Geometry]::Parse($d)
+    $shape.Data = New-WhaleWagGeometry $source 18.0
     $shape.Width = 17; $shape.Height = 14
     $shape.Stretch = [System.Windows.Media.Stretch]::Uniform
     $shape.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
