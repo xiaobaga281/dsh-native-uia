@@ -4,6 +4,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
 import { renderWindows, ACT_VERBS, renderActionables, renderTree, observationLine, snapshotNotes, PASS_THROUGH, rankMatch } from '../format.js';
 import { ocrTargets } from '../ocr.js';
+import { noteHint } from '../../notes.js';
 
 /**
  * Tools of the observe domain. Every one takes the shared `d` bundle built by registerTools: the
@@ -32,7 +33,10 @@ export function registerObserve(d) {
         windows = windows.filter((w) => `${w.appName} ${w.title}`.toLowerCase().includes(needle));
       }
       store.setWindows(windows);
-      return renderWindows(windows);
+      // Notes left by earlier runs, one line per app that actually appears in this list. This is
+      // the only place a fresh run can learn "that app's tree is empty" before wasting a snapshot.
+      const hints = [...new Set(windows.map((w) => w.appName).filter(Boolean))].map((app) => noteHint(dataDir, app)).join('');
+      return renderWindows(windows) + hints;
     },
   })));
 

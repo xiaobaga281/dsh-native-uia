@@ -11,7 +11,7 @@ const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
 function fixture(call, activity) {
   const tools = new Map();
-  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), confirmTimeoutMs: 8000, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
+  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), confirmTimeoutMs: 8000, ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
   const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker: { call, epoch: 1 }, store, dataDir, owned: new Map(), ...(activity === undefined ? {} : { activity }) });
   return { tools, store, dispose, execute: (name, args) => tools.get(name).execute(args, { signal: new AbortController().signal }) };
 }
@@ -145,6 +145,48 @@ await test('a send/pay style action is held for a human and fails closed without
     assert.match(result, /已由人工确认/);
     assert.ok(beats.some((b) => /ctrl\+alt\+y/.test(b)), 'the overlay prompt must teach the chord');
   } finally { answered.dispose(); }
+});
+
+await test('clipboard read is gated on this run having copied something itself', async () => {
+  const calls = [];
+  const f = fixture(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'key') return { ms: 1, repeat: 1 };
+    if (cmd === 'clipboard_read') return { text: 'hello', length: 5, empty: false };
+    return {};
+  });
+  try {
+    const denied = await f.execute('computer_clipboard', { op: 'read' });
+    assert.match(denied, /读取被拦/);
+    assert.match(denied, /ctrl\+c/);
+    assert.equal(calls.filter((c) => c === 'clipboard_read').length, 0, 'a gated read must not reach the worker');
+    await f.execute('computer_key', { keys: 'ctrl+c' });
+    assert.ok(f.store.ctrlCAt > 0, 'ctrl+c did not open the clipboard gate');
+    const got = await f.execute('computer_clipboard', { op: 'read' });
+    assert.match(got, /hello/);
+    assert.equal(calls.filter((c) => c === 'clipboard_read').length, 1);
+  } finally { f.dispose(); }
+});
+
+await test('a finished run can leave a note that the next observation brings back', async () => {
+  const f = fixture(async () => ({}));
+  try {
+    const done = await f.execute('computer_done', { summary: '画了一棵树', note: '树控件是自绘的，直接用 computer_parse', app: 'mspaint' });
+    assert.match(done, /已记下 mspaint 的笔记/);
+    const file = join(dataDir, 'notes', 'mspaint.json');
+    const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(saved.notes[0].text, '树控件是自绘的，直接用 computer_parse');
+    // The same sentence twice must not double-store it.
+    await f.execute('computer_done', { note: '树控件是自绘的，直接用 computer_parse', app: 'mspaint' });
+    const again = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(again.notes.length, 1);
+  } finally { f.dispose(); }
+  const g = fixture(async (cmd) => cmd === 'list_windows' ? { windows: [{ windowId: 'w1', pid: 4, appName: 'mspaint', title: '未命名 - 画图', rect: { w: 800, h: 600 } }] } : {});
+  try {
+    const list = await g.execute('computer_windows', {});
+    assert.match(list, /笔记（mspaint）/);
+    assert.match(list, /computer_parse/);
+  } finally { g.dispose(); }
 });
 
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

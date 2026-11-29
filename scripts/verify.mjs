@@ -1638,6 +1638,35 @@ gate('the confirm family asks a person and fails closed, and the host approval b
   return "confirm category (send/pay/publish/overwrite), overlay chord ctrl+alt+y / ctrl+alt+n / esc, timeout denies, batch redirects to computer_act";
 });
 
+gate('notes persist across runs, and the clipboard read stays gated on the run own copy', () => {
+  const notes = readFileSync(join(ROOT, 'src', 'notes.js'), 'utf8');
+  const tools = toolsSource();
+  const ps = workerSource();
+  // Notes: a cap, dedupe and a safe app key are the parts that keep this from growing into a pile.
+  assert(/MAX_NOTES = 5/.test(notes), 'the note cap drifted: an app would accumulate unbounded lines');
+  assert(/replace\(\/\[\^a-z0-9_-\]\/g, ''\)/.test(notes), 'appKey no longer sanitises: a model-supplied name could reach the path');
+  assert(/n\?\.text !== text/.test(notes), 'notes no longer dedupe the identical sentence');
+  assert(/export function saveNote/.test(notes) && /export function noteHint/.test(notes), 'notes.js lost save or hint');
+  assert(/note: \{ \.\.\.STR/.test(tools) && /saveNote\(dataDir, noteApp/.test(tools), 'computer_done does not save a note');
+  assert(/noteHint\(dataDir/.test(tools), 'no observation brings the note back');
+  // Clipboard: the privacy gate and the read-only split are the two behaviours worth pinning.
+  assert(/name: 'computer_clipboard'/.test(tools), 'computer_clipboard is gone');
+  assert(/本轮还没有自己按过 ctrl\+c/.test(tools), 'the clipboard read gate no longer names why it refused');
+  assert(/ctrlCAt = Date\.now\(\)/.test(tools), 'nothing opens the clipboard gate after ctrl+c');
+  assert(/cmd === 'clipboard_read'|'clipboard_read'/.test(tools), 'the tool never sends clipboard_read');
+  for (const fn of ['Cmd-ClipboardRead', 'Cmd-ClipboardWrite', 'Cmd-ClipboardClear']) {
+    assert(ps.includes(`function ${fn}`), `the worker has no ${fn}`);
+  }
+  assert(/clipboard_write = 'Cmd-ClipboardWrite'/.test(ps) && /clipboard_clear = 'Cmd-ClipboardClear'/.test(ps), 'clipboard write/clear are not dispatched');
+  // 5.1 rejects Set-Clipboard -Value '' ("Value cannot be null. Parameter name: text"); only an
+  // empty string array clears it, and an empty write has to take that same path.
+  assert(!/Set-Clipboard -Value ''/.test(ps), "Set-Clipboard -Value '' throws on Windows PowerShell 5.1; use [string[]]@()");
+  assert((ps.match(/\[string\[\]\]@\(\)/g) ?? []).length >= 2, 'clear and empty write no longer both use the empty-array form');
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert(pkg.version === '0.4.0', `package.json version is ${pkg.version}, not the 0.4.0 this work is released as`);
+  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.4.0';
+});
+
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {
   const entry = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
   const files = workerFileList();

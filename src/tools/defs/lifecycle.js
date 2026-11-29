@@ -1,4 +1,5 @@
 import { classifyClose, classifyLaunch } from '../../guard.js';
+import { saveNote } from '../../notes.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
 
@@ -8,7 +9,7 @@ import { STR, INT, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js'
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerLifecycle(d) {
-  const { worker, store, owned, finishRun, register, refuse, disarmIdle } = d;
+  const { worker, store, dataDir, owned, finishRun, register, refuse, disarmIdle } = d;
   // The blocks below keep their original indentation so the gate regexes (which were written
   // against the single-file source) still match the concatenated view byte for byte.
 
@@ -145,6 +146,8 @@ export function registerLifecycle(d) {
       summary: { ...STR, description: 'optional one-line summary of what was accomplished (or attempted)' },
       outcome: { type: 'string', enum: ['done', 'blocked', 'failed'], description: 'how the run ends (default done)' },
       reason: { ...STR, description: 'with outcome=blocked/failed: one line naming what is in the way' },
+      note: { ...STR, description: 'optional one line to remember about THIS application for future runs (e.g. "UIA 树为空，直接用 computer_parse"). Saved under the target window\'s app name unless app is given.' },
+      app: { ...STR, description: 'app name the note belongs to (default: the target window\'s process name)' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 10000,
@@ -152,6 +155,11 @@ export function registerLifecycle(d) {
       const summary = str(args.summary ?? '', 80);
       const reason = str(args.reason ?? '', 80);
       const outcome = args.outcome === 'blocked' || args.outcome === 'failed' ? args.outcome : 'done';
+      // The note is written BEFORE the overlay is dismissed: finishRun clears the target, so
+      // "which app was this about" is only answerable right now.
+      const noteText = str(args.note ?? '', 200);
+      const noteApp = String(args.app ?? store.target?.appName ?? '');
+      const noted = noteText !== '' ? saveNote(dataDir, noteApp, noteText) : null;
       // The overlay belongs to index.js (one owner). This tool only declares the run finished and
       // lets the owner collapse it, so this file holds no reference to the on-screen capsule.
       disarmIdle();
@@ -174,7 +182,14 @@ export function registerLifecycle(d) {
       };
       const verdict = verdicts[outcome];
       store.step({ label: verdict.label, kind: 'lifecycle', status: verdict.status, detail: summary || reason });
-      return verdict.text;
+      // Say where the note went, or why it did not: a silently dropped note is worse than none,
+      // because the model believes the next run will know something it will not.
+      const noteLine = noted === null
+        ? ''
+        : noted.saved
+          ? `\n已记下 ${noted.app} 的笔记（第 ${noted.count} 条）：${noteText}`
+          : `\n笔记没存成（${noted.reason}）：没有可用的应用名时请传 app。`;
+      return verdict.text + noteLine;
     },
   })));
 

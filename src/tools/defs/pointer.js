@@ -169,6 +169,13 @@ export function registerPointer(d) {
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_key', keys: combo });
       const r = await worker.call('key', { keys: combo, repeat: args.repeat, holdMs: args.holdMs });
       store.actionDone(1);
+      // Clipboard reads are gated on "the model itself copied something this run", and this is the
+      // only place that can create that permission: a ctrl+c the model pressed. It is not a grant
+      // for the user's earlier clipboard content; it says the CURRENT buffer came from a copy we
+      // just performed, so reading it back is reading our own action's result.
+      if (/(?:^|\+)ctrl\+c(?:\+|$)/.test(combo) || /(?:^|\+)ctrl\+insert(?:\+|$)/.test(combo)) {
+        store.ctrlCAt = Date.now();
+      }
       store.step({ label: `按键 ${combo}${r.repeat > 1 ? ` ×${r.repeat}` : ''}`, kind: 'pointer', status: 'passed', ms: r.ms });
       return `已按下 ${combo}${r.repeat > 1 ? ` ${r.repeat} 次` : ''}，耗时 ${r.ms ?? '?'}ms`;
     },
@@ -227,6 +234,46 @@ export function registerPointer(d) {
       return wasHeld
         ? `已释放 ${button} 键于 (${r.atCursor?.x},${r.atCursor?.y})`
         : `已释放 ${button} 键于 (${r.atCursor?.x},${r.atCursor?.y})（本轮没有记录到对应按下，释放仍已发送）`;
+    },
+  })));
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_clipboard',
+    description: 'The Windows text clipboard. write replaces it (max 20000 chars), clear empties it, read returns the text — but read is gated to "this run copied it itself": it only answers after a computer_key ctrl+c, so the user\'s earlier clipboard contents are not exposed to a run that never asked for them. Use it to move long text between apps without 4000 tiny key events, or to capture what an app just copied.',
+    parameters: {
+      op: { type: 'string', enum: ['read', 'write', 'clear'], required: true, description: 'read | write | clear' },
+      text: { ...STR, description: 'write only: the text to place on the clipboard' },
+    },
+    output: { schema: STR, render: (_a, v) => text(v) },
+    timeoutMs: 15000,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      const op = String(args.op ?? '').toLowerCase();
+      if (op === 'read') {
+        if (!store.ctrlCAt) {
+          return '剪贴板读取被拦：本轮还没有自己按过 ctrl+c。先用 computer_key keys:"ctrl+c" 复制目标内容（或让用户自己复制后由用户告知），再读；这样读到的才是本轮的产物，而不是用户之前的剪贴板。';
+        }
+        const r = await worker.call('clipboard_read', {}, { timeoutMs: 9000 });
+        if (r.empty === true) return '剪贴板里现在是空文本（或只有非文本内容）';
+        const clipped = r.truncated === true ? `，已截断到 20000 字符（原长 ${r.length}）` : '';
+        store.step({ label: '读取剪贴板', kind: 'pointer', status: 'passed', detail: `${r.length} 字符` });
+        return `剪贴板文本（${r.length} 字符${clipped}）：\n${r.text}`;
+      }
+      if (op === 'write') {
+        const payload = String(args.text ?? '');
+        if (payload === '') return 'write 需要 text（要写进剪贴板的内容）';
+        const r = await worker.call('clipboard_write', { text: payload }, { timeoutMs: 9000 });
+        store.actionDone(1);
+        store.step({ label: '写入剪贴板', kind: 'pointer', status: 'passed', detail: `${r.length} 字符` });
+        return `已写入剪贴板 ${r.length} 字符（替换了原有内容；需要粘贴时用 computer_key keys:"ctrl+v"）`;
+      }
+      if (op === 'clear') {
+        const r = await worker.call('clipboard_clear', {}, { timeoutMs: 9000 });
+        store.actionDone(1);
+        store.step({ label: '清空剪贴板', kind: 'pointer', status: 'passed' });
+        return r.cleared === true ? '剪贴板已清空' : '剪贴板清空没有回执，按未确认处理';
+      }
+      return 'op 必须是 read | write | clear';
     },
   })));
 

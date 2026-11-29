@@ -782,6 +782,51 @@ function Cmd-WindowAction($A) {
   }
 }
 
+function Cmd-ClipboardRead($A) {
+  # Text only. Reading a bitmap or a file list would be a different promise (and a different
+  # privacy surface), so an unsupported shape reports empty instead of guessing.
+  $text = ''
+  $err = ''
+  for ($attempt = 0; $attempt -lt 3; $attempt++) {
+    try { $text = [string](Get-Clipboard -Raw -ErrorAction Stop); $err = ''; break } catch { $err = $_.Exception.Message; Start-Sleep -Milliseconds 60 }
+  }
+  if ($err -ne '') { Err 'clipboard_unavailable' ('Get-Clipboard failed three times (another app holds the clipboard): ' + (OneLine $err)) }
+  return [ordered]@{
+    text   = (TruncStr $text 20000)
+    length = $text.Length
+    empty  = [bool]($text -eq '')
+    truncated = [bool]($text.Length -gt 20000)
+  }
+}
+
+function Cmd-ClipboardWrite($A) {
+  $text = StrArg $A 'text' ''
+  if ($text.Length -gt 20000) { Err 'too_long' 'clipboard write accepts at most 20000 characters' }
+  $ok = $false
+  $err = ''
+  $value = if ($text -eq '') { [string[]]@() } else { [string[]]@($text) }
+  for ($attempt = 0; $attempt -lt 2 -and -not $ok; $attempt++) {
+    try { Set-Clipboard -Value $value; $ok = $true } catch { $err = $_.Exception.Message; Start-Sleep -Milliseconds 60 }
+  }
+  if (-not $ok) { Err 'clipboard_failed' ('Set-Clipboard threw twice (clipboard manager contention?): ' + (OneLine $err)) }
+  $script:W.stats.actionsPerformed += 1
+  return [ordered]@{ length = $text.Length; cleared = $false }
+}
+
+function Cmd-ClipboardClear($A) {
+  # Windows PowerShell 5.1's Set-Clipboard rejects an empty string ("Value cannot be null.
+  # Parameter name: text") but clears fine when handed an empty string array; an empty
+  # `write` takes the same path so "" means cleared rather than an error.
+  $ok = $false
+  $err = ''
+  for ($attempt = 0; $attempt -lt 2 -and -not $ok; $attempt++) {
+    try { Set-Clipboard -Value ([string[]]@()); $ok = $true } catch { $err = $_.Exception.Message; Start-Sleep -Milliseconds 60 }
+  }
+  if (-not $ok) { Err 'clipboard_failed' ('Set-Clipboard threw twice: ' + (OneLine $err)) }
+  $script:W.stats.actionsPerformed += 1
+  return [ordered]@{ cleared = $true; length = 0 }
+}
+
 function Get-WindowRectOf($h) {
   # RECT is nested in the Native class, so its PowerShell type name is 'Native+RECT'; a bare
   # `New-Object RECT` throws "找不到类型 [RECT]" (a plain, non-terminating-by-default cmdlet error

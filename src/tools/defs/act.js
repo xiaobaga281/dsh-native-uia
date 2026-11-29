@@ -1,5 +1,6 @@
 import { classify, classifyBatch } from '../../guard.js';
 import { askConfirm } from '../../confirm.js';
+import { noteHint } from '../../notes.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
@@ -13,7 +14,7 @@ import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerAct(d) {
-  const { worker, store, activity, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
+  const { worker, store, dataDir, activity, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
   // The blocks below keep their original indentation so the gate regexes (which were written
   // against the single-file source) still match the concatenated view byte for byte.
 
@@ -449,7 +450,7 @@ export function registerAct(d) {
       const advice = result.isMinimized === true
         ? '（已最小化，建议先最大化/恢复窗口再取坐标或做像素操作）'
         : (result.isForeground ? '' : '（当前不在前台；需要 focus 或像素路径时先把它带到前台）');
-      return `已解析窗口 ${result.windowId}：pid=${result.pid} "${str(result.title, 50)}" ${Math.round(result.rect?.w ?? 0)}x${Math.round(result.rect?.h ?? 0)}${states ? `  [${states}]` : ''}${advice}`;
+      return `已解析窗口 ${result.windowId}：pid=${result.pid} "${str(result.title, 50)}" ${Math.round(result.rect?.w ?? 0)}x${Math.round(result.rect?.h ?? 0)}${states ? `  [${states}]` : ''}${advice}${noteHint(dataDir, result.appName ?? '')}`;
     },
   })));
 

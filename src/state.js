@@ -37,6 +37,9 @@ export class Store extends EventEmitter {
   // Lives here because the settings file already persists the other per-user preference
   // (pointerMode) and both panels read their numbers from this one object.
   confirmTimeoutMs = 8000;
+  // When the model last pressed ctrl+c (epoch ms, 0 = never). clipboard read is allowed only after
+  // this, so a run cannot read whatever the user happened to have copied before it started.
+  ctrlCAt = 0;
 
   noteAttempt(sig, ok) {
     const key = String(sig);

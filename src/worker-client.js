@@ -41,6 +41,9 @@ export class ReadOnlyError extends Error {
 const ACTION_COMMANDS = new Set([
   'act', 'commit_batch', 'launch', 'close_window',
   'pointer_click', 'pointer_drag', 'pointer_scroll', 'pointer_mouse', 'type_text', 'key', 'window_action',
+  // Writing or clearing the clipboard is input on shared state: read-only mode must refuse it, and
+  // it deserves the same claim/kill discipline as typing. Reading is deliberately NOT here.
+  'clipboard_write', 'clipboard_clear',
   // 'foreground' was removed with its worker command: no tool ever sent it, and an unsendable
   // entry in the input whitelist is a policy blind spot (the worker command set dropped
   // foreground/pointer_state/pointer_move/text_caret together).
@@ -66,6 +69,9 @@ const OBSERVE_COMMANDS = new Set([
   // Resolves what currently sits under a point (used by the destructive-text guard before a
   // click). It reads the desktop, it does not move the cursor, so it observes like a snapshot.
   'pointer_target',
+  // A clipboard read is a read of shared state, not an action: it must keep working in read-only
+  // mode. The privacy gate (only after the model pressed ctrl+c itself) lives in the tool.
+  'clipboard_read',
 ]);
 
 export class CuaWorker {

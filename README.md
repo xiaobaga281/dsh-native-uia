@@ -76,7 +76,8 @@ node scripts/install.mjs remove      # 只删自己那两条，其它条目不�
 | `computer_replay` | 回放成功批次的配方；元素按描述符重绑定，布局漂移后仍能跑 |
 | `computer_type` | 输入文本：`via="keyboard"`（默认）逐字符投递，或 `via="clipboard"` 一次粘贴——覆盖用户剪贴板且不恢复，长文本（>500 字）或含换行建议用 |
 | `computer_parse` | 元素树 + OCR 融合：UIA 没覆盖的可点文字给屏幕坐标；`region` 先裁剪再 OCR（小字更准） |
-| `computer_done` | 收尾宣告：`outcome: done/blocked/failed` + `reason`，立即收起指示层；blocked/failed 表示受阻/放弃，不显示"已完成" |
+| `computer_done` | 收尾宣告：`outcome: done/blocked/failed` + `reason`，立即收起指示层；blocked/failed 表示受阻/放弃，不显示"已完成"。可带 `note` 给这个应用留一条笔记（下次 `computer_windows`/`resolve_window` 命中时自动带出），`app` 默认取目标窗口的进程名 |
+| `computer_clipboard` | 文本剪贴板 `read` / `write` / `clear`。`read` 有隐私门：只在本轮自己按过 `ctrl+c` 之后才回答，不暴露用户之前复制的内容 |
 
 ### find_text 的排序：按"能不能点"
 
@@ -261,7 +262,7 @@ WPF 合成线程 COM 崩溃：WER 1001，`DUCE.Channel.SyncFlush`，Node 只看�
 真正在飞时（busy）过期自动推迟而不是硬收。**只读会话本身不会点亮指示层**：`observe()` 只对
 已经在跑的 run 生效。
 
-**空闲自熄**（默认 20 秒，`DSH_NATIVE_UIA_IDLE_MS` 可覆盖）是租约之内更快的一层：20 个工具全部
+**空闲自熄**（默认 20 秒，`DSH_NATIVE_UIA_IDLE_MS` 可覆盖）是租约之内更快的一层：21 个工具全部
 经 `registerTools` 里同一个包装器 `touch()`，所以"模型还在不在动桌面"只判定一次。模型停止调用
 工具后倒计时开始，到点即以 `finishRun` 收尾——这正是"agent 用完御屏不会主动关闭"的修复。它
 **不续租**（与心跳同理，由闸门钉住），并且只在 `store.running === true` 时武装，只读会话不会
@@ -324,7 +325,7 @@ npm pack      # → dsh-native-uia-0.3.0.tgz（package/ 为根）
 
 ## 变更记录
 
-### 0.4.0（开发中）
+### 0.4.0
 
 动作面补齐 + 结构拆分。对照 Anthropic computer tool / OpenAI CUA / UFO² / UI-TARS 的差距逐项补，
 每一项都在真机（画图、记事本）上验过。
@@ -362,9 +363,18 @@ npm pack      # → dsh-native-uia-0.3.0.tgz（package/ 为根）
   `WORKER_FILES` 顺序 dot-source，闸门与回归读同一份拼接。踩过的两个坑写进闸门与注释：
   `$PSScriptRoot` 在 lib 里指向 lib（ps-stdio 与 ocr.exe 必须 `..\`）；程序集必须先于
   dot-source 加载，否则 `02-uia.ps1` 顶层的 UIA 类型表在加载时报 "Unable to find type"。
-- **真机才发现的两个坑**：① `JsonOf` 用 `$o.Keys` 遍历，PowerShell 会先解析成字面名为 `keys`
+- **应用笔记**：`computer_done` 增 `note`（+ 可选 `app`），落到 `<dataDir>/notes/<app>.json`，
+  每应用最多 5 条、同句去重；`computer_windows` 与 `resolve_window` 命中该应用时带一行
+  `笔记（app）：「…」`。笔记是"下一次开局就知道这个应用该怎么驱动"的唯一跨轮记忆。
+- **剪贴板**：`computer_clipboard` 的 `read` / `write` / `clear`；`read` 只在本轮自己按过
+  `ctrl+c`（或 `ctrl+insert`）后放行，`write` / `clear` 进 ACTION_COMMANDS（只读模式拒绝），
+  `read` 进 OBSERVE_COMMANDS（只读也能读）。长度上限 20000 字符。
+- **真机才发现的三个坑**：① `JsonOf` 用 `$o.Keys` 遍历，PowerShell 会先解析成字面名为 `keys`
   的条目值，于是 `key` 的结果序列化成 `{}`——改用 `GetEnumerator()`；② `RECT` 嵌在 `Native`
-  类里，`New-Object RECT` 直接抛"找不到类型"，`move`/`resize` 全废——改 `New-Object 'Native+RECT'`。
+  类里，`New-Object RECT` 直接抛"找不到类型"，`move`/`resize` 全废——改 `New-Object 'Native+RECT'`；
+  ③ worker 跑在 Windows PowerShell 5.1 上，`Set-Clipboard -Value ''` 抛
+  "Value cannot be null. Parameter name: text"，只有传空数组才真清空——清空与空 `write` 都走
+  `[string[]]@()`。
 
 ### 0.3.1
 
