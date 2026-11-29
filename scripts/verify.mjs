@@ -1005,26 +1005,42 @@ gate('the plugin-page panel draws only what a person acts on', () => {
   return 'state chip, target, steps, last step, mode, stop, three log lines';
 });
 
-gate('the overlay palette is plugin-owned data and is lavender', () => {
+gate('the overlay palette is plugin-owned data and is graphite silver', () => {
   const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
   const block = activity.match(/export const PALETTE = \{([\s\S]*?)\n\};/);
   assert(block !== undefined, 'no exported PALETTE: colour would be baked into the renderer');
   const hexes = Object.fromEntries([...block[1].matchAll(/(\w+):\s*'#([0-9A-Fa-f]{6})'/g)].map((m) => [m[1], m[2].toUpperCase()]));
   assert(hexes.ringFrom !== undefined && hexes.ringTo !== undefined && hexes.pillBorder !== undefined, `PALETTE is missing keys, has ${Object.keys(hexes).join(',')}`);
   const rgb = (hex) => [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
+  const chroma = (hex) => { const [r, g, b] = rgb(hex); return Math.max(r, g, b) - Math.min(r, g, b); };
+  // Graphite silver is a cool neutral: blue highest, red lowest, and almost no saturation. A hue
+  // with real chroma would be a different design decision, not a re-tint, so the gate refuses it.
   const strict = ['ringFrom', 'ringTo', 'pillBorder'];
   const wrong = strict.filter((k) => {
     const [r, g, b] = rgb(hexes[k]);
-    return !(b >= r && r > g && b - g >= 40);
+    return !(b >= g && g >= r && chroma(hexes[k]) <= 40);
   });
-  assert(wrong.length === 0, `these are not in the lavender family (need blue highest, red above green, b-g>=40): ${wrong.join(', ')}`);
+  assert(wrong.length === 0, `these are not graphite silver (need b>=g>=r, chroma<=40): ${wrong.join(', ')}`);
   const [pr, pg, pb] = rgb(hexes.pillBg);
-  assert(pb > pg && pr > pg, 'pillBg is not a purple-tinted dark');
+  assert(Math.max(pr, pg, pb) <= 24 && chroma(hexes.pillBg) <= 5, 'pillBg is not a near-black neutral');
   const [tr, tg, tb] = rgb(hexes.pillText);
-  assert(tb >= tr && tr >= tg && tr > 200, 'pillText is not a lavender-white');
+  assert(Math.min(tr, tg, tb) >= 235 && chroma(hexes.pillText) <= 12, 'pillText is not a near-white neutral');
   assert(!activity.includes('679EFE'), 'the old host-blue accent is still in the palette');
   assert(/\{ \.\.\.args, palette: PALETTE \}/.test(activity), 'the palette is not handed to the renderer on show/phase/beat');
   return Object.entries(hexes).map(([k, v]) => `${k}=#${v}`).join(' ');
+});
+
+gate('the capsule is built like an island, not a badge', () => {
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  assert(/CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 25/.test(server), 'the capsule lost its 25 DIP pill radius');
+  assert(/DropShadowEffect/.test(server) && /ShadowDepth = 0/.test(server), 'the capsule lost its even accent bloom');
+  assert(/function Start-PillIntro/.test(server) && /BackEase/.test(server), 'the capsule no longer springs open');
+  assert(/function Set-PillBars/.test(server) && /HeightProperty/.test(server), 'the waveform no longer animates');
+  // The whole-pill breathing was the thing that made a translucent sticker out of a solid surface.
+  assert(!/\$script:S\.pill\.Opacity\s*=/.test(server), 'the pill opacity is being driven again; the bars own the motion');
+  const barPulse = /foreach \(\$bar in \$script:S\.pillBars\)/.test(server);
+  assert(barPulse, 'the pulse no longer reaches the waveform, so the capsule is static while acting');
+  return 'near-black 25 DIP capsule, 1px light edge, accent bloom, springy intro, waveform-only motion';
 });
 
 gate('the panel colours come from host alias tokens, so light and dark both work', () => {

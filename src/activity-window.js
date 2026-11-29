@@ -16,11 +16,11 @@
  * icon belongs to the Plugin page, the glow belongs to the user's screen.
  */
 export const PALETTE = {
-  ringFrom: '#D9CCF7',
-  ringTo: '#C0A8EE',
-  pillBg: '#241B3A',
-  pillBorder: '#CDBCF3',
-  pillText: '#E7DEFF',
+  ringFrom: '#E6EBF2',
+  ringTo: '#93A1B5',
+  pillBg: '#0B0D10',
+  pillBorder: '#A9B4C4',
+  pillText: '#F2F5FA',
 };
 
 /**
