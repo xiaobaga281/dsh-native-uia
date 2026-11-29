@@ -29,3 +29,34 @@ export function toolsSource() {
 export function toolsFileList() {
   return TOOLS_FILES.slice();
 }
+
+/**
+ * The PowerShell worker, split the same way: the entry keeps process setup and the stdio loop, the
+ * body lives in worker/lib in this order. The entry dot-sources the very list below at run time,
+ * and the gates read the concatenation, so "the file the gate parsed" and "the file the worker ran"
+ * are the same text.
+ */
+export const WORKER_ENTRY = 'worker/uia-worker.ps1';
+
+export const WORKER_FILES = [
+  'worker/lib/01-core.ps1',
+  'worker/lib/02-uia.ps1',
+  'worker/lib/03-window.ps1',
+  'worker/lib/04-match.ps1',
+  'worker/lib/05-value.ps1',
+  'worker/lib/06-snapshot.ps1',
+  'worker/lib/07-action.ps1',
+  'worker/lib/08-command.ps1',
+  'worker/lib/09-pointer.ps1',
+  'worker/lib/10-dispatch.ps1',
+];
+
+export function workerSource() {
+  return [WORKER_ENTRY, ...WORKER_FILES]
+    .map((rel) => `# ---- ${rel} ----\n${readFileSync(join(root, rel), 'utf8')}`)
+    .join('\n');
+}
+
+export function workerFileList() {
+  return [WORKER_ENTRY, ...WORKER_FILES];
+}

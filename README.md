@@ -207,13 +207,20 @@ cordis apply()  ──►  src/tools/index.js   工具清单 + 注册包装（to
                     src/guard.js    唯一的策略判定点（含 classifyKeys/classifyBatch/classifyLoop，worker 不含策略）
                     src/worker-client.js  stdio JSON-lines，ASCII 转义
                     src/dashboard.js     127.0.0.1 状态接口（/api/state、/api/summary、/api/action）
-                    worker/uia-worker.ps1  PowerShell 5.1 + System.Windows.Automation
+                    worker/uia-worker.ps1  入口：状态、程序集、原生类、stdio 循环（598 行）
+                    worker/lib/01-core…10-dispatch.ps1  主体十段，按顺序 dot-source
                     worker/ps-stdio.ps1    两 PS 进程共享的 stdio JSON 框架（dot-source，Send-Ok/Send-Err 留在各自宿主）
 ```
 
 工具源码按域拆分，但**只有一份**：`scripts/lib/sources.mjs` 用 `TOOLS_FILES` 规定拼接顺序，
-回归用的 `loadToolsSource` 和 70 道静态闸门都读同一份拼接结果，所以"某个规则只在被拆走的
+回归用的 `loadToolsSource` 和 76 道静态闸门都读同一份拼接结果，所以"某个规则只在被拆走的
 文件里成立"这种漂移不可能悄悄发生。
+
+PowerShell worker 同样只有一份：`WORKER_FILES` 列出十段，入口按同一个数组 dot-source，
+闸门读 `workerSource()` 的拼接结果，`regression-worker.ps1` 也逐段解析（`$handlers`/`$defaultBudget`
+在 `10-dispatch.ps1`，按段落找赋值）。拆分的硬约束只有两条：`$PSScriptRoot` 在 `lib/` 里指向
+`lib`（`ps-stdio.ps1` 与 `bin/ocr.exe` 都写成 `..\`）；程序集必须在 dot-source **之前**加载，
+因为 `02-uia.ps1` 顶层有一张直接命名 UIA 类型的 pattern 表。
 
 worker 是**独立进程**：UIA 调用能阻塞，进程内跑会拖死宿主事件循环；官方
 `dsh-host-directory-picker-native` 出于同一理由也把 Win32/COM 调用放进子进程。
@@ -350,6 +357,11 @@ npm pack      # → dsh-native-uia-0.3.0.tgz（package/ 为根）
   指示层问一句：`ctrl+alt+y` 允许、`ctrl+alt+n`/`Esc` 拒绝、超时按拒绝。宿主审批 UI 因被
   `[dsh-purge] approval bypass` 无条件放行而不可用，故自建；批处理命中该族时整批拒绝并指向
   `computer_act` 单步调用。
+- **worker 拆分**：`uia-worker.ps1` 从约 4600 行降到 598 行，只剩状态、程序集、原生类与 stdio
+  循环；主体拆进 `worker/lib/01-core…10-dispatch.ps1`，入口按 `scripts/lib/sources.mjs` 的
+  `WORKER_FILES` 顺序 dot-source，闸门与回归读同一份拼接。踩过的两个坑写进闸门与注释：
+  `$PSScriptRoot` 在 lib 里指向 lib（ps-stdio 与 ocr.exe 必须 `..\`）；程序集必须先于
+  dot-source 加载，否则 `02-uia.ps1` 顶层的 UIA 类型表在加载时报 "Unable to find type"。
 - **真机才发现的两个坑**：① `JsonOf` 用 `$o.Keys` 遍历，PowerShell 会先解析成字面名为 `keys`
   的条目值，于是 `key` 的结果序列化成 `{}`——改用 `GetEnumerator()`；② `RECT` 嵌在 `Native`
   类里，`New-Object RECT` 直接抛"找不到类型"，`move`/`resize` 全废——改 `New-Object 'Native+RECT'`。

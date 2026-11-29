@@ -7,7 +7,7 @@
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { toolsSource } from './lib/sources.mjs';
+import { toolsSource, workerSource, workerFileList } from './lib/sources.mjs';
 import { execFileSync } from 'node:child_process';
 import { classify, classifyBatch, classifyLaunch, classifyClose, classifyKeys } from '../src/guard.js';
 import { Store } from '../src/state.js';
@@ -95,14 +95,18 @@ gate('the two PS processes share one stdio JSON framework via ps-stdio.ps1', () 
   assert(/GetEnumerator\(\)/.test(shared.match(/function JsonOf[\s\S]*?\n\}/)?.[0] ?? ''), 'JsonOf walks $o.Keys again: any result field named "keys" would serialize as {}');
   const stdioCode = shared.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   assert(!/\$o\.Keys/.test(stdioCode), 'JsonOf uses $o.Keys, which PowerShell shadows with a dictionary entry literally named "keys"');
-  for (const host of ['uia-worker.ps1', 'indicator-server.ps1']) {
-    const text = readFileSync(join(ROOT, 'worker', host), 'utf8');
-    assert(text.includes(". (Join-Path $PSScriptRoot 'ps-stdio.ps1')"), `${host} no longer dot-sources ps-stdio.ps1`);
-    assert(!/function (JsonOf|Esc)\b/.test(text), `${host} re-inlines the shared stdio helpers instead of dot-sourcing ps-stdio.ps1`);
-  }
+  // The shared framing is dot-sourced exactly once per host. The worker's own dot-source lives in
+  // its 01-core part now, one directory below ps-stdio.ps1, so the path carries "..\".
+  const workerAll = workerSource();
+  assert(workerAll.includes(". (Join-Path $PSScriptRoot '..\\ps-stdio.ps1')"), 'the worker core part no longer dot-sources ps-stdio.ps1');
+  const overlay = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  assert(overlay.includes(". (Join-Path $PSScriptRoot 'ps-stdio.ps1')"), 'indicator-server.ps1 no longer dot-sources ps-stdio.ps1');
+  assert(!/function (JsonOf|Esc)\b/.test(workerAll + overlay), 'a host re-inlines the shared stdio helpers instead of dot-sourcing ps-stdio.ps1');
   // Syntax check with the real PowerShell parser; degrade to SKIP where powershell.exe does
-  // not exist (SKIP is not a pass).
-  const script = "foreach($f in @('worker/ps-stdio.ps1','worker/uia-worker.ps1','worker/indicator-server.ps1')){ $e=$null;$t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location).Path $f),[ref]$t,[ref]$e); if($e.Count -gt 0){ $e | ForEach-Object { Write-Host ('PARSE '+$f+' L'+$_.Extent.StartLineNumber+': '+$_.Message) }; exit 2 } }";
+  // not exist (SKIP is not a pass). Every part is parsed, not just the entry: a part with a
+  // syntax error only shows up as "the worker died" otherwise.
+  const psFiles = ['worker/ps-stdio.ps1', ...workerFileList(), 'worker/indicator-server.ps1'];
+  const script = `foreach($f in @(${psFiles.map((f) => `'${f}'`).join(',')})){ $e=$null;$t=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path (Get-Location).Path $f),[ref]$t,[ref]$e); if($e.Count -gt 0){ $e | ForEach-Object { Write-Host ('PARSE '+$f+' L'+$_.Extent.StartLineNumber+': '+$_.Message) }; exit 2 } }`;
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script], { cwd: ROOT, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'] });
   } catch (error) {
@@ -762,7 +766,7 @@ gate('Esc is watched on the always-idle overlay channel, so a long worker comman
   // Sampling only the high bit loses any press released between two polls; the low bit is the
   // "pressed since the last call" latch that makes a quick tap count exactly once.
   assert(/-band 0x0001/.test(server), 'the indicator samples only the held bit: a tap released between two polls is lost');
-  const worker = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const worker = workerSource();
   assert(/Cmd-EscapePressed[\s\S]{0,600}-band 0x0001/.test(worker), 'the worker fallback samples only the held bit: a quick tap is lost when the indicator is down');
   return `indicator primary (${interval} ms poll, key-down latch), worker fallback with the same latch, neither probed behind its own queue`;
 });
@@ -780,7 +784,7 @@ gate('every worker command the error messages name is reachable', () => {
   // first" while resolve_window was never exposed as a tool — the advice pointed at a door that
   // did not exist. Any command the worker names in an error must be model-callable.
   const tools = toolsSource();
-  const workerSrc = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const workerSrc = workerSource();
   const named = [...workerSrc.matchAll(/Err '[a-z_]+' \([^)]*?([a-z_]+) first/g)].map((m) => m[1]);
   for (const cmd of new Set(named)) {
     assert(new RegExp(`worker\\.call\\('${cmd}'`).test(tools) || cmd === 'list_windows' && /worker\.call\('list_windows'/.test(tools),
@@ -1039,7 +1043,7 @@ gate('worker file is present for the spawn site', () => {
   assert(existsSync(worker), 'worker/uia-worker.ps1 is absent');
   const client = readFileSync(join(ROOT, 'src', 'worker-client.js'), 'utf8');
   assert(client.includes('../worker/uia-worker.ps1'), 'worker-client does not reference that path');
-  return `${readFileSync(worker, 'utf8').split('\n').length} lines`;
+  return `${workerSource().split('\n').length} lines`;
 });
 
 gate('the two snapshot crash sites cannot regress to a null Hashtable key', () => {
@@ -1048,7 +1052,7 @@ gate('the two snapshot crash sites cannot regress to a null Hashtable key', () =
   // triggered eviction or on a provider reporting a pattern with no name/id. Both sites are fixed;
   // this gate pins exactly those two, because they fail only under load and so pass every casual
   // run. Other .Item() uses take keys built from [string] casts and are not in scope.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const evict = ps.match(/function Evict-ForReservation[\s\S]*?\n\}/)?.[0] ?? '';
   assert(evict !== '', 'Evict-ForReservation is missing');
   assert(!/refs\.Item\(/.test(evict), 'eviction indexes the ref map with .Item() again: a null ref aborts the snapshot');
@@ -1127,7 +1131,7 @@ gate('computer_act describe rides the ref cache instead of re-reading the elemen
   // DescriptorOf $re $false) — so the single-call describe must do the same. The live re-read is
   // allowed ONLY in the cache-miss branch: a rebound ref's cached fields belong to the OLD
   // element (Resolve-Ref swaps the element without refreshing them).
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const block = ps.match(/function Cmd-Describe[\s\S]*?\n\}/)?.[0] ?? '';
   assert(block !== '', 'Cmd-Describe is missing');
   assert((block.match(/DescriptorOf \$re \$true/g) ?? []).length === 1,
@@ -1148,7 +1152,7 @@ gate('a duplicate-named element can be addressed individually', () => {
   // This window has two Button "新建会话" (top brand row and the sidebar's new-session button) and
   // used to be reachable only through FindFirst, i.e. always the first one. A model asking for the
   // second got the first and reported "点不准" while its coordinates were exact.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const find = ps.match(/function Find-ByDescriptor[\s\S]*?\n\}/)?.[0] ?? '';
   assert(find !== '', 'Find-ByDescriptor is missing');
   assert(/nearPoint/.test(ps), 'descriptor resolution lost nearPoint: the caller can no longer say "the one near here"');
@@ -1168,7 +1172,7 @@ gate('a duplicate-named element can be addressed individually', () => {
 gate('locator degradation is reported instead of silently guessed', () => {
   // A descriptor that only matched after relaxing something must SAY so, otherwise a replayed
   // recipe looks exact while it actually drifted. The strict rung must also remain the default.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   for (const rung of ['normalizedName', 'prefix']) {
     assert(ps.includes(rung), `the ${rung} rung of the locator ladder is gone`);
   }
@@ -1192,7 +1196,7 @@ gate('the plan is scored on accuracy, not just speed', () => {
 gate('prepare_batch refuses a bad verb instead of deferring it to commit', () => {
   // The dry run exists to answer "would this batch work?". It used to copy the action through
   // untouched, so a typo burned a revision and a second round-trip before commit refused it.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const prep = ps.match(/function Cmd-PrepareBatch[\s\S]*?\n\}/)?.[0] ?? '';
   assert(prep !== '', 'Cmd-PrepareBatch is missing');
   assert(/actionNames\.ContainsKey\(\$actName\)/.test(prep), 'prepare_batch no longer validates the verb');
@@ -1216,7 +1220,7 @@ gate('the whole desktop can be captured, not just one window', () => {
   // computer_capture could only ever see a single window, so anything outside it — a second app,
   // another process's dialog, a multi-monitor desktop — was simply absent from the model's view
   // ("设备屏幕截不全"). scope="screen" now captures the composed desktop.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   assert(/public static CapResult CaptureScreen\(/.test(ps), 'the worker has no whole-desktop capture');
   assert(/capture_screen\s*=\s*'Cmd-CaptureScreen'/.test(ps), 'capture_screen is not dispatched');
   const fn = ps.match(/function Cmd-CaptureScreen[\s\S]*?\n\}/)?.[0] ?? '';
@@ -1232,7 +1236,7 @@ gate('the whole desktop can be captured, not just one window', () => {
 gate('no screen dimension is ever hardcoded', () => {
   // A guessed 1920x1080 makes every coordinate normalisation wrong on any other display, and it
   // fails silently: SendInput just lands somewhere else. Dimensions must be measured.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const virt = ps.match(/function Get-VirtScreen[\s\S]*?\n\}/)?.[0] ?? '';
   assert(virt !== '', 'Get-VirtScreen is missing');
   assert(!/\$\w+\s*=\s*(1920|2560|3840|1366|1280)\b/.test(virt), 'Get-VirtScreen falls back to a hardcoded resolution again');
@@ -1269,7 +1273,7 @@ gate('a window capture is native 1:1 unless the caller asks for less', () => {
   // coordinateMap grows a scale factor. Default to the window's real pixels; opt in to downscaling
   // explicitly. (1400 as a default made a 1941-wide window come back as 1600x1024, which reads as
   // "the screen was cut off".)
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const cap = ps.match(/function Cmd-Capture\(\$A\)[\s\S]*?\n\}/)?.[0] ?? '';
   assert(cap !== '', 'Cmd-Capture is missing');
   assert(/IntArg \$A 'maxDim' 0/.test(cap), 'the window capture defaults to a downscale again: native 1:1 must be the default');
@@ -1287,7 +1291,7 @@ gate('find_text issues refs so computer_act can be driven from a search', () => 
   // Live run: searching "设置" returned centres and by-descriptors but no ref, and computer_act
   // takes a ref and nothing else — so every search result had to fall back to a physical
   // computer_click, moving the real cursor for what should have been a background action.
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const ft = ps.match(/function Cmd-FindText[\s\S]*?\n\}/)?.[0] ?? '';
   assert(ft !== '', 'Cmd-FindText is missing');
   assert(/New-Ref \$entry \$c \$cp \$node/.test(ft), 'find_text no longer issues a ref for each hit');
@@ -1336,7 +1340,7 @@ gate('the capability table only names patterns the worker can actually obtain', 
   // availablePatterns — so invoke/set_value on a LegacyIAccessible-only element read as "capable"
   // while nothing could ever run. This gate compares the two tables so they cannot diverge again.
   const tools = toolsSource();
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const needed = tools.match(/const NEEDED = \{([\s\S]*?)\n      \};/)?.[1] ?? '';
   assert(needed !== '', 'the NEEDED capability table is missing');
   const used = [...new Set([...needed.matchAll(/['"]([A-Za-z]+)['"]/g)].map((m) => m[1]))];
@@ -1399,7 +1403,7 @@ gate('desktop capture hides the indicator while sampling', () => {
 });
 
 gate('screen capture never hardcodes display geometry', () => {
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const cap = ps.match(/function Cmd-CaptureScreen[\s\S]*?\n\}/)?.[0] ?? '';
   assert(/Get-VirtScreen/.test(cap), 'screen capture does not use measured virtual-screen geometry');
   assert(!/\b(?:2560|1920|1080)\b/.test(cap), 'screen capture contains a display-size constant');
@@ -1408,7 +1412,7 @@ gate('screen capture never hardcodes display geometry', () => {
 
 
 gate('the snapshot cache request carries pattern availability and runtime id, with a one-shot path and a walker fallback', () => {
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   // P-01 ①: one bulk cache must buy the pattern-availability bits AND the ref identity, so the
   // per-node GetSupportedPatterns / GetRuntimeId round-trips stay gone.
   assert(/'IsInvokePatternAvailableProperty'/.test(ps), 'the snapshot cache request lost IsInvokePatternAvailableProperty');
@@ -1431,7 +1435,7 @@ gate('the snapshot cache request carries pattern availability and runtime id, wi
 });
 
 gate('find_text reads the cache it built and keeps the live fallback', () => {
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const ft = ps.match(/function Cmd-FindText[\s\S]*?\n\}/)?.[0] ?? '';
   assert(ft !== '', 'Cmd-FindText is missing');
   // P-02: the scan enumerates inside an Activate()d private request and reads $c.Cached; the
@@ -1449,7 +1453,7 @@ gate('find_text reads the cache it built and keeps the live fallback', () => {
 });
 
 gate('observations carry position metadata and the renderer truncates it', () => {
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   // P-04 worker half: the helper reads foreground + UIA focus and is advisory (try/catch-guarded).
   assert(/function Window-ObservationHeader/.test(ps), 'the worker has no observation header helper');
   assert(/FocusedElement/.test(ps), 'the observation header does not read the UIA focus');
@@ -1469,7 +1473,7 @@ gate('computer_type offers the clipboard channel', () => {
   // destructive side effect (the clipboard is overwritten and not restored).
   assert(/via: \{ type: 'string', enum: \['keyboard', 'clipboard'\]/.test(tools), 'computer_type has no via keyboard|clipboard parameter');
   assert(/OVERWRITES the user/.test(tools) || /覆盖.*剪贴板/.test(tools), 'the via description does not warn that the clipboard is overwritten');
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const tt = ps.match(/function Cmd-TypeText[\s\S]*?\n\}/)?.[0] ?? '';
   assert(tt !== '', 'Cmd-TypeText is missing');
   assert(/Set-Clipboard/.test(tt), 'the worker clipboard path does not use Set-Clipboard');
@@ -1480,7 +1484,7 @@ gate('computer_type offers the clipboard channel', () => {
 });
 
 gate('commit_batch diffs top-level windows and the renderer warns without noise', () => {
-  const ps = readFileSync(worker, 'utf8');
+  const ps = workerSource();
   const cb = ps.match(/function Cmd-CommitBatch[\s\S]*?\n\}/)?.[0] ?? '';
   assert(cb !== '', 'Cmd-CommitBatch is missing');
   // P-09: one read-only RootWindows sweep before AND after phase 2, diffed by hwnd.
@@ -1501,7 +1505,7 @@ gate('every command a tool sends is a command the worker actually implements', (
   // never learns `foo`, and the failure only shows up on a real desktop as a hung call. Compare the
   // two lists in source, in both directions, so neither side can drift alone.
   const tools = toolsSource();
-  const ps = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const ps = workerSource();
   const table = ps.match(/\$handlers = @\{([\s\S]*?)\n\}/)?.[1] ?? '';
   assert(table !== '', 'the worker handler table is gone');
   const implemented = new Set([...table.matchAll(/^\s*([a-z_]+)\s*=/gm)].map((m) => m[1]));
@@ -1529,7 +1533,7 @@ gate('the P0 action surface is wired end to end, not just declared', () => {
   // Each line is one of the eight gaps found against Anthropic/OpenAI/UFO2-class agents: a declared
   // parameter is worthless unless the worker reads the same key, so both halves are asserted.
   const tools = toolsSource();
-  const ps = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const ps = workerSource();
   const need = (hay, re, what) => assert(re.test(hay), what);
 
   // 1 click modifiers + triple; 4 scroll modifiers
@@ -1567,7 +1571,7 @@ gate('the P0 action surface is wired end to end, not just declared', () => {
 
 gate('a lazy batch resolves each step at execution time, and the repetition watchdog speaks', () => {
   const tools = toolsSource();
-  const ps = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const ps = workerSource();
   // #9 逐段提交: the whole point is that step N+1 may target what step N created, so a lazy run must
   // not resolve the batch up front — prepare and commit are called once per step, in order.
   const lazy = tools.match(/const runLazy = async[\s\S]*?\n  \};/)?.[0] ?? '';
@@ -1598,7 +1602,7 @@ gate('the confirm family asks a person and fails closed, and the host approval b
   const guard = readFileSync(join(ROOT, 'src', 'guard.js'), 'utf8');
   const ask = readFileSync(join(ROOT, 'src', 'confirm.js'), 'utf8');
   const act = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'act.js'), 'utf8');
-  const ps = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const ps = workerSource();
   // The category exists and is a question, not a refusal — and the hard-refuse families stay hard.
   assert(/confirm: \{\n\s+refusal:/.test(guard), 'guard.js has no confirm category');
   assert(/verdict: 'confirm'/.test(guard), 'classify() cannot return the confirm verdict');
@@ -1632,6 +1636,25 @@ gate('the confirm family asks a person and fails closed, and the host approval b
     }
   }
   return "confirm category (send/pay/publish/overwrite), overlay chord ctrl+alt+y / ctrl+alt+n / esc, timeout denies, batch redirects to computer_act";
+});
+
+gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {
+  const entry = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
+  const files = workerFileList();
+  assert(files[0] === 'worker/uia-worker.ps1', 'workerFileList no longer starts at the entry');
+  for (const rel of files) assert(existsSync(join(ROOT, rel)), `${rel} is missing from the split`);
+  const parts = files.slice(1).map((p) => p.split('/').pop());
+  assert(parts.every((p) => entry.includes(`'${p}'`)), 'the entry does not dot-source every part');
+  assert(/foreach \(\$part in \$workerParts\)/.test(entry) && /\. \$partPath/.test(entry), 'the entry lost its dot-source loop');
+  // Nothing but Log may still be defined in the entry: a function left behind is a part that was
+  // "split" on paper only.
+  const leftover = (entry.match(/^function /gm) ?? []).length;
+  assert(leftover <= 1, `the entry still defines ${leftover} functions; only Log belongs there`);
+  // Reverse direction: a part on disk but off the list never loads, and the failure would look like
+  // "that command is unknown" at run time.
+  const onDisk = readdirSync(join(ROOT, 'worker', 'lib')).filter((f) => f.endsWith('.ps1')).sort();
+  assert(onDisk.length === parts.length, `worker/lib has ${onDisk.length} parts but the list names ${parts.length}`);
+  return `${parts.length} parts, entry keeps setup + stdio loop, gate list == run list`;
 });
 
 gate('the split tool modules actually resolve and register as a graph', () => {

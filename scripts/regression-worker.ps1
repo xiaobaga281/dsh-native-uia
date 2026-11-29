@@ -94,6 +94,25 @@ function Initialize-WorkerSource {
   }
   $all = $script:workerAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
   foreach ($f in $all) { if (-not $script:fnAst.ContainsKey($f.Name)) { $script:fnAst[$f.Name] = $f } }
+  # The body was split into worker/lib (the entry dot-sources it in the order sources.mjs declares).
+  # Parse every part so Get-WorkerFunctionSource still finds the real definition; a part with a
+  # syntax error fails here instead of at the first live tool call.
+  $libDir = Join-Path (Split-Path -Parent $script:workerPath) 'lib'
+  $script:partAsts = New-Object System.Collections.Generic.List[object]
+  if (Test-Path -LiteralPath $libDir) {
+    foreach ($part in (Get-ChildItem -LiteralPath $libDir -Filter '*.ps1' | Sort-Object Name)) {
+      $tp = $null
+      $ep = $null
+      $partAst = [System.Management.Automation.Language.Parser]::ParseFile($part.FullName, [ref]$tp, [ref]$ep)
+      if ($ep.Count -gt 0) {
+        foreach ($e in $ep) { Write-Host ('PARSE  ' + $part.Name + ' L' + $e.Extent.StartLineNumber + ': ' + $e.Message) }
+        throw ($part.Name + ' 解析失败, ' + $ep.Count + ' 个语法错误')
+      }
+      $script:partAsts.Add($partAst) | Out-Null
+      $allPart = $partAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+      foreach ($f in $allPart) { if (-not $script:fnAst.ContainsKey($f.Name)) { $script:fnAst[$f.Name] = $f } }
+    }
+  }
   # 共享 stdio 框架在 worker/ps-stdio.ps1（worker 在运行时 dot-source 它）。按函数名抽取
   # 也要把它的 FunctionDefinitionAst 并进来，否则 $workerDeps 里的 Dict/JsonOf/Split-Err/
   # Esc 等会在 Get-WorkerFunctionSource 报"worker 里没有函数 X"。
@@ -122,6 +141,14 @@ function Get-WorkerFunctionSource([string[]]$names) {
 }
 
 function Get-WorkerAssignmentValue([string]$leftText) {
+  # $handlers / $defaultBudget moved into worker/lib/10-dispatch.ps1 with the split: search every
+  # parsed part, not just the entry, or the dispatch tests read "no handler" and pass on nothing.
+  if ($null -ne $script:partAsts) {
+    foreach ($ast in $script:partAsts) {
+      $hit = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $leftText }, $true) | Select-Object -First 1
+      if ($null -ne $hit) { return (Invoke-Expression $hit.Right.Extent.Text) }
+    }
+  }
   $a = $script:workerAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $leftText }, $true) | Select-Object -First 1
   if ($null -eq $a) { return $null }
   return (Invoke-Expression $a.Right.Extent.Text)
