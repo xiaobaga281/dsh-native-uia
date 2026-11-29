@@ -127,7 +127,7 @@ node scripts/install.mjs remove      # 只删自己那两条，其它条目不�
 ### 整屏截图会临时隐藏御屏自己的浮层
 
 指示层是**always-on-top** 的 WPF 窗口，所以桌面 GDI 抓屏会**正确地把御屏自己录进去**：顶部
-"御屏·正在操控"胶囊 + 四周紫色光晕。这既是污染证据，在截图预览打开时还会递归拍到"截图的截图"。
+"DSH · 正在操控电脑"胶囊 + 四周紫色光晕。这既是污染证据，在截图预览打开时还会递归拍到"截图的截图"。
 
 现在 `scope="screen"` 走 `ActivityWindow.withoutIndicator()`：先把指示层切到 `hidden`，等一个
 WPF 调度轮次（50 ms）让 HWND 真正不可见，再采样桌面，最后**立刻恢复原来的 phase**（`acting`
@@ -240,8 +240,12 @@ worker 是**独立进程**：UIA 调用能阻塞，进程内跑会拖死宿主�
 
 | 相位 | 什么时候 | 胶囊文字 |
 |---|---|---|
-| `acting` | 一个会改动桌面的动作开始 | 御屏 · 正在操控（淡紫） |
-| `stopped` | 面板「停止本轮」/ Esc / `computer_done` | 御屏 · 已停止（红），1200 ms 后收起（`DSH_INDICATOR_STOPPED_MS` 可调） |
+| `acting` | 一个会改动桌面的动作开始 | DSH · 正在操控电脑（淡紫） |
+| `stopped` | 面板「停止本轮」/ Esc / `computer_done` | DSH · 已停止（红），1200 ms 后收起（`DSH_INDICATOR_STOPPED_MS` 可调） |
+
+> 胶囊上的名字是**宿主 DSH**，不是插件名「御屏」：坐在电脑前的人共享的是宿主，不是某个插件。
+> 御屏只出现在插件列表与详情页。品牌由 `$script:TEXT.brand` 一处提供，两个相位都拼它，
+> 所以改称呼只改一行（`verify.mjs` 的闸门会拒绝丢失 brand 的相位）。
 
 > 曾经有一个"暂停"态（`waiting`：御屏 · 等待确认，琥珀）——暂停按钮早已移除，
 > 后端调用点也随之不存在，于是**整个暂停能力被删掉了**，包括 `store.paused`、`pause`/`resume`

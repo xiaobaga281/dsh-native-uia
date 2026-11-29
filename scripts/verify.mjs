@@ -810,10 +810,13 @@ gate('the overlay has exactly two visible states, and no phase is dead', () => {
   assert(/activity\.claim\(/.test(index), 'no owner claims the overlay');
   assert(/activity\.observe\(/.test(index), 'observation no longer renews the lease');
   assert(/kind === 'kill'[\s\S]{0,300}?activity\.end\(/.test(index), 'kill must end the run, not park it in some third state');
-  // Every visible phase carries the brand, so the capsule never loses 御屏 on a phase change.
+  // The person at the keyboard is sharing their desktop with the harness, so the capsule says DSH,
+  // never the plugin's own name; every visible phase carries it so a phase change cannot drop it.
+  assert(/brand\s*=\s*CU @\(0x44,\s*0x53,\s*0x48\)/.test(server), 'the pill brand is no longer DSH');
+  assert(/acting\s*=\s*CU @\(0x6B63,\s*0x5728,\s*0x64CD,\s*0x63A7,\s*0x7535,\s*0x8111\)/.test(server), 'the acting line no longer says 正在操控电脑');
   const pill = server.match(/\$script:PILL = @\{([\s\S]*?)\n\}/)?.[1] ?? '';
   for (const phase of ['acting', 'stopped']) {
-    assert(new RegExp(`${phase}\\s*=\\s*\\(\\$script:TEXT\\.brand`).test(pill), `PILL.${phase} drops the brand: the capsule would lose 御屏 on that phase`);
+    assert(new RegExp(`${phase}\\s*=\\s*\\(\\$script:TEXT\\.brand`).test(pill), `PILL.${phase} drops the brand: the capsule would lose DSH on that phase`);
   }
   assert(!/\bwaiting\b/.test(pill), 'PILL still carries a waiting entry');
   return 'two visible phases (acting/stopped), both branded, neither dead';

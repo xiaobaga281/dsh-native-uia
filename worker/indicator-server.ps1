@@ -371,13 +371,15 @@ if ($script:wpfAssemblies) {
 # ---------------------------------------------------------------- non-ASCII text, by code point
 function CU([int[]]$codes) { $s = ''; foreach ($c in $codes) { $s = $s + [string][char]$c }; return $s }
 $script:TEXT = [ordered]@{
-  brand   = CU @(0x5FA1, 0x5C4F)                                        # "Yu ping"
+  brand   = CU @(0x44, 0x53, 0x48)                                       # "DSH" — the host's name, not the plugin's
   dot     = CU @(0x00B7)                                                # middle dot
-  acting  = CU @(0x6B63, 0x5728, 0x64CD, 0x63A7)                        # "currently controlling"
+  acting  = CU @(0x6B63, 0x5728, 0x64CD, 0x63A7, 0x7535, 0x8111)         # "currently controlling the computer"
   stopped = CU @(0x5DF2, 0x505C, 0x6B62)                                # "stopped"
 }
 # Every visible phase carries the brand: the label identifies WHO is on the screen, so a phase
-# change must recolour and reword the state without dropping the 御屏 name itself.
+# change must recolour and reword the state without dropping the name itself. The brand is the
+# host (DSH), because the person at the keyboard is sharing their desktop with the harness, not
+# with a plugin — 御屏 is what this thing is called in the plugin list, not what is on their screen.
 # There are two visible phases, not three: a paused state was removed from the product, so the
 # capsule only ever says "acting" or (briefly, on the way out) "stopped".
 $script:PILL = @{
