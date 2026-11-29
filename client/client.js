@@ -36,7 +36,10 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-kv{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:12px;line-height:18px}'
       + '.dsh-uia-k{color:var(--dsw-alias-label-tertiary)}'
       + '.dsh-uia-v{color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '.dsh-uia-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}';
+      + '.dsh-uia-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}'
+      + '.dsh-uia-sw{width:22px;height:22px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);cursor:pointer;box-shadow:inset 0 0 0 1px #ffffff2e}'
+      + '.dsh-uia-sw[data-on=true]{box-shadow:inset 0 0 0 1px #ffffff2e,0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px var(--dsw-alias-label-primary)}'
+      + '.dsh-uia-atmo{height:3px;border-radius:2px;margin-top:2px;opacity:.85}';
     const tagId = 'dsh-native-uia-ui/detail.css';
     if (typeof document !== 'undefined' && document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`) === null) {
       const tag = document.createElement('style');
@@ -162,19 +165,44 @@ window.__ModuleLoader__.load({
 
     /**
      * The bundle's config block. Rendered by the plugin page itself (keyed by package name), so it
-     * is the one place on the page that writes: pointerMode is the only setting that can change at
-     * runtime and it is persisted to settings.json. Everything else here is a fact read back from
-     * the process — printing it as a disabled control would suggest it can be edited from here.
+     * is the one place on the page that writes: pointerMode and the ambient palette are the two
+     * settings that can change at runtime, and both are persisted to settings.json. Everything else
+     * here is a fact read back from the process — printing it as a disabled control would suggest it
+     * can be edited from here.
      */
     function ConfigPanel() {
       const { summary, error } = useSummary(true);
       const mode = summary?.pointerMode ?? 'background';
       const cfg = summary?.config ?? null;
+      const themeId = summary?.theme ?? cfg?.defaultTheme ?? 'brand';
+      const themes = cfg?.themes ?? [];
+      const activeTheme = themes.find((t) => t.id === themeId) ?? null;
       const onMode = (next) => {
         if (next === mode) return;
         void send({ kind: 'mode', mode: next });
       };
+      const onTheme = (next) => {
+        if (next === themeId) return;
+        void send({ kind: 'theme', theme: next });
+      };
       return h('section', { className: 'dsh-uia-cfg' },
+        themes.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
+          h('span', { className: 'dsh-uia-label' }, '氛围光'),
+          themes.map((t) => h('button', {
+            key: t.id,
+            type: 'button',
+            className: 'dsh-uia-sw',
+            'data-on': themeId === t.id ? 'true' : undefined,
+            title: `${t.name} · 氛围光 ${t.ringFrom} → ${t.ringTo}`,
+            style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
+            onClick: () => onTheme(t.id),
+          }))),
+        activeTheme === null ? null : h('div', {
+          className: 'dsh-uia-atmo',
+          title: `${activeTheme.name} 的氛围光`,
+          style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
+        }),
+        h('p', { className: 'dsh-uia-hint' }, '这里只换氛围光，胶囊壳色先保持不变。立即生效，并写进 settings.json。'),
         h('div', { className: 'dsh-uia-row' },
           h('span', { className: 'dsh-uia-label' }, '投递方式'),
           MODES.map((m) => h('button', {

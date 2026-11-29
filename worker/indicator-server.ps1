@@ -487,7 +487,13 @@ $script:S = [ordered]@{
   pill            = $null
   pillText        = $null
   pillSub         = $null
+  pillOrb         = $null
+  pillOrbScale    = $null
+  pillOrbRot      = $null
+  pillOrbHalo     = $null
+  pillOrbHaloScale = $null
   pillBars        = @()
+  pillStyle       = 'orb'
   pillScale       = $null
   pillBrandRun    = $null
   pillRestRun     = $null
@@ -979,59 +985,152 @@ function Position-Halo {
   }
 }
 
-function Build-Pill($ph) {
-  # Dynamic-Island language: a near-black capsule that looks poured into the screen, one hairline of
-  # light along its edge, a soft silver bloom behind it, and a tiny live waveform on the left. The
-  # waveform is what says "a machine is driving"; the text only says who and what.
-  $border = New-Object System.Windows.Controls.Border
-  $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 25
-  $bgT = $script:S.pillBg; if ($null -eq $bgT) { $bgT = @(11, 13, 16) }
-  $bgBrush = New-Object System.Windows.Media.LinearGradientBrush
-  $bgBrush.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
-  $bgBrush.EndPoint = New-Object System.Windows.Point -ArgumentList 0.0, 1.0
-  $bg0 = New-Object System.Windows.Media.GradientStop
-  $bg0.Color = [System.Windows.Media.Color]::FromArgb([byte]248, [byte]$bgT[0], [byte]$bgT[1], [byte]$bgT[2]); $bg0.Offset = 0.0
-  $bg1 = New-Object System.Windows.Media.GradientStop
-  $bg1.Color = [System.Windows.Media.Color]::FromArgb([byte]236, [byte]$bgT[0], [byte]$bgT[1], [byte]$bgT[2]); $bg1.Offset = 1.0
-  [void]$bgBrush.GradientStops.Add($bg0); [void]$bgBrush.GradientStops.Add($bg1)
-  $border.Background = $bgBrush
-  # A vertical white hairline (brighter on top) instead of a coloured stroke: coloured borders read as
-  # a badge, light-on-glass reads as a surface.
-  $edge = New-Object System.Windows.Media.LinearGradientBrush
-  $edge.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
-  $edge.EndPoint = New-Object System.Windows.Point -ArgumentList 0.0, 1.0
-  $e0 = New-Object System.Windows.Media.GradientStop
-  $e0.Color = [System.Windows.Media.Color]::FromArgb([byte]54, 255, 255, 255); $e0.Offset = 0.0
-  $e1 = New-Object System.Windows.Media.GradientStop
-  $e1.Color = [System.Windows.Media.Color]::FromArgb([byte]10, 255, 255, 255); $e1.Offset = 1.0
-  [void]$edge.GradientStops.Add($e0); [void]$edge.GradientStops.Add($e1)
-  $border.BorderBrush = $edge
-  $border.BorderThickness = New-Object System.Windows.Thickness -ArgumentList 1.0
-  $border.Padding = New-Object System.Windows.Thickness -ArgumentList 13, 7, 18, 8
-  # The bloom is the phase accent at low opacity, spread evenly (depth 0), so the capsule sits in its
-  # own light instead of casting a grey office shadow.
-  $glow = New-Object System.Windows.Media.Effects.DropShadowEffect
-  $glow.Color = [System.Windows.Media.Color]::FromRgb([byte]$ph.base[0], [byte]$ph.base[1], [byte]$ph.base[2])
-  $glow.BlurRadius = 26
-  $glow.ShadowDepth = 0
-  $glow.Opacity = 0.42
-  $border.Effect = $glow
-  $border.IsHitTestVisible = $false
+function New-PillOrb($ph) {
+  # A 17 DIP glass bead rather than a grey ball. Four layers do the work: a soft halo outside the
+  # silhouette, a cool radial body that goes almost black at the rim, a 0.7 px rim light, and one
+  # blurred specular that drifts around the centre. The old hard 4 px dot read as a sticker highlight;
+  # blur plus a slower orbit is what makes it feel lit instead of painted.
+  $wrap = New-Object System.Windows.Controls.Grid
+  $wrap.Width = 18; $wrap.Height = 18
+  $wrap.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $scale = New-Object System.Windows.Media.ScaleTransform -ArgumentList 1.0, 1.0
+  $wrap.RenderTransform = $scale
+  $wrap.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
 
-  $grid = New-Object System.Windows.Controls.Grid
-  $c0 = New-Object System.Windows.Controls.ColumnDefinition
-  $c0.Width = [System.Windows.GridLength]::Auto
-  $c1 = New-Object System.Windows.Controls.ColumnDefinition
-  $c1.Width = [System.Windows.GridLength]::Auto
-  [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+  $halo = New-Object System.Windows.Shapes.Ellipse
+  $halo.Width = 24; $halo.Height = 24
+  $halo.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+  $halo.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $halo.IsHitTestVisible = $false
+  $hb = New-Object System.Windows.Media.RadialGradientBrush
+  $hb.GradientOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
+  $hb.Center = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
+  $hb.RadiusX = 0.5; $hb.RadiusY = 0.5
+  foreach ($s in @(
+      @{ o = 0.00; a = 96 },
+      @{ o = 0.52; a = 34 },
+      @{ o = 1.00; a = 0 }
+    )) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.a, [byte]$ph.base[0], [byte]$ph.base[1], [byte]$ph.base[2])
+    $gs.Offset = [double]$s.o
+    [void]$hb.GradientStops.Add($gs)
+  }
+  $halo.Fill = $hb
+  $halo.Opacity = 0.34
+  $haloScale = New-Object System.Windows.Media.ScaleTransform -ArgumentList 1.0, 1.0
+  $halo.RenderTransform = $haloScale
+  $halo.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
+  [void]$wrap.Children.Add($halo)
 
-  # Three bars, fixed slot height so animating their heights never re-measures the capsule.
+  $spin = New-Object System.Windows.Controls.Grid
+  $spin.Width = 17; $spin.Height = 17
+  $spin.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+  $spin.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $rot = New-Object System.Windows.Media.RotateTransform -ArgumentList 0.0
+  $spin.RenderTransform = $rot
+  $spin.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
+
+  $base = New-Object System.Windows.Shapes.Ellipse
+  $base.Width = 17; $base.Height = 17
+  $brush = New-Object System.Windows.Media.RadialGradientBrush
+  $brush.GradientOrigin = New-Object System.Windows.Point -ArgumentList 0.48, 0.40
+  $brush.Center = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
+  $brush.RadiusX = 0.66; $brush.RadiusY = 0.66
+  $specs = @(
+    @{ o = 0.00; c = @(255, 255, 255, 255) },
+    @{ o = 0.10; c = @(255, 246, 250, 255) },
+    @{ o = 0.34; c = @(255, 201, 214, 230) },
+    @{ o = 0.58; c = @(255, 140, 155, 171) },
+    @{ o = 0.78; c = @(255, 78, 89, 103) },
+    @{ o = 0.92; c = @(255, 34, 41, 50) },
+    @{ o = 1.00; c = @(255, 10, 13, 17) }
+  )
+  foreach ($s in $specs) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.c[0], [byte]$s.c[1], [byte]$s.c[2], [byte]$s.c[3])
+    $gs.Offset = [double]$s.o
+    [void]$brush.GradientStops.Add($gs)
+  }
+  $base.Fill = $brush
+  [void]$spin.Children.Add($base)
+
+  # Rim light, not a stroke ring: it is brightest at the upper-left and nearly gone at the bottom.
+  $rim = New-Object System.Windows.Shapes.Ellipse
+  $rim.Width = 16.4; $rim.Height = 16.4
+  $rim.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+  $rim.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $rim.IsHitTestVisible = $false
+  $rb = New-Object System.Windows.Media.LinearGradientBrush
+  $rb.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
+  $rb.EndPoint = New-Object System.Windows.Point -ArgumentList 1.0, 1.0
+  foreach ($s in @(
+      @{ o = 0.00; c = @(150, 255, 255, 255) },
+      @{ o = 0.42; c = @(0, 255, 255, 255) },
+      @{ o = 1.00; c = @(70, $ph.base[0], $ph.base[1], $ph.base[2]) }
+    )) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.c[0], [byte]$s.c[1], [byte]$s.c[2], [byte]$s.c[3])
+    $gs.Offset = [double]$s.o
+    [void]$rb.GradientStops.Add($gs)
+  }
+  $rim.Stroke = $rb
+  $rim.StrokeThickness = 0.7
+  [void]$spin.Children.Add($rim)
+
+  # The specular is a soft lozenge, not a hard circle, and it drifts with the whole glint group.
+  $glintGroup = New-Object System.Windows.Controls.Grid
+  $glintGroup.Width = 17; $glintGroup.Height = 17
+  $glint = New-Object System.Windows.Shapes.Ellipse
+  $glint.Width = 5.4; $glint.Height = 3.6
+  $glint.Fill = (New-Solid @(255, 255, 255) 0.96)
+  $glint.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+  $glint.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+  $glint.Margin = New-Object System.Windows.Thickness -ArgumentList 2.0, 1.6, 0, 0
+  $glint.IsHitTestVisible = $false
+  $glintTilt = New-Object System.Windows.Media.RotateTransform -ArgumentList -28.0
+  $glint.RenderTransform = $glintTilt
+  $glint.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
+  $soft = New-Object System.Windows.Media.Effects.DropShadowEffect
+  $soft.Color = [System.Windows.Media.Color]::FromRgb(255, 255, 255)
+  $soft.BlurRadius = 4
+  $soft.ShadowDepth = 0
+  $soft.Opacity = 0.78
+  $glint.Effect = $soft
+  [void]$glintGroup.Children.Add($glint)
+  # The sharp core inside the soft lozenge is the "wet" part of the highlight: without it the glow is
+  # only a lighter patch, not a reflection.
+  $spark = New-Object System.Windows.Shapes.Ellipse
+  $spark.Width = 2.0; $spark.Height = 1.4
+  $spark.Fill = (New-Solid @(255, 255, 255) 1.0)
+  $spark.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+  $spark.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+  $spark.Margin = New-Object System.Windows.Thickness -ArgumentList 3.7, 2.3, 0, 0
+  $spark.IsHitTestVisible = $false
+  [void]$glintGroup.Children.Add($spark)
+  # A pin-point fill light at the lower right keeps the sphere from reading as a flat disc.
+  $pin = New-Object System.Windows.Shapes.Ellipse
+  $pin.Width = 1.5; $pin.Height = 1.5
+  $pin.Fill = (New-Solid @(255, 255, 255) 0.30)
+  $pin.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+  $pin.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+  $pin.Margin = New-Object System.Windows.Thickness -ArgumentList 12.1, 11.9, 0, 0
+  [void]$glintGroup.Children.Add($pin)
+  [void]$spin.Children.Add($glintGroup)
+  [void]$wrap.Children.Add($spin)
+  $wrap.IsHitTestVisible = $false
+  return @{ wrap = $wrap; scale = $scale; rot = $rot; halo = $halo; haloScale = $haloScale }
+}
+
+function New-PillBars($ph) {
+  # The information-dense shape: three bars in a fixed 18 DIP slot, so animating their heights never
+  # re-measures the capsule.
+  $panel = New-Object System.Windows.Controls.StackPanel
+  $panel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
+  $panel.Height = 18
+  $panel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $panel.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 10, 0
   $bars = New-Object System.Collections.Generic.List[object]
-  $barPanel = New-Object System.Windows.Controls.StackPanel
-  $barPanel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-  $barPanel.Height = 18
-  $barPanel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-  $barPanel.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 10, 0
   for ($i = 0; $i -lt 3; $i++) {
     $bar = New-Object System.Windows.Shapes.Rectangle
     $bar.Width = 2.4
@@ -1041,24 +1140,128 @@ function Build-Pill($ph) {
     $bar.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
     $bar.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 2.6, 0
     $bar.IsHitTestVisible = $false
-    [void]$barPanel.Children.Add($bar)
+    [void]$panel.Children.Add($bar)
     [void]$bars.Add($bar)
   }
-  [System.Windows.Controls.Grid]::SetColumn($barPanel, 0)
-  [void]$grid.Children.Add($barPanel)
+  return @{ panel = $panel; bars = $bars }
+}
+
+function New-PillMark([bool]$inverse) {
+  # A 20 DIP rounded square with one letter: the quietest possible identity mark. On the inverse
+  # capsule it flips to a black chip so the letter keeps its contrast.
+  $chip = New-Object System.Windows.Controls.Border
+  $chip.Width = 20; $chip.Height = 20
+  $chip.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 6
+  $chip.Background = if ($inverse) { New-Solid @(10, 11, 13) 1.0 } else { New-Solid @(242, 245, 250) 1.0 }
+  $chip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $chip.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0
+  $chip.IsHitTestVisible = $false
+  $letter = New-Object System.Windows.Controls.TextBlock
+  $letter.Text = 'D'
+  $letter.FontSize = 11.0
+  $letter.FontWeight = [System.Windows.FontWeights]::Bold
+  $letter.FontFamily = New-Object System.Windows.Media.FontFamily -ArgumentList $script:S.chosenFont
+  $letter.Foreground = if ($inverse) { New-Solid @(242, 245, 250) 1.0 } else { New-Solid @(5, 6, 7) 1.0 }
+  $letter.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+  $letter.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $chip.Child = $letter
+  return $chip
+}
+
+function Build-Pill($ph) {
+  # Four shapes, one builder. `orb` and `mark` are compact single-line (44 DIP); `wave` and `inverse`
+  # carry the progress line (56 DIP). `inverse` flips the whole capsule to paper so it stays legible
+  # on a white wallpaper; everything else keeps DSH's black body.
+  $style = [string]$script:S.pillStyle
+  if ($style -eq '') { $style = 'orb' }
+  $twoLine = ($style -eq 'wave' -or $style -eq 'inverse')
+  $inverse = ($style -eq 'inverse')
+  $border = New-Object System.Windows.Controls.Border
+  $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList ($(if ($twoLine) { 25 } else { 22 }))
+  $border.MinHeight = if ($twoLine) { 56 } else { 44 }
+  $bgT = $script:S.pillBg; if ($null -eq $bgT) { $bgT = @(11, 13, 16) }
+  $bgBrush = New-Object System.Windows.Media.LinearGradientBrush
+  $bgBrush.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
+  $bgBrush.EndPoint = New-Object System.Windows.Point -ArgumentList 0.0, 1.0
+  $bg0 = New-Object System.Windows.Media.GradientStop
+  $bg1 = New-Object System.Windows.Media.GradientStop
+  if ($inverse) {
+    $bgT = @(244, 246, 249)
+    $bg0.Color = [System.Windows.Media.Color]::FromArgb([byte]252, 255, 255, 255); $bg0.Offset = 0.0
+    $bg1.Color = [System.Windows.Media.Color]::FromArgb([byte]245, [byte]233, [byte]237, [byte]242); $bg1.Offset = 1.0
+  } else {
+    $bg0.Color = [System.Windows.Media.Color]::FromArgb([byte]248, [byte]$bgT[0], [byte]$bgT[1], [byte]$bgT[2]); $bg0.Offset = 0.0
+    $bg1.Color = [System.Windows.Media.Color]::FromArgb([byte]236, [byte]$bgT[0], [byte]$bgT[1], [byte]$bgT[2]); $bg1.Offset = 1.0
+  }
+  [void]$bgBrush.GradientStops.Add($bg0); [void]$bgBrush.GradientStops.Add($bg1)
+  $border.Background = $bgBrush
+  # A vertical hairline (brighter on top) instead of a coloured stroke: coloured borders read as
+  # a badge, light-on-glass reads as a surface. On paper the hairline turns dark for the same reason.
+  $edge = New-Object System.Windows.Media.LinearGradientBrush
+  $edge.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
+  $edge.EndPoint = New-Object System.Windows.Point -ArgumentList 0.0, 1.0
+  $e0 = New-Object System.Windows.Media.GradientStop
+  $e1 = New-Object System.Windows.Media.GradientStop
+  if ($inverse) {
+    $e0.Color = [System.Windows.Media.Color]::FromArgb([byte]44, 0, 0, 0); $e0.Offset = 0.0
+    $e1.Color = [System.Windows.Media.Color]::FromArgb([byte]10, 0, 0, 0); $e1.Offset = 1.0
+  } else {
+    $e0.Color = [System.Windows.Media.Color]::FromArgb([byte]54, 255, 255, 255); $e0.Offset = 0.0
+    $e1.Color = [System.Windows.Media.Color]::FromArgb([byte]10, 255, 255, 255); $e1.Offset = 1.0
+  }
+  [void]$edge.GradientStops.Add($e0); [void]$edge.GradientStops.Add($e1)
+  $border.BorderBrush = $edge
+  $border.BorderThickness = New-Object System.Windows.Thickness -ArgumentList 1.0
+  $border.Padding = New-Object System.Windows.Thickness -ArgumentList 13, 0, 17, 0
+  # The bloom is the phase accent at low opacity, spread evenly (depth 0), so the capsule sits in its
+  # own light instead of casting a grey office shadow.
+  $glow = New-Object System.Windows.Media.Effects.DropShadowEffect
+  if ($inverse) {
+    $glow.Color = [System.Windows.Media.Color]::FromRgb(214, 220, 228)
+    $glow.Opacity = 0.30
+  } else {
+    $glow.Color = [System.Windows.Media.Color]::FromRgb([byte]$ph.base[0], [byte]$ph.base[1], [byte]$ph.base[2])
+    $glow.Opacity = 0.40
+  }
+  $glow.BlurRadius = 24
+  $glow.ShadowDepth = 0
+  $border.Effect = $glow
+  $border.IsHitTestVisible = $false
+
+  $grid = New-Object System.Windows.Controls.Grid
+  $grid.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $c0 = New-Object System.Windows.Controls.ColumnDefinition
+  $c0.Width = [System.Windows.GridLength]::Auto
+  $c1 = New-Object System.Windows.Controls.ColumnDefinition
+  $c1.Width = [System.Windows.GridLength]::Auto
+  [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+
+  $orb = $null
+  $bars = $null
+  $indicator = $null
+  switch ($style) {
+    'orb'     { $orb = New-PillOrb $ph; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
+    'wave'    { $bars = New-PillBars $ph; $indicator = $bars.panel }
+    'mark'    { $indicator = New-PillMark $false }
+    'inverse' { $indicator = New-PillMark $true }
+    default   { $orb = New-PillOrb $ph; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
+  }
+  [System.Windows.Controls.Grid]::SetColumn($indicator, 0)
+  [void]$grid.Children.Add($indicator)
 
   $stack = New-Object System.Windows.Controls.StackPanel
   $stack.Orientation = [System.Windows.Controls.Orientation]::Vertical
   $stack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
   $txt = New-Object System.Windows.Controls.TextBlock
   $txt.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
-  $txt.FontSize = 13.5
+  $txt.FontSize = 13.0
   $txt.FontFamily = New-Object System.Windows.Media.FontFamily -ArgumentList $script:S.chosenFont
   $fgT = $script:S.pillText; if ($null -eq $fgT) { $fgT = @(242, 245, 250) }
+  if ($inverse) { $fgT = @(8, 9, 11) }
   $txt.Foreground = (New-Solid $fgT 1.0)
-  # Two runs: the host name is the anchor (semibold), the state is quiet underneath the same weight.
+  # Two runs: the host name is the anchor (bold), the state is quiet underneath the same line.
   $brandRun = New-Object System.Windows.Documents.Run -ArgumentList $script:TEXT.brand
-  $brandRun.FontWeight = [System.Windows.FontWeights]::SemiBold
+  $brandRun.FontWeight = [System.Windows.FontWeights]::Bold
   $restRun = New-Object System.Windows.Documents.Run -ArgumentList ''
   $restRun.Foreground = (New-Solid $fgT 0.74)
   [void]$txt.Inlines.Add($brandRun)
@@ -1067,22 +1270,60 @@ function Build-Pill($ph) {
   $sub.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
   $sub.FontSize = 10.5
   $sub.FontFamily = New-Object System.Windows.Media.FontFamily -ArgumentList $script:S.chosenFont
-  $sub.Foreground = (New-Solid @(214, 221, 230) 0.62)
-  $sub.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 2, 0, 0
+  $sub.Foreground = if ($inverse) { New-Solid @(90, 96, 104) 0.70 } else { New-Solid @(214, 221, 230) 0.62 }
+  $sub.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 1, 0, 0
   $sub.Text = ''
   $sub.Visibility = [System.Windows.Visibility]::Collapsed
   [void]$stack.Children.Add($txt)
   [void]$stack.Children.Add($sub)
   [System.Windows.Controls.Grid]::SetColumn($stack, 1)
   [void]$grid.Children.Add($stack)
-  $border.Child = $grid
+
+  # The selected #10 silhouette: one hairline along the bottom edge, fading at both ends. It sits on
+  # the shell itself (not inside the padding), so it reads as the capsule's own light, not a divider.
+  $root = New-Object System.Windows.Controls.Grid
+  [void]$root.Children.Add($grid)
+  $progressLine = New-Object System.Windows.Controls.Border
+  $progressLine.Width = 150
+  $progressLine.Height = 0.9
+  $progressLine.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
+  $progressLine.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
+  $progressLine.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, 1.4
+  $progressLine.Opacity = 0.90
+  $lb = New-Object System.Windows.Media.LinearGradientBrush
+  $lb.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
+  $lb.EndPoint = New-Object System.Windows.Point -ArgumentList 1.0, 0.0
+  foreach ($s in @(
+      @{ o = 0.00; a = 0 },
+      @{ o = 0.26; a = 210 },
+      @{ o = 0.60; a = 255 },
+      @{ o = 0.86; a = 150 },
+      @{ o = 1.00; a = 0 }
+    )) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.a, 245, 248, 252)
+    $gs.Offset = [double]$s.o
+    [void]$lb.GradientStops.Add($gs)
+  }
+  $progressLine.Background = $lb
+  $progressLine.IsHitTestVisible = $false
+  [void]$root.Children.Add($progressLine)
+  $border.Child = $root
 
   # Scale from slightly small and translucent: the island "opens" instead of popping in.
-  $scale = New-Object System.Windows.Media.ScaleTransform -ArgumentList 0.88, 0.88
+  $scale = New-Object System.Windows.Media.ScaleTransform -ArgumentList 0.90, 0.90
   $border.RenderTransform = $scale
   $border.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
   $border.Opacity = 0.0
-  return @{ border = $border; text = $txt; sub = $sub; bars = $bars; scale = $scale; brandRun = $brandRun; restRun = $restRun }
+  return @{
+    border = $border; text = $txt; sub = $sub; scale = $scale; brandRun = $brandRun; restRun = $restRun
+    orb = if ($null -ne $orb) { $orb.wrap } else { $null }
+    orbScale = if ($null -ne $orb) { $orb.scale } else { $null }
+    orbRot = if ($null -ne $orb) { $orb.rot } else { $null }
+    orbHalo = if ($null -ne $orb) { $orb.halo } else { $null }
+    orbHaloScale = if ($null -ne $orb) { $orb.haloScale } else { $null }
+    bars = if ($null -ne $bars) { $bars.bars } else { @() }
+  }
 }
 
 function Start-PillIntro {
@@ -1091,9 +1332,9 @@ function Start-PillIntro {
   $ease = New-Object System.Windows.Media.Animation.BackEase
   $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
   $ease.Amplitude = 0.28
-  $sx = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList 0.88, 1.0, $dur
+  $sx = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList 0.90, 1.0, $dur
   $sx.EasingFunction = $ease
-  $sy = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList 0.88, 1.0, $dur
+  $sy = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList 0.90, 1.0, $dur
   $sy.EasingFunction = $ease
   $op = New-Object System.Windows.Media.Animation.DoubleAnimation -ArgumentList 0.0, 1.0, ([TimeSpan]::FromMilliseconds(180))
   if ($null -ne $script:S.pillScale) {
@@ -1103,29 +1344,93 @@ function Start-PillIntro {
   $script:S.pill.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $op)
 }
 
-function Set-PillBars([bool]$on) {
-  # Acting: staggered sine-ish breathing, one bar at a time. Stopped: three short still bars, no
-  # animation — motion is the promise that work is happening, so it must stop with the work.
-  $bars = $script:S.pillBars
-  if ($null -eq $bars -or $bars.Count -eq 0) { return }
+function Start-PillOrb([bool]$on) {
+  # Three motions at different periods keep it organic: the glass breathes at 3.2 s, the halo blooms
+  # at 2.6 s, and the specular drifts around at 24 s. The old single 11 s spin read as a rotating
+  # sticker; nothing here shares a period, so the eye never catches a loop.
+  $wrap = $script:S.pillOrb
+  if ($null -eq $wrap) { return }
+  $scale = $script:S.pillOrbScale
+  $rot = $script:S.pillOrbRot
+  $halo = $script:S.pillOrbHalo
+  $haloScale = $script:S.pillOrbHaloScale
+  if (-not $on) {
+    try {
+      $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
+      $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
+      $rot.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null)
+      if ($null -ne $halo) { $halo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
+      if ($null -ne $haloScale) {
+        $haloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
+        $haloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
+      }
+    } catch { }
+    $scale.ScaleX = 1.0; $scale.ScaleY = 1.0; $rot.Angle = 0.0
+    if ($null -ne $halo) { $halo.Opacity = 0.30 }
+    if ($null -ne $haloScale) { $haloScale.ScaleX = 1.0; $haloScale.ScaleY = 1.0 }
+    return
+  }
+  $ease = New-Object System.Windows.Media.Animation.SineEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+  foreach ($axis in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
+    $breathe = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $breathe.From = 0.96; $breathe.To = 1.04
+    $breathe.Duration = [TimeSpan]::FromMilliseconds(3200)
+    $breathe.AutoReverse = $true
+    $breathe.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $breathe.EasingFunction = $ease
+    $scale.BeginAnimation($axis, $breathe)
+  }
+  $spin = New-Object System.Windows.Media.Animation.DoubleAnimation
+  $spin.From = 0.0; $spin.To = 360.0
+  $spin.Duration = [TimeSpan]::FromMilliseconds(24000)
+  $spin.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+  $rot.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $spin)
+  if ($null -ne $halo) {
+    $bloom = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $bloom.From = 0.24; $bloom.To = 0.62
+    $bloom.Duration = [TimeSpan]::FromMilliseconds(2600)
+    $bloom.AutoReverse = $true
+    $bloom.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $bloom.EasingFunction = $ease
+    $halo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $bloom)
+  }
+  if ($null -ne $haloScale) {
+    foreach ($axis in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
+      $pulse = New-Object System.Windows.Media.Animation.DoubleAnimation
+      $pulse.From = 0.92; $pulse.To = 1.10
+      $pulse.Duration = [TimeSpan]::FromMilliseconds(2600)
+      $pulse.AutoReverse = $true
+      $pulse.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+      $pulse.EasingFunction = $ease
+      $haloScale.BeginAnimation($axis, $pulse)
+    }
+  }
+}
+
+function Start-PillBars([bool]$on) {
+  # The wave style's own heartbeat: three bars at staggered delays, so the group reads as sound rather
+  # than three independent dots. Off freezes them mid-height and lets the colour carry the state.
+  $bars = @($script:S.pillBars)
+  if ($bars.Count -eq 0) { return }
+  $ease = New-Object System.Windows.Media.Animation.SineEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+  $delays = @(0, 160, 320)
   for ($i = 0; $i -lt $bars.Count; $i++) {
     $bar = $bars[$i]
     if (-not $on) {
-      try { $bar.BeginAnimation([System.Windows.Shapes.Rectangle]::HeightProperty, $null) } catch { }
+      try { $bar.BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $null) } catch { }
       $bar.Height = 5.0
       continue
     }
     $anim = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $anim.From = 4.0
-    $anim.To = 15.0
-    $anim.Duration = [TimeSpan]::FromMilliseconds(520 + 140 * $i)
+    $anim.From = 4.0; $anim.To = 15.0
+    $anim.Duration = [TimeSpan]::FromMilliseconds(620)
     $anim.AutoReverse = $true
     $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $anim.BeginTime = [TimeSpan]::FromMilliseconds(120 * $i)
-    $ease = New-Object System.Windows.Media.Animation.SineEase
-    $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
     $anim.EasingFunction = $ease
-    $bar.BeginAnimation([System.Windows.Shapes.Rectangle]::HeightProperty, $anim)
+    $anim.BeginTime = [TimeSpan]::FromMilliseconds($delays[$i % 3])
+    $bar.BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $anim)
   }
 }
 
@@ -1133,7 +1438,8 @@ function Clear-Canvas {
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
   $script:S.ring = @(); $script:S.bloom = @(); $script:S.outline = $null
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
-  $script:S.pillBars = @(); $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
+  $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillOrbRot = $null; $script:S.pillOrbHalo = $null; $script:S.pillOrbHaloScale = $null; $script:S.pillBars = @()
+  $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
   $script:S.halo = $null; $script:S.haloBlooms = @(); $script:S.haloOn = $false
   $script:S.haloCurs = $null; $script:S.haloShape = [IntPtr]::Zero
 }
@@ -1166,7 +1472,12 @@ function Render-Layout {
   $script:S.pill = $p.border
   $script:S.pillText = $p.text
   $script:S.pillSub = $p.sub
-  $script:S.pillBars = $p.bars
+  $script:S.pillOrb = $p.orb
+  $script:S.pillOrbScale = $p.orbScale
+  $script:S.pillOrbRot = $p.orbRot
+  $script:S.pillOrbHalo = $p.orbHalo
+  $script:S.pillOrbHaloScale = $p.orbHaloScale
+  $script:S.pillBars = @($p.bars)
   $script:S.pillScale = $p.scale
   $script:S.pillBrandRun = $p.brandRun
   $script:S.pillRestRun = $p.restRun
@@ -1176,7 +1487,8 @@ function Render-Layout {
   $script:S.haloOn = $false
   Update-PillText
   Start-PillIntro
-  Set-PillBars ($script:S.phase -eq 'acting')
+  Start-PillOrb ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'orb')
+  Start-PillBars ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'wave')
   Position-Halo
   return $true
 }
@@ -1204,7 +1516,12 @@ function Update-PillText {
   $sub = [string]$script:S.subtext
   if ($sub.Length -gt 120) { $sub = $sub.Substring(0, 120) }
   $script:S.pillSub.Text = $sub
-  if ($sub.Length -gt 0) { $script:S.pillSub.Visibility = [System.Windows.Visibility]::Visible }
+  # Single line is the product: progress lives in the plugin panel, not on the capsule. Two styles
+  # (wave, inverse) opt into the progress line; orb and mark keep it for the confirm layer only,
+  # whose chord line is the only way to answer.
+  $dense = ($script:S.pillStyle -eq 'wave' -or $script:S.pillStyle -eq 'inverse')
+  $showSub = $sub.Length -gt 0 -and ($dense -or $script:S.textOverride -ne '')
+  if ($showSub) { $script:S.pillSub.Visibility = [System.Windows.Visibility]::Visible }
   else { $script:S.pillSub.Visibility = [System.Windows.Visibility]::Collapsed }
   Position-Pill
 }
@@ -1512,9 +1829,12 @@ function Update-Pulse([Int64]$now) {
   if ($null -ne $script:S.outline) { $script:S.outline.Opacity = [Math]::Min(1.0, $alpha + 0.10) }
   $bloomAlpha = $alpha * 0.55
   foreach ($b in $script:S.bloom) { if ($null -ne $b) { $b.Opacity = $bloomAlpha } }
-  # The capsule itself stays fully opaque (its entrance animation owns opacity); the waveform bars
-  # carry the breath, so the pill does not look like it is fading in and out of the wallpaper.
-  foreach ($bar in $script:S.pillBars) { if ($null -ne $bar) { $bar.Opacity = 0.62 + 0.38 * $wave } }
+  # The capsule itself stays fully opaque (its entrance animation owns opacity); the orb carries the
+  # breath, so the pill does not look like it is fading in and out of the wallpaper.
+  if ($null -ne $script:S.pillOrb) { $script:S.pillOrb.Opacity = 0.80 + 0.20 * $wave }
+  foreach ($bar in @($script:S.pillBars)) {
+    if ($null -ne $bar) { $bar.Opacity = 0.62 + 0.38 * $wave }
+  }
   return $true
 }
 
@@ -1680,6 +2000,7 @@ function Cmd-Show($A) {
     reusedHwnd        = ($hwndBefore -ne 0 -and $hwndBefore -eq [Int64]$script:S.hwnd)
     phase             = [string]$script:S.phase
     prevPhase         = $prevPhase
+    style             = [string]$script:S.pillStyle
     text              = (CurrentPillText)
     dpi               = [int]$script:S.dpi
     scale             = [Math]::Round([double]$script:S.scale, 4)
@@ -1875,14 +2196,25 @@ function Invoke-Request($line) {
       return $true
     }
     $fn = $handlers[$cmd]
-    # One choke point for plugin-supplied colour: every command that carries a
-    # palette gets it applied here, and the outcome rides back in the response so
-    # an unread parameter cannot pass as success.
+    # One choke point for plugin-supplied look: colour and capsule style both arrive on every command
+    # that carries them, are applied here, and the outcome rides back in the response so an unread
+    # parameter cannot pass as success.
     $script:S.lastPalette = $null
+    $lookDirty = $false
+    $styleArg = ArgOf $A 'style'
+    if ($null -ne $styleArg -and $null -ne $styleArg.Value) {
+      $st = [string]$styleArg.Value
+      if (@('orb','wave','mark','inverse') -notcontains $st) {
+        Send-Err $id 'bad_style' ('unknown capsule style ' + (OneLine $st))
+        return $true
+      }
+      if ($st -ne [string]$script:S.pillStyle) { $script:S.pillStyle = $st; $lookDirty = $true }
+    }
     if ($null -ne (ArgOf $A 'palette')) {
       Apply-Palette $A | Out-Null
-      if ($script:S.lastPalette.applied -and $script:S.built) { Render-Layout | Out-Null }
+      if ($script:S.lastPalette.applied) { $lookDirty = $true }
     }
+    if ($lookDirty -and $script:S.built) { Render-Layout | Out-Null }
     $result = & $fn $A
     if ($cmd -eq 'shutdown') {
       Send-Ok $id $result

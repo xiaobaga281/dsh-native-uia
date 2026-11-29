@@ -23,6 +23,10 @@ export class Store extends EventEmitter {
   // guard.POLICY.note names the mode from the same env switch.
   readOnly = process.env.DSH_NATIVE_UIA_READ_ONLY === '1';
   pointerMode = 'background';
+  // Overlay look: picked on the plugin page, persisted in settings.json, and sent with every
+  // indicator command. The catalog lives in themes.js; these are only the selected ids.
+  themeId = 'brand';
+  styleId = 'orb';
   running = false;
   visionRoute = false;
   counters = { stepsRun: 0, actions: 0, blocked: 0, refused: 0, stepMsTotal: 0, stepSamples: 0 };
@@ -164,6 +168,20 @@ export class Store extends EventEmitter {
     return true;
   }
 
+  setTheme(value) {
+    if (typeof value !== 'string' || value === '') return false;
+    this.themeId = value;
+    this.emit('state', { reason: 'theme', theme: value });
+    return true;
+  }
+
+  setStyle(value) {
+    if (typeof value !== 'string' || value === '') return false;
+    this.styleId = value;
+    this.emit('state', { reason: 'style', style: value });
+    return true;
+  }
+
   snapshot(policy) {
     const c = this.counters;
     return {
@@ -172,6 +190,8 @@ export class Store extends EventEmitter {
         running: this.running === true,
         killed: this.killed,
         pointerMode: this.pointerMode,
+        theme: this.themeId,
+        style: this.styleId,
         target: this.#targetView(),
         policy,
         remoteChannel: this.remoteChannel ?? 'pending',
@@ -217,6 +237,8 @@ export class Store extends EventEmitter {
       busy: this.busy === true,
       killed: this.killed,
       pointerMode: this.pointerMode,
+      theme: this.themeId,
+      style: this.styleId,
       target: this.#targetView(),
       steps: this.counters.stepsRun,
       blocked: this.counters.blocked,

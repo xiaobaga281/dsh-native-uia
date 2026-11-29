@@ -2,6 +2,7 @@ import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { CuaWorker } from './worker-client.js';
 import { ActivityWindow, composeSubtext } from './activity-window.js';
+import { THEMES, STYLES, DEFAULT_THEME, DEFAULT_STYLE, themeOf, styleOf, paletteOf } from './themes.js';
 import { Store } from './state.js';
 import { Dashboard } from './dashboard.js';
 import { registerTools, POLICY, idleTimeoutMs } from './tools/index.js';
@@ -60,6 +61,8 @@ export function apply(ctx, config = {}) {
     try {
       writeFileSync(settingsPath, JSON.stringify({
         pointerMode: store.pointerMode,
+        theme: store.themeId,
+        style: store.styleId,
         confirmNames: confirmNames.length > 0 ? confirmNames : undefined,
         confirmTimeoutMs: store.confirmTimeoutMs,
       }));
@@ -71,6 +74,9 @@ export function apply(ctx, config = {}) {
     if (saved && (saved.pointerMode === 'auto' || saved.pointerMode === 'foreground' || saved.pointerMode === 'background')) {
       store.setPointerMode(saved.pointerMode);
     }
+    // Unknown ids fall back to the catalog default instead of being remembered as a broken string.
+    if (saved && THEMES.some((t) => t.id === saved.theme)) store.themeId = saved.theme;
+    if (saved && STYLES.some((s) => s.id === saved.style)) store.styleId = saved.style;
     if (saved && Array.isArray(saved.confirmNames)) confirmNames = saved.confirmNames;
     if (saved && Number.isFinite(saved.confirmTimeoutMs)) store.confirmTimeoutMs = saved.confirmTimeoutMs;
   } catch { /* no settings file yet */ }
@@ -113,6 +119,10 @@ export function apply(ctx, config = {}) {
     // think gap；渲染端把 subtext 当自由字符串，无需改动。见 activity-window.js composeSubtext。
     resolveLabel: () => composeSubtext(store),
     resolveMode: () => store.pointerMode,
+    // Colour and shape are read on every send, so a change made on the plugin page applies to the
+    // capsule that is already on screen (index.js also calls activity.refresh() on that action).
+    resolvePalette: () => paletteOf(store.themeId),
+    resolveStyle: () => store.styleId,
     // The lease IS the auto-stop backstop, and it renews only on real tool traffic (actions claim,
     // observations observe) — the plugin's own heartbeat feeds the renderer but cannot extend it.
     // A think gap under leaseMs keeps the capsule lit; a run the model forgot to close with
@@ -188,6 +198,24 @@ export function apply(ctx, config = {}) {
         logger(`桌面动作模式已切换为 ${store.pointerMode}`);
         return { ok: true, mode: store.pointerMode };
       }
+      if (kind === 'theme') {
+        const id = String(body?.theme ?? '');
+        if (!THEMES.some((t) => t.id === id)) return { ok: false, error: `未知配色 "${id}"` };
+        store.setTheme(id);
+        saveSettings();
+        await activity.refresh();
+        logger(`指示层配色已切换为 ${themeOf(id).name}`);
+        return { ok: true, theme: id };
+      }
+      if (kind === 'style') {
+        const id = String(body?.style ?? '');
+        if (!STYLES.some((s) => s.id === id)) return { ok: false, error: `未知胶囊样式 "${id}"` };
+        store.setStyle(id);
+        saveSettings();
+        await activity.refresh();
+        logger(`胶囊样式已切换为 ${styleOf(id).name}`);
+        return { ok: true, style: id };
+      }
       if (kind === 'kill') {
         store.setKilled(true);
         await activity.end({ reason: '已从插件面板终止' });
@@ -208,7 +236,12 @@ export function apply(ctx, config = {}) {
     // What the plugin page reports but cannot change from there: the bind address, the read-only
     // switch (activation env), and the two timeouts. The only writable setting is pointerMode, and
     // it goes through the same action the detail panel uses.
-    config: () => ({ host, port, readOnly: store.readOnly === true, leaseMs, idleMs: idleTimeoutMs() }),
+    config: () => ({
+      host, port, readOnly: store.readOnly === true, leaseMs, idleMs: idleTimeoutMs(),
+      // Catalogs, not free text: the panel renders exactly what the worker can build, and a name
+      // cannot drift between the two sides.
+      themes: THEMES, styles: STYLES, defaultTheme: DEFAULT_THEME, defaultStyle: DEFAULT_STYLE,
+    }),
   });
   // The native client channel: the panel component calls ctx.remote.nativeUia.*
   // instead of fetching a loopback port, so it inherits host theme tokens and locale.

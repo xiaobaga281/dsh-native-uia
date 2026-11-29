@@ -933,16 +933,17 @@ gate('the config block is keyed to this package and only writes what it can pers
   // read back as facts — a fake disabled control invites the reader to look for a save button.
   const posts = [...client.matchAll(/void send\((\{[^}]*\})\)/g)].map((m) => m[1]);
   assert(posts.some((p) => /kind: 'mode'/.test(p)), 'the config block no longer writes pointerMode');
-  assert(posts.every((p) => /kind: '(mode|kill)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
+  assert(posts.some((p) => /kind: 'theme'/.test(p)), 'the config block cannot change the ambient theme');
+  assert(posts.every((p) => /kind: '(mode|kill|theme)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
   const dash = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
   assert(/config: this\.config\?\.\(\)/.test(dash), 'the summary no longer carries the config facts the block prints');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
-  assert(/config: \(\) => \(\{ host, port, readOnly/.test(index), 'index.js no longer publishes the bind/read-only facts');
+  assert(/config: \(\) => \(\{[\s\S]{0,220}?host, port, readOnly/.test(index), 'index.js no longer publishes the bind/read-only facts');
   // One definition for the idle window: the countdown and the report must not drift.
   const tools = toolsSource();
   assert(/idleMs: idleTimeoutMs\(\)/.test(index), 'index.js re-derives the idle window instead of reading idleTimeoutMs()');
   assert(/const idleMs = idleTimeoutMs\(\);/.test(tools), 'the countdown no longer reads idleTimeoutMs(): the number printed would drift from the one enforced');
-  return 'keyed by package name; writes pointerMode only; the rest is reported, not editable';
+  return 'keyed by package name; writes pointerMode/theme/style; the rest is reported, not editable';
 });
 
 gate('the icon cannot blob at the size the card renders it', () => {
@@ -1005,42 +1006,103 @@ gate('the plugin-page panel draws only what a person acts on', () => {
   return 'state chip, target, steps, last step, mode, stop, three log lines';
 });
 
-gate('the overlay palette is plugin-owned data and is graphite silver', () => {
-  const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
-  const block = activity.match(/export const PALETTE = \{([\s\S]*?)\n\};/);
-  assert(block !== undefined, 'no exported PALETTE: colour would be baked into the renderer');
-  const hexes = Object.fromEntries([...block[1].matchAll(/(\w+):\s*'#([0-9A-Fa-f]{6})'/g)].map((m) => [m[1], m[2].toUpperCase()]));
-  assert(hexes.ringFrom !== undefined && hexes.ringTo !== undefined && hexes.pillBorder !== undefined, `PALETTE is missing keys, has ${Object.keys(hexes).join(',')}`);
+gate('the overlay palette is a two-theme catalog, with brand black as the default', () => {
+  const themes = readFileSync(join(ROOT, 'src', 'themes.js'), 'utf8');
+  const entries = [...themes.matchAll(/id:\s*'([a-z]+)'[^\n]*ringFrom/g)].map((m) => m[1]);
+  assert(entries.length === 2, `the catalog has ${entries.length} themes, not 2`);
+  assert(new Set(entries).size === entries.length, 'two themes share an id');
+  assert(/DEFAULT_THEME = 'brand'/.test(themes), 'brand black is no longer the default theme');
+  const blockOf = (id) => {
+    const m = themes.match(new RegExp(`id: '${id}'[\\s\\S]*?\\}\\),`));
+    assert(m !== null, `${id} is not in the catalog`);
+    return Object.fromEntries([...m[0].matchAll(/(\w+):\s*'#([0-9A-Fa-f]{6})'/g)].map((x) => [x[1], x[2].toUpperCase()]));
+  };
   const rgb = (hex) => [parseInt(hex.slice(0, 2), 16), parseInt(hex.slice(2, 4), 16), parseInt(hex.slice(4, 6), 16)];
   const chroma = (hex) => { const [r, g, b] = rgb(hex); return Math.max(r, g, b) - Math.min(r, g, b); };
-  // Graphite silver is a cool neutral: blue highest, red lowest, and almost no saturation. A hue
-  // with real chroma would be a different design decision, not a re-tint, so the gate refuses it.
+  const light = (hex) => rgb(hex).every((v) => v >= 235);
+
+  const brand = blockOf('brand');
+  assert(brand.ringTo === '000000', 'brand black ambient does not end at pure black');
+  assert(brand.ringFrom !== brand.ringTo, 'brand black ambient has no gradient');
+  assert(Math.max(...rgb(brand.pillBg)) <= 24 && chroma(brand.pillBg) <= 5, 'brand pillBg is not a near-black neutral');
+  assert(light(brand.pillText), 'brand text is not near-white');
+
+  const graphite = blockOf('graphite');
   const strict = ['ringFrom', 'ringTo', 'pillBorder'];
   const wrong = strict.filter((k) => {
-    const [r, g, b] = rgb(hexes[k]);
-    return !(b >= g && g >= r && chroma(hexes[k]) <= 40);
+    if (graphite[k] === undefined) return true;
+    const [r, g, b] = rgb(graphite[k]);
+    return !(b >= g && g >= r && chroma(graphite[k]) <= 40);
   });
-  assert(wrong.length === 0, `these are not graphite silver (need b>=g>=r, chroma<=40): ${wrong.join(', ')}`);
-  const [pr, pg, pb] = rgb(hexes.pillBg);
-  assert(Math.max(pr, pg, pb) <= 24 && chroma(hexes.pillBg) <= 5, 'pillBg is not a near-black neutral');
-  const [tr, tg, tb] = rgb(hexes.pillText);
-  assert(Math.min(tr, tg, tb) >= 235 && chroma(hexes.pillText) <= 12, 'pillText is not a near-white neutral');
-  assert(!activity.includes('679EFE'), 'the old host-blue accent is still in the palette');
-  assert(/\{ \.\.\.args, palette: PALETTE \}/.test(activity), 'the palette is not handed to the renderer on show/phase/beat');
-  return Object.entries(hexes).map(([k, v]) => `${k}=#${v}`).join(' ');
+  assert(wrong.length === 0, `graphite is not graphite silver (need b>=g>=r, chroma<=40): ${wrong.join(', ')}`);
+  assert(Math.max(...rgb(graphite.pillBg)) <= 24 && chroma(graphite.pillBg) <= 5, 'graphite pillBg is not a near-black neutral');
+  assert(light(graphite.pillText), 'graphite text is not near-white');
+  // The shell is explicitly out of scope: both themes must carry the SAME pill colours, so switching
+  // the ambient cannot re-tint the capsule by accident.
+  const shell = ['pillBg', 'pillBorder', 'pillText'];
+  const drifted = shell.filter((k) => brand[k] !== graphite[k]);
+  assert(drifted.length === 0, `the capsule shell changed between themes: ${drifted.join(', ')}`);
+  assert(!themes.includes('679EFE'), 'the old host-blue accent is in the catalog');
+  assert(/export function paletteOf/.test(themes), 'paletteOf is gone, so the worker cannot be handed five keys');
+  const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
+  assert(/palette: this\.resolvePalette\?\.\(\) \?\? PALETTE/.test(activity), 'the chosen palette is not handed to the renderer on show/phase/beat');
+  return `2 themes (${entries.join(', ')}); brand ringTo/pillBg #000000`;
+});
+
+gate('the ambient palette is switchable from the plugin page and survives restart', () => {
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  const client = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
+  const themes = readFileSync(join(ROOT, 'src', 'themes.js'), 'utf8');
+  // The catalog has to reach the panel and the persisted file, or "choose a theme" is a picture.
+  assert(/kind === 'theme'/.test(index), 'the action endpoint cannot change the theme');
+  assert(/store\.setTheme\(id\)/.test(index), 'the theme action does not reach the store');
+  assert(/await activity\.refresh\(\)/.test(index), 'a live capsule is not re-sent the new look');
+  assert(/theme: store\.themeId/.test(index), 'the theme is not persisted');
+  assert(/themes: THEMES/.test(index), 'the panel config does not expose the catalog');
+  assert(/themeId = 'brand'/.test(state), 'the store lost its brand-black default');
+  assert(/theme: this\.themeId/.test(state), 'the summary does not report the chosen theme');
+  assert(/kind: 'theme'/.test(client), 'the panel has no theme control');
+  assert(/dsh-uia-sw/.test(client) && /dsh-uia-atmo/.test(client), 'the panel cannot show swatches or the ambient preview');
+  assert(/a theme changes the AMBIENT only/.test(themes), 'the catalog no longer states that only the ambient changes for now');
+  assert(/capsule shell keeps the same black body/.test(themes), 'the catalog no longer pins the shell colour');
+  assert(/id: 'orb'/.test(themes) && !/id: 'wave'/.test(themes), 'the panel is offering shapes that were not approved');
+  return '2 ambient palettes, one capsule shape, switched on the plugin page, applied live and persisted';
 });
 
 gate('the capsule is built like an island, not a badge', () => {
   const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
-  assert(/CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 25/.test(server), 'the capsule lost its 25 DIP pill radius');
+  // Four shapes, two heights: compact 44 DIP for orb/mark, 56 DIP for the two dense styles. Both
+  // radii are pinned — a single hardcoded radius would mean one of the shapes was silently dropped.
+  assert(/if \(\$twoLine\) \{ 25 \} else \{ 22 \}/.test(server), 'the capsule lost its 22/25 DIP radius split');
+  assert(/MinHeight = if \(\$twoLine\) \{ 56 \} else \{ 44 \}/.test(server), 'the capsule lost its 44/56 DIP height split');
   assert(/DropShadowEffect/.test(server) && /ShadowDepth = 0/.test(server), 'the capsule lost its even accent bloom');
   assert(/function Start-PillIntro/.test(server) && /BackEase/.test(server), 'the capsule no longer springs open');
-  assert(/function Set-PillBars/.test(server) && /HeightProperty/.test(server), 'the waveform no longer animates');
+  // The orb is the motion: a radial silver ball would read as static if it spun, so a specular is
+  // what rotates, and the whole orb breathes on a separate scale transform.
+  assert(/function New-PillOrb/.test(server) && /RadialGradientBrush/.test(server), 'the silver orb is gone');
+  assert(/function Start-PillOrb/.test(server) && /RotateTransform\]::AngleProperty/.test(server), 'the orb no longer rotates its specular');
+  assert(/ScaleTransform\]::ScaleXProperty/.test(server), 'the orb no longer breathes');
+  // The iOS-like bead is layered: a soft halo behind the glass, a rim light, a blurred lozenge glint.
+  assert(/\$halo = New-Object System.Windows.Shapes.Ellipse/.test(server), 'the orb lost its soft halo');
+  assert(/pillOrbHalo/.test(server) && /\$halo\.BeginAnimation\(\[System.Windows.UIElement\]::OpacityProperty/.test(server), 'the halo is not breathing');
+  assert(/Width = 5\.4; \$glint\.Height = 3\.6/.test(server), 'the specular is a hard dot again');
+  assert(/FromMilliseconds\(24000\)/.test(server), 'the specular orbit is back to the mechanical 11 s loop');
+  // Selected #10: one bottom hairline, short and thin.
+  assert(/\$progressLine\.Width = 150/.test(server) && /\$progressLine\.Height = 0\.9/.test(server), 'the bottom progress hairline lost its 150 x 0.9 size');
+  assert(/\$progressLine\.HorizontalAlignment = \[System\.Windows\.HorizontalAlignment\]::Center/.test(server), 'the bottom hairline is full-width again');
+  // All four shapes have to exist in the worker, not just in the catalog the panel draws.
+  assert(/function New-PillBars/.test(server) && /function Start-PillBars/.test(server), 'the wave style has no bars');
+  assert(/function New-PillMark/.test(server), 'the mark/inverse styles have no letter chip');
+  assert(/switch \(\$style\)/.test(server), 'the renderer does not branch on the chosen style');
+  assert(/@\('orb','wave','mark','inverse'\) -notcontains \$st/.test(server), 'the worker accepts a style it cannot build');
   // The whole-pill breathing was the thing that made a translucent sticker out of a solid surface.
-  assert(!/\$script:S\.pill\.Opacity\s*=/.test(server), 'the pill opacity is being driven again; the bars own the motion');
-  const barPulse = /foreach \(\$bar in \$script:S\.pillBars\)/.test(server);
-  assert(barPulse, 'the pulse no longer reaches the waveform, so the capsule is static while acting');
-  return 'near-black 25 DIP capsule, 1px light edge, accent bloom, springy intro, waveform-only motion';
+  assert(!/\$script:S\.pill\.Opacity\s*=/.test(server), 'the pill opacity is being driven again; the orb owns the motion');
+  // orb/mark stay one line; wave/inverse may carry the progress line.
+  assert(/\$dense = \(\$script:S\.pillStyle -eq 'wave' -or \$script:S\.pillStyle -eq 'inverse'\)/.test(server), 'the dense styles lost their second line');
+  assert(/\$showSub = \$sub\.Length -gt 0 -and \(\$dense -or \$script:S\.textOverride -ne ''\)/.test(server), 'the confirm-only second line rule is gone');
+  assert(/if \(\$null -ne \$script:S\.pillOrb\) \{ \$script:S\.pillOrb\.Opacity/.test(server), 'the pulse no longer reaches the orb, so the capsule is static while acting');
+  return '22/25 DIP island, 1px edge, accent bloom, springy intro, four shapes, breathing orb + staggered bars';
 });
 
 gate('the panel colours come from host alias tokens, so light and dark both work', () => {

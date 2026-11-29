@@ -16,8 +16,8 @@
  * icon belongs to the Plugin page, the glow belongs to the user's screen.
  */
 export const PALETTE = {
-  ringFrom: '#E6EBF2',
-  ringTo: '#93A1B5',
+  ringFrom: '#2A2E34',
+  ringTo: '#000000',
   pillBg: '#0B0D10',
   pillBorder: '#A9B4C4',
   pillText: '#F2F5FA',
@@ -43,11 +43,15 @@ export function composeSubtext(store) {
 }
 
 export class ActivityWindow {
-  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
+  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, resolvePalette, resolveStyle, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
     this.indicator = indicator;
     this.resolveBounds = resolveBounds;
     this.resolveLabel = resolveLabel;
     this.resolveMode = resolveMode;
+    // The panel can change both while a run is live; reading them at send time is what makes the
+    // switch immediate instead of "after this run".
+    this.resolvePalette = resolvePalette;
+    this.resolveStyle = resolveStyle;
     this.logger = logger ?? (() => {});
     this.onState = onState ?? (() => {});
     // While one tool command is in flight (busy), lease expiry defers instead of dropping the
@@ -197,9 +201,25 @@ export class ActivityWindow {
     this.heartbeat = null;
   }
 
+  /**
+   * Re-send the current phase with today's theme/style. Called when the person changes either from
+   * the plugin page: without it the new look would only appear on the next claim/beat, which can be
+   * half a minute away and reads as "the switch did nothing".
+   */
+  async refresh() {
+    if (!this.active) return false;
+    return this.#send('phase', {
+      phase: this.phase === 'stopped' ? 'stopped' : 'acting',
+      subtext: this.resolveLabel?.() ?? '',
+      mode: this.resolveMode?.() ?? 'background',
+    });
+  }
+
   async #send(cmd, args, { swallow = true } = {}) {
     if (this.indicator === null || this.indicator === undefined) return false;
-    const payload = (cmd === 'show' || cmd === 'phase' || cmd === 'beat') ? { ...args, palette: PALETTE } : args;
+    const payload = (cmd === 'show' || cmd === 'phase' || cmd === 'beat')
+      ? { ...args, palette: this.resolvePalette?.() ?? PALETTE, style: this.resolveStyle?.() ?? 'orb' }
+      : args;
     try {
       await this.indicator.call(cmd, payload, { timeoutMs: 4000 });
       return true;
