@@ -116,6 +116,44 @@ function Invoke-UiaAction($re, $action, $value, $step) {
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
       $p.Select(); return $via
     }
+    'deselect' {
+      $p = Get-RefPattern $re 'SelectionItem'
+      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
+      $p.RemoveFromSelection(); return $via
+    }
+    'add_to_selection' {
+      $p = Get-RefPattern $re 'SelectionItem'
+      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
+      $p.AddToSelection(); return $via
+    }
+    'scroll_to' {
+      # ScrollItem.ScrollIntoView is the provider's own "bring me into the viewport", which is
+      # cheaper and more correct than the wheel: it moves the exact container that owns the item and
+      # never overshoots. Ensure-InView (the wheel path used before every act) stays as the fallback
+      # for items whose provider has no ScrollItem.
+      $p = Get-RefPattern $re 'ScrollItem'
+      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support ScrollItem") }
+      try { $p.ScrollIntoView() } catch { Err 'action_failed' ('ScrollIntoView threw: ' + $_.Exception.Message) }
+      return $via
+    }
+    'set_range' {
+      # A slider/spinner was a pointer target only: the model had to drag it and hope. RangeValue has
+      # SetValue(value); clamp to the provider's own Min/Max instead of letting it throw.
+      $p = Get-RefPattern $re 'RangeValue'
+      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support RangeValue") }
+      $num = 0.0
+      $txt = [string]$value
+      if (-not [double]::TryParse($txt, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$num)) {
+        Err 'bad_arg' ('set_range needs a numeric value, got "' + (TruncStr $txt 40) + '"')
+      }
+      try {
+        $cur = $p.Current
+        if ($num -lt $cur.Minimum) { $num = $cur.Minimum }
+        if ($num -gt $cur.Maximum) { $num = $cur.Maximum }
+      } catch { }
+      try { $p.SetValue($num) } catch { Err 'action_failed' ('RangeValue.SetValue threw: ' + $_.Exception.Message) }
+      return $via
+    }
     'expand' {
       $p = Get-RefPattern $re 'ExpandCollapse'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support ExpandCollapse") }
@@ -150,7 +188,7 @@ function Invoke-UiaAction($re, $action, $value, $step) {
       return $via
     }
     default {
-      Err 'unknown_action' ("unsupported action '" + $action + "' (invoke|set_value|toggle|select|expand|collapse|scroll_up|scroll_down|focus|text_append)")
+      Err 'unknown_action' ("unsupported action '" + $action + "' (invoke|set_value|toggle|select|deselect|add_to_selection|expand|collapse|scroll_up|scroll_down|scroll_to|set_range|focus|text_append)")
     }
   }
 }

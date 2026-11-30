@@ -191,4 +191,47 @@ await test('a finished run can leave a note that the next observation brings bac
   } finally { g.dispose(); }
 });
 
+await test('a click can name a ref instead of coordinates, and the centre comes from its rect now', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') return { ref: 'e3', windowId: 'w1', name: '保存', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 100, y: 200, w: 40, h: 20 } };
+    if (cmd === 'pointer_target') return { under: { title: 'w1', class: 'Button' } };
+    if (cmd === 'pointer_click') return { ms: 3, via: 'physical', under: { title: 'w1' }, mods: [] };
+    return {};
+  });
+  try {
+    const result = await f.execute('computer_click', { windowId: 'w1', ref: 'e3' });
+    const click = calls.find((c) => c.cmd === 'pointer_click');
+    assert.ok(click, 'the click never reached the worker');
+    assert.equal(click.body.x, 120, 'x must be the rect centre, not 0');
+    assert.equal(click.body.y, 210, 'y must be the rect centre, not 0');
+    assert.match(result, /已点击 e3/);
+  } finally { f.dispose(); }
+});
+
+await test('a mixed batch runs pointer steps in lazy mode and refuses to pretend otherwise', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') return { ref: 'e3', windowId: 'w1', name: '搜索', controlType: 'Edit', availablePatterns: ['Value'], rect: { x: 10, y: 10, w: 100, h: 20 } };
+    if (cmd === 'pointer_target') return { under: { title: 'w1', class: 'Edit' } };
+    return {};
+  });
+  try {
+    // Non-lazy: the whole point of that mode is that every target resolves before anything runs.
+    const refused = await f.execute('computer_run', { windowId: 'w1', goal: '混动作', steps: [{ action: 'click', ref: 'e3' }] });
+    assert.match(refused, /lazy: true/);
+    assert.deepEqual(calls, [], 'a refused mixed batch must not touch the worker');
+    // Lazy: click → type → key, each delivered on its own, stopping only on failure.
+    const result = await f.execute('computer_run', {
+      windowId: 'w1', goal: '混动作', lazy: true, saveRecipe: true,
+      steps: [{ action: 'click', ref: 'e3' }, { action: 'type', text: 'hello' }, { action: 'key', keys: 'enter' }],
+    });
+    assert.deepEqual(calls.map((c) => c.cmd), ['describe', 'pointer_click', 'type_text', 'key']);
+    assert.match(result, /performedCount=3/);
+    assert.match(result, /含指针步骤的批次不存配方/);
+  } finally { f.dispose(); }
+});
+
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

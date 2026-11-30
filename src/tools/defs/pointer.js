@@ -39,15 +39,36 @@ export function registerPointer(d) {
     return classify({ action: 'invoke', descriptor: { title: under?.title, className: under?.class ?? under?.hitClass, name: under?.app } });
   };
   const pointArgs = (args) => ({ x: Number(args.x), y: Number(args.y) });
-  const needPoint = (args) => (typeof args.x !== 'number' || typeof args.y !== 'number' ? '需要数值坐标 x、y（物理像素，和快照 rect / find_text center 同一坐标空间）' : null);
+  // A ref is a better pointer target than arithmetic: the centre comes from the element's own rect,
+  // read fresh through the worker's describe (Resolve-Ref re-binds and refuses a stale ref), so a
+  // row that moved or a list that scrolled cannot turn into a click at the old coordinates. x/y
+  // stays for surfaces with no element at all (canvas, OCR hit).
+  const refPoint = async (ref) => {
+    const d = await worker.call('describe', { ref: String(ref) });
+    const r = d?.rect;
+    if (!r || !(r.w > 0) || !(r.h > 0)) return null;
+    return { x: Math.round(r.x + r.w / 2), y: Math.round(r.y + r.h / 2), controlType: d.controlType, name: d.name };
+  };
+  const resolvePoint = async (args) => {
+    if (args.ref !== undefined && String(args.ref) !== '') {
+      const p = await refPoint(args.ref);
+      if (p === null) return { error: `ref ${args.ref} 没有可点的矩形（元素已不可见或没有布局框）：改用 x,y，或重新 computer_snapshot 后再操作` };
+      return p;
+    }
+    if (typeof args.x !== 'number' || typeof args.y !== 'number') {
+      return { error: '需要 ref（推荐，中心由元素 rect 现算）或数值坐标 x、y（物理像素，和快照 rect / find_text center 同一坐标空间）' };
+    }
+    return pointArgs(args);
+  };
 
 
   d.disposers.push(register(defineTool({
     name: 'computer_click',
-    description: 'Move the real cursor to a physical (x,y) and click. Use for apps whose controls are not in the UIA tree (self-drawn UIs like WeChat) or when you want the action to be visible. Coordinates come from a snapshot element rect center, find_text center, or a screenshot you can see. windowId is required and the click is refused if that window is not actually under the point.',
+    description: 'Move the real cursor and click. Target it EITHER with ref (preferred: the centre is computed from the element\'s own rect on this call, so a moved row or a scrolled list still lands correctly) OR with physical (x,y) for surfaces that have no element (canvas, OCR hit, screenshot). Use it for self-drawn UIs (WeChat), for right/double/triple clicks, or when the action must be visible. windowId is required and the click is refused if that window is not actually under the point.',
     parameters: {
-      windowId: { ...STR, required: true, description: 'The window you expect to be under (x,y); used as the target gate' },
-      x: { ...INT, required: true }, y: { ...INT, required: true },
+      windowId: { ...STR, required: true, description: 'The window you expect to be under the point; used as the target gate' },
+      ref: { ...STR, description: 'Element ref from the newest snapshot of this window — alternative to x,y; the (x,y) is derived from its current rect' },
+      x: { ...INT, description: 'physical x (omit when passing ref)' }, y: { ...INT, description: 'physical y (omit when passing ref)' },
       button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'default left' },
       double: { ...BOOL, description: 'double-click' },
       triple: { ...BOOL, description: 'triple-click (select a paragraph / whole line); implies not double' },
@@ -59,30 +80,34 @@ export function registerPointer(d) {
     async execute(args, exec) {
       await aborted(exec.signal);
       if (!(await gate(exec))) return DISARMED_MSG;
-      const bad = needPoint(args); if (bad) return bad;
-      const { x, y } = pointArgs(args);
+      const p = await resolvePoint(args);
+      if (p.error) return p.error;
+      const { x, y } = p;
       const outcome = await classifyPoint(x, y);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_click', ...args });
       const r = await worker.call('pointer_click', { x, y, button: args.button, double: args.double, triple: args.triple, mods: normMods(args.modifiers), durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });
       store.actionDone(1);
-      store.step({ label: `点击 (${x},${y})`, kind: 'pointer', status: 'passed', ms: r.ms, detail: `via=${r.via} under=${str(r.under?.title ?? r.under?.class, 40)}` });
+      store.step({ label: `点击 ${args.ref ? args.ref : ''}(${x},${y})`, kind: 'pointer', status: 'passed', ms: r.ms, detail: `via=${r.via} under=${str(r.under?.title ?? r.under?.class, 40)}` });
       const held = r.mods ? ` 按住 ${r.mods}` : '';
       const kind = r.triple ? ' 三击' : r.double ? ' 双击' : '';
+      const on = args.ref ? ` ${args.ref}${p.name ? `「${str(p.name, 30)}」` : ''}` : '';
       // Same point, same button, over and over: the third repeat is a stuck loop, not a retry.
       const tally = store.noteAttempt(`click:${x},${y}:${args.button ?? 'left'}`, true);
       const stuck = stuckNote('repeat', tally.total);
-      return `已点击 (${x},${y}) ${args.button || 'left'}${kind}${held}，耗时 ${r.ms}ms，落点窗口 "${str(r.under?.title ?? '', 50)}"${stuck}`;
+      return `已点击${on} (${x},${y}) ${args.button || 'left'}${kind}${held}，耗时 ${r.ms}ms，落点窗口 "${str(r.under?.title ?? '', 50)}"${stuck}`;
     },
   })));
 
 
   d.disposers.push(register(defineTool({
     name: 'computer_drag',
-    description: 'Press at (fromX,fromY), move to (toX,toY), release — for sliders, repositioning, marquee-select. Both endpoints must be inside windowId.',
+    description: 'Press at a start point, move to an end point, release — for sliders, repositioning, marquee-select. Either point can be a ref (centre derived from its current rect) or explicit physical coordinates; both must be inside windowId.',
     parameters: {
       windowId: { ...STR, required: true },
-      fromX: { ...INT, required: true }, fromY: { ...INT, required: true },
-      toX: { ...INT, required: true }, toY: { ...INT, required: true },
+      ref: { ...STR, description: 'ref to press at (alternative to fromX/fromY)' },
+      fromX: { ...INT, description: 'physical start x (omit when passing ref)' }, fromY: { ...INT, description: 'physical start y (omit when passing ref)' },
+      toRef: { ...STR, description: 'ref to release at (alternative to toX/toY)' },
+      toX: { ...INT, description: 'physical end x (omit when passing toRef)' }, toY: { ...INT, description: 'physical end y (omit when passing toRef)' },
       button: { type: 'string', enum: ['left', 'right', 'middle'] },
       durationMs: { ...INT },
     },
@@ -91,24 +116,27 @@ export function registerPointer(d) {
     async execute(args, exec) {
       await aborted(exec.signal);
       if (!(await gate(exec))) return DISARMED_MSG;
-      const nums = [args.fromX, args.fromY, args.toX, args.toY];
-      if (nums.some((n) => typeof n !== 'number')) return '需要数值 fromX/fromY/toX/toY';
-      const outcome = await classifyPoint(args.fromX, args.fromY);
+      const from = await resolvePoint({ ref: args.ref, x: args.fromX, y: args.fromY });
+      if (from.error) return `起点：${from.error}`;
+      const to = await resolvePoint({ ref: args.toRef, x: args.toX, y: args.toY });
+      if (to.error) return `终点：${to.error}`;
+      const outcome = await classifyPoint(from.x, from.y);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_drag', ...args });
-      const r = await worker.call('pointer_drag', { from: { x: args.fromX, y: args.fromY }, to: { x: args.toX, y: args.toY }, button: args.button, durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });
+      const r = await worker.call('pointer_drag', { from: { x: from.x, y: from.y }, to: { x: to.x, y: to.y }, button: args.button, durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });
       store.actionDone(1);
-      store.step({ label: `拖拽 (${args.fromX},${args.fromY})→(${args.toX},${args.toY})`, kind: 'pointer', status: 'passed', ms: r.ms });
-      return `已拖拽 (${args.fromX},${args.fromY}) → (${args.toX},${args.toY})，耗时 ${r.ms ?? '?'}ms`;
+      store.step({ label: `拖拽 (${from.x},${from.y})→(${to.x},${to.y})`, kind: 'pointer', status: 'passed', ms: r.ms });
+      return `已拖拽 (${from.x},${from.y}) → (${to.x},${to.y})，耗时 ${r.ms ?? '?'}ms`;
     },
   })));
 
 
   d.disposers.push(register(defineTool({
     name: 'computer_scroll',
-    description: 'Scroll the mouse wheel at a physical (x,y): direction up|down|left|right, clicks = notches (default 3). windowId gates the point.',
+    description: 'Scroll the mouse wheel at a point: direction up|down|left|right, clicks = notches (default 3). The point is either a ref (its rect centre) or physical (x,y); windowId gates it.',
     parameters: {
       windowId: { ...STR, required: true },
-      x: { ...INT, required: true }, y: { ...INT, required: true },
+      ref: { ...STR, description: 'ref whose centre to scroll over (alternative to x,y)' },
+      x: { ...INT, description: 'physical x (omit when passing ref)' }, y: { ...INT, description: 'physical y (omit when passing ref)' },
       direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] },
       clicks: { ...INT, description: 'wheel notches, 1..50' },
       modifiers: { type: 'array', items: { type: 'string' }, description: 'held during the scroll: ["ctrl"] = zoom, ["shift"] = horizontal pan' },
@@ -118,8 +146,9 @@ export function registerPointer(d) {
     async execute(args, exec) {
       await aborted(exec.signal);
       if (!(await gate(exec))) return DISARMED_MSG;
-      const bad = needPoint(args); if (bad) return bad;
-      const { x, y } = pointArgs(args);
+      const p = await resolvePoint(args);
+      if (p.error) return p.error;
+      const { x, y } = p;
       const outcome = await classifyPoint(x, y);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_scroll', ...args });
       const r = await worker.call('pointer_scroll', { x, y, direction: args.direction, clicks: args.clicks, mods: normMods(args.modifiers), expect: { windowId: String(args.windowId) } });
@@ -197,9 +226,10 @@ export function registerPointer(d) {
     name: 'computer_mouse',
     description: 'Everything a click cannot express: hover (action:"move" and release nothing), press-and-hold across calls (action:"down" then a later action:"up" — marquee select, staged drag, holding a scrollbar), and reading where the cursor is (action:"position"). down/up act at the current cursor; the store tracks the pairing so a dangling press is visible.',
     parameters: {
-      action: { type: 'string', enum: ['move', 'down', 'up', 'position'], required: true, description: 'move = hover to (x,y); down/up = press or release a button at the current cursor; position = read the cursor' },
-      x: { ...INT, description: 'move only: physical x' },
-      y: { ...INT, description: 'move only: physical y' },
+      action: { type: 'string', enum: ['move', 'down', 'up', 'position'], required: true, description: 'move = hover to a ref or (x,y); down/up = press or release a button at the current cursor; position = read the cursor' },
+      ref: { ...STR, description: 'move only: hover this element (its rect centre) instead of x,y' },
+      x: { ...INT, description: 'move only: physical x (omit when passing ref)' },
+      y: { ...INT, description: 'move only: physical y (omit when passing ref)' },
       button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'down/up only, default left' },
       durationMs: { ...INT, description: 'move only: glide time (default auto by distance)' },
       windowId: { ...STR, description: 'gates the point: the window that must be under the cursor / destination' },
@@ -219,8 +249,9 @@ export function registerPointer(d) {
         : null;
       if (action === 'move') {
         if (targetNeeded) return targetNeeded;
-        const bad = needPoint(args); if (bad) return bad;
-        const { x, y } = pointArgs(args);
+        const p = await resolvePoint(args);
+        if (p.error) return p.error;
+        const { x, y } = p;
         const outcome = await classifyPoint(x, y);
         if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_mouse', ...args });
         const r = await worker.call('pointer_mouse', { action, x, y, durationMs: args.durationMs, expect: { windowId: String(args.windowId) } });

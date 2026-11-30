@@ -1,4 +1,4 @@
-import { classify, classifyBatch } from '../../guard.js';
+import { classify, classifyBatch, classifyKeys } from '../../guard.js';
 import { noteHint } from '../../notes.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -19,12 +19,12 @@ export function registerAct(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_act',
-    description: 'Perform one UI Automation action on one element by its ref from a current snapshot: invoke | set_value | toggle | select | expand | collapse | scroll_up | scroll_down | focus | text_append. Delivered in the background: the cursor does not move and focus is not stolen.',
+    description: 'Perform one UI Automation action on one element by its ref from a current snapshot: invoke | set_value | toggle | select | deselect | add_to_selection | expand | collapse | scroll_up | scroll_down | scroll_to | set_range | focus | text_append. Delivered in the background: the cursor does not move and focus is not stolen. deselect/add_to_selection extend a multi-select list; scroll_to uses ScrollItem.ScrollIntoView (the provider moves the exact container); set_range takes a number in `value` and clamps to the control Min/Max.',
     parameters: {
       windowId: { ...STR, required: true },
       ref: { ...STR, required: true, description: 'Element ref from the newest snapshot of this window' },
-      action: { type: 'string', enum: ['invoke', 'set_value', 'toggle', 'select', 'expand', 'collapse', 'scroll_up', 'scroll_down', 'focus', 'text_append'], required: true },
-      value: { ...STR, description: 'Text for set_value / text_append' },
+      action: { type: 'string', enum: ['invoke', 'set_value', 'toggle', 'select', 'deselect', 'add_to_selection', 'expand', 'collapse', 'scroll_up', 'scroll_down', 'scroll_to', 'set_range', 'focus', 'text_append'], required: true },
+      value: { ...STR, description: 'Text for set_value / text_append; a number for set_range (e.g. "40" or "0.5")' },
       revision: { ...INT, description: 'The revision the ref came from; omit to use the newest snapshot' },
       verify: { type: 'json', description: 'Optional {type, expect, timeoutMs} check run locally right after the action' },
       scrollIntoView: { ...BOOL, description: 'when the element is offscreen, scroll it into view first (default true); false acts without moving the viewport' },
@@ -104,10 +104,14 @@ export function registerAct(d) {
         text_append: ['Value'],
         toggle: ['Toggle'],
         select: ['SelectionItem'],
+        deselect: ['SelectionItem'],
+        add_to_selection: ['SelectionItem'],
         expand: ['ExpandCollapse'],
         collapse: ['ExpandCollapse'],
         scroll_up: ['Scroll'],
         scroll_down: ['Scroll'],
+        scroll_to: ['ScrollItem'],
+        set_range: ['RangeValue'],
       };
       const have = Array.isArray(described?.availablePatterns) ? described.availablePatterns : [];
       const need = NEEDED[String(args.action)] ?? [];
@@ -136,6 +140,104 @@ export function registerAct(d) {
   })));
 
 
+  // Steps the batch can only run one at a time (lazy): they act on pixels/keys, not on a ref of a
+  // resolvable element, so the classic "resolve every target, then commit against one revision"
+  // shape cannot express them. Every one still goes through the same policy table and the same
+  // per-step stop rule as a UIA step.
+  const POINTER_STEPS = new Set(['click', 'double_click', 'right_click', 'hover', 'type', 'key', 'scroll', 'drag', 'wait']);
+  const modsOf = (value) => {
+    if (value === undefined || value === null || value === '') return [];
+    return (Array.isArray(value) ? value : String(value).split('+')).map((m) => String(m).trim().toLowerCase()).filter(Boolean);
+  };
+  // One target resolver for pointer steps: a ref (centre from its live rect) or explicit x,y.
+  // Returns {error} instead of throwing so the step result can say what was wrong.
+  const pointOfStep = async (step, fallbackWindow) => {
+    if (step.ref !== undefined && step.ref !== null && String(step.ref) !== '') {
+      let d = null;
+      try { d = await worker.call('describe', { ref: String(step.ref) }); } catch (error) {
+        return { error: `ref ${step.ref} 解析失败（${error?.code ?? 'worker_error'}）：${error?.message ?? error}` };
+      }
+      const r = d?.rect;
+      if (!r || !(r.w > 0) || !(r.h > 0)) return { error: `ref ${step.ref} 没有可点矩形（元素不可见或没有布局框）` };
+      return { x: Math.round(r.x + r.w / 2), y: Math.round(r.y + r.h / 2), windowId: String(d?.windowId ?? fallbackWindow ?? ''), descriptor: d };
+    }
+    if (typeof step.x === 'number' && typeof step.y === 'number') {
+      const wid = String(step.windowId ?? fallbackWindow ?? '');
+      let under = null;
+      try {
+        const t = await worker.call('pointer_target', { x: step.x, y: step.y });
+        under = t?.under ?? t;
+      } catch { under = null; }
+      return {
+        x: step.x, y: step.y, windowId: wid,
+        descriptor: { title: under?.title, className: under?.class ?? under?.hitClass, name: under?.app },
+      };
+    }
+    return { error: '这一步需要 ref（推荐）或 x,y' };
+  };
+  const runPointerStep = async (step, fallbackWindow) => {
+    const action = String(step.action ?? '').toLowerCase();
+    const started = Date.now();
+    const done = (detail, performed = 1) => ({ status: 'passed', ms: Date.now() - started, detail, performed });
+    if (action === 'wait') {
+      const cond = step.condition ?? step.verify ?? null;
+      if (cond === null) return { status: 'failed', detail: 'wait 步需要 condition（与 computer_wait 的 condition 同形）' };
+      const r = await worker.call('wait', { windowId: step.windowId ?? '', condition: cond, timeoutMs: step.timeoutMs ?? 10000 }, { timeoutMs: 98000 });
+      return {
+        status: r.matched === true ? 'passed' : 'failed',
+        ms: Date.now() - started,
+        detail: r.matched === true ? `条件命中${r.observed !== undefined ? ` observed=${JSON.stringify(r.observed)}` : ''}` : `等待超时（${r.error ?? 'no match'}）`,
+        performed: 0,
+      };
+    }
+    if (action === 'key') {
+      const combo = String(step.keys ?? '').trim().toLowerCase();
+      if (combo === '') return { status: 'failed', detail: 'key 步需要 keys（如 "ctrl+s"）' };
+      // Same policy as computer_key: the combo text goes through guard's keyboard table.
+      const verdict = classifyKeys(combo);
+      if (verdict.verdict === 'deny') return { status: 'blocked', detail: verdict.refusal, performed: 0 };
+      const r = await worker.call('key', { keys: combo, repeat: step.repeat, holdMs: step.holdMs });
+      if (/(?:^|\+)ctrl\+c(?:\+|$)/.test(combo)) store.ctrlCAt = Date.now();
+      return done(`按键 ${combo}${r?.repeat > 1 ? ` ×${r.repeat}` : ''}`, 1);
+    }
+    if (action === 'type') {
+      const text0 = String(step.text ?? step.value ?? '');
+      if (text0 === '') return { status: 'failed', detail: 'type 步需要 text' };
+      const via = step.via === 'clipboard' ? 'clipboard' : 'keyboard';
+      await worker.call('type_text', { text: text0, windowId: step.windowId ? String(step.windowId) : '', via });
+      return done(`输入 ${text0.length} 字（${via}${via === 'clipboard' ? '，已覆盖剪贴板' : ''}）`, 1);
+    }
+    const pt = await pointOfStep(step, fallbackWindow);
+    if (pt.error) return { status: 'failed', detail: pt.error, performed: 0 };
+    if (pt.windowId === '') return { status: 'failed', detail: '这一步没有窗口可归属：给 ref 或 windowId', performed: 0 };
+    // The same destructive-target table the pointer tools use: a coordinate or a ref both resolve
+    // to what is actually at that point, and an entry the policy refuses never gets a press.
+    const verdict = classify({ action: 'invoke', descriptor: pt.descriptor ?? {} });
+    if (verdict.verdict === 'deny') return { status: 'blocked', detail: verdict.refusal, performed: 0 };
+    const expect = { windowId: pt.windowId };
+    if (action === 'click' || action === 'double_click' || action === 'right_click') {
+      const button = action === 'right_click' ? 'right' : (step.button ?? 'left');
+      const double = action === 'double_click' || step.double === true;
+      await worker.call('pointer_click', { x: pt.x, y: pt.y, button, double, triple: step.triple === true, mods: modsOf(step.modifiers), durationMs: step.durationMs, expect });
+      return done(`点击 ${pt.x},${pt.y} ${button}${double ? ' 双击' : ''}`, 1);
+    }
+    if (action === 'hover') {
+      await worker.call('pointer_mouse', { action: 'move', x: pt.x, y: pt.y, durationMs: step.durationMs, expect });
+      return done(`悬停 ${pt.x},${pt.y}`, 1);
+    }
+    if (action === 'scroll') {
+      const r = await worker.call('pointer_scroll', { x: pt.x, y: pt.y, direction: step.direction, clicks: step.clicks, mods: modsOf(step.modifiers), expect });
+      return done(`滚动 ${step.direction ?? 'down'} ${r?.clicks ?? step.clicks ?? 3} 格 @${pt.x},${pt.y}`, 1);
+    }
+    if (action === 'drag') {
+      const end = await pointOfStep({ ref: step.toRef, x: step.toX, y: step.toY }, fallbackWindow);
+      if (end.error) return { status: 'failed', detail: `终点：${end.error}`, performed: 0 };
+      await worker.call('pointer_drag', { from: { x: pt.x, y: pt.y }, to: { x: end.x, y: end.y }, button: step.button, durationMs: step.durationMs, expect });
+      return done(`拖拽 ${pt.x},${pt.y} → ${end.x},${end.y}`, 1);
+    }
+    return { status: 'failed', detail: `未知的指针步骤 ${action}`, performed: 0 };
+  };
+
   // Lazy mode: resolve → policy-check → deliver each step on its own, so step N+1 may target UI that
   // step N just created (menu items, dialogs, a row that only exists after a search). The classic
   // batch must resolve every target up front and therefore cannot express that flow at all.
@@ -155,6 +257,29 @@ export function registerAct(d) {
       if (store.killed === true) { stopReason = '用户已终止本轮（Esc/面板）'; stopIndex = i; break; }
       const one = [steps[i]];
       const label = `第 ${i + 1} 步 ${steps[i]?.action ?? '?'}`;
+      // A pointer/keyboard step runs on its own and skips the resolve/commit pair entirely: it has no
+      // element to resolve against one revision, and its target may be the UI the previous step just
+      // created. Same stop rule, same policy table, one line in the panel.
+      if (POINTER_STEPS.has(String(steps[i]?.action ?? '').toLowerCase())) {
+        let pr;
+        try {
+          pr = await runPointerStep(steps[i], args.windowId);
+        } catch (error) {
+          pr = { status: 'failed', performed: 0, detail: `执行失败（${error?.code ?? 'worker_error'}）：${error?.message ?? error}` };
+        }
+        descriptors.push(null);
+        results.push({ index: i, action: String(steps[i].action), status: pr.status, ms: pr.ms, detail: pr.detail, performed: pr.performed === 1 });
+        performed += pr.performed ?? 0;
+        store.step({ label, status: pr.status, ms: pr.ms, detail: pr.detail });
+        if (pr.status !== 'passed') {
+          stopReason = pr.status === 'blocked'
+            ? `策略拒绝：${pr.detail}`
+            : `第 ${i + 1} 步未通过（${pr.status}）：${pr.detail}`;
+          stopIndex = i;
+          break;
+        }
+        continue;
+      }
       let prep = null;
       try {
         prep = await worker.call('prepare_batch', { steps: one, windowId: args.windowId }, { timeoutMs: 60000 });
@@ -202,8 +327,12 @@ export function registerAct(d) {
     }
     store.actionDone(performed);
     const allPassed = stopIndex === -1 && results.length === steps.length && results.every((r) => r.status === 'passed');
-    let recipeNote = '';
-    if (allPassed && args.saveRecipe !== false) {
+    // A mixed batch is not saved as a recipe: its pointer steps target coordinates or whatever is at
+    // a point, and a recipe replayed on another layout would click the wrong place. The UIA path
+    // keeps saving because its by-descriptors survive layout drift.
+    const mixed = steps.some((s) => POINTER_STEPS.has(String(s?.action ?? '').toLowerCase()));
+    let recipeNote = mixed && args.saveRecipe !== false ? '\n（含指针步骤的批次不存配方：坐标会随布局漂移，回放会点错位置）' : '';
+    if (allPassed && args.saveRecipe !== false && !mixed) {
       const name = await saveRecipe(recipeDir, {
         goal: args.goal,
         window: descriptors[0]?.ownerWindow ?? windowOf(store, args.windowId),
@@ -226,11 +355,11 @@ export function registerAct(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_run',
-    description: 'Execute a planned batch of desktop actions in one call. All targets must already exist before the batch starts; split a menu-opening action from actions on its newly created items — or set lazy:true, which resolves and delivers one step at a time so a later step can target what an earlier step just created. Use refs or by descriptors with name, nameExact (default true), controlType, className, automationId, nth or nearPoint. For changing labels, use a stable substring with nameExact:false. Every step is policy-checked; performedCount counts delivered actions even if their verification fails.',
+    description: 'Execute a planned batch of desktop actions in one call. All targets must already exist before the batch starts; split a menu-opening action from actions on its newly created items — or set lazy:true, which resolves and delivers one step at a time so a later step can target what an earlier step just created. UIA steps use refs or by descriptors with name, nameExact (default true), controlType, className, automationId, nth or nearPoint. In lazy mode the batch also accepts pointer steps: click / double_click / right_click / hover (target by ref or x,y), type (text, via), key (keys, repeat), scroll (direction, clicks), drag (ref or fromX/fromY → toRef or toX/toY), wait (condition) — so one call can click a field, type, press enter, and verify, stopping at the first failure. Every step is policy-checked; performedCount counts delivered actions even if their verification fails. A batch containing pointer steps is not saved as a recipe (coordinates drift).',
     parameters: {
       windowId: { ...STR, required: true },
       goal: { ...STR, required: true, description: 'One sentence describing the outcome this batch produces; stored with the recipe' },
-      steps: { ...JSON_ARR, required: true, description: '[{ref|by, action, value?, verify?, timeoutMs?}]' },
+      steps: { ...JSON_ARR, required: true, description: '[{ref|by, action, value?, verify?, timeoutMs?}] — with lazy:true also [{action:"click"|"double_click"|"right_click"|"hover", ref|x,y, ...}]、[{action:"type", text, via?}]、[{action:"key", keys, repeat?, holdMs?}]、[{action:"scroll", ref|x,y, direction?, clicks?}]、[{action:"drag", ref|fromX,fromY, toRef|toX,toY}]、[{action:"wait", condition, timeoutMs?}]' },
       lazy: { ...BOOL, description: 'resolve→check→deliver each step separately (default false). Costs one round trip per step; use it when step N+1 targets UI that step N creates (menu items, dialogs)' },
       saveRecipe: { ...BOOL, description: 'Save a replayable recipe when every step passes (default true)' },
     },
@@ -243,6 +372,15 @@ export function registerAct(d) {
       }
       const steps = Array.isArray(args.steps) ? args.steps : [];
       if (steps.length === 0) return 'computer_run 需要非空的 steps 数组';
+      const mixed = [...new Set(steps.filter((s) => POINTER_STEPS.has(String(s?.action ?? '').toLowerCase())).map((s) => String(s.action)))];
+      if (mixed.length > 0 && args.lazy !== true) {
+        // Not a policy refusal: the classic batch resolves every target BEFORE it performs anything
+        // and then commits against ONE revision. A pointer/keyboard step has no element to resolve
+        // and may target what an earlier step creates, so it can only run in the per-step path.
+        return `这一批里有指针/键盘步骤（${mixed.join('、')}），非 lazy 批次做不到：它要求所有目标在执行前就已存在，并把每一步对同一个 revision 校验，而指针步骤没有可解析的元素。\n`
+          + '两种改法：加 `lazy: true` 用逐段模式重跑这一批（每步单独解析、执行、校验，后一步可以用前一步刚做出来的界面）；'
+          + '或者把这些步骤拆出去交给 computer_click / computer_type / computer_key / computer_wait，UIA 步骤留在这一批。';
+      }
       if (args.lazy === true) return runLazy(args, steps, exec);
       const prepared = await worker.call('prepare_batch', { steps, windowId: args.windowId }, { timeoutMs: 188000 });
       const prepError = preparationFailure(prepared, steps.length);

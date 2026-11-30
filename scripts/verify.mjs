@@ -1582,6 +1582,46 @@ gate('find_text can be scoped to one container instead of scanning the window', 
   return 'within=<ref> reaches the worker and every reply names its scope';
 });
 
+gate('the action surface covers range/selection/scroll-item, not only the original patterns', () => {
+  // Four verbs that existed only as "you could drag it and hope": set_range (sliders/spinners),
+  // scroll_to (bring one item into view via the provider), deselect / add_to_selection (multi-select
+  // lists where `select` alone resets the selection).
+  const tools = toolsSource();
+  const ps = workerSource();
+  for (const verb of ['deselect', 'add_to_selection', 'scroll_to', 'set_range']) {
+    assert(new RegExp(`'${verb}' \\{`).test(ps), `the worker has no ${verb} branch`);
+  }
+  assert(/RemoveFromSelection\(\)/.test(ps) && /AddToSelection\(\)/.test(ps), 'deselect/add_to_selection lost their UIA calls');
+  assert(/ScrollIntoView\(\)/.test(ps), 'scroll_to lost ScrollIntoView');
+  assert(/SetValue\(\$num\)/.test(ps), 'set_range never calls RangeValue.SetValue');
+  assert(/ScrollItem\s*=\s*\[System\.Windows\.Automation\.ScrollItemPattern\]/.test(ps), 'ScrollItem is not in the pattern table, so scroll_to can never obtain an object');
+  const act = tools.match(/name: 'computer_act'([\s\S]*?)\n  \}\)\)\);/)?.[1] ?? '';
+  for (const verb of ["'deselect'", "'add_to_selection'", "'scroll_to'", "'set_range'"]) {
+    assert(act.includes(verb), `computer_act does not declare ${verb}`);
+  }
+  assert(/ACT_VERBS = new Set\(\[[^\]]*'RangeValue'/.test(tools), 'RangeValue is not advertised as actionable even though set_range exists');
+  assert(/ACT_VERBS = new Set\(\[[^\]]*'ScrollItem'/.test(tools), 'ScrollItem is not advertised, so scroll_to targets never look actionable');
+  return 'deselect/add_to_selection/scroll_to/set_range wired end to end, ScrollItem obtainable';
+});
+
+gate('pointer tools take a ref, and a mixed batch runs one step at a time', () => {
+  // Physical actions were coordinate-only, so any model that had a ref still had to do rect
+  // arithmetic (and could click where the element USED to be). And a batch could only carry UIA
+  // verbs, so "click the field, type, press enter" was three calls with no shared stop rule.
+  const tools = toolsSource();
+  const block = (name) => tools.match(new RegExp(`name: '${name}'([\\s\\S]*?)\\n  \\}\\)\\)\\);`))?.[1] ?? '';
+  for (const tool of ['computer_click', 'computer_drag', 'computer_scroll', 'computer_mouse']) {
+    const b = block(tool);
+    assert(b !== '', `${tool} is missing`);
+    assert(/ref: \{ \.\.\.STR/.test(b), `${tool} has no ref parameter`);
+  }
+  assert(/resolvePoint/.test(tools) && /worker\.call\('describe'/.test(tools), 'the pointer path no longer derives a centre from describe');
+  assert(/POINTER_STEPS/.test(tools) && /runPointerStep/.test(tools), 'the lazy batch has no pointer step path');
+  assert(/lazy: true/.test(tools), 'a mixed batch no longer tells the caller how to run it');
+  assert(/含指针步骤的批次不存配方/.test(tools), 'mixed batches may still be saved as recipes (coordinates drift)');
+  return 'ref targets on click/drag/scroll/mouse; click/type/key/scroll/drag/wait run inside a lazy batch';
+});
+
 gate('find_text ranks actionable hits first and labels containers', () => {
   // Searching a window title ("插件") matches the window's own Pane and Document first — both huge,
   // both clickable only in the "focus the window" sense. A model reading top-down picks #1 and
@@ -2136,8 +2176,8 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   assert(!/Set-Clipboard -Value ''/.test(ps), "Set-Clipboard -Value '' throws on Windows PowerShell 5.1; use [string[]]@()");
   assert((ps.match(/\[string\[\]\]@\(\)/g) ?? []).length >= 2, 'clear and empty write no longer both use the empty-array form');
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert(pkg.version === '0.5.0', `package.json version is ${pkg.version}, not the 0.5.0 this work is released as`);
-  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.5.0';
+  assert(pkg.version === '0.6.0', `package.json version is ${pkg.version}, not the 0.6.0 this work is released as`);
+  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.6.0';
 });
 
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {

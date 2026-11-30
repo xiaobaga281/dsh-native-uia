@@ -140,6 +140,9 @@ $patternTypes = @{
   Transform         = [System.Windows.Automation.TransformPattern]
   Text              = [System.Windows.Automation.TextPattern]
   GridItem          = [System.Windows.Automation.GridItemPattern]
+  # ScrollItem only became useful with the scroll_to verb; before that its absence was invisible
+  # (nothing asked for it) and adding it would have been a dead table entry.
+  ScrollItem        = [System.Windows.Automation.ScrollItemPattern]
 }
 
 function GetPattern($el, $name) {

@@ -13,16 +13,15 @@ export function renderWindows(windows) {
 // verbs computer_act accepts. Dropping the rest cut the rendered tree by roughly a third without
 // removing a single actionable fact — the model reads a smaller tree and finds the control faster.
 export const ACTIONABLE = new Set([
-  'Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'RangeValue', 'Scroll', 'Text',
+  'Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'RangeValue', 'Scroll', 'ScrollItem', 'Text',
   'GridItem', 'Selection', 'ItemContainer',
 ]);
 
 // The verbs a model can actually put in computer_act; narrower than ACTIONABLE, which also carries
 // read-only patterns. A node listed here is one the model can act on without a second look.
-// RangeValue is deliberately absent: there is no set_range verb, so a slider is a pointer target
-// (computer_drag on its coordinates), and calling it "actionable" here would promise a verb that
-// does not exist.
-export const ACT_VERBS = new Set(['Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'Scroll']);
+// RangeValue and ScrollItem joined when set_range / scroll_to became real verbs: before that they
+// would have promised actions that did not exist.
+export const ACT_VERBS = new Set(['Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'Scroll', 'RangeValue', 'ScrollItem']);
 
 /**
  * A one-line map of what is actionable, printed before the tree.
