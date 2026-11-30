@@ -100,7 +100,7 @@ function PatternsOf($el) {
 # (probe-verified: all exist; IsLegacyIAccessiblePatternAvailableProperty does not — there is no
 # managed wrapper type for that pattern, so it can neither be requested nor reported here, and
 # LegacyIAccessible is deliberately absent from a cached pattern list: the capability table
-# computer_act checks (tools.js NEEDED) never names it and the rendered tree filters patterns
+# computer_act checks never names it and the rendered tree filters patterns
 # through ACTIONABLE, which never showed it either).
 $script:cachedPatProps = @(
   'IsDockPatternAvailableProperty', 'IsExpandCollapsePatternAvailableProperty', 'IsGridItemPatternAvailableProperty',

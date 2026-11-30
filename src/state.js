@@ -27,8 +27,17 @@ export class Store extends EventEmitter {
   // indicator command. The catalog lives in themes.js; these are only the selected ids.
   themeId = 'brand';
   styleId = 'orb';
+  // The thin smoke at the capsule's inner lip is decoration, not information: it carries no state
+  // and the capsule is fully legible without it. So it is the person's choice, persisted like the
+  // other look settings. Default on -- it is the intended look, and a default-off decoration is a
+  // feature nobody finds.
+  mistOn = true;
+  // Whether the activation permission request was granted. False = every delivery command is
+  // refused at the worker choke point, exactly like read-only mode; observation stays available so
+  // the person can see what the plugin WOULD control before deciding. Read at the choke point, not
+  // cached in the client, so a future re-ask (panel button) applies to the next call immediately.
+  armed = false;
   running = false;
-  visionRoute = false;
   counters = { stepsRun: 0, actions: 0, blocked: 0, refused: 0, stepMsTotal: 0, stepSamples: 0 };
   // Mouse buttons currently held down by computer_mouse action:"down". A dangling press is a stuck
   // desktop (every later click becomes a drag), so it is tracked here and released on run end.
@@ -37,10 +46,6 @@ export class Store extends EventEmitter {
   // (or re-invoking the same ref after a missed verify) needs to be told to change approach; the
   // alternative is an unbounded loop that looks like progress in the step list.
   attempts = new Map();
-  // How long the overlay waits for ctrl+alt+y before the confirm gate treats silence as a refusal.
-  // Lives here because the settings file already persists the other per-user preference
-  // (pointerMode) and both panels read their numbers from this one object.
-  confirmTimeoutMs = 8000;
   // When the model last pressed ctrl+c (epoch ms, 0 = never). clipboard read is allowed only after
   // this, so a run cannot read whatever the user happened to have copied before it started.
   ctrlCAt = 0;
@@ -182,6 +187,14 @@ export class Store extends EventEmitter {
     return true;
   }
 
+  setMist(value) {
+    // Strict on purpose: a settings file holding "false" as a string must not turn the smoke back on.
+    if (typeof value !== 'boolean') return false;
+    this.mistOn = value;
+    this.emit('state', { reason: 'mist', mist: value });
+    return true;
+  }
+
   snapshot(policy) {
     const c = this.counters;
     return {
@@ -192,16 +205,16 @@ export class Store extends EventEmitter {
         pointerMode: this.pointerMode,
         theme: this.themeId,
         style: this.styleId,
+        mist: this.mistOn === true,
+        armed: this.armed === true,
         target: this.#targetView(),
         policy,
-        remoteChannel: this.remoteChannel ?? 'pending',
         stats: {
           stepsRun: c.stepsRun,
           actions: c.actions,
           blocked: c.blocked,
           refused: c.refused,
           avgStepMs: c.stepSamples > 0 ? Math.round(c.stepMsTotal / c.stepSamples) : 0,
-          visionRoute: this.visionRoute,
         },
       },
       windows: this.#windowsView(),
@@ -239,6 +252,8 @@ export class Store extends EventEmitter {
       pointerMode: this.pointerMode,
       theme: this.themeId,
       style: this.styleId,
+      mist: this.mistOn === true,
+      armed: this.armed === true,
       target: this.#targetView(),
       steps: this.counters.stepsRun,
       blocked: this.counters.blocked,

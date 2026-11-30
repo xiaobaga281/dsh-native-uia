@@ -7,7 +7,7 @@
  * concurrent runs into a last-writer-wins race. Reads are best-effort: a broken or missing file
  * produces no hint rather than failing an observation.
  */
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const MAX_NOTES = 5;
@@ -68,19 +68,6 @@ export function notesFor(dir, app) {
     return Array.isArray(parsed?.notes) ? parsed.notes.map((n) => String(n?.text ?? '')).filter(Boolean) : [];
   } catch {
     return [];
-  }
-}
-
-/**
- * Which apps have notes, for a list that already names its apps.
- * @param {string} dir - dataDir
- * @returns {Set<string>} app keys
- */
-export function knownNoteApps(dir) {
-  try {
-    return new Set(readdirSync(join(dir, 'notes')).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)));
-  } catch {
-    return new Set();
   }
 }
 

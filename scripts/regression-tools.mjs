@@ -9,10 +9,19 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const registerTools = await loadToolsSource('registerTools');
 const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
-function fixture(call, activity) {
+function fixture(call, activity, { armed = true } = {}) {
   const tools = new Map();
-  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), confirmTimeoutMs: 8000, ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
-  const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker: { call, epoch: 1 }, store, dataDir, owned: new Map(), ...(activity === undefined ? {} : { activity }) });
+  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
+  const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, {
+    worker: { call, epoch: 1 },
+    store,
+    dataDir,
+    owned: new Map(),
+    // The session permission gate is a callback in production (ctx.userQuestions behind it); the
+    // fixtures default to an armed session so tool bodies stay the thing under test.
+    ensureArmed: async () => armed,
+    ...(activity === undefined ? {} : { activity }),
+  });
   return { tools, store, dispose, execute: (name, args) => tools.get(name).execute(args, { signal: new AbortController().signal }) };
 }
 let passed = 0;
@@ -120,31 +129,24 @@ await test('repeating the same failing action is called out instead of invited',
     assert.equal(n, 4, 'the watchdog must not suppress the action itself');
   } finally { f.dispose(); }
 });
-await test('a send/pay style action is held for a human and fails closed without one', async () => {
+await test('a send action is delivered when armed, and refused before the worker when not', async () => {
   let acted = 0;
   const send = { name: '发送', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } };
-  const bare = fixture(async (cmd) => { if (cmd === 'describe') return send; if (cmd === 'act') { acted += 1; return { applied: true, via: 'uia', ms: 2 }; } return {}; });
+  const armed = fixture(async (cmd) => { if (cmd === 'describe') return send; if (cmd === 'act') { acted += 1; return { applied: true, via: 'uia', ms: 2 }; } return {}; });
   try {
-    const result = await bare.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
-    assert.match(result, /已拦截/);
-    assert.match(result, /需要人在键盘前确认/);
-    assert.match(result, /指示层不在/);
-    assert.match(result, /ctrl\+alt\+y/, 'a held action must tell the model how a person allows it');
-    assert.equal(acted, 0, 'an unanswered confirm must not reach the desktop');
-  } finally { bare.dispose(); }
-  const beats = [];
-  const answered = fixture(async (cmd) => {
-    if (cmd === 'describe') return send;
-    if (cmd === 'confirm') return { decision: 'allow', source: 'key', waitedMs: 120 };
-    if (cmd === 'act') { acted += 1; return { applied: true, via: 'uia', ms: 2 }; }
-    return {};
-  }, { indicator: { call: async (cmd, body) => { beats.push(`${cmd}:${body?.subtext ?? ''}`); return {}; } }, pointerMode: 'background' });
+    // The confirm family is gone: sending is ordinary work now, delivered without asking anyone.
+    const result = await armed.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
+    assert.match(result, /已执行/);
+    assert.doesNotMatch(result, /已拦截|ctrl\+alt\+y/);
+    assert.equal(acted, 1, 'an armed session must deliver the action');
+  } finally { armed.dispose(); }
+  const calls = [];
+  const disarmed = fixture(async (cmd) => { calls.push(cmd); if (cmd === 'describe') return send; return {}; }, undefined, { armed: false });
   try {
-    const result = await answered.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
-    assert.equal(acted, 1, 'an explicit allow must deliver the action');
-    assert.match(result, /已由人工确认/);
-    assert.ok(beats.some((b) => /ctrl\+alt\+y/.test(b)), 'the overlay prompt must teach the chord');
-  } finally { answered.dispose(); }
+    const result = await disarmed.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
+    assert.match(result, /桌面控制未获准/);
+    assert.deepEqual(calls, [], 'a disarmed session must not reach the worker at all');
+  } finally { disarmed.dispose(); }
 });
 
 await test('clipboard read is gated on this run having copied something itself', async () => {

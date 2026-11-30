@@ -43,7 +43,7 @@ export function composeSubtext(store) {
 }
 
 export class ActivityWindow {
-  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, resolvePalette, resolveStyle, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
+  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveMist, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
     this.indicator = indicator;
     this.resolveBounds = resolveBounds;
     this.resolveLabel = resolveLabel;
@@ -52,6 +52,7 @@ export class ActivityWindow {
     // switch immediate instead of "after this run".
     this.resolvePalette = resolvePalette;
     this.resolveStyle = resolveStyle;
+    this.resolveMist = resolveMist;
     this.logger = logger ?? (() => {});
     this.onState = onState ?? (() => {});
     // While one tool command is in flight (busy), lease expiry defers instead of dropping the
@@ -215,10 +216,53 @@ export class ActivityWindow {
     });
   }
 
+  /**
+   * Show the capsule for a few seconds so a look change can be SEEN.
+   *
+   * `refresh()` only repaints a capsule that a run already put on screen. With no run active there
+   * is nothing to repaint, so choosing a shape or a palette on the plugin page changed the stored
+   * value and left the screen empty -- the person had no way to tell the switch had done anything
+   * until the next desktop action, which might be minutes away. This paints the real capsule with
+   * the real palette and shape for `ms`, then lets it fade out on its own.
+   *
+   * It is a PREVIEW, not a run: it claims no lease, starts no heartbeat, sets no `active` flag, and
+   * touches no run state, so an idle session stays idle and the model's channel is unaffected. If a
+   * run is live this does nothing at all -- `refresh()` is the right call there, and a preview on
+   * top of a live capsule would only flicker.
+   */
+  async preview({ ms = 2600 } = {}) {
+    if (this.active) return false;
+    const bounds = this.resolveBounds?.() ?? null;
+    const shown = await this.#send('show', {
+      ...(bounds !== null ? { bounds } : {}),
+      phase: 'acting',
+      subtext: this.resolveLabel?.() ?? '',
+      mode: this.resolveMode?.() ?? 'background',
+      // The renderer's own idle watchdog hides it; this is the same mechanism, just short.
+      idleHideMs: ms,
+    }, { swallow: false });
+    if (!shown) return false;
+    // The window is shown by the renderer's idle timer; `stopped` is the fade-out the person sees
+    // at the end of a run, and it is the honest way to end a preview too (no fake run state).
+    const hideAt = setTimeout(() => {
+      void this.#send('phase', { phase: 'stopped' });
+    }, ms);
+    hideAt.unref?.();
+    return true;
+  }
+
   async #send(cmd, args, { swallow = true } = {}) {
     if (this.indicator === null || this.indicator === undefined) return false;
     const payload = (cmd === 'show' || cmd === 'phase' || cmd === 'beat')
-      ? { ...args, palette: this.resolvePalette?.() ?? PALETTE, style: this.resolveStyle?.() ?? 'orb' }
+      ? {
+        ...args,
+        palette: this.resolvePalette?.() ?? PALETTE,
+        style: this.resolveStyle?.() ?? 'orb',
+        // The smoke is part of the capsule tree, so it rides with the look on every command the
+        // renderer rebuilds from. Read at send time, so a switch applies to the capsule already on
+        // screen without waiting for the next run.
+        mist: this.resolveMist?.() !== false,
+      }
       : args;
     try {
       await this.indicator.call(cmd, payload, { timeoutMs: 4000 });

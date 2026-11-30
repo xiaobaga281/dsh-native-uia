@@ -1,6 +1,6 @@
 import { classifyKeys } from '../../guard.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { STR, INT, BOOL, text, str, aborted } from '../runtime.js';
+import { STR, INT, BOOL, text, str, aborted, DISARMED_MSG } from '../runtime.js';
 import { stuckNote } from '../format.js';
 
 /**
@@ -9,7 +9,14 @@ import { stuckNote } from '../format.js';
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerPointer(d) {
-  const { worker, store, register, refuse, touch } = d;
+  const { worker, store, register, refuse, touch, ensureArmed } = d;
+  // The activation permission gate: every delivery tool calls this first with its exec.agent. The
+  // FIRST call in the session draws the host question card (input-box上方), the verdict is cached,
+  // and a refusal ends the tool with an honest message instead of touching the desktop.
+  const gate = async (exec) => {
+    if (await ensureArmed(exec?.agent, exec?.signal)) return true;
+    return DISARMED_MSG;
+  };
   // One normaliser for every tool that takes held keys: array or "ctrl+shift" string both work, and
   // the worker re-validates (an unknown modifier becomes bad_arg there, not a silent no-op here).
   const normMods = (value) => {
@@ -51,6 +58,7 @@ export function registerPointer(d) {
     timeoutMs: 30000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!(await gate(exec))) return DISARMED_MSG;
       const bad = needPoint(args); if (bad) return bad;
       const { x, y } = pointArgs(args);
       const outcome = await classifyPoint(x, y);
@@ -82,6 +90,7 @@ export function registerPointer(d) {
     timeoutMs: 30000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!(await gate(exec))) return DISARMED_MSG;
       const nums = [args.fromX, args.fromY, args.toX, args.toY];
       if (nums.some((n) => typeof n !== 'number')) return '需要数值 fromX/fromY/toX/toY';
       const outcome = await classifyPoint(args.fromX, args.fromY);
@@ -108,6 +117,7 @@ export function registerPointer(d) {
     timeoutMs: 20000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!(await gate(exec))) return DISARMED_MSG;
       const bad = needPoint(args); if (bad) return bad;
       const { x, y } = pointArgs(args);
       const outcome = await classifyPoint(x, y);
@@ -133,6 +143,7 @@ export function registerPointer(d) {
     timeoutMs: 20000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!(await gate(exec))) return DISARMED_MSG;
       const t = String(args.text ?? '');
       if (t === '') return 'text 为空';
       const via = args.via === 'clipboard' ? 'clipboard' : 'keyboard';
@@ -160,6 +171,7 @@ export function registerPointer(d) {
     timeoutMs: 15000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!(await gate(exec))) return DISARMED_MSG;
       const combo = String(args.keys ?? '').trim().toLowerCase();
       if (combo === '') return 'keys 为空';
       // The combo has no UIA descriptor to feed the name table, so classification runs on the combo
@@ -196,15 +208,17 @@ export function registerPointer(d) {
     timeoutMs: 30000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!(await gate(exec))) return DISARMED_MSG;
       const action = String(args.action ?? 'position').toLowerCase();
       // Every cursor-moving/pressing branch needs the target gate. The worker refuses an unnamed
       // target on purpose (that is what stops a stray physical click), so say so here instead of
-      // forwarding windowId:'' and surfacing the worker's generic refusal.
-      const gate = args.windowId === undefined || String(args.windowId) === ''
+      // forwarding windowId:'' and surfacing the worker's generic refusal. Named `targetNeeded`
+      // because `gate` is this domain's permission helper and a local would shadow it.
+      const targetNeeded = args.windowId === undefined || String(args.windowId) === ''
         ? 'computer_mouse 的 move/down/up 需要 windowId：它声明光标下应当是哪个窗口，worker 用它挡住误落到别的窗口上的点击。只是想读光标位置用 action:"position"。'
         : null;
       if (action === 'move') {
-        if (gate) return gate;
+        if (targetNeeded) return targetNeeded;
         const bad = needPoint(args); if (bad) return bad;
         const { x, y } = pointArgs(args);
         const outcome = await classifyPoint(x, y);
@@ -220,7 +234,7 @@ export function registerPointer(d) {
       }
       // down / up: the worker checks that the declared window holds at the cursor, and the store
       // tracks the pairing so a dangling press is visible instead of silent.
-      if (gate) return gate;
+      if (targetNeeded) return targetNeeded;
       const r = await worker.call('pointer_mouse', { action, button: args.button, expect: { windowId: String(args.windowId) } });
       store.actionDone(1);
       const button = args.button ?? 'left';
@@ -249,6 +263,9 @@ export function registerPointer(d) {
     async execute(args, exec) {
       await aborted(exec.signal);
       const op = String(args.op ?? '').toLowerCase();
+      // write/clear mutate shared state, so they pass the permission gate; read stays ungated (it
+      // already has its own stricter ctrl+c precondition).
+      if (op !== 'read' && !(await gate(exec))) return DISARMED_MSG;
       if (op === 'read') {
         if (!store.ctrlCAt) {
           return '剪贴板读取被拦：本轮还没有自己按过 ctrl+c。先用 computer_key keys:"ctrl+c" 复制目标内容（或让用户自己复制后由用户告知），再读；这样读到的才是本轮的产物，而不是用户之前的剪贴板。';

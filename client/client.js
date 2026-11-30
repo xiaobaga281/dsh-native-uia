@@ -15,31 +15,28 @@ window.__ModuleLoader__.load({
     const API_HEADER = 'x-dsh-cua';
     const POLL_MS = 1500;
 
-    const css = '.dsh-uia-panel{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border:1px solid var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;line-height:20px}'
-      + '.dsh-uia-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
-      + '.dsh-uia-name{font-weight:600}'
-      + '.dsh-uia-chip{padding:0 8px;border-radius:9px;font-size:12px;line-height:18px;border:1px solid var(--dsw-alias-border-l2);color:var(--dsw-alias-label-secondary)}'
-      + '.dsh-uia-chip[data-tone=live]{color:var(--dsw-alias-brand-primary);border-color:var(--dsw-alias-brand-primary)}'
-      + '.dsh-uia-chip[data-tone=stopped]{color:var(--dsw-alias-state-error-primary);border-color:var(--dsw-alias-state-error-primary)}'
-      + '.dsh-uia-meta{color:var(--dsw-alias-label-tertiary);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '.dsh-uia-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+    const css = '.dsh-uia-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+      + '.dsh-uia-name{font-weight:600;margin-right:4px}'
       + '.dsh-uia-label{color:var(--dsw-alias-label-tertiary);font-size:12px}'
-      + '.dsh-uia-btn{font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}'
+      // Transitions on the control itself: a border and a colour change with no transition read as
+      // a jump, and a jump on every click is what "not smooth" meant. 120 ms is under the threshold
+      // where a control feels laggy but long enough to be perceived as movement.
+      + '.dsh-uia-btn{font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:border-color 120ms ease,color 120ms ease,background-color 120ms ease}'
       + '.dsh-uia-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}'
       + '.dsh-uia-btn[data-on=true]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}'
-      + '.dsh-uia-stop{margin-left:auto;border-color:var(--dsw-alias-state-error-primary);color:var(--dsw-alias-state-error-primary)}'
-      + '.dsh-uia-stop:disabled{opacity:.45;cursor:default}'
-      + '.dsh-uia-log{margin:0;padding:6px 8px;list-style:none;border-radius:6px;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px;max-height:66px;overflow:hidden}'
-      + '.dsh-uia-log li{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      // The pressed state is shown the moment the click lands, before the server answers: without
+      // it the control is inert for a whole poll interval and reads as "the click did nothing".
+      + '.dsh-uia-btn[data-pending=true]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);opacity:.65;cursor:progress}'
+      + '.dsh-uia-btn:disabled{opacity:.5;cursor:default}'
+      + '.dsh-uia-sw{width:22px;height:22px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);cursor:pointer;box-shadow:inset 0 0 0 1px #ffffff2e;transition:box-shadow 120ms ease,opacity 120ms ease}'
+      + '.dsh-uia-sw[data-on=true]{box-shadow:inset 0 0 0 1px #ffffff2e,0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px var(--dsw-alias-label-primary)}'
+      + '.dsh-uia-sw[data-pending=true]{opacity:.65;cursor:progress}'
       + '.dsh-uia-warn{color:var(--dsw-alias-state-warn-primary);font-size:12px}'
       + '.dsh-uia-cfg{display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}'
       + '.dsh-uia-kv{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:12px;line-height:18px}'
       + '.dsh-uia-k{color:var(--dsw-alias-label-tertiary)}'
       + '.dsh-uia-v{color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '.dsh-uia-hint{color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}'
-      + '.dsh-uia-sw{width:22px;height:22px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);cursor:pointer;box-shadow:inset 0 0 0 1px #ffffff2e}'
-      + '.dsh-uia-sw[data-on=true]{box-shadow:inset 0 0 0 1px #ffffff2e,0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px var(--dsw-alias-label-primary)}'
-      + '.dsh-uia-atmo{height:3px;border-radius:2px;margin-top:2px;opacity:.85}';
+      + '.dsh-uia-atmo{height:3px;border-radius:2px;margin-top:2px;opacity:.85;transition:background 160ms ease}';
     const tagId = 'dsh-native-uia-ui/detail.css';
     if (typeof document !== 'undefined' && document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`) === null) {
       const tag = document.createElement('style');
@@ -57,21 +54,20 @@ window.__ModuleLoader__.load({
       { id: 'foreground', label: '前台', hint: '移动真实鼠标' },
     ];
 
-    /** Our own bundle page only: every plugin's detail page renders this slot. */
-    function isOwnPage(subject) {
-      if (subject === null || typeof subject !== 'object') return false;
-      if (subject.kind !== 'bundle' && subject.kind !== 'row') return false;
-      return subject.pkg?.name === PKG;
-    }
-
     /**
      * Poll the loopback service while the panel is on screen. The service answers a 400-byte
      * summary; there is no stream because the panel does not need one, and an EventSource would
      * keep a socket open for a page nobody is looking at once they leave it.
+     *
+     * `apply` writes one field into the local summary immediately. The panel needs it because the
+     * poll is 1.5 s: a click that only took effect on the next poll left the control unchanged for
+     * a whole interval, which reads as a dead button. The write is optimistic -- the caller rolls it
+     * back if the action fails, and the next poll replaces the whole object anyway.
      */
     function useSummary(enabled) {
       const [summary, setSummary] = react.useState(null);
       const [error, setError] = react.useState('');
+      const pullRef = react.useRef(null);
       react.useEffect(() => {
         if (enabled !== true) return undefined;
         let alive = true;
@@ -89,6 +85,7 @@ window.__ModuleLoader__.load({
             if (alive) setError('本机状态接口未响应：插件未激活，或 127.0.0.1:3099 被占用');
           }
         };
+        pullRef.current = pull;
         const tick = () => {
           if (alive === false) return;
           void pull();
@@ -99,11 +96,20 @@ window.__ModuleLoader__.load({
         document.addEventListener('visibilitychange', onVisible);
         return () => {
           alive = false;
+          pullRef.current = null;
           if (timer !== null) clearTimeout(timer);
           document.removeEventListener('visibilitychange', onVisible);
         };
       }, [enabled]);
-      return { summary, error };
+      const apply = (patch) => {
+        setSummary((prev) => (prev === null ? prev : { ...prev, ...patch }));
+      };
+      /** Ask for a fresh summary now instead of waiting for the next tick. */
+      const refresh = () => {
+        const pull = pullRef.current;
+        if (pull !== null) void pull();
+      };
+      return { summary, error, apply, refresh };
     }
 
     async function send(body) {
@@ -122,115 +128,133 @@ window.__ModuleLoader__.load({
       return `${Math.round(ms / 60000)} 分钟`;
     }
 
-    function modeLabel(id) {
-      const hit = MODES.find((m) => m.id === id);
-      return hit === undefined ? '后台' : hit.label;
-    }
-
-    function DetailPanel({ subject }) {
-      const mine = isOwnPage(subject);
-      const { summary, error } = useSummary(mine);
-      if (!mine) return null;
-
-      const running = summary?.running === true;
-      const killed = summary?.killed === true;
-      const tone = killed ? 'stopped' : running ? 'live' : 'idle';
-      const stateText = killed ? '已停止' : running ? (summary?.busy === true ? '正在执行' : '运行中') : '空闲';
-      const target = summary?.target ?? null;
-      const steps = summary?.steps ?? 0;
-      const last = summary?.lastStep ?? null;
-      const log = Array.isArray(summary?.log) ? summary.log : [];
-
-      return h('section', { className: 'dsh-uia-panel' },
-        h('div', { className: 'dsh-uia-head' },
-          h('span', { className: 'dsh-uia-name' }, '御屏'),
-          h('span', { className: 'dsh-uia-chip', 'data-tone': tone }, stateText),
-          h('span', { className: 'dsh-uia-meta' },
-            target === null
-              ? (summary === null ? '读取中…' : `尚未指定窗口 · 已执行 ${steps} 步`)
-              : `${target.appName || '窗口'} · ${target.title || ''} · 已执行 ${steps} 步`)),
-        last === null ? null : h('div', { className: 'dsh-uia-meta' }, `最近一步：${last.label || '—'}${last.status ? `（${last.status}）` : ''}`),
-        h('div', { className: 'dsh-uia-row' },
-          h('span', { className: 'dsh-uia-label' }, `投递方式：${modeLabel(summary?.pointerMode)}`),
-          h('button', {
-            type: 'button',
-            className: 'dsh-uia-btn dsh-uia-stop',
-            disabled: running !== true && killed !== true,
-            onClick: () => { void send({ kind: 'kill' }); },
-          }, '停止本轮')),
-        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
-        log.length === 0 ? null : h('ul', { className: 'dsh-uia-log' },
-          log.map((line, index) => h('li', { key: `${line.at}-${index}`, title: line.text }, `${line.at} ${line.text}`))));
-    }
-
     /**
      * The bundle's config block. Rendered by the plugin page itself (keyed by package name), so it
-     * is the one place on the page that writes: pointerMode and the ambient palette are the two
-     * settings that can change at runtime, and both are persisted to settings.json. Everything else
-     * here is a fact read back from the process — printing it as a disabled control would suggest it
-     * can be edited from here.
+     * is the one place on the page that writes: pointerMode, the ambient palette and the capsule
+     * shape are the settings that can change at runtime, and all three persist to settings.json.
+     * Everything else here is a fact read back from the process -- printing it as a disabled control
+     * would suggest it can be edited from here. Deliberately no prose: the labels carry the meaning,
+     * and a hint paragraph under every row turns a settings block into documentation.
      */
     function ConfigPanel() {
-      const { summary, error } = useSummary(true);
+      const { summary, error, apply, refresh } = useSummary(true);
       const mode = summary?.pointerMode ?? 'background';
       const cfg = summary?.config ?? null;
       const themeId = summary?.theme ?? cfg?.defaultTheme ?? 'brand';
       const themes = cfg?.themes ?? [];
+      const styles = cfg?.styles ?? [];
+      const styleId = summary?.style ?? cfg?.defaultStyle ?? 'orb';
       const activeTheme = themes.find((t) => t.id === themeId) ?? null;
-      const onMode = (next) => {
-        if (next === mode) return;
-        void send({ kind: 'mode', mode: next });
+      // No stop control here: stopping belongs to Esc, which is watched by the always-idle overlay
+      // on a 40 ms poll with an edge latch, so it lands even while a long OCR or batch is running.
+      // A button that can only work between commands is the weaker of the two, and it was the last
+      // piece of run-watching on a page that exists to change settings.
+      /**
+       * One write path for all three settings.
+       *
+       * The panel used to fire and forget, so the control only moved on the next poll -- up to 1.5 s
+       * later, with no feedback in between. That is the "not smooth" complaint: the click landed,
+       * nothing changed, and a moment later the highlight jumped. Now the field is written locally
+       * first (the control moves on the click), the in-flight control shows a pending state, and a
+       * failure puts the old value back with the reason attached. `busy` is the field being written,
+       * so two rows cannot both look pending from one click.
+       */
+      const [pending, setPending] = react.useState(null);
+      const [failed, setFailed] = react.useState('');
+      const commit = async (field, value, body) => {
+        const before = summary?.[field];
+        if (value === before) return;
+        setFailed('');
+        setPending(field);
+        apply({ [field]: value });
+        try {
+          const outcome = await send(body);
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '操作被拒绝');
+          // Pull once now: the optimistic value is already right, and this makes the rest of the
+          // summary (config facts, killed/running) agree without waiting for the next tick.
+          refresh();
+        } catch (cause) {
+          apply({ [field]: before });
+          setFailed(String(cause?.message ?? cause));
+        } finally {
+          setPending(null);
+        }
       };
-      const onTheme = (next) => {
-        if (next === themeId) return;
-        void send({ kind: 'theme', theme: next });
-      };
+      const onMode = (next) => void commit('pointerMode', next, { kind: 'mode', mode: next });
+      const onTheme = (next) => void commit('theme', next, { kind: 'theme', theme: next });
+      const onStyle = (next) => void commit('style', next, { kind: 'style', style: next });
+      // The smoke is decoration, so it gets a plain on/off rather than joining the shape row: it is
+      // an independent axis (any shape can have it), and mixing it into the shape buttons would read
+      // as a fifth shape.
+      const mistOn = summary?.mist !== false;
+      const onMist = (next) => void commit('mist', next, { kind: 'mist', mist: next });
       return h('section', { className: 'dsh-uia-cfg' },
+        // The panel's own name leads the first row: the settings block is the whole page now, so it
+        // has to say whose settings these are. Same string the plugin card and locale carry.
         themes.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
+          h('span', { className: 'dsh-uia-name' }, '御屏'),
           h('span', { className: 'dsh-uia-label' }, '氛围光'),
           themes.map((t) => h('button', {
             key: t.id,
             type: 'button',
             className: 'dsh-uia-sw',
             'data-on': themeId === t.id ? 'true' : undefined,
-            title: `${t.name} · 氛围光 ${t.ringFrom} → ${t.ringTo}`,
+            'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
+            title: t.name,
             style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
             onClick: () => onTheme(t.id),
           }))),
         activeTheme === null ? null : h('div', {
           className: 'dsh-uia-atmo',
-          title: `${activeTheme.name} 的氛围光`,
+          title: activeTheme.name,
           style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
         }),
-        h('p', { className: 'dsh-uia-hint' }, '这里只换氛围光，胶囊壳色先保持不变。立即生效，并写进 settings.json。'),
+        styles.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
+          h('span', { className: 'dsh-uia-label' }, '胶囊'),
+          styles.map((s) => h('button', {
+            key: s.id,
+            type: 'button',
+            className: 'dsh-uia-btn',
+            'data-on': styleId === s.id ? 'true' : undefined,
+            'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
+            title: s.hint,
+            onClick: () => onStyle(s.id),
+          }, s.name))),
         h('div', { className: 'dsh-uia-row' },
-          h('span', { className: 'dsh-uia-label' }, '投递方式'),
+          h('span', { className: 'dsh-uia-label' }, '投递'),
           MODES.map((m) => h('button', {
             key: m.id,
             type: 'button',
             className: 'dsh-uia-btn',
             'data-on': mode === m.id ? 'true' : undefined,
+            'data-pending': pending === 'pointerMode' && mode === m.id ? 'true' : undefined,
             title: m.hint,
             onClick: () => onMode(m.id),
           }, m.label))),
-        h('p', { className: 'dsh-uia-hint' }, '这一项改完立即生效，并写进 settings.json，重启后仍是它。'),
+        h('div', { className: 'dsh-uia-row' },
+          h('span', { className: 'dsh-uia-label' }, '薄云'),
+          h('button', {
+            type: 'button',
+            className: 'dsh-uia-btn',
+            'data-on': mistOn ? 'true' : undefined,
+            'data-pending': pending === 'mist' ? 'true' : undefined,
+            title: mistOn ? '底缘薄云正在显示，点击关闭' : '底缘薄云已关闭，点击开启',
+            onClick: () => onMist(!mistOn),
+          }, mistOn ? '开' : '关')),
         cfg === null ? null : h('div', { className: 'dsh-uia-kv' },
-          h('span', { className: 'dsh-uia-k' }, '监听'), h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}（只绑本机，同时是单实例锁）`),
-          h('span', { className: 'dsh-uia-k' }, '只读观察'), h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开（DSH_NATIVE_UIA_READ_ONLY=1）' : '关'),
-          h('span', { className: 'dsh-uia-k' }, '租约'), h('span', { className: 'dsh-uia-v' }, `${humanMs(cfg.leaseMs)}（DSH_NATIVE_UIA_LEASE_MS）`),
-          h('span', { className: 'dsh-uia-k' }, '空转自熄'), h('span', { className: 'dsh-uia-v' }, `${humanMs(cfg.idleMs)}（DSH_NATIVE_UIA_IDLE_MS）`)),
-        h('p', { className: 'dsh-uia-hint' }, '监听地址、只读模式与两个时长来自启动配置，改它们要改环境变量并重启宿主。'),
-        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error));
+          h('span', { className: 'dsh-uia-k' }, '监听'), h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`),
+          h('span', { className: 'dsh-uia-k' }, '只读'), h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开' : '关'),
+          h('span', { className: 'dsh-uia-k' }, '租约'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.leaseMs)),
+          h('span', { className: 'dsh-uia-k' }, '空转'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs))),
+        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
+        // A refused write has to say so: the control already snapped back, and without a reason the
+        // person would read that snap-back as another glitch.
+        failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
     }
 
     const inject = ['slots'];
 
     function apply(ctx) {
-      ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
-        name: 'plugins.detail.section',
-        id: 'native-uia-status',
-        order: 40,
-      }, DetailPanel));
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
         name: 'plugins.bundle.config',
         key: PKG,

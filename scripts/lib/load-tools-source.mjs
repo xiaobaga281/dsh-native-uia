@@ -1,7 +1,6 @@
 import * as fs from 'node:fs/promises';
 import { join } from 'node:path';
 import { classify, classifyBatch, classifyClose, classifyLaunch, classifyKeys, POLICY } from '../../src/guard.js';
-import { askConfirm } from '../../src/confirm.js';
 import { saveNote, noteHint } from '../../src/notes.js';
 import { toolsSource } from './sources.mjs';
 
@@ -20,7 +19,7 @@ export async function loadToolsSource(returnExpr) {
     .replace(/^export function /gm, 'function ')
     .replace(/^export const (\w+) =/gm, 'const $1 =')
     .replace(/^export \{ [^}]+ \};?\r?\n/gm, '');
-  return new Function('deps', `const {writeFile,readdir,readFile,mkdir,unlink,join,defineTool,classify,classifyBatch,classifyClose,classifyLaunch,classifyKeys,askConfirm,saveNote,noteHint,POLICY}=deps;\n${body}\nreturn ${returnExpr};`)({
-    ...fs, join, defineTool: (x) => x, classify, classifyBatch, classifyClose, classifyLaunch, classifyKeys, askConfirm, saveNote, noteHint, POLICY,
+  return new Function('deps', `const {writeFile,readdir,readFile,mkdir,unlink,join,defineTool,classify,classifyBatch,classifyClose,classifyLaunch,classifyKeys,saveNote,noteHint,POLICY}=deps;\n${body}\nreturn ${returnExpr};`)({
+    ...fs, join, defineTool: (x) => x, classify, classifyBatch, classifyClose, classifyLaunch, classifyKeys,  saveNote, noteHint, POLICY,
   });
 }

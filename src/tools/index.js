@@ -8,7 +8,7 @@ import { registerAct } from './defs/act.js';
 import { registerPointer } from './defs/pointer.js';
 import { registerLifecycle } from './defs/lifecycle.js';
 
-export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity }) {
+export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity, ensureArmed }) {
   const recipeDir = join(dataDir, 'recipes');
   const disposers = [];
 
@@ -64,17 +64,14 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
       reason: `策略拒绝：${outcome.refusal}`,
       raw: extra ?? null,
     });
-    // The confirm family is not banned, it is held for a person: saying "禁止" there would tell the
-    // model the action is impossible instead of telling it how the action can legitimately happen.
-    if (outcome.category === 'confirm') {
-      return `[已拦截 ${entry.id}] 「${outcome.refusal}」要先问过在场的人。${outcome.advice}`;
-    }
+    // One wording for every refusal: the policy has no interactive verdict, so a refusal always
+    // means "this will not happen through this plugin".
     return `[已拦截 ${entry.id}] ${outcome.refusal} 被本插件策略禁止。${outcome.advice}`;
   };
 
   /**
    * One registration point, so "did the model touch the desktop?" is answered once for all
-   * eighteen tools instead of in every execute(). The wrapper keeps the original `this`, the
+   * twenty-one tools instead of in every execute(). The wrapper keeps the original `this`, the
    * marker that `defineTool` puts on the definition, and the return value; it only observes.
    */
   const register = (definition) => {
@@ -110,7 +107,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
     return finishRunInner(args);
   };
 
-  const d = { ctx, worker, store, dataDir, owned, finishRun, activity, recipeDir, register, refuse, touch, disarmIdle, saveRecipe, listRecipes, loadRecipe, disposers };
+  const d = { ctx, worker, store, dataDir, owned, finishRun, activity, ensureArmed, recipeDir, register, refuse, touch, disarmIdle, saveRecipe, listRecipes, loadRecipe, disposers };
   registerObserve(d);
   registerAct(d);
   registerPointer(d);

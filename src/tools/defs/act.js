@@ -1,10 +1,9 @@
 import { classify, classifyBatch } from '../../guard.js';
-import { askConfirm } from '../../confirm.js';
 import { noteHint } from '../../notes.js';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
+import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted, DISARMED_MSG } from '../runtime.js';
 import { renderResults, stoppedNote, newWindowNote, preparationFailure, locatorNotes, stuckNote } from '../format.js';
 import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
 
@@ -14,7 +13,7 @@ import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerAct(d) {
-  const { worker, store, dataDir, activity, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
+  const { worker, store, dataDir, activity, ensureArmed, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
   // The blocks below keep their original indentation so the gate regexes (which were written
   // against the single-file source) still match the concatenated view byte for byte.
 
@@ -34,21 +33,16 @@ export function registerAct(d) {
     timeoutMs: 60000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      // First delivery in the session asks the permission card (through ctx.userQuestions, with
+      // this call's agent so the ask routes to THIS conversation's UI). Refused/unanswered = the
+      // tool ends with an honest refusal instead of touching the desktop.
+      if (!await ensureArmed(exec.agent)) {
+        return DISARMED_MSG;
+      }
       const label = `${args.action} ${args.ref}${args.value ? ` "${str(args.value, 30)}"` : ''}`;
       const described = await worker.call('describe', { ref: args.ref });
       const outcome = classify({ action: args.action, descriptor: described });
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_act', ...args, descriptor: described });
-      // confirm-worthy: ask the person, fail closed. The action is delivered only on an explicit
-      // ctrl+alt+y; a timeout or Esc hands back a refusal the model can route around.
-      let confirmed = '';
-      if (outcome.verdict === 'confirm') {
-        const gate = await askConfirm({
-          activity, worker, store, outcome, timeoutMs: store.confirmTimeoutMs,
-          label: `${args.action} ${str(described?.name ?? '', 40)}`,
-        });
-        if (!gate.allowed) return gate.reply;
-        confirmed = gate.note;
-      }
       const result = await worker.call('act', {
         ref: args.ref,
         action: args.action,
@@ -137,7 +131,7 @@ export function registerAct(d) {
       // free; the third time the reply says the approach is not working instead of inviting a loop.
       const tally = store.noteAttempt(`act:${args.action}:${args.ref}`, !verifyMissed && result.applied !== false);
       const stuck = stuckNote(verifyMissed ? 'verify' : 'repeat', verifyMissed ? tally.misses : tally.total);
-      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${confirmed}${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}${stuck}`;
+      return `${result.applied === false ? '未执行' : verifyMissed ? '⚠ 校验未命中（动作已送达，勿直接重试）' : '已执行'} ${label}，耗时 ${result.ms ?? '?'}ms${scrollNote}${state}${verifyText}${effect}${observed}${result.detail && !result.verify ? ` ${str(result.detail, 160)}` : ''}${missNote}${warn}${stuck}`;
     },
   })));
 
@@ -146,6 +140,10 @@ export function registerAct(d) {
   // step N just created (menu items, dialogs, a row that only exists after a search). The classic
   // batch must resolve every target up front and therefore cannot express that flow at all.
   const runLazy = async (args, steps, exec) => {
+    // Same gate as computer_act: the first delivery of the session asks via the permission card.
+    if (!await ensureArmed(exec?.agent, exec.signal)) {
+      return DISARMED_MSG;
+    }
     const results = [];
     const descriptors = [];
     const newWindows = [];
@@ -174,21 +172,7 @@ export function registerAct(d) {
       }
       const desc = prep.descriptors ?? [];
       descriptors.push(desc[0] ?? null);
-      // One step is already the "stop and decide" granularity a batch cannot offer, so a
-      // confirm-worthy step is ASKED here instead of being refused with the batch wording.
       const single = classify({ action: steps[i]?.action, descriptor: desc[0] });
-      if (single.verdict === 'confirm') {
-        const gate = await askConfirm({
-          activity, worker, store, outcome: single,
-          timeoutMs: store.confirmTimeoutMs,
-          label: `第 ${i + 1} 步 ${steps[i]?.action ?? '?'} ${str(desc[0]?.name ?? '', 40)}`,
-        });
-        if (!gate.allowed) {
-          results.push({ index: i, action: steps[i]?.action, status: 'blocked', detail: `等待确认未通过：${single.refusal}` });
-          store.step({ label, kind: 'batch', status: 'blocked', detail: `等待确认未通过：${single.refusal}` });
-          stopReason = gate.reply; stopIndex = i; break;
-        }
-      }
       const deny = single.verdict === 'deny' ? { ...single, index: 0 } : null;
       if (deny) {
         const detail = `策略拒绝：${deny.refusal}`;
@@ -254,6 +238,9 @@ export function registerAct(d) {
     timeoutMs: 180000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      if (!await ensureArmed(exec?.agent, exec.signal)) {
+        return DISARMED_MSG;
+      }
       const steps = Array.isArray(args.steps) ? args.steps : [];
       if (steps.length === 0) return 'computer_run 需要非空的 steps 数组';
       if (args.lazy === true) return runLazy(args, steps, exec);
@@ -264,24 +251,7 @@ export function registerAct(d) {
         return prepError;
       }
       const descriptors = prepared.descriptors ?? [];
-      // One step is the single-call granularity: ask about a confirm-worthy step here rather than
-      // refusing it with the batch wording, then let classifyBatch treat it as already answered.
-      let confirmedSingle = false;
-      if (steps.length === 1) {
-        const single = classify({ action: steps[0]?.action, descriptor: descriptors[0] });
-        if (single.verdict === 'confirm') {
-          const gate = await askConfirm({
-            activity, worker, store, outcome: single, timeoutMs: store.confirmTimeoutMs,
-            label: `${steps[0]?.action ?? '?'} ${str(descriptors[0]?.name ?? '', 40)}`,
-          });
-          if (!gate.allowed) {
-            store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'blocked', detail: `等待确认未通过：${single.refusal}` });
-            return gate.reply;
-          }
-          confirmedSingle = true;
-        }
-      }
-      const batchDeny = classifyBatch(steps, descriptors, { allowConfirm: confirmedSingle });
+      const batchDeny = classifyBatch(steps, descriptors);
       if (batchDeny) {
         store.step({ label: `批量「${str(args.goal, 40)}」`, kind: 'batch', status: 'blocked', detail: `第 ${batchDeny.index} 步：${batchDeny.refusal}` });
         return `${refuse(batchDeny, { tool: 'computer_run', goal: args.goal, stepIndex: batchDeny.index, step: steps[batchDeny.index], descriptor: descriptors[batchDeny.index] ?? null })}\n这一批一个动作都没执行（performedCount=0）。`
@@ -472,6 +442,10 @@ export function registerAct(d) {
         return names.length === 0 ? '还没有保存任何配方' : names.join('\n');
       }
       if (!args.name) return 'computer_replay 需要 name，或者用 names="list" 先看清单';
+      // Replay delivers real input like any other tool: it passes the permission gate too.
+      if (!await ensureArmed(exec?.agent, exec.signal)) {
+        return DISARMED_MSG;
+      }
       const recipe = await loadRecipe(recipeDir, args.name);
       if (recipe === null) return `没有名为 "${args.name}" 的配方（用 names="list" 查看）`;
       const steps = recipe.steps.map((step) => ({
@@ -484,8 +458,8 @@ export function registerAct(d) {
       const prepared = await worker.call('prepare_batch', { steps, windowId, rebindBy: true });
       const prepError = preparationFailure(prepared, steps.length);
       if (prepError) {
-        // A failed replay used to return invisibly to the control page: without a store.step the
-        // console showed nothing about the replay the model just attempted.
+        // A failed replay must leave a step in the store: without one the panel showed nothing
+        // about the replay the model just attempted.
         store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail: prepError });
         return prepError;
       }
@@ -495,7 +469,7 @@ export function registerAct(d) {
       let committed;
       try {
         // mode rides on every act/commit_batch (the worker's declared contract): without it a
-        // replay after a control-page kill always ran background and UIA-hostile elements lost
+        // replay after an Esc stop always ran background and UIA-hostile elements lost
         // their pixel fallback.
         committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 });
       } catch (error) {

@@ -10,7 +10,7 @@ export const isCjk = (ch) => ch !== undefined && ch !== '' && CJK.test(ch);
  * so one target is one phrase.
  *
  * Grouping is deliberately conservative: same line (>=60% vertical overlap), horizontal gap no
- * larger than 1.6 character widths (so separate columns never merge), and only the few recent
+ * larger than 2.0 character widths (so separate columns never merge), and only the few recent
  * lines are considered (so interleaved baselines cannot chain unrelated rows together).
  */
 export function groupOcrWords(words, { maxGapFactor = 2.0, lineOverlap = 0.6 } = {}) {

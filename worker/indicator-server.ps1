@@ -57,7 +57,7 @@ function EnvInt($name, $default) {
   return $n
 }
 $CFG = [ordered]@{
-  renderMs  = EnvInt 'DSH_INDICATOR_RENDER_MS' 100    # visual update interval of the pulse (ms)
+  renderMs  = EnvInt 'DSH_INDICATOR_RENDER_MS' 33     # visual update interval of the pulse (ms)
   pulseMs   = EnvInt 'DSH_INDICATOR_PULSE_MS' 2400    # acting pulse period
   idleMs    = EnvInt 'DSH_INDICATOR_IDLE_MS' 120000   # default auto-hide after silence
   ringPx    = EnvInt 'DSH_INDICATOR_RING_PX' 26       # ring thickness in PHYSICAL pixels
@@ -396,7 +396,7 @@ function ColA([double]$a, $rgb) {
   return [System.Windows.Media.Color]::FromArgb([byte]$al, [byte]$rgb[0], [byte]$rgb[1], [byte]$rgb[2])
 }
 $script:PH = @{
-  acting  = @{ periodMs = [int]$CFG.pulseMs;   lo = 0.55; hi = 1.00; base = @(169, 180, 196); g0 = @(230, 235, 242); g1 = @(147, 161, 181) }
+  acting  = @{ periodMs = [int]$CFG.pulseMs;   lo = 0.68; hi = 1.00; base = @(169, 180, 196); g0 = @(230, 235, 242); g1 = @(147, 161, 181) }
   # stopped stays warm red on purpose: silver means "machine is driving", red means "it let go".
   stopped = @{ periodMs = 900;  lo = 0.72; hi = 1.00; base = @(255, 91, 93);  g0 = @(255, 93, 93);  g1 = @(232, 54, 93) }
   hidden  = @{ periodMs = [int]$CFG.pulseMs;   lo = 0.55; hi = 1.00; base = @(169, 180, 196); g0 = @(230, 235, 242); g1 = @(147, 161, 181) }
@@ -493,6 +493,16 @@ $script:S = [ordered]@{
   pillOrbHaloScale = $null
   pillBars        = @()
   pillStyle       = 'orb'
+  # Whether the thin smoke at the lip is drawn. Decoration only, so it is the person's switch; it
+  # is part of the look, which is why it joins the layout key rather than being applied in place.
+  mistOn          = $true
+  lookVersion     = 0
+  # How many times the visual tree has been thrown away (each one replays the intro animation).
+  layoutBuilds    = 0
+  # The palette signature last baked into the tree. The plugin re-sends the palette on every command,
+  # so this is what distinguishes "same colours again" from "the person changed the theme".
+  paletteSig      = ''
+  layoutKey       = ''
   pillScale       = $null
   pillBrandRun    = $null
   pillRestRun     = $null
@@ -813,19 +823,65 @@ function New-GradH($rgb0, $rgb1, [double]$a, [bool]$flip) {
   return $b
 }
 
+function Test-DarkAmbient($rgb) {
+  # A ramp whose average luminance is below mid-grey is an ambient that DARKENS the screen instead
+  # of lighting it. The two need opposite geometry (see New-Vignette), so the distinction has to be
+  # made from the palette, not hardcoded per theme id.
+  if ($null -eq $rgb -or $rgb.Count -lt 3) { return $false }
+  $l = 0.299 * [double]$rgb[0] + 0.587 * [double]$rgb[1] + 0.114 * $rgb[2]
+  return ($l -lt 96.0)
+}
+
 function New-Fade([double]$sx, [double]$sy, [double]$ex, [double]$ey, [double]$strength) {
   # opacity mask: solid at the monitor edge, fading inward
   $b = New-Object System.Windows.Media.LinearGradientBrush
   $b.StartPoint = New-Object System.Windows.Point -ArgumentList $sx, $sy
   $b.EndPoint = New-Object System.Windows.Point -ArgumentList $ex, $ey
   $a255 = [int][Math]::Round([Math]::Min(1.0, $strength) * 255.0)
-  $p0 = New-Object System.Windows.Media.GradientStop
-  $p0.Color = [System.Windows.Media.Color]::FromArgb([byte]$a255, 255, 255, 255); $p0.Offset = 0.0
-  $p1 = New-Object System.Windows.Media.GradientStop
-  $p1.Color = [System.Windows.Media.Color]::FromArgb([byte]($a255 * 0.40), 255, 255, 255); $p1.Offset = 0.42
-  $p2 = New-Object System.Windows.Media.GradientStop
-  $p2.Color = [System.Windows.Media.Color]::FromArgb([byte]0, 255, 255, 255); $p2.Offset = 1.0
-  foreach ($p in @($p0, $p1, $p2)) { [void]$b.GradientStops.Add($p) }
+  # One continuous falloff: no mid-stop shelf, no second hard edge. The old 0.42 shelf plus the
+  # separate solid ring bar is what read as two stacked bands around the screen.
+  foreach ($p in @(
+      @{ o = 0.00; a = $a255 },
+      @{ o = 0.16; a = [int]($a255 * 0.86) },
+      @{ o = 0.36; a = [int]($a255 * 0.58) },
+      @{ o = 0.58; a = [int]($a255 * 0.30) },
+      @{ o = 0.78; a = [int]($a255 * 0.10) },
+      @{ o = 1.00; a = 0 }
+    )) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$p.a, 255, 255, 255)
+    $gs.Offset = [double]$p.o
+    [void]$b.GradientStops.Add($gs)
+  }
+  [void]$b.Freeze()
+  return $b
+}
+
+function New-Vignette([double]$sx, [double]$sy, [double]$ex, [double]$ey, [double]$strength) {
+  # The mask for a DARK ambient. A black rim drawn with New-Fade's profile is densest at the screen
+  # edge and dissolves inward, which on a dark desktop reads as "the screen is a bit dim at the
+  # border" -- measured at luminance 4..21 against a desktop edge of 75, i.e. it merged into the
+  # wallpaper and was invisible as a deliberate effect. A vignette has the opposite profile: it
+  # ramps UP over the first part of the band, holds at full density through the middle, and then
+  # releases -- so the darkest part sits just inside the edge, where the eye reads it as a frame
+  # rather than as missing pixels. That is what makes a black ambient look intentional.
+  $b = New-Object System.Windows.Media.LinearGradientBrush
+  $b.StartPoint = New-Object System.Windows.Point -ArgumentList $sx, $sy
+  $b.EndPoint = New-Object System.Windows.Point -ArgumentList $ex, $ey
+  $a255 = [int][Math]::Round([Math]::Min(1.0, $strength) * 255.0)
+  foreach ($p in @(
+      @{ o = 0.00; a = [int]($a255 * 0.55) },
+      @{ o = 0.18; a = $a255 },
+      @{ o = 0.46; a = $a255 },
+      @{ o = 0.70; a = [int]($a255 * 0.72) },
+      @{ o = 0.88; a = [int]($a255 * 0.28) },
+      @{ o = 1.00; a = 0 }
+    )) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$p.a, 255, 255, 255)
+    $gs.Offset = [double]$p.o
+    [void]$b.GradientStops.Add($gs)
+  }
   [void]$b.Freeze()
   return $b
 }
@@ -852,26 +908,26 @@ function New-Bar([double]$x, [double]$y, [double]$w, [double]$h, $fill, $mask) {
 function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
   $bars = New-Object System.Collections.Generic.List[object]
   $bloom = New-Object System.Collections.Generic.List[object]
-  $a = 0.90
-  [void]$bars.Add((New-Bar 0 0 $W $T (New-GradH $ph.g0 $ph.g1 $a $false) (New-Fade 0.5 0.0 0.5 1.0 1.0)))
-  [void]$bars.Add((New-Bar 0 ($H - $T) $W $T (New-GradH $ph.g0 $ph.g1 $a $true) (New-Fade 0.5 1.0 0.5 0.0 1.0)))
-  [void]$bars.Add((New-Bar 0 0 $T $H (New-GradH $ph.g0 $ph.g1 $a $false) (New-Fade 0.0 0.5 1.0 0.5 1.0)))
-  [void]$bars.Add((New-Bar ($W - $T) 0 $T $H (New-GradH $ph.g0 $ph.g1 $a $true) (New-Fade 1.0 0.5 0.0 0.5 1.0)))
-  $bt = $T * 2.4
-  [void]$bloom.Add((New-Bar 0 0 $W $bt (New-GradH $ph.g0 $ph.g1 0.30 $false) (New-Fade 0.5 0.0 0.5 1.0 1.0)))
-  [void]$bloom.Add((New-Bar 0 ($H - $bt) $W $bt (New-GradH $ph.g0 $ph.g1 0.30 $true) (New-Fade 0.5 1.0 0.5 0.0 1.0)))
-  [void]$bloom.Add((New-Bar 0 0 $bt $H (New-GradH $ph.g0 $ph.g1 0.30 $false) (New-Fade 0.0 0.5 1.0 0.5 1.0)))
-  [void]$bloom.Add((New-Bar ($W - $bt) 0 $bt $H (New-GradH $ph.g0 $ph.g1 0.30 $true) (New-Fade 1.0 0.5 0.0 0.5 1.0)))
-  $hair = New-Object System.Windows.Shapes.Rectangle
-  $hair.Stroke = (New-Solid $ph.base 0.85)
-  $hair.StrokeThickness = 1.0
-  $hair.Fill = $null
-  $hair.Width = [Math]::Max(1.0, $W - 1.0)
-  $hair.Height = [Math]::Max(1.0, $H - 1.0)
-  [System.Windows.Controls.Canvas]::SetLeft($hair, 0.5)
-  [System.Windows.Controls.Canvas]::SetTop($hair, 0.5)
-  $hair.IsHitTestVisible = $false
-  return @{ bars = $bars; bloom = $bloom; hair = $hair }
+  # One wide falloff layer per edge, no separate hard ring bar: the edge light is a single soft
+  # gradient that dissolves inward, so there are no stacked bands.
+  #
+  # The ramp is g0 -> g1, i.e. the palette's ringFrom -> ringTo. It used to be base -> base, and
+  # `base` is pillBorder -- which BOTH palettes carry identically. That is why choosing an ambient
+  # moved the stored value and not one pixel of the ring: the theme only ever reached the capsule.
+  #
+  # The MASK depends on whether the ambient lightens or darkens. A light ramp with the edge-dense
+  # falloff looks like light bleeding in from the frame; a dark ramp with the same profile just looks
+  # like a slightly dimmer border that merges into the wallpaper (measured: luminance 4..21 against a
+  # desktop edge of 75 -- present, and invisible as an effect). A dark ambient gets the vignette
+  # profile instead, which puts its darkest band just inside the edge so the eye reads a frame.
+  $dark = Test-DarkAmbient $ph.g0
+  $E = $T * 4.0
+  $mask = if ($dark) { 'New-Vignette' } else { 'New-Fade' }
+  [void]$bloom.Add((New-Bar 0 0 $W $E (New-GradH $ph.g0 $ph.g1 0.85 $false) (& $mask 0.5 0.0 0.5 1.0 1.0)))
+  [void]$bloom.Add((New-Bar 0 ($H - $E) $W $E (New-GradH $ph.g1 $ph.g0 0.85 $false) (& $mask 0.5 1.0 0.5 0.0 1.0)))
+  [void]$bloom.Add((New-Bar 0 0 $E $H (New-GradH $ph.g0 $ph.g1 0.85 $true) (& $mask 0.0 0.5 1.0 0.5 1.0)))
+  [void]$bloom.Add((New-Bar ($W - $E) 0 $E $H (New-GradH $ph.g0 $ph.g1 0.85 $false) (& $mask 1.0 0.5 0.0 0.5 1.0)))
+  return @{ bars = $bars; bloom = $bloom }
 }
 
 function New-CursorGlowSource($cd, $ph, $opacity) {
@@ -985,11 +1041,12 @@ function Position-Halo {
 }
 
 function Get-WhaleWagPoint([System.Windows.Point]$p, [double]$angle, [double]$thr, [double]$tip, [double]$px, [double]$py) {
-  # Skinning weight along the body: zero at the peduncle, one at the fluke tip. The tail bends as a
-  # continuous outline instead of pivoting on a cut, so there is no seam and no extra joint shape.
+  # Skinning weight along the body: zero at the peduncle, one at the fluke tip. The blend band is
+  # narrow (2 units), so the fluke rotates as a near-rigid piece and keeps its own shape instead of
+  # shearing into a blob; the outline stays one closed figure, so there is no seam and no joint.
   $t = ($p.X - $thr) / ($tip - $thr)
   if ($t -lt 0.0) { $t = 0.0 } elseif ($t -gt 1.0) { $t = 1.0 }
-  $w = [Math]::Pow($t, 1.6)
+  $w = $t * $t * (3.0 - 2.0 * $t)
   if ($w -le 0.0001) { return $p }
   $rad = ($angle * $w) * [Math]::PI / 180.0
   $c = [Math]::Cos($rad); $s = [Math]::Sin($rad)
@@ -1007,17 +1064,68 @@ function Add-WhaleWagAnimation($target, $dp, [System.Windows.Point]$p, [double]$
   $anim = New-Object System.Windows.Media.Animation.PointAnimation
   $anim.From = $from
   $anim.To = $to
-  $anim.Duration = [TimeSpan]::FromMilliseconds(1300)
+  $anim.Duration = [TimeSpan]::FromMilliseconds(1200)
+  [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($anim, 30)
   $anim.AutoReverse = $true
   $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
   $anim.EasingFunction = $ease
   $target.BeginAnimation($dp, $anim)
 }
 
+function Get-WhaleWagEnvelope([System.Windows.Media.PathGeometry]$source, [double]$swing) {
+  # The union of the silhouette over the whole swing, as a Rect. This is what the measured bounds
+  # have to be pinned to: a frame drawn from the REST bounds only fixes the left side, while the
+  # fluke travels outward by up to ~3.5 DIP, so DesiredSize still changed every frame and the
+  # element was re-arranged anyway. Sampling the swing (both extremes, plus zero) and taking the
+  # union makes the measured size constant for every angle in between.
+  $thr = 161.0; $tip = 165.0; $px = 163.8; $py = 20.6
+  $x0 = [double]::MaxValue; $y0 = [double]::MaxValue
+  $x1 = [double]::MinValue; $y1 = [double]::MinValue
+  foreach ($angle in @((-1.0 * $swing), 0.0, (1.0 * $swing))) {
+    $g = New-Object System.Windows.Media.PathGeometry
+    $g.FillRule = $source.FillRule
+    foreach ($f in $source.Figures) {
+      $nf = New-Object System.Windows.Media.PathFigure
+      $nf.StartPoint = (Get-WhaleWagPoint $f.StartPoint $angle $thr $tip $px $py)
+      $nf.IsClosed = $f.IsClosed
+      $nf.IsFilled = $f.IsFilled
+      foreach ($seg in $f.Segments) {
+        if ($seg -is [System.Windows.Media.PolyBezierSegment]) {
+          $pts = $seg.Points
+          for ($i = 0; $i + 2 -lt $pts.Count; $i += 3) {
+            [void]$nf.Segments.Add((New-Object System.Windows.Media.BezierSegment -ArgumentList `
+              (Get-WhaleWagPoint $pts[$i] $angle $thr $tip $px $py), `
+              (Get-WhaleWagPoint $pts[$i + 1] $angle $thr $tip $px $py), `
+              (Get-WhaleWagPoint $pts[$i + 2] $angle $thr $tip $px $py), $true))
+          }
+        } elseif ($seg -is [System.Windows.Media.PolyLineSegment]) {
+          foreach ($pt in $seg.Points) {
+            [void]$nf.Segments.Add((New-Object System.Windows.Media.LineSegment -ArgumentList (Get-WhaleWagPoint $pt $angle $thr $tip $px $py), $true))
+          }
+        } elseif ($seg -is [System.Windows.Media.BezierSegment]) {
+          [void]$nf.Segments.Add((New-Object System.Windows.Media.BezierSegment -ArgumentList `
+            (Get-WhaleWagPoint $seg.Point1 $angle $thr $tip $px $py), `
+            (Get-WhaleWagPoint $seg.Point2 $angle $thr $tip $px $py), `
+            (Get-WhaleWagPoint $seg.Point3 $angle $thr $tip $px $py), $true))
+        } else {
+          [void]$nf.Segments.Add($seg.Clone())
+        }
+      }
+      [void]$g.Figures.Add($nf)
+    }
+    $b = $g.Bounds
+    if ($b.X -lt $x0) { $x0 = $b.X }
+    if ($b.Y -lt $y0) { $y0 = $b.Y }
+    if (($b.X + $b.Width) -gt $x1) { $x1 = $b.X + $b.Width }
+    if (($b.Y + $b.Height) -gt $y1) { $y1 = $b.Y + $b.Height }
+  }
+  return New-Object System.Windows.Rect -ArgumentList $x0, $y0, ($x1 - $x0), ($y1 - $y0)
+}
+
 function New-WhaleWagGeometry([System.Windows.Media.PathGeometry]$source, [double]$swing) {
   # WPF has no SMIL, so the same idea is applied to the vector itself: every Bezier control point in
   # the tail gets a weighted PointAnimation. One closed figure stays one closed figure throughout.
-  $thr = 162.4; $tip = 168.7; $px = 163.8; $py = 20.6
+  $thr = 161.0; $tip = 165.0; $px = 163.8; $py = 20.6
   $ease = New-Object System.Windows.Media.Animation.SineEase
   $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
   $pg = New-Object System.Windows.Media.PathGeometry
@@ -1059,57 +1167,110 @@ function New-WhaleWagGeometry([System.Windows.Media.PathGeometry]$source, [doubl
   return $pg
 }
 
-function New-PillOrb($ph) {
-  # The identity mark is the DSH whale itself, cut out of the shell in silver: no glass bead, no
-  # specular dot, no painted rim. The vector path is the same one the host uses in its welcome
-  # wordmark; it is scaled into an 18 DIP slot so the silhouette stays crisp at any DPI.
+function New-WhaleShape([double]$slot, [double]$inset, $stops, [bool]$animate) {
+  # One whale, two homes. The orb floats it on the dark shell and the paper capsule sets it inside
+  # its chip; both must be the SAME vector, or the identity mark becomes two different drawings.
+  # `slot` is the square the mark lives in, `inset` how much of it the silhouette may use.
+  $canvas = New-Object System.Windows.Controls.Canvas
+  $canvas.Width = $slot
+  $canvas.Height = $slot
+  $canvas.ClipToBounds = $false
+  $pathFile = Join-Path $PSScriptRoot 'assets\dsh-whale.path'
+  if (-not (Test-Path -LiteralPath $pathFile)) {
+    Log 'whale path missing: worker\assets\dsh-whale.path'
+    return $canvas
+  }
+  $d = (Get-Content -LiteralPath $pathFile -Raw).Trim()
+  $source = [System.Windows.Media.PathGeometry]::CreateFromGeometry([System.Windows.Media.Geometry]::Parse($d))
+  $shape = New-Object System.Windows.Shapes.Path
+  $b = $source.Bounds
+  # The measured size is what makes the icon shake, so it is removed from the picture entirely.
+  #
+  # A Path with Stretch=None reports DesiredSize from its geometry's bounds. When that geometry is
+  # animated, the bounds move with the animation: measured across the swing the scaled right edge
+  # travels 3.47 DIP (5.2 physical px at 1.5x). WPF then re-arranges the element every frame, and
+  # because the arrange offset is derived from the size, the DRAWN ORIGIN moves too -- the whole
+  # silhouette shifts a pixel while the tail barely moves. A filmstrip showed it plainly: most
+  # frames identical, then one frame where the entire outline changed at once.
+  #
+  # An invisible "frame" figure pinned to the swing's union does NOT fix this: WPF computes Bounds
+  # from the geometry's BASE value, so the frame pins the base and the animated points still move
+  # the live bounds. Verified in the bench.
+  #
+  # So the element gets an explicit, constant Width/Height and Stretch=Fill: layout measures the
+  # constant, and the geometry is mapped into that box by the stretch instead of by its own size.
+  # The transform then only has to place the box, and it is built from the same union so no angle
+  # can ever push the fluke outside it.
+  $env = if ($animate) { Get-WhaleWagEnvelope $source 20.0 } else { $b }
+  $slotW = $env.Width
+  $slotH = $env.Height
+  $shape.Width = $slotW
+  $shape.Height = $slotH
+  $shape.Stretch = [System.Windows.Media.Stretch]::Fill
+  $shape.IsHitTestVisible = $false
+  $shape.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+  $shape.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
+  if ($animate) {
+    $shape.Data = New-WhaleWagGeometry $source 20.0
+  } else {
+    $shape.Data = $source
+  }
+  # Place the constant box in the slot, centred, at the requested inset.
+  $fit = $inset / [Math]::Max($env.Width, $env.Height)
+  $tx = ($slot - $slotW * $fit) / 2.0
+  $ty = ($slot - $slotH * $fit) / 2.0
+  $shape.RenderTransform = New-Object System.Windows.Media.MatrixTransform -ArgumentList $fit, 0.0, 0.0, $fit, $tx, $ty
+  $brush = New-Object System.Windows.Media.LinearGradientBrush
+  $brush.MappingMode = [System.Windows.Media.BrushMappingMode]::Absolute
+  $brush.StartPoint = New-Object System.Windows.Point -ArgumentList $b.X, $b.Y
+  $brush.EndPoint = New-Object System.Windows.Point -ArgumentList ($b.X + $b.Width), ($b.Y + $b.Height)
+  foreach ($s in $stops) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.c[0], [byte]$s.c[1], [byte]$s.c[2], [byte]$s.c[3])
+    $gs.Offset = [double]$s.o
+    [void]$brush.GradientStops.Add($gs)
+  }
+  $shape.Fill = $brush
+  [void]$canvas.Children.Add($shape)
+  return $canvas
+}
+
+function New-PillOrb($ph, [bool]$inverse) {
+  # The identity mark is the DSH whale itself, cut out of the shell: no glass bead, no specular dot,
+  # no painted rim, and -- on either shell -- no chip behind it. The vector path is the same one the
+  # host uses in its welcome wordmark; it is scaled into an 18 DIP slot so the silhouette stays
+  # crisp at any DPI.
+  #
+  # The paper capsule used to wrap this in a 20 DIP rounded chip so a white whale had something to
+  # sit on. That chip was the "why does the white capsule's whale have its own background" problem:
+  # the mark carried a second surface the black capsule never had, and the two shapes no longer read
+  # as the same object. The whale is drawn straight onto the shell instead, in ink for paper.
   $wrap = New-Object System.Windows.Controls.Grid
   $wrap.Width = 18; $wrap.Height = 18
   $wrap.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
   $scale = New-Object System.Windows.Media.ScaleTransform -ArgumentList 1.0, 1.0
   $wrap.RenderTransform = $scale
   $wrap.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
-
-  $pathFile = Join-Path $PSScriptRoot 'assets\dsh-whale.path'
-  if (Test-Path -LiteralPath $pathFile) {
-    $d = (Get-Content -LiteralPath $pathFile -Raw).Trim()
-    $source = [System.Windows.Media.PathGeometry]::CreateFromGeometry([System.Windows.Media.Geometry]::Parse($d))
-    $shape = New-Object System.Windows.Shapes.Path
-    $shape.Data = New-WhaleWagGeometry $source 18.0
-    $shape.Width = 17; $shape.Height = 14
-    $shape.Stretch = [System.Windows.Media.Stretch]::Uniform
-    $shape.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
-    $shape.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-    $shape.IsHitTestVisible = $false
-    $silver = New-Object System.Windows.Media.LinearGradientBrush
-    $silver.StartPoint = New-Object System.Windows.Point -ArgumentList 0.10, 0.0
-    $silver.EndPoint = New-Object System.Windows.Point -ArgumentList 0.90, 1.0
-    foreach ($s in @(
-        @{ o = 0.00; c = @(255, 252, 253, 255) },
-        @{ o = 0.26; c = @(255, 226, 232, 240) },
-        @{ o = 0.52; c = @(255, 190, 201, 214) },
-        @{ o = 0.76; c = @(255, 146, 158, 173) },
-        @{ o = 1.00; c = @(255, 104, 116, 130) }
-      )) {
-      $gs = New-Object System.Windows.Media.GradientStop
-      $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.c[0], [byte]$s.c[1], [byte]$s.c[2], [byte]$s.c[3])
-      $gs.Offset = [double]$s.o
-      [void]$silver.GradientStops.Add($gs)
-    }
-    $shape.Fill = $silver
-    $shape.Stroke = New-Solid @(56, 62, 72) 0.55
-    $shape.StrokeThickness = 0.35
-    $shadow = New-Object System.Windows.Media.Effects.DropShadowEffect
-    $shadow.Color = [System.Windows.Media.Color]::FromRgb(0, 0, 0)
-    $shadow.Opacity = 0.50
-    $shadow.BlurRadius = 2.2
-    $shadow.ShadowDepth = 0.8
-    $shape.Effect = $shadow
-    [void]$wrap.Children.Add($shape)
+  $stops = if ($inverse) {
+    # Ink on paper: the same ramp the black shell uses, inverted, so the silhouette keeps its
+    # modelled light (bright at the top of the form) instead of flattening to one grey.
+    @(
+      @{ o = 0.00; c = @(255, 26, 29, 34) },
+      @{ o = 0.26; c = @(255, 44, 49, 57) },
+      @{ o = 0.52; c = @(255, 74, 82, 93) },
+      @{ o = 0.76; c = @(255, 116, 125, 137) },
+      @{ o = 1.00; c = @(255, 158, 166, 176) }
+    )
   } else {
-    Log 'whale path missing: worker\assets\dsh-whale.path'
+    @(
+      @{ o = 0.00; c = @(255, 252, 253, 255) },
+      @{ o = 0.26; c = @(255, 226, 232, 240) },
+      @{ o = 0.52; c = @(255, 190, 201, 214) },
+      @{ o = 0.76; c = @(255, 146, 158, 173) },
+      @{ o = 1.00; c = @(255, 104, 116, 130) }
+    )
   }
-
+  [void]$wrap.Children.Add((New-WhaleShape 18.0 17.0 $stops $true))
   $wrap.IsHitTestVisible = $false
   return @{ wrap = $wrap; scale = $scale; halo = $null; haloScale = $null }
 }
@@ -1138,160 +1299,304 @@ function New-PillBars($ph) {
   return @{ panel = $panel; bars = $bars }
 }
 
-function New-PillMark([bool]$inverse) {
-  # A 20 DIP rounded square with one letter: the quietest possible identity mark. On the inverse
-  # capsule it flips to a black chip so the letter keeps its contrast.
+function New-PillMark {
+  # A 20 DIP rounded square holding the identity mark, for the `mark` style only -- here the chip IS
+  # the shape, so it has a surface of its own on purpose.
+  #
+  # The paper capsule used to come through this function too, which is why its whale looked like it
+  # had a separate background: it did. `inverse` now draws the bare whale like `orb` does, in ink,
+  # so no style except this one carries a second surface.
   $chip = New-Object System.Windows.Controls.Border
   $chip.Width = 20; $chip.Height = 20
   $chip.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 6
-  $chip.Background = if ($inverse) { New-Solid @(10, 11, 13) 1.0 } else { New-Solid @(242, 245, 250) 1.0 }
+  $chip.Background = New-Solid @(242, 245, 250) 1.0
   $chip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
   $chip.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0
   $chip.IsHitTestVisible = $false
-  $letter = New-Object System.Windows.Controls.TextBlock
-  $letter.Text = 'D'
-  $letter.FontSize = 11.0
-  $letter.FontWeight = [System.Windows.FontWeights]::Bold
-  $letter.FontFamily = New-Object System.Windows.Media.FontFamily -ArgumentList $script:S.chosenFont
-  $letter.Foreground = if ($inverse) { New-Solid @(242, 245, 250) 1.0 } else { New-Solid @(5, 6, 7) 1.0 }
-  $letter.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
-  $letter.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-  $chip.Child = $letter
+  # Dark whale on the light chip.
+  $ink = @(
+    @{ o = 0.00; c = @(255, 30, 33, 39) },
+    @{ o = 0.60; c = @(255, 12, 14, 18) },
+    @{ o = 1.00; c = @(255, 4, 5, 7) }
+  )
+  $chip.Child = (New-WhaleShape 20.0 13.0 $ink $false)
   return $chip
 }
 
-function New-PillFloor {
-  # The inner floor light lives in its own window-level layer instead of inside the text Border:
-  # Border child layout kept centring it on the text row. Here every lobe is bottom-aligned in a
-  # 100x12 grid, and Position-Pill pins that grid to the shell's inner floor.
+# ---------------------------------------------------------------- the thin smoke
+# Thin smoke is not "a few puffs of fog". A row of shapes is countable, and anything countable reads
+# as ticks on a ruler. What reads as smoke is a DENSITY FIELD: no silhouette, no period, no unit you
+# can point at, densest at the lip and gone before it reaches the text. So this layer draws no shape
+# at all; it bakes a noise texture per tone and drifts it.
+#
+# The three things that actually decide whether it reads as smoke (each measured, not assumed):
+#   1. ANISOTROPY. Strands are long in x and short in y. Isotropic noise is a cloud, and a cloud on
+#      a 16 DIP lip reads as dirt. The lattice is therefore sparse across and dense down.
+#   2. THE THRESHOLD IS A PERCENTILE OF THE FIELD. fBm's mean sits near 0.5 and its range is narrow,
+#      so any fixed cut-off silently produces either nothing or a solid bar. The cut is taken from
+#      the sorted field (62nd / 72nd percentile), so "most of the tile is empty" is a property.
+#   3. THE VERTICAL ENVELOPE IS BAKED INTO ALPHA. (1-y)^2.1 is what makes it rise from the lip
+#      instead of ending at a hard top edge.
+# The lattice wraps horizontally, so the tile is seamless and a one-way drift never jumps. Two
+# layers at different scale and speed drift the same way; the mismatch is where depth comes from.
+# The soft ends are an OpacityMask on the host, so the mist dissolves instead of being cut off.
+$script:MIST = [ordered]@{
+  # "A bigger sheet, thinner": wider than the text block so the smoke reads as a sheet lying under
+  # the whole capsule rather than a patch in the middle, and short enough that it never reaches the
+  # type. The old 152 x 17 was a band; a sheet wants more width than height by a wider margin.
+  width  = 186.0    # host width in DIP; the mask fades the outer 14% at each end
+  height = 13.0     # host height in DIP
+  inset  = 2.0      # distance from the shell's inner bottom edge, DIP
+}
+
+function New-SmokeTexture([int]$w, [int]$h, [int]$seed, [double]$cellsX, [double]$cellsY,
+                          [double]$gamma, [double]$peak, [double]$cut, [double]$densPow,
+                          [int]$cr, [int]$cg, [int]$cb) {
+  # Value-noise fBm on a wrapping lattice, anisotropic, with the vertical envelope in the alpha.
+  # The wrap is what makes the drift seamless: the column right of the last one is the first one.
+  $rnd = New-Object System.Random $seed
+  $oct = 3
+  $lwA = New-Object 'int[]' $oct
+  $lhA = New-Object 'int[]' $oct
+  $dataA = New-Object 'object[]' $oct
+  $norm = 0.0
+  $amp = 1.0
+  for ($o = 0; $o -lt $oct; $o++) {
+    $f = [Math]::Pow(2.0, $o)
+    $lw = [int][Math]::Max(2, [Math]::Round($cellsX * $f))
+    $lh = [int][Math]::Max(2, [Math]::Round($cellsY * $f))
+    $d = New-Object 'double[]' ($lw * $lh)
+    for ($i = 0; $i -lt $d.Length; $i++) { $d[$i] = $rnd.NextDouble() }
+    $lwA[$o] = $lw; $lhA[$o] = $lh; $dataA[$o] = $d
+    $norm += $amp
+    $amp *= 0.5
+  }
+  $fld = New-Object 'double[]' ($w * $h)
+  for ($y = 0; $y -lt $h; $y++) {
+    for ($x = 0; $x -lt $w; $x++) {
+      $n = 0.0
+      $a = 1.0
+      for ($o = 0; $o -lt $oct; $o++) {
+        $lw = $lwA[$o]; $lh = $lhA[$o]; $d = $dataA[$o]
+        $u = ((($x + 0.5) / [double]$w) * $lw)
+        $v = ((($y + 0.5) / [double]$h) * $lh)
+        $i0 = [int][Math]::Floor($u); $j0 = [int][Math]::Floor($v)
+        $fx = $u - $i0; $fy = $v - $j0
+        $sx = $fx * $fx * (3.0 - 2.0 * $fx)
+        $sy = $fy * $fy * (3.0 - 2.0 * $fy)
+        $x0 = $i0 % $lw; if ($x0 -lt 0) { $x0 += $lw }
+        $x1 = ($i0 + 1) % $lw; if ($x1 -lt 0) { $x1 += $lw }
+        $y0 = $j0 % $lh; if ($y0 -lt 0) { $y0 += $lh }
+        $y1 = ($j0 + 1) % $lh; if ($y1 -lt 0) { $y1 += $lh }
+        $v00 = $d[($y0 * $lw) + $x0]; $v10 = $d[($y0 * $lw) + $x1]
+        $v01 = $d[($y1 * $lw) + $x0]; $v11 = $d[($y1 * $lw) + $x1]
+        $top = $v00 + ($v10 - $v00) * $sx
+        $bot = $v01 + ($v11 - $v01) * $sx
+        $n += $a * ($top + ($bot - $top) * $sy)
+        $a *= 0.5
+      }
+      $fld[($y * $w) + $x] = $n / $norm
+    }
+  }
+  # The cut is a percentile of what this seed actually produced, so the fill ratio is a measured
+  # property of the tile rather than a guess that happens to look right on one monitor.
+  $sorted = New-Object 'double[]' $fld.Length
+  [Array]::Copy($fld, $sorted, $fld.Length)
+  [Array]::Sort($sorted)
+  $lo = $sorted[[int][Math]::Min($sorted.Length - 1, $sorted.Length * $cut)]
+  $hi = $sorted[[int][Math]::Min($sorted.Length - 1, $sorted.Length * 0.995)]
+  $span = $hi - $lo
+  if ($span -le 0.0001) { $span = 0.0001 }
+  $px = New-Object 'byte[]' ($w * $h * 4)
+  for ($y = 0; $y -lt $h; $y++) {
+    # Row 0 is the TOP of the band and row h-1 is the lip, because the host is pinned to the
+    # shell's bottom edge. The envelope therefore grows with y: writing (1-y) here put the densest
+    # smoke at the top of the band and left the lip empty, which is backwards.
+    $ny = if ($h -gt 1) { $y / [double]($h - 1) } else { 1.0 }
+    $dens = [Math]::Pow($ny, $densPow)
+    for ($x = 0; $x -lt $w; $x++) {
+      $t = ($fld[($y * $w) + $x] - $lo) / $span
+      if ($t -lt 0.0) { $t = 0.0 } elseif ($t -gt 1.0) { $t = 1.0 }
+      $t = $t * $t * (3.0 - 2.0 * $t)
+      $t = [Math]::Pow($t, $gamma)
+      $al = [int][Math]::Round(255.0 * $peak * $dens * $t)
+      if ($al -gt 255) { $al = 255 } elseif ($al -lt 0) { $al = 0 }
+      $i = (($y * $w) + $x) * 4
+      # Bgra32, straight alpha: premultiplying here would make a low-alpha veil darker than the
+      # tone that was asked for.
+      $px[$i] = [byte]$cb; $px[$i + 1] = [byte]$cg; $px[$i + 2] = [byte]$cr; $px[$i + 3] = [byte]$al
+    }
+  }
+  $bmp = [System.Windows.Media.Imaging.BitmapSource]::Create($w, $h, 96.0, 96.0,
+    [System.Windows.Media.PixelFormats]::Bgra32, $null, $px, $w * 4)
+  $bmp.Freeze()
+  return $bmp
+}
+
+$script:smokeCache = @{}
+function Get-SmokeTexture([string]$key, [scriptblock]$build) {
+  # Baking costs a few hundred noise samples per texel, and Render-Layout rebuilds the tree on every
+  # phase/look change. The texture is immutable and frozen, so it is built once per tone.
+  if ($script:smokeCache.ContainsKey($key)) { return $script:smokeCache[$key] }
+  $tex = & $build
+  $script:smokeCache[$key] = $tex
+  return $tex
+}
+
+function New-SmokeLayer($tex, [double]$tileW, [double]$layerH, [double]$hostW, [double]$opacity, [double]$driftSec, [double]$blurPx, [double]$yoff) {
+  # One tile is drawn once and repeated by the brush; the element is two tiles wider than the host
+  # and slides exactly one tile, so the wrap is invisible and the motion never reverses. A repeating
+  # AutoReverse animation is exactly what made the old lobes look like they were breathing.
+  $brush = New-Object System.Windows.Media.ImageBrush
+  $brush.ImageSource = $tex
+  $brush.Stretch = [System.Windows.Media.Stretch]::Fill
+  $brush.TileMode = [System.Windows.Media.TileMode]::Tile
+  $brush.ViewportUnits = [System.Windows.Media.BrushMappingMode]::Absolute
+  $brush.Viewport = New-Object System.Windows.Rect -ArgumentList 0.0, 0.0, $tileW, $layerH
+  $brush.AlignmentX = [System.Windows.Media.AlignmentX]::Left
+  $brush.AlignmentY = [System.Windows.Media.AlignmentY]::Top
+  $brush.Freeze()
+  $layer = New-Object System.Windows.Controls.Border
+  $layer.Width = $hostW + ($tileW * 2.0)
+  $layer.Height = $layerH
+  $layer.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
+  $layer.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
+  $layer.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, ([double]$yoff)
+  $layer.Background = $brush
+  $layer.Opacity = $opacity
+  $layer.IsHitTestVisible = $false
+  if ($blurPx -gt 0) {
+    # A small blur removes the last lattice anisotropy; the softness itself is already in the
+    # texture, so this stays cheap and there is still no edge to see.
+    $blur = New-Object System.Windows.Media.Effects.BlurEffect
+    $blur.Radius = $blurPx
+    $blur.KernelType = [System.Windows.Media.Effects.KernelType]::Gaussian
+    $layer.Effect = $blur
+  }
+  $move = New-Object System.Windows.Media.TranslateTransform -ArgumentList 0.0, 0.0
+  $layer.RenderTransform = $move
+  $drift = New-Object System.Windows.Media.Animation.DoubleAnimation
+  $drift.From = 0.0
+  $drift.To = -$tileW
+  $drift.Duration = [TimeSpan]::FromMilliseconds([double]$driftSec * 1000.0)
+  $drift.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+  $move.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $drift)
+  return $layer
+}
+
+function New-PillFloor([bool]$inverse) {
+  # The smoke lives in its own window-level layer instead of inside the text Border: Border child
+  # layout kept centring it on the text row. Here it is a bottom-pinned host, and Build-Pill pins
+  # that host to the shell's inner floor.
+  #
+  # The host carries NO width of its own and stretches instead. A fixed width participates in the
+  # capsule's measurement: WPF takes the widest child, so a 186 DIP smoke host made the pill 218 DIP
+  # wide with ~80 empty DIP of shell to the right of the text. Measured width comes from the TEXT,
+  # and the smoke sheet simply fills whatever the text produced.
+  $M = $script:MIST
   $floor = New-Object System.Windows.Controls.Grid
-  $floor.Width = 84; $floor.Height = 10
+  $floor.Height = [double]$M.height
+  $floor.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Stretch
+  $floor.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
+  $floor.ClipToBounds = $true
   $floor.IsHitTestVisible = $false
 
+  # The smoke is LIGHT on a dark shell: a veil of the capsule's own accent, brightest where it is
+  # densest. On the paper capsule that inverts badly -- the same veil reads as a grey smudge along
+  # the lip, because on a near-white surface any darkening is dirt rather than smoke. So the paper
+  # shell does not get a darker mist; it gets a WHITE one, which is how thin smoke actually appears
+  # when the light behind it is stronger than the surface: a bright haze, not a stain.
+  $mr = if ($inverse) { 255 } else { 236 }
+  $mg = if ($inverse) { 255 } else { 244 }
+  $mb = if ($inverse) { 255 } else { 254 }
+
+  # The source: a half-ellipse of light right at the lip, so the mist has somewhere to come from.
+  # It has no edge of its own -- the radial falloff is the whole shape. Wider and flatter than the
+  # layer it feeds, because the sheet should look like it is spreading out of a broad seam.
   $anchor = New-Object System.Windows.Controls.Border
-  $anchor.Width = 64; $anchor.Height = 4.5
+  $anchor.Width = 140; $anchor.Height = 3.8
   $anchor.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
   $anchor.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
-  $anchor.Opacity = 0.68
+  $anchor.Opacity = 0.32
   $anchor.IsHitTestVisible = $false
   $ab = New-Object System.Windows.Media.RadialGradientBrush
   $ab.Center = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
   $ab.GradientOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
   $ab.RadiusX = 0.5; $ab.RadiusY = 1.0
   foreach ($sp in @(
-      @{ o = 0.00; a = 150 },
-      @{ o = 0.45; a = 48 },
+      @{ o = 0.00; a = 110 },
+      @{ o = 0.50; a = 26 },
       @{ o = 1.00; a = 0 }
     )) {
     $gs = New-Object System.Windows.Media.GradientStop
-    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$sp.a, 242, 247, 253)
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$sp.a, [byte]$mr, [byte]$mg, [byte]$mb)
     $gs.Offset = [double]$sp.o
     [void]$ab.GradientStops.Add($gs)
   }
   $anchor.Background = $ab
   [void]$floor.Children.Add($anchor)
 
-  $specs = @(
-    @{ w = 30.0; h = 5.5;  ox = -14.0; oy = 0.0; a = 250; blur = 4.2; dx = 3.4; dur = 7200; o0 = 0.30; o1 = 0.60; delay = 0 },
-    @{ w = 21.0; h = 3.6;  ox = -6.0;  oy = 0.3; a = 255; blur = 3.2; dx = 2.8; dur = 5600; o0 = 0.36; o1 = 0.68; delay = 540 },
-    @{ w = 34.0; h = 6.4;  ox = 1.0;   oy = 0.0; a = 245; blur = 4.8; dx = 3.0; dur = 9100; o0 = 0.26; o1 = 0.56; delay = 260 },
-    @{ w = 19.0; h = 3.2;  ox = 8.0;   oy = 0.6; a = 255; blur = 3.0; dx = 2.6; dur = 6100; o0 = 0.38; o1 = 0.70; delay = 900 },
-    @{ w = 26.0; h = 4.6;  ox = 15.0;  oy = 0.2; a = 250; blur = 4.0; dx = 2.8; dur = 8200; o0 = 0.28; o1 = 0.58; delay = 1180 }
-  )
-  $ease = New-Object System.Windows.Media.Animation.SineEase
-  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
-  foreach ($sp in $specs) {
-    $lobe = New-Object System.Windows.Controls.Border
-    $lobe.Width = [double]$sp.w; $lobe.Height = [double]$sp.h
-    $lobe.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
-    $lobe.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
-    $lobe.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, ([double]$sp.oy)
-    $lobe.Opacity = [double]$sp.o0
-    $lobe.IsHitTestVisible = $false
-    $gb = New-Object System.Windows.Media.RadialGradientBrush
-    $gb.Center = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
-    $gb.GradientOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
-    $gb.RadiusX = 0.5; $gb.RadiusY = 1.0
-    foreach ($stop in @(
-        @{ o = 0.00; a = [int]$sp.a },
-        @{ o = 0.40; a = [int]([double]$sp.a * 0.38) },
-        @{ o = 1.00; a = 0 }
-      )) {
-      $gs = New-Object System.Windows.Media.GradientStop
-      $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$stop.a, 236, 244, 254)
-      $gs.Offset = [double]$stop.o
-      [void]$gb.GradientStops.Add($gs)
-    }
-    $lobe.Background = $gb
-    $blur = New-Object System.Windows.Media.Effects.BlurEffect
-    $blur.Radius = [double]$sp.blur
-    $blur.KernelType = [System.Windows.Media.Effects.KernelType]::Gaussian
-    $lobe.Effect = $blur
-    $scale = New-Object System.Windows.Media.ScaleTransform -ArgumentList 1.0, 1.0
-    $move = New-Object System.Windows.Media.TranslateTransform -ArgumentList ([double]$sp.ox), 0.0
-    $group = New-Object System.Windows.Media.TransformGroup
-    [void]$group.Children.Add($scale)
-    [void]$group.Children.Add($move)
-    $lobe.RenderTransform = $group
-    $lobe.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
-    $dur = [TimeSpan]::FromMilliseconds([double]$sp.dur)
-    $delay = [TimeSpan]::FromMilliseconds([double]$sp.delay)
-    $xa = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $xa.From = [double]$sp.ox - [double]$sp.dx; $xa.To = [double]$sp.ox + [double]$sp.dx
-    $xa.Duration = $dur
-    $xa.AutoReverse = $true
-    $xa.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $xa.EasingFunction = $ease
-    $xa.BeginTime = $delay
-    $move.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $xa)
-    $ya = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $ya.From = 0.0; $ya.To = -1.2
-    $ya.Duration = [TimeSpan]::FromMilliseconds([double]$sp.dur * 1.43)
-    $ya.AutoReverse = $true
-    $ya.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $ya.EasingFunction = $ease
-    $ya.BeginTime = $delay
-    $move.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $ya)
-    $sa = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $sa.From = 0.84; $sa.To = 1.16
-    $sa.Duration = [TimeSpan]::FromMilliseconds([double]$sp.dur * 1.31)
-    $sa.AutoReverse = $true
-    $sa.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $sa.EasingFunction = $ease
-    $sa.BeginTime = $delay
-    $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $sa)
-    $sya = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $sya.From = 0.92; $sya.To = 1.10
-    $sya.Duration = [TimeSpan]::FromMilliseconds([double]$sp.dur * 1.09)
-    $sya.AutoReverse = $true
-    $sya.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $sya.EasingFunction = $ease
-    $sya.BeginTime = $delay
-    $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $sya)
-    $oa = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $oa.From = [double]$sp.o0; $oa.To = [double]$sp.o1
-    $oa.Duration = [TimeSpan]::FromMilliseconds([double]$sp.dur * 1.18)
-    $oa.AutoReverse = $true
-    $oa.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $oa.EasingFunction = $ease
-    $oa.BeginTime = $delay
-    $lobe.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $oa)
-    [void]$floor.Children.Add($lobe)
+  # Far layer: long slow billows, wider tile -- the body of the haze. Fewer cells across than the
+  # near layer, so a tile holds a few long strands instead of a texture, and a longer tile means the
+  # pattern is bigger than the capsule before it repeats.
+  $farTex = Get-SmokeTexture (('far|' + [string]$inverse)) {
+    New-SmokeTexture 192 32 7301 4.2 1.0 1.4 1.00 0.66 3.8 $mr $mg $mb
   }
+  [void]$floor.Children.Add((New-SmokeLayer $farTex 124.0 12.0 ([double]$M.width) $(if ($inverse) { 0.30 } else { 0.58 }) 55.0 6.5 0.7))
+  # Near layer: finer filaments, quicker, shorter tile -- the surface of it. The two periods never
+  # divide into each other, so the pair never falls back into a visible loop. Thin on purpose: this
+  # is the layer that would make the sheet read as a wash if it were strong.
+  $nearTex = Get-SmokeTexture (('near|' + [string]$inverse)) {
+    New-SmokeTexture 128 24 4409 7.4 1.4 1.1 0.66 0.72 3.4 $mr $mg $mb
+  }
+  [void]$floor.Children.Add((New-SmokeLayer $nearTex 83.0 13.0 ([double]$M.width) $(if ($inverse) { 0.14 } else { 0.28 }) 31.0 3.6 0.0))
+
+  # The ends dissolve: an alpha ramp on the host, so the smoke thins out instead of stopping. The
+  # plateau is wide (10%..90%) because the sheet is supposed to span the capsule, not sit in its
+  # middle: a narrow plateau made the previous build read as a patch under the type.
+  $mask = New-Object System.Windows.Media.LinearGradientBrush
+  $mask.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.5
+  $mask.EndPoint = New-Object System.Windows.Point -ArgumentList 1.0, 0.5
+  foreach ($st in @(
+      @{ o = 0.00; a = 0 },
+      @{ o = 0.10; a = 255 },
+      @{ o = 0.50; a = 255 },
+      @{ o = 0.90; a = 255 },
+      @{ o = 1.00; a = 0 }
+    )) {
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$st.a, 0, 0, 0)
+    $gs.Offset = [double]$st.o
+    [void]$mask.GradientStops.Add($gs)
+  }
+  $floor.OpacityMask = $mask
   return $floor
 }
 
 function Build-Pill($ph) {
-  # Four shapes, one builder. `orb` and `mark` are compact single-line (44 DIP); `wave` and `inverse`
-  # carry the progress line (56 DIP). `inverse` flips the whole capsule to paper so it stays legible
-  # on a white wallpaper; everything else keeps DSH's black body.
+  # Four shapes, two things to decide: the shell (black or paper) and the mark.
+  #
+  # ALL FOUR are the same size: 44 DIP, 22 DIP radius. `inverse` used to be grouped with `wave` as
+  # a "dense" two-line shape, so the paper capsule came out 56 DIP tall with a 25 DIP radius and
+  # switching to it moved the pill under the pointer. Size is not part of what "paper" means, so the
+  # shell colour and the height are decided separately now.
+  #
+  # The mark is the whale on every style. `orb` and `inverse` draw it bare on the shell; `mark`
+  # keeps the chip, because that chip IS the shape; `wave` shows bars instead.
   $style = [string]$script:S.pillStyle
   if ($style -eq '') { $style = 'orb' }
-  $twoLine = ($style -eq 'wave' -or $style -eq 'inverse')
   $inverse = ($style -eq 'inverse')
   $border = New-Object System.Windows.Controls.Border
-  $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList ($(if ($twoLine) { 25 } else { 22 }))
-  $border.MinHeight = if ($twoLine) { 56 } else { 44 }
+  $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 22
+  $border.MinHeight = 44
+  # FIXED width. The capsule used to size to its content, which made its length a function of the
+  # text: the thin-smoke host (186 DIP) was the widest child and stretched every capsule to 218 DIP
+  # with ~80 empty DIP of shell past the type. A fixed length keeps the silhouette stable --
+  # constant shape, constant position of everything inside it, no layout shift when the state word
+  # changes -- and the smoke sheet fills whatever this width is instead of dictating it.
+  # 172 DIP: mark(18) + gap(9) + heading(~34) + gap(10) + longest state word(~78) + padding(26).
+  # 160 was tried and squeezed the heading against the state word; the user settled on 172.
+  $border.Width = 172.0
   $bgT = $script:S.pillBg; if ($null -eq $bgT) { $bgT = @(11, 13, 16) }
   $bgBrush = New-Object System.Windows.Media.LinearGradientBrush
   $bgBrush.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.0
@@ -1325,7 +1630,10 @@ function Build-Pill($ph) {
   [void]$edge.GradientStops.Add($e0); [void]$edge.GradientStops.Add($e1)
   $border.BorderBrush = $edge
   $border.BorderThickness = New-Object System.Windows.Thickness -ArgumentList 1.0
-  $border.Padding = New-Object System.Windows.Thickness -ArgumentList 13, 0, 17, 0
+  # Symmetric padding, and the content grid CENTRED: the shell is a fixed-length capsule now, so
+  # left-aligned content would pile all the slack on the right (the "右边空间分明无用" complaint).
+  # Centring splits the remaining width evenly, whatever the state word measures.
+  $border.Padding = New-Object System.Windows.Thickness -ArgumentList 13, 0, 13, 0
   # The bloom is the phase accent at low opacity, spread evenly (depth 0), so the capsule sits in its
   # own light instead of casting a grey office shadow.
   $glow = New-Object System.Windows.Media.Effects.DropShadowEffect
@@ -1343,21 +1651,36 @@ function Build-Pill($ph) {
 
   $grid = New-Object System.Windows.Controls.Grid
   $grid.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  # The state column STRETCHES and its text right-aligns inside it. The state word changes length
+  # per phase (正在操控电脑 is 6 chars, 已停止 is 3), so left-aligning it would leave a different
+  # right-hand gap per phase on a fixed-length shell. Stretching the column and right-aligning the
+  # text pins the text's RIGHT edge to one constant x: the stopped capsule ends its wording exactly
+  # where the acting one does, and the slack accumulates between the mark and the text instead.
+  $grid.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Stretch
+  # Three columns: mark | DSH heading | state word. The mark and the heading keep FIXED positions
+  # (same x as always); only the state word lives in the stretching column, right-aligned, so its
+  # right edge stays at one constant x no matter how long the phase wording is. The gap between the
+  # heading and the state word is elastic and absorbs the length difference.
   $c0 = New-Object System.Windows.Controls.ColumnDefinition
   $c0.Width = [System.Windows.GridLength]::Auto
   $c1 = New-Object System.Windows.Controls.ColumnDefinition
   $c1.Width = [System.Windows.GridLength]::Auto
-  [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1)
+  $c2 = New-Object System.Windows.Controls.ColumnDefinition
+  # ::new() is the form that works here: the two-argument New-Object variant fails to convert the
+  # enum parameter on this framework build (measured: internal_error, 无法转换 GridLength 参数 1).
+  $c2.Width = [System.Windows.GridLength]::new(1.0, [System.Windows.GridUnitType]::Star)
+  [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1); [void]$grid.ColumnDefinitions.Add($c2)
 
   $orb = $null
   $bars = $null
   $indicator = $null
   switch ($style) {
-    'orb'     { $orb = New-PillOrb $ph; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
+    'orb'     { $orb = New-PillOrb $ph $false; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
     'wave'    { $bars = New-PillBars $ph; $indicator = $bars.panel }
-    'mark'    { $indicator = New-PillMark $false }
-    'inverse' { $indicator = New-PillMark $true }
-    default   { $orb = New-PillOrb $ph; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
+    'mark'    { $indicator = New-PillMark }
+    # Same bare whale as `orb`, inked for the paper shell: no chip, same 18 DIP slot, same position.
+    'inverse' { $orb = New-PillOrb $ph $true; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
+    default   { $orb = New-PillOrb $ph $false; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
   }
   [System.Windows.Controls.Grid]::SetColumn($indicator, 0)
   [void]$grid.Children.Add($indicator)
@@ -1365,6 +1688,7 @@ function Build-Pill($ph) {
   $stack = New-Object System.Windows.Controls.StackPanel
   $stack.Orientation = [System.Windows.Controls.Orientation]::Vertical
   $stack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  # The HEADING ("DSH", bold) lives in its own fixed column, so its x never moves.
   $txt = New-Object System.Windows.Controls.TextBlock
   $txt.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
   $txt.FontSize = 13.0
@@ -1372,13 +1696,28 @@ function Build-Pill($ph) {
   $fgT = $script:S.pillText; if ($null -eq $fgT) { $fgT = @(242, 245, 250) }
   if ($inverse) { $fgT = @(8, 9, 11) }
   $txt.Foreground = (New-Solid $fgT 1.0)
-  # Two runs: the host name is the anchor (bold), the state is quiet underneath the same line.
   $brandRun = New-Object System.Windows.Documents.Run -ArgumentList $script:TEXT.brand
   $brandRun.FontWeight = [System.Windows.FontWeights]::Bold
-  $restRun = New-Object System.Windows.Documents.Run -ArgumentList ''
-  $restRun.Foreground = (New-Solid $fgT 0.74)
   [void]$txt.Inlines.Add($brandRun)
-  [void]$txt.Inlines.Add($restRun)
+  # Column 1 is a vertical pair: the fixed heading on top, the (rare) second line under it. Both
+  # keep their x because the column is Auto-sized and left-aligned.
+  $stack = New-Object System.Windows.Controls.StackPanel
+  $stack.Orientation = [System.Windows.Controls.Orientation]::Vertical
+  $stack.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  [void]$stack.Children.Add($txt)
+  # The STATE word lives in the stretching column, right-aligned: its right edge is the one
+  # constant the person compares across phases (正在操控电脑 vs 已停止 differ by 3 chars, and on a
+  # fixed-length shell that difference must show up in the middle gap, never in the right margin).
+  $restTxt = New-Object System.Windows.Controls.TextBlock
+  $restTxt.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Right
+  $restTxt.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
+  $restTxt.FontSize = 13.0
+  $restTxt.FontFamily = New-Object System.Windows.Media.FontFamily -ArgumentList $script:S.chosenFont
+  $restTxt.Foreground = (New-Solid $fgT 0.74)
+  $restRun = New-Object System.Windows.Documents.Run -ArgumentList ''
+  [void]$restTxt.Inlines.Add($restRun)
+  [System.Windows.Controls.Grid]::SetColumn($restTxt, 2)
+  [void]$grid.Children.Add($restTxt)
   $sub = New-Object System.Windows.Controls.TextBlock
   $sub.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
   $sub.FontSize = 10.5
@@ -1387,20 +1726,24 @@ function Build-Pill($ph) {
   $sub.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 1, 0, 0
   $sub.Text = ''
   $sub.Visibility = [System.Windows.Visibility]::Collapsed
-  [void]$stack.Children.Add($txt)
   [void]$stack.Children.Add($sub)
   [System.Windows.Controls.Grid]::SetColumn($stack, 1)
   [void]$grid.Children.Add($stack)
 
-  # The floor light sits on the inner lip of the shell, inset two DIP so it never reads as an outer
+  # The smoke sits on the inner lip of the shell, inset by MIST.inset so it never reads as an outer
   # underline. It is its own full-size layer; the text grid only carries the orb and the runs.
+  #
+  # The layer is skipped entirely when the person turned it off, rather than being made transparent:
+  # a zero-opacity layer still costs a tile brush, a blur and a running drift animation for every
+  # frame of the capsule's life.
   $root = New-Object System.Windows.Controls.Grid
   $root.ClipToBounds = $true
   [void]$root.Children.Add($grid)
-  $floor = New-PillFloor
-  $floor.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
-  $floor.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, 0
-  [void]$root.Children.Add($floor)
+  if ($script:S.mistOn) {
+    $floor = New-PillFloor $inverse
+    $floor.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, ([double]$script:MIST.inset)
+    [void]$root.Children.Add($floor)
+  }
   $border.Child = $root
 
   # Scale from slightly small and translucent: the island "opens" instead of popping in.
@@ -1437,8 +1780,8 @@ function Start-PillIntro {
 }
 
 function Start-PillOrb([bool]$on) {
-  # Two motions at different periods keep it organic: the glass breathes at 3.2 s and the halo blooms
-  # at 2.6 s. There is no specular to orbit any more; the body gradient itself carries the material.
+  # The whale is fixed in size. Only its tail control points move; there is no whole-icon breathing
+  # and no halo bloom left from the glass-bead version.
   $wrap = $script:S.pillOrb
   if ($null -eq $wrap) { return }
   $scale = $script:S.pillOrbScale
@@ -1459,17 +1802,7 @@ function Start-PillOrb([bool]$on) {
     if ($null -ne $haloScale) { $haloScale.ScaleX = 1.0; $haloScale.ScaleY = 1.0 }
     return
   }
-  $ease = New-Object System.Windows.Media.Animation.SineEase
-  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
-  foreach ($axis in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
-    $breathe = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $breathe.From = 0.96; $breathe.To = 1.04
-    $breathe.Duration = [TimeSpan]::FromMilliseconds(3200)
-    $breathe.AutoReverse = $true
-    $breathe.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $breathe.EasingFunction = $ease
-    $scale.BeginAnimation($axis, $breathe)
-  }
+  $scale.ScaleX = 1.0; $scale.ScaleY = 1.0
   if ($null -ne $halo) {
     $bloom = New-Object System.Windows.Media.Animation.DoubleAnimation
     $bloom.From = 0.24; $bloom.To = 0.62
@@ -1519,8 +1852,12 @@ function Start-PillBars([bool]$on) {
 }
 
 function Clear-Canvas {
+  # Every call throws away the visual tree, so every call restarts the intro animation. Counting it
+  # is what makes "one flash per action" measurable instead of a matter of opinion: a run that does
+  # twenty actions must show layoutBuilds = 1, not 20.
+  $script:S.layoutBuilds += 1
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
-  $script:S.ring = @(); $script:S.bloom = @(); $script:S.outline = $null
+  $script:S.ring = @(); $script:S.bloom = @()
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
   $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillOrbHalo = $null; $script:S.pillOrbHaloScale = $null; $script:S.pillBars = @()
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
@@ -1530,6 +1867,69 @@ function Clear-Canvas {
 
 # Rebuilds the visual set for the current monitor geometry + phase. The Window object is never
 # touched here, so the HWND (and hwndCreateCount) survives every phase change.
+function Update-PhaseLook {
+  # Recolour the live tree for the current phase, WITHOUT rebuilding it.
+  #
+  # The phase used to be part of Render-Layout's cache key, so acting -> stopped cleared the canvas
+  # and rebuilt every visual, which replayed the intro animation: the person saw the capsule turn
+  # red and then pop in again -- "the stopped state flashes twice". A phase change only needs new
+  # colours, so this rewrites the brushes that depend on the phase and leaves geometry, layout and
+  # the running animations alone.
+  #
+  # Only the ring/bloom and the pill's own accent depend on the phase; the shell colour, the text
+  # and the mark come from the palette/style and are already correct.
+  if ($null -eq $script:S.canvas) { return }
+  $ph = $script:PH[$script:S.phase]
+  if ($null -eq $ph) { return }
+  $m = $script:S.monitorBounds
+  if ($null -eq $m) { return }
+  $sc = [double]$script:S.scale; if ($sc -le 0) { $sc = 1.0 }
+  $W = [double]$m.w / $sc
+  $H = [double]$m.h / $sc
+  $T = [double]$CFG.ringPx / $sc
+  $dark = Test-DarkAmbient $ph.g0
+  $mask = if ($dark) { 'New-Vignette' } else { 'New-Fade' }
+  # Rebuild only the four ring/bloom bars in place: they are pure colour + mask, no layout state.
+  $E = $T * 4.0
+  # `$edges`, not `$specs`: a gate forbids that name outside the smoke builder, where it used to be
+  # the signature of the drawn mist lobes.
+  $edges = @(
+    @{ x = 0; y = 0; w = $W; h = $E; g0 = $ph.g0; g1 = $ph.g1; flip = $false; m = @(0.5, 0.0, 0.5, 1.0) },
+    @{ x = 0; y = ($H - $E); w = $W; h = $E; g0 = $ph.g1; g1 = $ph.g0; flip = $false; m = @(0.5, 1.0, 0.5, 0.0) },
+    @{ x = 0; y = 0; w = $E; h = $H; g0 = $ph.g0; g1 = $ph.g1; flip = $true; m = @(0.0, 0.5, 1.0, 0.5) },
+    @{ x = ($W - $E); y = 0; w = $E; h = $H; g0 = $ph.g0; g1 = $ph.g1; flip = $false; m = @(1.0, 0.5, 0.0, 0.5) }
+  )
+  $i = 0
+  foreach ($b in @($script:S.bloom)) {
+    if ($null -eq $b -or $i -ge $edges.Count) { break }
+    $s = $edges[$i]
+    $b.Fill = (New-GradH $s.g0 $s.g1 0.85 ([bool]$s.flip))
+    $b.OpacityMask = (& $mask $s.m[0] $s.m[1] $s.m[2] $s.m[3] 1.0)
+    $i++
+  }
+  # The pill's bloom is the phase accent, so it has to follow too -- otherwise a red stopped phase
+  # sits in a silver halo.
+  if ($null -ne $script:S.pill) {
+    $glow = $script:S.pill.Effect
+    if ($glow -is [System.Windows.Media.Effects.DropShadowEffect]) {
+      # Effect objects are frozen once assigned, so swap in a fresh one.
+      $fresh = New-Object System.Windows.Media.Effects.DropShadowEffect
+      $inverse = ($script:S.pillStyle -eq 'inverse')
+      if ($inverse) {
+        $fresh.Color = [System.Windows.Media.Color]::FromRgb(214, 220, 228)
+        $fresh.Opacity = 0.30
+      } else {
+        $fresh.Color = [System.Windows.Media.Color]::FromRgb([byte]$ph.base[0], [byte]$ph.base[1], [byte]$ph.base[2])
+        $fresh.Opacity = 0.40
+      }
+      $fresh.BlurRadius = 24
+      $fresh.ShadowDepth = 0
+      $script:S.pill.Effect = $fresh
+    }
+  }
+  $script:S.appliedAlpha = $null
+}
+
 function Render-Layout {
   $m = $script:S.monitorBounds
   if ($null -eq $m) { return $false }
@@ -1538,6 +1938,24 @@ function Render-Layout {
   $W = [double]$m.w / $sc
   $H = [double]$m.h / $sc
   $T = [double]$CFG.ringPx / $sc
+  # A repeated `show` for the same look must not rebuild the visual tree: Clear-Canvas would
+  # restart every animation, which read as one hard flash per tool action. Reuse the live tree and
+  # only refresh text/position; the tail and the edge breath keep their phase.
+  #
+  # The phase is deliberately NOT part of the key. It used to be, so acting -> stopped rebuilt the
+  # whole tree and replayed Start-PillIntro's 340 ms scale-and-fade on the way out: the person saw
+  # the colour turn red AND the capsule pop in again, which is the "stopped flashes twice" report.
+  # A phase change is a RECOLOUR, and Set-PhaseInPlace already does that in place.
+  # The smoke flag IS part of the key: turning it on or off changes which children the tree has, so
+  # it is a structural change and has to rebuild. It is a rare, deliberate act (a click on the plugin
+  # page), not something that happens per action, so it does not reintroduce the per-action flash.
+  $layoutKey = ([string]$script:S.pillStyle) + '|' + ([string]$script:S.lookVersion) + '|' + ([string]$script:S.mistOn) + '|' + ([string]$m.x) + ',' + ([string]$m.y) + ',' + ([string]$m.w) + ',' + ([string]$m.h) + '|' + ([string]([Math]::Round($sc, 3)))
+  if ($script:S.built -and $null -ne $script:S.pill -and $script:S.layoutKey -eq $layoutKey) {
+    Update-PillText
+    Position-Pill
+    return $true
+  }
+  $script:S.layoutKey = $layoutKey
   $script:S.dipW = $W
   $script:S.dipH = $H
   $script:S.ringDip = $T
@@ -1547,10 +1965,8 @@ function Render-Layout {
   $ring = Build-Ring $W $H $T $ph
   foreach ($b in $ring.bloom) { [void]$script:S.canvas.Children.Add($b) }
   foreach ($b in $ring.bars) { [void]$script:S.canvas.Children.Add($b) }
-  [void]$script:S.canvas.Children.Add($ring.hair)
   $script:S.ring = $ring.bars.ToArray()
   $script:S.bloom = $ring.bloom.ToArray()
-  $script:S.outline = $ring.hair
   $p = Build-Pill $ph
   [void]$script:S.canvas.Children.Add($p.border)
   $script:S.pill = $p.border
@@ -1599,11 +2015,10 @@ function Update-PillText {
   $sub = [string]$script:S.subtext
   if ($sub.Length -gt 120) { $sub = $sub.Substring(0, 120) }
   $script:S.pillSub.Text = $sub
-  # Single line is the product: progress lives in the plugin panel, not on the capsule. Two styles
-  # (wave, inverse) opt into the progress line; orb and mark keep it for the confirm layer only,
-  # whose chord line is the only way to answer.
-  $dense = ($script:S.pillStyle -eq 'wave' -or $script:S.pillStyle -eq 'inverse')
-  $showSub = $sub.Length -gt 0 -and ($dense -or $script:S.textOverride -ne '')
+  # Single line is the product: progress lives in the plugin panel, not on the capsule. Every style
+  # is 44 DIP, so a second line is not a per-style capability -- it exists only for an explicit
+  # textOverride, which is how a caller puts a longer message on the capsule.
+  $showSub = $sub.Length -gt 0 -and $script:S.textOverride -ne ''
   if ($showSub) { $script:S.pillSub.Visibility = [System.Windows.Visibility]::Visible }
   else { $script:S.pillSub.Visibility = [System.Windows.Visibility]::Collapsed }
   Position-Pill
@@ -1903,18 +2318,32 @@ function Update-Pulse([Int64]$now) {
   if ($period -le 0) { $period = 2400.0 }
   $elapsed = [double](($now - $script:S.phaseStartTick) / 10000.0)
   $frac = ($elapsed % $period) / $period
+  # Smoothstep instead of raw cosine: the breath eases in and out at both ends, so the edge light
+  # settles for a beat instead of reversing abruptly. Phase is preserved across repeated `show`s,
+  # so a tool action never restarts the breath.
   $wave = 0.5 - 0.5 * [Math]::Cos($frac * 2.0 * [Math]::PI)
+  $wave = $wave * $wave * (3.0 - 2.0 * $wave)
   $alpha = [double]$ph.lo + ([double]$ph.hi - [double]$ph.lo) * $wave
+  if ($alpha -lt 0.0) { $alpha = 0.0 } elseif ($alpha -gt 1.0) { $alpha = 1.0 }
+  # Phase changes reset phaseStartTick, which snaps the fresh phase's alpha to its `lo` — the
+  # running ring could be at 1.0 the instant before, so the switch to stopped DIMMED the whole edge
+  # 28% in one frame and then the red climbed back: the "running dies, then stopped appears"
+  # disconnect. This slew limiter moves alpha toward the freshly computed target at a bounded rate
+  # (full 0..1 sweep in ~150 ms at a 33 ms tick) instead of jumping, so the colour AND the breath
+  # level both glide across the phase boundary. Steady-state breathing is untouched: the target
+  # moves slowly enough that the limiter never clips it.
+  if ($script:S.appliedAlpha -ne $null) {
+    $prev = [double]$script:S.appliedAlpha
+    $step = 0.22
+    if ($alpha -gt $prev + $step) { $alpha = $prev + $step }
+    elseif ($alpha -lt $prev - $step) { $alpha = $prev - $step }
+  }
   $script:S.appliedAlpha = $alpha
   $script:S.pulseOffset = $frac
   $script:S.pulseAlpha = [Math]::Round($alpha, 4)
   foreach ($b in $script:S.ring) { if ($null -ne $b) { $b.Opacity = $alpha } }
-  if ($null -ne $script:S.outline) { $script:S.outline.Opacity = [Math]::Min(1.0, $alpha + 0.10) }
-  $bloomAlpha = $alpha * 0.55
+  $bloomAlpha = $alpha * 0.72
   foreach ($b in $script:S.bloom) { if ($null -ne $b) { $b.Opacity = $bloomAlpha } }
-  # The capsule itself stays fully opaque (its entrance animation owns opacity); the orb carries the
-  # breath, so the pill does not look like it is fading in and out of the wallpaper.
-  if ($null -ne $script:S.pillOrb) { $script:S.pillOrb.Opacity = 0.80 + 0.20 * $wave }
   foreach ($bar in @($script:S.pillBars)) {
     if ($null -ne $bar) { $bar.Opacity = 0.62 + 0.38 * $wave }
   }
@@ -1966,8 +2395,10 @@ function Set-PhaseInPlace([string]$phase) {
   if (-not $script:PH.ContainsKey($phase)) { Err 'bad_phase' ('unknown phase ' + (OneLine $phase)) }
   $changed = ([string]$script:S.phase -ne [string]$phase)
   $script:S.phase = $phase
-  $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp()
-  if ($changed -and $script:S.built) { Render-Layout | Out-Null }   # recolour, same HWND
+  if ($changed -or -not $script:S.visible) { $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp() }
+  # A phase change is a RECOLOUR, not a rebuild. Calling Render-Layout here cleared the canvas and
+  # replayed the intro animation, so the stopped state both turned red and popped in again.
+  if ($changed -and $script:S.built) { Update-PhaseLook }
   Update-PillText
   $script:S.appliedAlpha = $null
   Update-Pulse ([Diagnostics.Stopwatch]::GetTimestamp()) | Out-Null
@@ -2055,8 +2486,9 @@ function Cmd-Show($A) {
   $fgBefore = (Get-Fg)
   $hwndBefore = [Int64]$script:S.hwnd
   $prevPhase = [string]$script:S.phase
+  $phaseChanged = ($phase -ne $prevPhase) -or (-not $script:S.visible)
   $script:S.phase = $phase
-  $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp()
+  if ($phaseChanged) { $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp() }
   Show-Overlay $m | Out-Null
   if ($phase -eq 'stopped') { Schedule-StoppedHide }
   if ($phase -eq 'hidden') { Hide-Overlay 'show asked for phase hidden' }
@@ -2096,6 +2528,9 @@ function Cmd-Show($A) {
     pillRect          = (Get-PillRect)
     idleHideMs        = [int]$script:S.idleHideMs
     hwndCreateCount   = [Int64]$script:S.hwndCreateCount
+    # Same counter beat/phase report: without it here, "did this show rebuild the tree?" is
+    # unanswerable and a flash regression on the first command would be invisible.
+    layoutBuilds      = [Int64]$script:S.layoutBuilds
     ms                = (Elapsed $t0)
   }
 }
@@ -2119,14 +2554,24 @@ function Cmd-Beat($A) {
   $md = ArgOf $A 'mode'
   if ($null -ne $md) { $script:S.mode = [string]$md }
   if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
+  # A beat has to leave the capsule genuinely ON SCREEN, not merely "text updated".
+  #
+  # The bug this fixes: Show-Overlay sets $script:S.visible = $true but leaves the phase at
+  # 'hidden', so the old `elseif (-not $script:S.visible)` never ran, the window was never Show()n,
+  # and the text was written into an invisible tree. Any caller that sends a bare `beat` to a
+  # process which has never shown anything hits this: the message is composed and never drawn.
   if ($script:S.phase -eq 'stopped') {
     Set-PhaseInPlace 'acting'
-  } elseif (-not $script:S.visible) {
-    $script:S.win.Show()
-    $script:S.visible = $true
-    Set-PhaseInPlace 'acting'
-    Start-RenderLoop
   } else {
+    # Covers both "never shown" (phase hidden) and "hidden after an auto-hide".
+    if (-not $script:S.visible -or $script:S.phase -eq 'hidden') {
+      if (-not $script:S.visible) {
+        try { $script:S.win.Show() } catch { }
+        $script:S.visible = $true
+      }
+      Set-PhaseInPlace 'acting'
+      Start-RenderLoop
+    }
     Update-PillText
   }
   $script:S.stats.beats += 1
@@ -2139,6 +2584,8 @@ function Cmd-Beat($A) {
     text            = (CurrentPillText)
     subtext         = [string]$script:S.subtext
     framesRendered  = [Int64]$script:S.framesRendered
+    # The intro replay is a rebuild, so this is the number that answers "does it flash per action".
+    layoutBuilds    = [Int64]$script:S.layoutBuilds
     ms              = (Elapsed $t0)
   }
 }
@@ -2285,8 +2732,11 @@ function Invoke-Request($line) {
     $script:S.lastPalette = $null
     $lookDirty = $false
     $styleArg = ArgOf $A 'style'
-    if ($null -ne $styleArg -and $null -ne $styleArg.Value) {
-      $st = [string]$styleArg.Value
+    # ArgOf already unwraps to the bare value; the old `$styleArg.Value` read null off a string,
+    # so the style argument was silently ignored and every capsule rendered as `orb`. Pinning the
+    # bare form is what makes the four shapes actually selectable.
+    if ($null -ne $styleArg) {
+      $st = [string]$styleArg
       if (@('orb','wave','mark','inverse') -notcontains $st) {
         Send-Err $id 'bad_style' ('unknown capsule style ' + (OneLine $st))
         return $true
@@ -2295,9 +2745,37 @@ function Invoke-Request($line) {
     }
     if ($null -ne (ArgOf $A 'palette')) {
       Apply-Palette $A | Out-Null
-      if ($script:S.lastPalette.applied) { $lookDirty = $true }
+      # Only a palette that actually CHANGED the render table is a dirty look. The plugin sends the
+      # palette on every show/phase/beat, so treating "palette present" as "look changed" bumped
+      # lookVersion on every command, which missed the layout cache and rebuilt the tree -- replaying
+      # the 340 ms intro on every single action. That is the "one flash per action" the person sees.
+      # Apply-Palette already reports whether any colour landed; compare those colours with what was
+      # there before to decide.
+      $appliedNow = $script:S.lastPalette
+      if ($appliedNow.applied) {
+        $sig = (@($appliedNow.acting.g0, $appliedNow.acting.g1, $appliedNow.acting.base) -join '|')
+        if ($sig -ne [string]$script:S.paletteSig) {
+          $script:S.paletteSig = $sig
+          $lookDirty = $true
+        }
+      }
     }
-    if ($lookDirty -and $script:S.built) { Render-Layout | Out-Null }
+    # The smoke switch travels with the look on every command, like the palette and the style. Only a
+    # real flip is dirty; the layout key already carries the flag, so an unchanged value costs
+    # nothing.
+    $mistArg = ArgOf $A 'mist'
+    if ($null -ne $mistArg) {
+      # BoolArg handles the JSON shapes ConvertFrom-Json produces (a real bool, or the strings
+      # "true"/"1"/"yes"). Testing `-is [bool]` directly was wrong: the value arrives as a
+      # PSCustomObject-wrapped scalar, so the test failed and the string compare then saw "True"
+      # against "true" and pinned the flag to false.
+      $wantMist = BoolArg $A 'mist' ([bool]$script:S.mistOn)
+      if ($wantMist -ne [bool]$script:S.mistOn) { $script:S.mistOn = $wantMist; $lookDirty = $true }
+    }
+    if ($lookDirty -and $script:S.built) {
+      $script:S.lookVersion += 1
+      Render-Layout | Out-Null
+    }
     $result = & $fn $A
     if ($cmd -eq 'shutdown') {
       Send-Ok $id $result

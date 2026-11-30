@@ -34,10 +34,10 @@ export class ReadOnlyError extends Error {
   }
 }
 
-/** Every command that can put input on the desktop, so the control page switches
- *  are enforced here rather than remembered per tool. The pixel/keyboard commands belong
- *  here too: they move the real cursor and type, so they must claim the activity overlay and
- *  honour the kill latch exactly like act/commit_batch do. */
+/** Every command that can put input on the desktop, so the session gates (read-only, the
+ *  permission card, the kill latch) are enforced here rather than remembered per tool. The
+ *  pixel/keyboard commands belong here too: they move the real cursor and type, so they must
+ *  claim the activity overlay and honour the kill latch exactly like act/commit_batch do. */
 const ACTION_COMMANDS = new Set([
   'act', 'commit_batch', 'launch', 'close_window',
   'pointer_click', 'pointer_drag', 'pointer_scroll', 'pointer_mouse', 'type_text', 'key', 'window_action',
@@ -84,7 +84,7 @@ export class CuaWorker {
   stderrTail = '';
   stats = { started: 0, requests: 0, timeouts: 0, refused: 0, noise: 0, halted: 0, readOnlyRefused: 0 };
 
-  constructor({ script, onEvent, logger, halt, busy, onActionStart, onObserve, readOnly }) {
+  constructor({ script, onEvent, logger, halt, busy, onActionStart, onObserve, readOnly, disarmed }) {
     this.scriptPath = script ?? WORKER;
     this.onEvent = onEvent ?? (() => {});
     this.log = logger ?? (() => {});
@@ -95,6 +95,10 @@ export class CuaWorker {
     // Fixed for the session's lifetime: the flag is read once from the env at activation (Store)
     // and wired in by index.js, so a plain boolean is enough — unlike halt it needs no callback.
     this.readOnly = readOnly === true;
+    // The activation permission gate. A callback, not a boolean, because unlike read-only this
+    // decision can change during the session (the panel can re-ask); the choke point reads it at
+    // call time so a re-arm applies to the very next command.
+    this.disarmed = disarmed ?? (() => false);
   }
 
   get running() {
@@ -155,12 +159,18 @@ export class CuaWorker {
   }
 
   async call(cmd, args = {}, { timeoutMs = 30000 } = {}) {
-    if (!this.running) this.start();
-    const id = ++this.id;
-    const line = JSON.stringify({ id, cmd, args });
-    this.stats.requests++;
     const isAction = ACTION_COMMANDS.has(cmd);
+    // Both session gates run BEFORE the lazy spawn: refusing an action must not pay a full
+    // powershell spawn just to throw the answer away. Observation is unaffected (it starts the
+    // worker as before).
     if (isAction) {
+      // The activation permission gate sits at the same layer as read-only mode: the refusal must
+      // not consume the one-shot halt latch and must never reach busy()/onActionStart — an
+      // un-armed session claims nothing, so it never lights the overlay.
+      if (this.disarmed() === true) {
+        this.stats.readOnlyRefused++;
+        throw new ReadOnlyError('桌面控制未获准（启动时的权限请求未被允许），投递类动作一律拒绝；观察命令照常');
+      }
       // Read-only observation mode sits one layer ABOVE the halt latch: the refusal must not
       // consume the one-shot latch (that message belongs to the first action after a real stop)
       // and must never reach busy()/onActionStart — a read-only session claims nothing, so it
@@ -169,6 +179,12 @@ export class CuaWorker {
         this.stats.readOnlyRefused++;
         throw new ReadOnlyError(`当前为只读观察模式，快照/find_text/parse/ocr 可用，投递类动作一律拒绝（${cmd}）`);
       }
+    }
+    if (!this.running) this.start();
+    const id = ++this.id;
+    const line = JSON.stringify({ id, cmd, args });
+    this.stats.requests++;
+    if (isAction) {
       const message = typeof this.halt === 'function' ? this.halt() : null;
       if (typeof message === 'string' && message !== '') {
         this.stats.halted++;

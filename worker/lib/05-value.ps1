@@ -135,7 +135,7 @@ function DescriptorOf($re, $live) {
       if ($v.Length -gt 200) { $d['valueTruncated'] = $true }
     }
   }
-  # Attach the owning window so a saved recipe can rebind to it later. tools.js reads
+  # Attach the owning window so a saved recipe can rebind to it later. src/tools/defs/act.js reads
   # descriptors[0].ownerWindow to populate recipe.window; without it the recipe falls back to
   # the store's window list, which is empty for a batch taken before any computer_windows call,
   # and the recipe then replays with no windowId.

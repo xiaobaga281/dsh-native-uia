@@ -4,7 +4,7 @@
  * `commit_batch`, so one guard covers interactive calls and replayed recipes.
  */
 
-const RISKY_ACTIONS = new Set(['invoke', 'toggle', 'select', 'close_window']);
+const RISKY_ACTIONS = new Set(['invoke', 'toggle', 'select']);
 
 const SHUTDOWN = /(?:\b(?:shut\s*down|shutdown|power\s*off|restart|reboot|sign\s*out|log\s*off|logoff|log\s*out|hibernate)\b|关机|注销|重启|休眠|退出登录)/i;
 // A window's close affordance is called 关闭 / Close / ✕ in real UIA trees, not "关闭程序". Without
@@ -15,28 +15,16 @@ const SHUTDOWN = /(?:\b(?:shut\s*down|shutdown|power\s*off|restart|reboot|sign\s
 const EXIT = /(?:^(?:exit|quit|close\s*(?:app|application|program))\b|^(?:close|关闭|✕|✖|×)$|退出(?:程序|应用)|关闭(?:程序|应用|窗口))/i;
 const DELETE = /(?:\b(?:delete|remove|discard|erase|empty\s+recycle\s+bin|shred)\b|删除|彻底删除|清空回收站|丢弃)/i;
 
-// "Legitimate but worth one question": sending, paying, publishing, overwriting. These are not
-// refusals — the user may well want them — but they leave the machine (mail, chat, money, public
-// posts) or destroy the previous state, so the policy holds them for a human answer instead of
-// waving them through. Kept as a name table like the hard-refuse families, extensible from settings
-// via configureConfirm(). Deliberately excluded: 取消/cancel, 关闭/close (hard-refused already
-// where it ends an app) and a bare 确定/OK — every dialog in Windows has one, so confirming it by
-// name would turn the gate into a tax on ordinary work.
-const CONFIRM = /(?:\b(?:send|pay|purchase|buy|place\s+order|transfer|publish|upload|install|uninstall|overwrite|replace|reset|format\s+disk)\b|发送|支付|付款|购买|下单|转账|发布|上传|安装|卸载|覆盖保存|覆盖|替换|重置|格式化|提交订单|确认支付)/i;
-let extraConfirm = null;
-
-/**
- * Add names that should be held for confirmation, from the profile settings. Invalid entries are
- * ignored rather than thrown: a bad config line must not take the whole plugin down at load.
- * @param {string[]|null|undefined} names - literal words; matched case-insensitively as whole text
- */
-export function configureConfirm(names) {
-  const list = Array.isArray(names) ? names.filter((n) => typeof n === 'string' && n.trim() !== '') : [];
-  extraConfirm = list.length === 0 ? null : new RegExp(`(?:${list.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'i');
-}
-
-
+// The interpreter family. Refusing the six shutdown tools by name is worth nothing if `launch` will
+// happily start cmd.exe, because one typed line there runs anything the name table below refuses —
+// including the shutdown the person just denied. These are the shells and script hosts Windows
+// ships, plus the process/task managers that can end an application without going through EXIT.
 const DENY_EXECUTABLES = /^(?:shutdown|logoff|taskkill|psshutdown|restart|poweroff)\.exe$/i;
+const DENY_SHELLS = new Set([
+  'cmd.exe', 'powershell.exe', 'pwsh.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe',
+  'rundll32.exe', 'regsvr32.exe', 'reg.exe', 'wsl.exe', 'bash.exe', 'wt.exe', 'conhost.exe',
+  'taskmgr.exe', 'msconfig.exe', 'mmc.exe',
+]);
 
 const CATEGORIES = {
   shutdown: {
@@ -55,9 +43,9 @@ const CATEGORIES = {
     refusal: '同批内连续重复同一滚动动作且没有任何结果校验（疑似无效滚动循环）',
     advice: '先重新 snapshot/find_text 观察列表是否真的滚动了；或给滚动步加 verify:{type:"scroll_percent_changed"}，滚动无效果时批次会停下来。',
   },
-  confirm: {
-    refusal: '把内容发出去或覆盖现有状态的动作',
-    advice: '需要人在键盘前按 ctrl+alt+y 允许（或 ctrl+alt+n / Esc 拒绝，8 秒无响应按拒绝处理）；被拒绝时改走不需要确认的路子，或者把决定交回给用户。',
+  shell: {
+    refusal: '启动命令行或脚本宿主',
+    advice: '这类程序能把上面每一条拒收改写成一行命令，所以整族不开放；需要命令行的步骤请让用户自己开终端执行，应用请用它的正常入口启动。',
   },
 };
 
@@ -67,14 +55,12 @@ function text(descriptor) {
     .join(' ');
 }
 
-function categoryOf(descriptor, action) {
+function categoryOf(descriptor) {
   const hay = `${text(descriptor)} ${descriptor?.command ?? ''}`.trim();
   if (hay === '') return null;
   if (SHUTDOWN.test(hay)) return 'shutdown';
-  if (action === 'close_window') return null;
   if (EXIT.test(hay)) return 'exit';
   if (DELETE.test(hay)) return 'delete';
-  if (CONFIRM.test(hay) || (extraConfirm !== null && extraConfirm.test(hay))) return 'confirm';
   return null;
 }
 
@@ -83,14 +69,10 @@ function denied(category) {
 }
 
 /**
- * A category turns into either a hard refusal or a question. `confirm` is the one category the
- * caller may resolve by asking the person at the keyboard; everything else stays a refusal.
+ * A category is always a hard refusal: the policy has no interactive verdict left.
  * @param {string} category - key of CATEGORIES
  */
 function verdictFor(category) {
-  if (category === 'confirm') {
-    return { verdict: 'confirm', category, refusal: CATEGORIES.confirm.refusal, advice: CATEGORIES.confirm.advice };
-  }
   return denied(category);
 }
 
@@ -111,11 +93,8 @@ export function classifyKeys(combo) {
   if (hay === '') return { verdict: 'allow' };
   if (KEY_LOCK.test(hay)) return denied('shutdown');   // win+l locks the session
   if (KEY_EXIT.test(hay)) return denied('exit');       // alt+f4 closes the focused app
-  const category = categoryOf({ name: hay, command: hay }, 'invoke');
+  const category = categoryOf({ name: hay, command: hay });
   if (category === null) return { verdict: 'allow' };
-  // A combo has no element to name a send/pay button, so the confirm family never applies here;
-  // the hard-refuse families do, because win+l / alt+f4 genuinely do what their names say.
-  if (category === 'confirm') return { verdict: 'allow' };
   return denied(category);
 }
 
@@ -129,7 +108,7 @@ export function classify(request) {
   // one policy gate must normalise before matching or a case variant sails past the text refusal.
   const action = String(request.action ?? '').toLowerCase();
   if (!RISKY_ACTIONS.has(action)) return { verdict: 'allow' };
-  const category = categoryOf(request.descriptor, action);
+  const category = categoryOf(request.descriptor);
   if (category === null) return { verdict: 'allow' };
   return verdictFor(category);
 }
@@ -187,28 +166,15 @@ function classifyLoop(steps) {
  * so raw step values go in as-is.
  * @param {Array<{action?: string}>} steps
  * @param {Array<object|undefined>} descriptors - UIA descriptors resolved by prepare_batch, aligned with steps
- * @param {{allowConfirm?: boolean}} [options] - `allowConfirm` marks a confirm-worthy step the caller
- *   has ALREADY put to the person (single-step paths); it then counts as allowed instead of a denial
  * @returns {{verdict: 'deny', category: string, refusal: string, advice: string, index: number} | null}
  */
-export function classifyBatch(steps, descriptors, options = {}) {
+export function classifyBatch(steps, descriptors) {
   const list = Array.isArray(steps) ? steps : [];
   const loop = classifyLoop(list);
   if (loop !== null) return loop;
   for (let i = 0; i < list.length; i++) {
     const outcome = classify({ action: list[i]?.action, descriptor: descriptors?.[i] });
     if (outcome.verdict === 'deny') return { ...outcome, index: i };
-    if (outcome.verdict === 'confirm') {
-      if (options.allowConfirm === true) continue;
-      return {
-        verdict: 'deny',
-        category: 'confirm',
-        needsConfirmation: true,
-        refusal: `第 ${i + 1} 步是「${outcome.refusal}」`,
-        advice: '批处理里不能停下来等人按键：把这一步单独调 computer_act（会弹确认），或者换成不需要确认的路子再拼批。',
-        index: i,
-      };
-    }
   }
   return null;
 }
@@ -223,27 +189,32 @@ export function classifyClose(descriptor) {
 export function classifyLaunch(app) {
   const leaf = String(app ?? '').trim().split(/[\\/]/).pop() ?? '';
   if (DENY_EXECUTABLES.test(leaf)) {
-    return { verdict: 'deny', category: 'shutdown', refusal: CATEGORIES.shutdown.refusal, advice: CATEGORIES.shutdown.advice };
+    return denied('shutdown');
+  }
+  // Case-insensitive because Windows is: `CMD.EXE` is the same program.
+  if (DENY_SHELLS.has(leaf.toLowerCase())) {
+    return denied('shell');
   }
   return { verdict: 'allow' };
 }
 
 export const POLICY = {
   mode: 'dev',
-  deniedCategories: ['shutdown', 'logoff', 'restart', 'exit', 'delete'],
-  // A refusal is never offered as a button. The confirm family is NOT an approvable refusal: the
-  // action was never refused, it was held for a person, and that question is a different mechanism
-  // (`confirmable`). Keeping these two words apart is what stops "hit allow" from ever meaning
-  // "do the thing the policy banned".
+  // Every key that can appear in a verdict, and nothing else: this list is read by the panel and by
+  // the model-facing note, so a name here that no CATEGORIES entry defines is a claim about a rule
+  // that does not exist.
+  deniedCategories: ['shutdown', 'exit', 'delete', 'loop', 'shell'],
+  // Every refusal is final: nothing here can be turned into a button, and there is no interactive
+  // verdict at all. The former "hold for a person at the keyboard" family is gone -- it drew a
+  // permission prompt on the capsule, which is not a channel this plugin owns.
   approvable: false,
-  confirmable: true,
   // The note names the CURRENT mode, so it is written from the activation env — the same switch
   // the store sets and the worker choke point enforces. A static string would go stale the moment
   // read-only mode is on. Read-only layers on top: the hard-refuse categories and the
   // non-approvable rule are unchanged, delivery is additionally refused wholesale.
   note: process.env.DSH_NATIVE_UIA_READ_ONLY === '1'
     ? '只读观察模式（DSH_NATIVE_UIA_READ_ONLY=1）：快照/find_text/parse/ocr 等观察照常，投递类动作在咽喉点一律拒绝（read_only_mode）。下列硬拒分类照旧，仍不可批准。'
-    : '硬拒不可批准：用户选择拦住的这几类，对任何调用方都拦住，配方回放也一样。发送/支付/覆盖这一类不硬拒，改为在指示层问一句：ctrl+alt+y 允许，ctrl+alt+n 或 Esc 拒绝，超时按拒绝。',
+    : '硬拒不可批准：用户选择拦住的这几类，对任何调用方都拦住，配方回放也一样。策略只有放行与硬拒两种结论，没有需要人工按键的中间态。',
 };
 
 export { RISKY_ACTIONS };

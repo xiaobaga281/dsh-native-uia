@@ -19,7 +19,10 @@ export const ACTIONABLE = new Set([
 
 // The verbs a model can actually put in computer_act; narrower than ACTIONABLE, which also carries
 // read-only patterns. A node listed here is one the model can act on without a second look.
-export const ACT_VERBS = new Set(['Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'RangeValue', 'Scroll']);
+// RangeValue is deliberately absent: there is no set_range verb, so a slider is a pointer target
+// (computer_drag on its coordinates), and calling it "actionable" here would promise a verb that
+// does not exist.
+export const ACT_VERBS = new Set(['Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'Scroll']);
 
 /**
  * A one-line map of what is actionable, printed before the tree.
@@ -99,10 +102,9 @@ export function renderEffect(r) {
   return r.before === r.after ? ` 效果=属性未变（已送达${tip}）` : ' 效果=属性已变';
 }
 
-// Single source for the not_executed wording: the worker only ships the status (uia-worker.ps1
-// keeps an English placeholder because this file is parsed as ANSI there), and BOTH batch tools
-// render the tail through renderResults — one constant here keeps computer_run and computer_replay
-// from drifting apart.
+// Single source for the not_executed wording: the worker ships only the status, and BOTH batch
+// tools render the tail through renderResults — one constant here keeps computer_run and
+// computer_replay from drifting apart.
 export const NOT_EXECUTED_TEXT = '未执行：前序步骤失败/被取消';
 
 export function renderResults(results, performed) {

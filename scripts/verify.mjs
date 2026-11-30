@@ -179,6 +179,14 @@ gate('guard denies every category the user asked to block (MUST FIRE)', () => {
     { action: 'toggle', descriptor: { name: 'Delete all history', controlType: 'Button' } },
     { action: 'close_window', descriptor: { name: 'Settings', ownedByPlugin: false } },
     { action: 'launch', descriptor: {}, extra: 'shutdown.exe' },
+    // The interpreter family: refusing the six shutdown tools means nothing while `launch` will
+    // start a shell, because one typed line there runs anything the name table above refuses.
+    { action: 'launch', descriptor: {}, extra: 'cmd.exe' },
+    { action: 'launch', descriptor: {}, extra: 'C:\\Windows\\System32\\powershell.exe' },
+    { action: 'launch', descriptor: {}, extra: 'CMD.EXE' },
+    { action: 'launch', descriptor: {}, extra: 'wscript.exe' },
+    { action: 'launch', descriptor: {}, extra: 'mshta.exe' },
+    { action: 'launch', descriptor: {}, extra: 'taskmgr.exe' },
     // The window-close affordance: invoking it ends the application exactly like Alt+F4, and it
     // used to be allowed because the pattern only knew the words "退出程序"/"关闭程序".
     { action: 'invoke', descriptor: { name: '关闭', controlType: 'Button' } },
@@ -364,15 +372,18 @@ gate('state-class frames carry the data they announce, and the panel reads the s
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/reason: 'busy', busy: value === true/.test(index), 'the busy frame carries no busy value');
   assert(/reason: 'running', running: running === true/.test(index), 'the running frame carries no running value');
-  // And the panel must draw the same run facts from the summary it polls.
+  // And the panel reads the run facts it needs. The status card that drew lastStep/steps/log is
+  // gone on purpose (the plugin page keeps only the settings block), so the summary still has to
+  // PUBLISH those fields for the tools and the loopback API, but the panel no longer has to draw
+  // them. What it must still read is what its own controls act on.
   const summary = store.summary();
-  assert(summary.killed === true && summary.pointerMode === 'auto', 'summary() does not publish the run state the panel draws');
-  assert(typeof summary.steps === 'number' && 'lastStep' in summary && Array.isArray(summary.log), 'summary() is missing a field the panel renders');
+  assert(summary.killed === true && summary.pointerMode === 'auto', 'summary() does not publish the run state');
+  assert(typeof summary.steps === 'number' && 'lastStep' in summary && Array.isArray(summary.log), 'summary() lost a field the tools and the API publish');
   const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
-  const consumed = ['/api/summary', 'pointerMode', 'lastStep', 'api/action'].filter((k) => !client.includes(k));
+  const consumed = ['/api/summary', 'pointerMode', 'api/action', 'killed'].filter((k) => !client.includes(k));
   assert(consumed.length === 0, `the panel no longer reads ${consumed.join(', ')}`);
   assert(!/applyPartial/.test(client), 'the panel renders partial state frames again: it draws one summary per poll');
-  return 'frames carry snapshot-shaped data; summary publishes killed/mode/steps/lastStep/log; panel reads it';
+  return 'frames carry snapshot-shaped data; summary publishes killed/mode/steps/lastStep/log; panel reads what its controls act on';
 });
 
 gate('the action surface offers no way to approve a policy refusal', () => {
@@ -515,7 +526,10 @@ gate('one row under the card, and the client rides on its manifest', () => {
   // package to exactly one client source, and registration ids must match its graph row.
   const client = readFileSync(clientPath, 'utf8');
   assert(client.includes(`id: '${core.name}'`), `the client bundle does not register as "${core.name}"`);
-  assert(/plugins\.detail\.section/.test(client), 'the client no longer registers the panel into the plugin detail page');
+  // The panel lives in the settings slot only. The status section was removed on purpose, so this
+  // gate now pins the slot that must exist rather than the one that must not.
+  assert(/plugins\.bundle\.config/.test(client), 'the client no longer registers the settings block into the plugin page');
+  assert(!/plugins\.detail\.section/.test(client), 'the status card came back: the page holds one settings block');
   // The Host half must own the same identity the row mounts, or the row page and the
   // tools entry disagree about which plugin they are.
   const toolsEntry = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
@@ -539,8 +553,11 @@ gate('the panel sends the header the service demands', () => {
 gate('the overlay is driven from the one choke point that performs input', () => {
   const client = readFileSync(join(ROOT, 'src', 'worker-client.js'), 'utf8');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
-  const branch = client.match(/if \(isAction\) \{([\s\S]*?)\n    \}/)?.[1];
-  assert(branch !== undefined, 'worker-client no longer has the isAction branch');
+  // The claim sits in the SECOND isAction block (after the session gates): the first one only
+  // refuses (disarm / read-only) and must never reach the claim.
+  const blocks = [...client.matchAll(/if \(isAction\) \{([\s\S]*?)\n    \}/g)].map((m) => m[1]);
+  assert(blocks.length >= 2, 'worker-client no longer has the isAction branch pair (gate block + claim block)');
+  const branch = blocks[1];
   assert(/this\.onActionStart\?\.\(cmd\)/.test(branch), 'the claim is not fired inside the action branch, so some input would go unreported');
   assert(/onActionStart:[\s\S]{0,260}?activity\.claim\(/.test(index), 'index.js does not wire the claim to the activity window');
   const tools = toolsSource();
@@ -597,12 +614,21 @@ gate('read-only mode refuses every ACTION command at the choke point and lets ev
   const actions = setOf('ACTION_COMMANDS');
   const observes = setOf('OBSERVE_COMMANDS');
   assert(actions.length > 0 && observes.length > 0, 'one of the whitelists parsed empty');
-  // Order invariant: the refusal sits at the halt-latch layer but ABOVE it, so it cannot consume
-  // the one-shot latch and cannot reach busy()/claim() — a read-only session lights no overlay.
-  const branch = client.match(/if \(isAction\) \{([\s\S]*?)\n    \}/)?.[1];
-  assert(branch !== undefined, 'the isAction branch is gone');
-  assert(branch.includes('this.readOnly'), 'the choke point has no read-only refusal inside the action branch');
-  assert(branch.indexOf('this.readOnly') < branch.indexOf('this.halt'), 'the read-only refusal moved below the halt check: it would consume the one-shot latch');
+  // Order invariant across the WHOLE choke point: disarm -> read-only -> halt -> claim. The
+  // session gates sit before the lazy spawn (a refused action must not pay a powershell spawn),
+  // and both refusals sit above the halt latch, so they cannot consume the one-shot latch and
+  // cannot reach busy()/claim() — a gated session lights no overlay.
+  const gateBlock = client.match(/if \(isAction\) \{([\s\S]*?)\n    \}/)?.[1];
+  assert(gateBlock !== undefined, 'the isAction gate block is gone');
+  assert(gateBlock.includes('this.disarmed'), 'the choke point has no activation-permission refusal');
+  assert(gateBlock.includes('this.readOnly'), 'the choke point has no read-only refusal');
+  // The spawn must come AFTER the gates: index of `this.start()` > index of the gate block.
+  const spawnAt = client.indexOf('if (!this.running) this.start()');
+  const gateAt = client.indexOf('if (isAction) {');
+  assert(spawnAt > gateAt && spawnAt >= 0, 'the lazy spawn moved above the session gates: a refused action would still pay a powershell spawn');
+  const order = [client.indexOf('this.disarmed() === true'), client.indexOf('this.readOnly === true'), client.indexOf('typeof this.halt === \'function\''), client.indexOf('this.onActionStart?.(cmd)')];
+  assert(order.every((v) => v >= 0), 'a choke-point stage is missing');
+  assert(order.every((v, i) => i === 0 || v > order[i - 1]), 'the choke-point order changed: disarm -> read-only -> halt -> claim must hold, or a refusal would consume the one-shot latch');
   const makeWorker = () => {
     const fired = { claim: [], observe: [] };
     const w = new CuaWorker({
@@ -870,14 +896,25 @@ gate('indicator script is present for the overlay client', () => {
   return `${text.split('\n').length} lines, click-through style declared`;
 });
 
-gate('the panel offers one way to stop and no pause switch', () => {
+gate('stopping is Esc, and the page has no stop control of its own', () => {
   const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
-  assert(/kind: 'kill'/.test(client), 'the panel lost its stop control: the person has no way to stop a run from the page');
+  // The page is settings only. Stopping belongs to Esc, which the always-idle overlay watches on a
+  // 40 ms poll with an edge latch -- it lands even while a long OCR or batch is in flight, which a
+  // button that can only act between commands cannot do. So the button is gone on purpose, and the
+  // gate pins the channel that replaced it rather than the button that used to be here.
+  assert(!/kind: 'kill'/.test(client), 'a stop button came back: stopping is Esc, and the page is settings only');
+  assert(!/dsh-uia-stop/.test(client), 'stop-button styling is still in the panel');
   assert(!/pause|resume/i.test(client), 'a pause switch came back: the product has no pause state');
   assert(!/kind: 'approve'/.test(client), "the panel POSTs kind:'approve' again");
   const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
   assert(/running: this\.running === true/.test(state), 'the summary does not publish the run lease');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  // The Esc channel itself: the thing the person now relies on has to be real.
+  assert(/escape_pressed/.test(index), 'the Esc channel is gone: nothing can stop a run any more');
+  assert(/setInterval\([\s\S]{0,2000}?40\)/.test(index) || /\},\s*40\)/.test(index), 'the Esc poll lost its 40 ms cadence: a tap can fall between probes');
+  assert(/store\.setKilled\(true\)[\s\S]{0,600}?activity\.end\(\{ reason: '用户按下 Esc' \}\)/.test(index),
+    'Esc no longer latches and ends the run');
+  assert(/void worker\.shutdown\(\)/.test(index), 'Esc no longer kills the worker: a mid-flight batch would run to completion');
   assert(/store\.setKilled\(false\)/.test(index), 'the next action does not clear the stopped flag');
   assert(!/setPaused|store\.paused/.test(index), 'a pause state came back: the product has no pause switch');
   // The latch must be cleared by halt itself: clearing it in onActionStart is unreachable,
@@ -931,10 +968,21 @@ gate('the config block is keyed to this package and only writes what it can pers
   assert(/const PKG = 'dsh-native-uia'/.test(client), 'the client no longer pins the manifest package name');
   // The one writable setting has to reach the same action the status panel uses, and the rest are
   // read back as facts — a fake disabled control invites the reader to look for a save button.
-  const posts = [...client.matchAll(/void send\((\{[^}]*\})\)/g)].map((m) => m[1]);
+  // Every action the panel can POST, whatever the call site looks like: the writes now funnel through
+  // one `commit(field, value, body)` helper so the optimistic update and the rollback live in one
+  // place. Matching only the old `void send({...})` spelling reported a false regression, so this
+  // reads the action literals themselves -- that is the contract, not the call syntax.
+  const posts = [...client.matchAll(/\{\s*kind:\s*'([a-z]+)'[^}]*\}/g)].map((m) => m[0]);
+  assert(posts.length > 0, 'the config block posts no action at all');
   assert(posts.some((p) => /kind: 'mode'/.test(p)), 'the config block no longer writes pointerMode');
   assert(posts.some((p) => /kind: 'theme'/.test(p)), 'the config block cannot change the ambient theme');
-  assert(posts.every((p) => /kind: '(mode|kill|theme)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
+  assert(posts.every((p) => /kind: '(mode|kill|theme|style|mist)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
+  // The shape is the fourth writable setting. It was already implemented end to end (worker builder,
+  // `kind:'style'` action, store, persistence) but the panel's catalog listed only `orb`, so the
+  // person could not reach the other three -- the whole "why can't I change the capsule" complaint.
+  assert(posts.some((p) => /kind: 'style'/.test(p)), 'the config block cannot change the capsule shape');
+  // The smoke is decoration, so it has its own switch rather than being welded to a shape.
+  assert(posts.some((p) => /kind: 'mist'/.test(p)), 'the config block cannot turn the smoke off');
   const dash = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
   assert(/config: this\.config\?\.\(\)/.test(dash), 'the summary no longer carries the config facts the block prints');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
@@ -992,18 +1040,196 @@ gate('every inserted row has a host-resolvable entry module', () => {
   return `${rows.length} rows: ${rows.map((r) => r.id).join(', ')}`;
 });
 
+gate('the first delivery asks permission through the host question card, and refusal disarms delivery', () => {
+  // Desktop control is the whole point of the plugin, so the ask belongs at start-up, before any
+  // model can touch the machine — through ctx.userQuestions (the host's input-box question card)
+  // with the `approval` intent, NOT through the capsule: that channel was removed on purpose.
+  // Fail-closed by construction: every outcome except an explicit allow leaves the session
+  // disarmed, and disarmed means the choke point refuses delivery while observation stays up.
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  const client = readFileSync(join(ROOT, 'src', 'worker-client.js'), 'utf8');
+  // The ask exists, goes through the host seam, and carries the approval presentation.
+  assert(/optional\('userQuestions'\)/.test(index), 'the plugin does not resolve the userQuestions service');
+  // Asking at ACTIVATION is a measured failure (NO_PROVIDER: no live agent to route to), so the ask must live in ensureArmed, called at first delivery with exec.agent.
+  assert(/userQuestions\.ask\(/.test(index), 'activation does not ask through ctx.userQuestions');
+  assert(/kind: 'approval'/.test(index), 'the ask lost its approval intent: it would render as a generic option list');
+  assert(/approve: '允许'/.test(index) && /reject: '拒绝'/.test(index), 'the approval card lost its allow/reject labels');
+  // Fail-closed: only the literal allow option arms the session.
+  assert(/armed = picked === '允许'/.test(index), 'the gate arms on something other than the explicit allow answer');
+  assert(/store\.armed = picked === '允许'/.test(index), 'the decision never reaches the store');
+  const actSrc = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'act.js'), 'utf8');
+  assert(/ensureArmed\(exec\?\.agent, exec\.signal\)/.test(actSrc), 'the delivery tools do not consult the gate with their exec.agent + exec.signal');
+  const pointerSrc = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'pointer.js'), 'utf8');
+  assert(/ensureArmed\(exec\?\.agent, exec\?\.signal\)/.test(pointerSrc), 'the pointer domain gate drops the abort signal');
+  // Un-armed refuses delivery at the choke point, before the spawn, without consuming the latch.
+  assert(/disarmed/.test(client), 'the worker client has no activation gate');
+  assert(/disarmed: \(\) => store\.armed !== true/.test(index), 'the client does not read the live armed state');
+  // The state is visible to the panel.
+  assert(/armed: this\.armed === true/.test(state), 'the armed state is not published');
+  // Missing service degrades to armed-with-warning (no question seam = no way to ask), never to a
+  // plugin that cannot start.
+  assert(/跳过权限请求/.test(index), 'a missing userQuestions service no longer degrades gracefully');
+  return 'first delivery asks via ctx.userQuestions (exec.agent routed); only 允许 arms; disarmed refuses delivery pre-spawn';
+});
+
+gate('the thin smoke can be switched off, and the choice persists', () => {
+  // The smoke is decoration: it carries no state and the capsule is fully legible without it. So it
+  // is the person's switch, on its own axis (any shape can have it), persisted like the palette.
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+
+  // State + setter, strict about the type so a string "false" in settings cannot enable it.
+  assert(/mistOn = true/.test(state), 'the smoke has no default state (it should default on)');
+  assert(/setMist\(value\) \{[\s\S]{0,200}?typeof value !== 'boolean'/.test(state), 'setMist accepts a non-boolean: a settings string would flip the smoke');
+  assert(/mist: this\.mistOn === true/.test(state), 'the smoke state is not published to the panel');
+  // Persistence, both directions.
+  assert(/mist: store\.mistOn === true/.test(index), 'the smoke choice is not written to settings.json');
+  assert(/typeof saved\.mist === 'boolean'/.test(index), 'an older settings file would be read as "smoke off" instead of keeping the default');
+  // The action.
+  assert(/kind === 'mist'/.test(index), 'there is no mist action');
+  assert(/typeof body\?\.mist !== 'boolean'/.test(index), 'the mist action accepts a non-boolean');
+  assert(/store\.setMist\(body\.mist\)/.test(index), 'the mist action does not reach the store');
+  // It has to reach the renderer with every look-bearing command.
+  assert(/resolveMist: \(\) => store\.mistOn !== false/.test(index), 'the activity window is not told the smoke choice');
+  assert(/mist: this\.resolveMist\?\.\(\) !== false/.test(activity), 'the smoke choice is not sent with show/phase/beat');
+  // The renderer must SKIP the layer, not just fade it: a transparent layer still costs a tile
+  // brush, a blur and a drift animation every frame.
+  assert(/if \(\$script:S\.mistOn\) \{[\s\S]{0,200}?New-PillFloor/.test(server), 'the renderer builds the smoke layer even when it is switched off');
+  assert(/\+ \(\[string\]\$script:S\.mistOn\) \+/.test(server), 'the smoke flag is not part of the layout key: toggling it would not rebuild');
+  // And a flip must be a rebuild, because it changes which children the tree has.
+  assert(/\$script:S\.mistOn = \$wantMist; \$lookDirty = \$true/.test(server), 'toggling the smoke does not mark the look dirty');
+  // The panel control.
+  assert(/kind: 'mist'/.test(client) && /mist: next/.test(client), 'the panel has no smoke switch');
+  return 'mist defaults on, persists, reaches the renderer, skips the layer when off, rebuilds on toggle';
+});
+
+gate('a repeated action does not rebuild the capsule, so the intro does not replay', () => {
+  // Every Clear-Canvas throws the visual tree away, and the rebuild replays Start-PillIntro's 340 ms
+  // scale-and-fade. The plugin sends the palette on EVERY show/phase/beat, so the old rule
+  // ("palette present => look dirty") bumped lookVersion on every command, missed the layout cache
+  // and rebuilt. Measured: 22 beats produced 22 rebuilds -- one flash per action, exactly the
+  // complaint. The fix compares the applied colours with the ones already in the tree.
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  assert(/paletteSig/.test(server), 'the palette signature is gone: every beat with a palette rebuilds the tree again');
+  assert(/\$sig = \(@\(\$appliedNow\.acting\.g0, \$appliedNow\.acting\.g1, \$appliedNow\.acting\.base\) -join '\|'\)/.test(server),
+    'the applied colours are no longer compared: a repeated palette would count as a change');
+  assert(/\$script:S\.paletteSig = \$sig[\s\S]{0,80}?\$lookDirty = \$true/.test(server),
+    'the palette signature no longer gates the dirty flag');
+  // The old one-liner must not come back: it is the bug.
+  assert(!/if \(\$script:S\.lastPalette\.applied\) \{ \$lookDirty = \$true \}/.test(server),
+    'the "any applied palette is a change" rule is back: that rebuilds on every action');
+  // The counter that makes this measurable has to stay, and stay reported.
+  assert(/layoutBuilds\s*\+= 1/.test(server), 'the rebuild counter is gone: the flash-per-action regression would be invisible');
+  assert(/layoutBuilds    = \[Int64\]\$script:S\.layoutBuilds/.test(server), 'the rebuild count is no longer reported');
+  // A REAL look change must still rebuild exactly once, or the fix would have frozen the look.
+  assert(/\$script:S\.lookVersion \+= 1[\s\S]{0,60}?Render-Layout/.test(server), 'a real look change no longer rebuilds');
+  // And the phase change must stay a recolour, never a rebuild (the double-flash fix).
+  assert(/if \(\$changed -and \$script:S\.built\) \{ Update-PhaseLook \}/.test(server),
+    'the phase change rebuilds again: stopped would flash twice');
+  return 'repeated actions rebuild 0 times; a real look change rebuilds once; stopped recolours in place';
+});
+
+gate('a phase change recolours in place instead of rebuilding the capsule', () => {
+  // acting -> stopped used to clear the canvas and rebuild every visual, which replayed
+  // Start-PillIntro's 340 ms scale-and-fade on the way out: the person saw the colour turn red AND
+  // the capsule pop in again, reported as "the stopped state flashes twice". Measured on the pill's
+  // own pixels, the old code produced a curve with three direction changes (rise, fall, rise, hide)
+  // and the fix produces one. Three things keep it fixed.
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  assert(/function Update-PhaseLook/.test(server), 'the in-place recolour is gone: a phase change rebuilds the tree again');
+  // The phase must NOT be in the layout cache key, or a phase change misses the cache and rebuilds.
+  const keyLine = server.match(/\$layoutKey = [^\n]+/)?.[0] ?? '';
+  assert(keyLine !== '', 'the layout cache key is gone');
+  assert(!keyLine.includes('script:S.phase'), 'the phase is back in the layout key: acting -> stopped rebuilds and replays the intro');
+  assert(/if \(\$changed -and \$script:S\.built\) \{ Update-PhaseLook \}/.test(server),
+    'Set-PhaseInPlace no longer recolours in place');
+  assert(!/if \(\$changed -and \$script:S\.built\) \{ Render-Layout/.test(server),
+    'Set-PhaseInPlace rebuilds the tree again: the intro animation replays and stopped flashes twice');
+  // The recolour has to actually touch the ring, or the phase change is invisible.
+  const look = server.slice(server.indexOf('function Update-PhaseLook'), server.indexOf('function Render-Layout'));
+  assert(/New-GradH \$s\.g0 \$s\.g1/.test(look), 'the in-place recolour no longer repaints the ring');
+  assert(/\$b\.OpacityMask = \(& \$mask/.test(look), 'the in-place recolour no longer repaints the ring mask');
+  assert(/\$script:S\.pill\.Effect = \$fresh/.test(look), 'the capsule bloom does not follow the phase: a red stopped capsule would sit in a silver halo');
+  return 'phase changes recolour ring + mask + bloom in place; no rebuild, no replayed intro';
+});
+
+gate('a look change is visible on an idle session, not only during a run', () => {
+  // Choosing a shape or a palette used to do nothing a person could SEE unless a run was already
+  // painting the capsule: `refresh()` returns early when no run is active, so the stored value
+  // changed and the screen stayed empty until the next desktop action. The preview is the fix, and
+  // the properties that make it safe are the ones worth pinning: it must exist, it must be used
+  // when refresh declined, it must not claim a run, and it must hide itself.
+  const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(/async preview\(/.test(activity), 'the preview is gone: an idle session cannot see a look change');
+  const body = activity.slice(activity.indexOf('async preview('), activity.indexOf('async #send('));
+  assert(/if \(this\.active\) return false/.test(body), 'the preview can paint over a live run');
+  // It must be a preview, not a run: no lease, no heartbeat, no active flag.
+  assert(!/this\.#renewLease|this\.#startHeartbeat/.test(body), 'the preview claims a lease or starts a heartbeat: it would become a phantom run');
+  assert(!/this\.active\s*=\s*true/.test(body), 'the preview marks the session as running');
+  assert(/idleHideMs:\s*ms/.test(body), 'the preview no longer sets its own short idle window');
+  assert(/phase: 'stopped'/.test(body), 'the preview never fades out: the capsule would sit on screen until the next command');
+  // Both look settings have to use it when refresh declined, or the fix covers only half the page.
+  const themeBranch = index.slice(index.indexOf("if (kind === 'theme')"), index.indexOf("if (kind === 'style')"));
+  const styleBranch = index.slice(index.indexOf("if (kind === 'style')"), index.indexOf("if (kind === 'kill')"));
+  for (const [name, branch] of [['theme', themeBranch], ['style', styleBranch]]) {
+    assert(/const live = await activity\.refresh\(\)/.test(branch), `the ${name} action no longer asks whether a capsule is live`);
+    assert(/if \(!live\) void activity\.preview\(\)/.test(branch), `the ${name} action does not preview when no run is painting`);
+  }
+  return 'preview paints an idle session for a few seconds, then fades; never claims a run';
+});
+
+gate('a settings click moves the control on the click, not on the next poll', () => {
+  // The poll is 1.5 s. A control that only changes when the next summary arrives is inert for a
+  // whole interval after the click, and then jumps -- measured as the "not smooth" complaint. So
+  // the write path must (a) apply the value locally first, (b) mark the control in flight, and
+  // (c) put the old value back with a reason if the server refuses.
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  assert(/const apply = \(patch\) =>/.test(client), 'the summary hook no longer exposes a local write: the control can only move on the next poll');
+  assert(/setSummary\(\(prev\) => \(prev === null \? prev : \{ \.\.\.prev, \.\.\.patch \}\)\)/.test(client),
+    'the local write no longer merges into the summary');
+  assert(/const commit = async \(field, value, body\) =>/.test(client), 'the three writes no longer share one commit path');
+  // Order matters: the optimistic write must come before the await, or nothing moves until the
+  // round trip finishes.
+  const body = client.slice(client.indexOf('const commit = async'), client.indexOf('const onMode'));
+  assert(/apply\(\{ \[field\]: value \}\)[\s\S]{0,400}?await send\(body\)/.test(body),
+    'the value is applied only after the request: the click would still feel dead');
+  assert(/catch[\s\S]{0,200}?apply\(\{ \[field\]: before \}\)/.test(body), 'a refused write no longer rolls the control back');
+  assert(/setFailed\(/.test(body) && /未生效：/.test(client), 'a refused write is silent again: the snap-back would look like a second glitch');
+  // The in-flight state has to be visible, and only on the control that is in flight.
+  assert(/data-pending/.test(client), 'the panel shows no in-flight state: a click has no acknowledgement at all');
+  assert(/'data-pending': pending === 'style'/.test(client) && /'data-pending': pending === 'theme'/.test(client)
+      && /'data-pending': pending === 'pointerMode'/.test(client),
+    'the in-flight state is not scoped to the field being written: two rows could both look pending');
+  // And the controls animate rather than snap.
+  assert(/transition:border-color/.test(client) && /transition:box-shadow/.test(client),
+    'the controls snap between states again: no transition on border or ring');
+  // A fresh summary is requested on success instead of waiting out the interval.
+  assert(/const refresh = \(\) =>/.test(client) && /refresh\(\);/.test(client), 'a successful write no longer refreshes the summary immediately');
+  return 'optimistic write, in-flight state, rollback with reason, 120 ms transitions, immediate refresh';
+});
+
 gate('the plugin-page panel draws only what a person acts on', () => {
   const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
   assert(!/iframe/.test(client), 'the panel is an iframe again: it must be a host React component inside the plugin page');
   assert(!/api\/state|api\/stream|api\/screenshot/.test(client), 'the panel polls the full snapshot or a stream again: the summary is what it draws');
-  const drawn = ['/api/summary', 'lastStep', 'pointerMode', 'stopped'];
+  // One block only: settings. The status card (state chip, target, step counter, log tail) was
+  // removed deliberately -- it duplicated what the capsule already says on screen, and the page is
+  // for changing things, not for watching them.
+  assert(!/plugins\.detail\.section/.test(client), 'the status card is back: the page should hold one settings block');
+  assert(!/dsh-uia-log|dsh-uia-chip/.test(client), 'a status card fragment is still in the panel');
+  const drawn = ['/api/summary', 'pointerMode'];
   const missing = drawn.filter((k) => !client.includes(k));
   assert(missing.length === 0, `the panel lost ${missing.join(', ')}`);
   assert(!/createElement\('table'|'<table'/.test(client), 'the panel grew a window/tree table: the element tree belongs to the model, not this page');
   const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
   assert(/log: this\.log\.slice\(-3\)/.test(state), 'the summary no longer caps the log tail at three lines');
   assert(!/screenshot/.test(state), 'the store carries a screenshot again: nothing in the panel displays one');
-  return 'state chip, target, steps, last step, mode, stop, three log lines';
+  return 'one settings block; no status card; log tail still published for the API';
 });
 
 gate('the overlay palette is a two-theme catalog, with brand black as the default', () => {
@@ -1022,6 +1248,10 @@ gate('the overlay palette is a two-theme catalog, with brand black as the defaul
   const light = (hex) => rgb(hex).every((v) => v >= 235);
 
   const brand = blockOf('brand');
+  // Brand black is a BLACK ambient: a dark rim that reads as a vignette, which is what the name
+  // means and what the shell already is. It is not a bright line, and the earlier attempt to make
+  // it one changed the wrong thing -- the reason the switch looked dead was that Build-Ring built
+  // its ring from `pillBorder` (identical in both palettes) instead of `ringFrom`/`ringTo`.
   assert(brand.ringTo === '000000', 'brand black ambient does not end at pure black');
   assert(brand.ringFrom !== brand.ringTo, 'brand black ambient has no gradient');
   assert(Math.max(...rgb(brand.pillBg)) <= 24 && chroma(brand.pillBg) <= 5, 'brand pillBg is not a near-black neutral');
@@ -1037,6 +1267,19 @@ gate('the overlay palette is a two-theme catalog, with brand black as the defaul
   assert(wrong.length === 0, `graphite is not graphite silver (need b>=g>=r, chroma<=40): ${wrong.join(', ')}`);
   assert(Math.max(...rgb(graphite.pillBg)) <= 24 && chroma(graphite.pillBg) <= 5, 'graphite pillBg is not a near-black neutral');
   assert(light(graphite.pillText), 'graphite text is not near-white');
+  // The two ambients must be genuinely different, or the switch is a no-op by construction: brand is
+  // dark (its ramp ends at black), graphite is bright (it starts near white). That is the property
+  // the renderer now has to be able to express.
+  const luma = (hex) => { const [r, g, b] = rgb(hex); return 0.299 * r + 0.587 * g + 0.114 * b; };
+  assert(luma(brand.ringTo) < 40, 'brand black ambient is not dark');
+  assert(luma(graphite.ringFrom) > 200, 'graphite ambient is not bright');
+  assert(luma(graphite.ringFrom) - luma(brand.ringFrom) > 80, 'the two ambients are too close to tell apart');
+  // THE actual bug: the ring has to be painted from ringFrom/ringTo, not from the shell's border
+  // colour (which both palettes share, so a switch could never change a pixel).
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  const ringBody = server.slice(server.indexOf('function Build-Ring'), server.indexOf('function New-CursorGlowSource'));
+  assert(/\$ph\.g0/.test(ringBody) && /\$ph\.g1/.test(ringBody), 'Build-Ring no longer paints with the palette ramp: the ambient cannot change');
+  assert(!/New-GradH \$ph\.base \$ph\.base/.test(ringBody), 'Build-Ring paints from pillBorder again: both palettes share it, so the switch is invisible');
   // The shell is explicitly out of scope: both themes must carry the SAME pill colours, so switching
   // the ambient cannot re-tint the capsule by accident.
   const shell = ['pillBg', 'pillBorder', 'pillText'];
@@ -1064,18 +1307,45 @@ gate('the ambient palette is switchable from the plugin page and survives restar
   assert(/theme: this\.themeId/.test(state), 'the summary does not report the chosen theme');
   assert(/kind: 'theme'/.test(client), 'the panel has no theme control');
   assert(/dsh-uia-sw/.test(client) && /dsh-uia-atmo/.test(client), 'the panel cannot show swatches or the ambient preview');
-  assert(/a theme changes the AMBIENT only/.test(themes), 'the catalog no longer states that only the ambient changes for now');
+  assert(/a theme changes the AMBIENT only/.test(themes), 'the catalog no longer states that only the ambient changes');
   assert(/capsule shell keeps the same black body/.test(themes), 'the catalog no longer pins the shell colour');
-  assert(/id: 'orb'/.test(themes) && !/id: 'wave'/.test(themes), 'the panel is offering shapes that were not approved');
-  return '2 ambient palettes, one capsule shape, switched on the plugin page, applied live and persisted';
+  // The shape catalog must match what the worker can build, no more and no less. Listing only `orb`
+  // while `Build-Pill` already had four made three shapes unreachable from the page; listing a shape
+  // the worker cannot build makes a switch that silently does nothing.
+  const workerSrc = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  const switchBlock = workerSrc.match(/switch \(\$style\) \{([\s\S]*?)\n  \}/)?.[1] ?? '';
+  const built = [...new Set([...switchBlock.matchAll(/'(\w+)'\s*\{/g)].map((m) => m[1]))].sort();
+  // Scope to the STYLES array: THEMES uses the same `id: 'x', name:` shape and would pollute this.
+  const stylesBlock = themes.match(/export const STYLES[\s\S]*?\n\]\);/)?.[0] ?? '';
+  const offered = [...new Set([...stylesBlock.matchAll(/id: '(\w+)', name:/g)].map((m) => m[1]))].sort();
+  assert(offered.length === 4, `the panel offers ${offered.length} capsule shape(s): ${offered.join(',')}`);
+  assert(JSON.stringify(offered) === JSON.stringify(built),
+    `the panel's shapes ${offered.join(',')} do not match the worker's ${built.join(',')}`);
+  assert(/id: 'orb'/.test(stylesBlock), 'the orb is no longer offered');
+  // The worker rejects an unknown style, so the two sides can never drift silently.
+  assert(/@\('orb','wave','mark','inverse'\) -notcontains \$st/.test(workerSrc), 'the worker stopped validating the style it is handed');
+  return '2 ambient palettes, four capsule shapes, switched on the plugin page, applied live and persisted';
 });
 
 gate('the capsule is built like an island, not a badge', () => {
   const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
-  // Four shapes, two heights: compact 44 DIP for orb/mark, 56 DIP for the two dense styles. Both
-  // radii are pinned — a single hardcoded radius would mean one of the shapes was silently dropped.
-  assert(/if \(\$twoLine\) \{ 25 \} else \{ 22 \}/.test(server), 'the capsule lost its 22/25 DIP radius split');
-  assert(/MinHeight = if \(\$twoLine\) \{ 56 \} else \{ 44 \}/.test(server), 'the capsule lost its 44/56 DIP height split');
+  // One size for all four shapes: 44 DIP tall, 22 DIP radius. The old split (44/56 with 22/25) made
+  // `inverse` taller than `orb`, so choosing the paper capsule moved the pill under the pointer.
+  // Size is not part of what a shell colour means, so the gate now pins the single size and rejects
+  // the split coming back.
+  assert(/CornerRadius = New-Object System\.Windows\.CornerRadius -ArgumentList 22/.test(server),
+    'the capsule lost its single 22 DIP radius: the shapes no longer match');
+  assert(/MinHeight = 44/.test(server), 'the capsule lost its single 44 DIP height');
+  assert(!/\$twoLine/.test(server), 'a per-style height split came back: the four shapes must be the same size');
+  // FIXED LENGTH. The capsule used to size to its content, and the smoke host (the widest child)
+  // stretched every capsule to 218 DIP with ~80 empty DIP past the type. A fixed width keeps the
+  // silhouette stable, and the state column is a Star column with right-aligned text, so the state
+  // word's RIGHT edge is constant across phases (the person compares that margin when the capsule
+  // turns red) while the length difference shows up in the middle gap.
+  assert(/\$border\.Width = 172\.0/.test(server), 'the capsule width is content-driven again: the silhouette must be fixed at 172 DIP');
+  assert(/GridUnitType\]::Star/.test(server), 'the state column no longer stretches: the right edge would drift between phases');
+  assert(/\$restTxt\.HorizontalAlignment = \[System\.Windows\.HorizontalAlignment\]::Right/.test(server), 'the state word lost its right alignment');
+  assert(/Padding = New-Object System\.Windows\.Thickness -ArgumentList 13, 0, 13, 0/.test(server), 'the capsule padding is asymmetric again');
   assert(/DropShadowEffect/.test(server) && /ShadowDepth = 0/.test(server), 'the capsule lost its even accent bloom');
   assert(/function Start-PillIntro/.test(server) && /BackEase/.test(server), 'the capsule no longer springs open');
   // The orb is the DSH whale itself, cut out of the shell in silver. The vector comes from the host
@@ -1083,33 +1353,104 @@ gate('the capsule is built like an island, not a badge', () => {
   assert(/function New-PillOrb/.test(server), 'the orb is gone');
   assert(/Join-Path \$PSScriptRoot 'assets\\dsh-whale\.path'/.test(server), 'the orb no longer loads the DSH whale vector');
   assert(/\[System\.Windows\.Media\.Geometry\]::Parse\(\$d\)/.test(server), 'the whale vector is not parsed into a WPF geometry');
-  assert(/\$silver = New-Object System\.Windows\.Media\.LinearGradientBrush/.test(server), 'the whale lost its silver fill');
+  // The fill moved into the shared whale builder, so the gate checks the brush that builder makes
+  // and the two ramps the orb hands it. There are two because the mark has to invert with the
+  // shell: silver on the black body, ink on the paper one -- one ramp would leave the whale either
+  // invisible on white or a grey blob on black.
+  assert(/\$brush = New-Object System\.Windows\.Media\.LinearGradientBrush/.test(server), 'the whale lost its gradient fill');
+  assert(/\$stops = if \(\$inverse\)/.test(server), 'the whale no longer picks its ramp from the shell colour');
+  assert(/@\{ o = 0\.00; c = @\(255, 252, 253, 255\) \}/.test(server), 'the whale lost its silver ramp for the dark shell');
+  assert(/@\{ o = 0\.00; c = @\(255, 26, 29, 34\) \}/.test(server), 'the whale lost its ink ramp for the paper shell');
   assert(/function New-WhaleWagGeometry/.test(server) && /PointAnimation/.test(server), 'the whale tail lost its vector wag');
   assert(!/rootR/.test(server), 'the tail joint is a pasted circle again');
   assert(!/\$glint/.test(server) && !/FromMilliseconds\(24000\)/.test(server), 'the old specular orbit is back');
-  assert(/ScaleTransform\]::ScaleXProperty/.test(server), 'the whale no longer breathes');
-  // Selected #10 continues as a thin inner-floor mist: a short, centred layer pinned to the inner
-  // lip, with independent drifting lobes, never a progress bar and never a full-width rim.
+  // The icon must not be measured from an animated geometry. A Path with Stretch=None reports
+  // DesiredSize from its bounds, so an animated tail re-arranged the element every frame and moved
+  // the drawn origin -- measured as the body's left edge flipping 7<->8 px while the fluke barely
+  // moved. The fix is a constant explicit size plus Stretch=Fill, so layout never sees the
+  // animation. Both halves are pinned, and so is the union envelope that keeps the fluke inside.
+  assert(/function Get-WhaleWagEnvelope/.test(server), 'the swing envelope is gone: the pinned box would clip the fluke');
+  assert(/\$shape\.Width = \$slotW/.test(server) && /\$shape\.Height = \$slotH/.test(server), 'the whale element is measured from its animated geometry again (that is the shake)');
+  assert(/\$shape\.Stretch = \[System\.Windows\.Media\.Stretch\]::Fill/.test(server), 'the whale no longer maps its geometry into a constant box');
+  assert(/\$shape\.HorizontalAlignment = \[System\.Windows\.HorizontalAlignment\]::Left/.test(server), 'the whale arrange origin follows its measured size again');
+  assert(!/\$shape\.Stretch = \[System\.Windows\.Media\.Stretch\]::None/.test(server), 'Stretch=None is back: DesiredSize follows the animated bounds and the icon shakes');
+  assert(/MatrixTransform/.test(server), 'the whale lost its fit transform');
+  assert(!/pillOrb\.Opacity/.test(server), 'the whole-icon breathing is back');
+  // The bottom of the capsule is a thin smoke, and thin smoke is a DENSITY FIELD, not a row of
+  // shapes. The old build drew eight blurred rounded rectangles in a grid; eight of anything is
+  // countable, and countable reads as ticks on a ruler. So the gate pins the properties that make
+  // it read as smoke at all, and rejects a return to drawn lobes.
   assert(/function New-PillFloor/.test(server), 'the inner-floor mist is gone');
-  assert(/\$anchor\.Width = 64; \$anchor\.Height = 4\.5/.test(server), 'the mist base lost its short 64 x 4.5 size');
-  assert(/\$floor\.VerticalAlignment = \[System\.Windows\.VerticalAlignment\]::Bottom/.test(server), 'the mist is no longer pinned to the floor');
-  assert(/\$floor\.Margin = New-Object System\.Windows\.Thickness -ArgumentList 0, 0, 0, 0/.test(server), 'the mist is floating above the inner lip again');
-  assert(/\$root\.ClipToBounds = \$true/.test(server), 'the mist can bleed outside the shell');
-  assert(/\$floor = New-PillFloor/.test(server), 'the builder no longer mounts the floor layer');
-  assert(/\$specs = @\(/.test(server) && /\$ya\.To = -1\.2/.test(server), 'the mist lobes lost their drift');
+  assert(/function New-SmokeTexture/.test(server) && /function New-SmokeLayer/.test(server), 'the smoke is no longer a baked noise field');
+  // Anisotropy is the difference between smoke and a cloud: strands are long in x, short in y.
+  assert(/New-SmokeTexture 192 32 7301 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/.test(server), 'the far smoke layer lost its measured cell counts');
+  const cellMatch = server.match(/New-SmokeTexture 192 32 7301 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/);
+  assert(cellMatch !== null && Number(cellMatch[1]) > Number(cellMatch[2]), 'the smoke lattice is no longer anisotropic: it would read as a cloud, not as strands');
+  // "A bigger sheet, thinner" is a RATIO, and it is the thing the person asked for: the host must be
+  // clearly wider than it is tall (a band is not a sheet) and wide relative to the text block, or
+  // the smoke reads as a patch under the type again.
+  const mistBlock = server.match(/\$script:MIST = \[ordered\]@\{[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(mistBlock !== '', 'the smoke host config is gone');
+  const mistW = Number(mistBlock.match(/width\s*=\s*([\d.]+)/)?.[1] ?? 0);
+  const mistH = Number(mistBlock.match(/height\s*=\s*([\d.]+)/)?.[1] ?? 0);
+  assert(mistW >= 170, `the smoke sheet is only ${mistW} DIP wide: it would not span the capsule`);
+  assert(mistH <= 14, `the smoke sheet is ${mistH} DIP tall: that is a band, not a thin sheet`);
+  assert(mistW / mistH >= 12, `the smoke sheet's aspect is ${(mistW / mistH).toFixed(1)}:1, too chunky to read as a sheet`);
+  // And it must stay faint: a sheet that is opaque is a bar.
+  const farOp = Number(server.match(/New-SmokeLayer \$farTex [\d.]+ [\d.]+ \(\[double\]\$M\.width\) \$\(if \(\$inverse\) \{ ([\d.]+) \}/)?.[1] ?? 1);
+  assert(farOp <= 0.7, `the far smoke layer is at ${farOp} opacity: a thin sheet cannot be that solid`);
+  // The plateau has to be wide, or the sheet bunches in the middle of the capsule.
+  assert(/@\{ o = 0\.10; a = 255 \}[\s\S]{0,120}?@\{ o = 0\.90; a = 255 \}/.test(server),
+    'the smoke mask plateau narrowed again: the sheet would sit in the middle instead of spanning the capsule');
+  // The cut is a percentile of the field this seed actually produced, never a magic constant: a
+  // fixed threshold silently yields either nothing or a solid bar, which is what the first two
+  // attempts did on a real screen.
+  assert(/\[Array\]::Sort\(\$sorted\)/.test(server) && /\$lo = \$sorted\[/.test(server), 'the smoke threshold is a magic number again instead of a measured percentile');
+  // The vertical envelope must grow with y. Writing (1-y) put the densest smoke at the TOP of the
+  // band and left the lip empty; that was a real, measured bug, so it is pinned.
+  assert(/\$dens = \[Math\]::Pow\(\$ny, \$densPow\)/.test(server), 'the smoke density envelope is inverted or gone');
+  assert(!/\$dens = \[Math\]::Pow\(1\.0 - \$ny/.test(server), 'the smoke envelope is inverted again: the lip goes empty and the band gets a grey top');
+  // One-way drift with a seamless wrap, never a repeating ease: AutoReverse is what made the old
+  // lobes look like they were breathing rather than drifting.
+  assert(/\$brush\.TileMode = \[System\.Windows\.Media\.TileMode\]::Tile/.test(server), 'the smoke no longer tiles, so a drift would jump at the seam');
+  assert(/\$drift\.To = -\$tileW/.test(server) && !/\$drift\.AutoReverse/.test(server), 'the smoke drift reverses again instead of flowing one way');
+  assert(/\$floor\.OpacityMask = \$mask/.test(server), 'the smoke ends are hard again: the host mask is gone');
+  assert(/\$floor\.VerticalAlignment = \[System\.Windows\.VerticalAlignment\]::Bottom/.test(server), 'the smoke is no longer pinned to the floor');
+  assert(/\$root\.ClipToBounds = \$true/.test(server), 'the smoke can bleed outside the shell');
+  assert(/\$floor = New-PillFloor \$inverse/.test(server), 'the builder no longer mounts the floor layer, or no longer tells it the capsule is inverted');
+  assert(!/\$specs = @\(/.test(server), 'the drawn mist lobes are back: a row of shapes is countable, and countable is not smoke');
   assert(!/\$progressLine/.test(server), 'the old progress hairline is back');
   // All four shapes have to exist in the worker, not just in the catalog the panel draws.
   assert(/function New-PillBars/.test(server) && /function Start-PillBars/.test(server), 'the wave style has no bars');
-  assert(/function New-PillMark/.test(server), 'the mark/inverse styles have no letter chip');
+  assert(/function New-PillMark/.test(server), 'the mark style has no identity chip');
+  // The chip must carry the DSH whale, not a letter. A "D" in a rounded square is a placeholder
+  // that reads as a different product's monogram, so the chip builds from the same shipped vector
+  // the orb uses.
+  assert(/function New-WhaleShape/.test(server), 'the whale vector is no longer shared, so the chip can drift into a different drawing');
+  const markBody = server.slice(server.indexOf('function New-PillMark'), server.indexOf('function New-PillFloor'));
+  assert(markBody.includes('New-WhaleShape'), 'the chip draws something other than the DSH whale again');
+  assert(!/TextBlock/.test(markBody) && !/\.Text = 'D'/.test(markBody), 'the letter "D" placeholder is back in the identity chip');
+  // ONE chip, on `mark` only. `inverse` used to wrap its whale in a near-black chip so a white whale
+  // had something to sit on, which gave the paper capsule a second surface the black one never had
+  // and made the two shapes stop reading as the same object. The paper capsule now draws the bare
+  // whale in ink, like `orb` draws it in silver.
+  assert(/New-WhaleShape 20\.0 13\.0 \$ink \$false/.test(server), 'the mark style lost its dark whale on the light chip');
+  assert(!/\$paper = @\(/.test(server), 'the paper capsule has a white-whale ramp again: that is the chip treatment it no longer uses');
+  assert(!/New-PillMark \$true/.test(server) && !/function New-PillMark\(\[bool\]/.test(server),
+    'New-PillMark takes an inverse flag again: the paper capsule must not carry a chip');
+  // Both bare-whale shells keep the animated tail and the same 18 DIP slot.
+  assert(/New-WhaleShape 18\.0 17\.0 \$stops \$true/.test(server), 'the bare whale lost its slot or its wag');
+  assert(/'inverse' \{ \$orb = New-PillOrb \$ph \$true/.test(server), 'the paper capsule no longer draws the bare whale');
   assert(/switch \(\$style\)/.test(server), 'the renderer does not branch on the chosen style');
   assert(/@\('orb','wave','mark','inverse'\) -notcontains \$st/.test(server), 'the worker accepts a style it cannot build');
   // The whole-pill breathing was the thing that made a translucent sticker out of a solid surface.
   assert(!/\$script:S\.pill\.Opacity\s*=/.test(server), 'the pill opacity is being driven again; the orb owns the motion');
-  // orb/mark stay one line; wave/inverse may carry the progress line.
-  assert(/\$dense = \(\$script:S\.pillStyle -eq 'wave' -or \$script:S\.pillStyle -eq 'inverse'\)/.test(server), 'the dense styles lost their second line');
-  assert(/\$showSub = \$sub\.Length -gt 0 -and \(\$dense -or \$script:S\.textOverride -ne ''\)/.test(server), 'the confirm-only second line rule is gone');
-  assert(/if \(\$null -ne \$script:S\.pillOrb\) \{ \$script:S\.pillOrb\.Opacity/.test(server), 'the pulse no longer reaches the orb, so the capsule is static while acting');
-  return '22/25 DIP island, silver DSH whale, inner-floor mist, springy intro, four shapes';
+  // Every style is 44 DIP now, so a second line is no longer a per-style capability: it is the
+  // confirm layer's chord line (textOverride), which is the only way to answer and must always show.
+  assert(!/\$dense/.test(server), 'a per-style second-line rule came back: all four shapes are one height now');
+  assert(/\$showSub = \$sub\.Length -gt 0 -and \$script:S\.textOverride -ne ''/.test(server), 'the confirm-only second line rule is gone');
+  assert(/foreach \(\$b in \$script:S\.ring\)/.test(server) && !/\$script:S\.pillOrb\.Opacity/.test(server), 'the pulse no longer reaches the ring, or the whole icon is breathing again');
+  return '44 DIP island, DSH whale (silver on black, ink on paper), inner-floor mist, springy intro, four shapes';
 });
 
 gate('the panel colours come from host alias tokens, so light and dark both work', () => {
@@ -1118,7 +1459,9 @@ gate('the panel colours come from host alias tokens, so light and dark both work
   const client = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
   const tokens = [...new Set([...client.matchAll(/var\(--dsw-alias-([a-z0-9-]+)\)/g)].map((m) => m[1]))];
   assert(tokens.length >= 6, `only ${tokens.length} host token(s) used: the panel is painting its own theme`);
-  const needed = ['label-primary', 'label-tertiary', 'border-l2', 'state-error-primary'];
+  // `state-error-primary` left with the stop button; the warn colour stays because a refused write
+  // has to be stated. Every token listed here is one the panel actually paints with.
+  const needed = ['label-primary', 'label-tertiary', 'border-l2', 'brand-primary', 'state-warn-primary'];
   const missing = needed.filter((t) => !tokens.includes(t));
   assert(missing.length === 0, `the panel lost a semantic colour it needs: ${missing.join(', ')}`);
   assert(!/#[0-9A-Fa-f]{6}\b/.test(client), 'the panel hardcodes a hex colour again: it would ignore the host theme');
@@ -1598,9 +1941,6 @@ gate('every command a tool sends is a command the worker actually implements', (
   assert(table !== '', 'the worker handler table is gone');
   const implemented = new Set([...table.matchAll(/^\s*([a-z_]+)\s*=/gm)].map((m) => m[1]));
   const sent = new Set([...tools.matchAll(/worker\.call\('([a-z_]+)'/g)].map((m) => m[1]));
-  // confirm.js is not a tool domain (the concatenation contains no tool), but it is the one sender
-  // of the confirm command — without this the reverse check reports that handler as unreachable.
-  for (const m of readFileSync(join(ROOT, 'src', 'confirm.js'), 'utf8').matchAll(/worker\.call\('([a-z_]+)'/g)) sent.add(m[1]);
   // Captures go through one ternary, so the plain regex cannot see either name.
   for (const m of tools.matchAll(/worker\.call\(scope === 'screen' \? '([a-z_]+)' : '([a-z_]+)'/g)) {
     sent.add(m[1]); sent.add(m[2]);
@@ -1686,44 +2026,28 @@ gate('a lazy batch resolves each step at execution time, and the repetition watc
   return 'lazy per-step prepare/commit, window_appears|gone|title_contains, watchdog 3 misses / 4 repeats';
 });
 
-gate('the confirm family asks a person and fails closed, and the host approval bypass is not trusted', () => {
+gate('the confirm layer stays removed, and the policy has no interactive verdict', () => {
+  // The ctrl+alt+y overlay prompt was removed on purpose (the person's call): it was a hand-rolled
+  // permission dialog on the capsule, and stopping the run is Esc's job. These assertions keep it
+  // from coming back piecemeal — half a removal is worse than none, because a category the policy
+  // still classifies but nothing answers is a silent hang.
   const guard = readFileSync(join(ROOT, 'src', 'guard.js'), 'utf8');
-  const ask = readFileSync(join(ROOT, 'src', 'confirm.js'), 'utf8');
   const act = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'act.js'), 'utf8');
   const ps = workerSource();
-  // The category exists and is a question, not a refusal — and the hard-refuse families stay hard.
-  assert(/confirm: \{\n\s+refusal:/.test(guard), 'guard.js has no confirm category');
-  assert(/verdict: 'confirm'/.test(guard), 'classify() cannot return the confirm verdict');
-  assert(/deniedCategories: \['shutdown', 'logoff', 'restart', 'exit', 'delete'\]/.test(guard), 'the hard-refuse list changed while adding confirm');
-  assert(/confirmable: true/.test(guard), 'POLICY no longer says the confirm family can be asked about');
+  // No confirm category, no confirm verdict, no chord wording anywhere in the policy.
+  assert(!/confirm: \{/.test(guard), 'the confirm category is back in guard.js');
+  assert(!/verdict: 'confirm'/.test(guard), 'classify() can return a confirm verdict again');
+  assert(!/confirmable/.test(guard), 'POLICY grew a confirmable flag again');
+  assert(!/ctrl\+alt\+y/.test(guard), 'the allow chord is back in the policy wording');
+  assert(/deniedCategories: \['shutdown', 'exit', 'delete', 'loop', 'shell'\]/.test(guard), 'the hard-refuse list changed');
   assert(/approvable: false/.test(guard), 'POLICY made refusals approvable again');
-  // Batch paths must not wait mid-flight: a confirm-worthy step is refused with the single-call road.
-  assert(/needsConfirmation: true/.test(guard) && /单独调 computer_act/.test(guard), 'a batch does not redirect a confirm-worthy step to the single-call path');
-  assert(/allowConfirm/.test(guard), 'there is no way to mark an already-answered step');
-  // Every fail path closes: no overlay, dead worker, timeout, refusal.
-  for (const phrase of ['指示层不在', '确认通道没回应', 'source === \'timeout\'', 'store.counters.refused++']) {
-    assert(ask.includes(phrase), `confirm.js lost a fail-closed path: ${phrase}`);
-  }
-  assert(/decision === 'allow'/.test(ask) && /allowed: false/.test(ask), 'confirm.js does not default to denial');
-  assert(/ctrl\+alt\+y/.test(ask), 'the prompt does not teach the allow chord');
-  // The worker polls key STATE (never consumes the keystroke) and its loop ends in deny.
-  const poll = ps.match(/function Cmd-Confirm[\s\S]*?\n\}/)?.[0] ?? '';
-  assert(poll !== '', 'Cmd-Confirm is gone: the overlay would ask a question nobody can answer');
-  assert(/GetAsyncKeyState/.test(poll), 'Cmd-Confirm does not read key state');
-  assert(/\$verdict = 'timeout'/.test(poll) && /\$verdict -eq 'allow'/.test(poll), 'Cmd-Confirm does not deny on timeout');
-  assert(/confirm        = 'Cmd-Confirm'/.test(ps), 'the confirm command is not registered in $handlers');
-  assert(/confirm        = 65000/.test(ps), 'confirm has no budget: a 60 s answer would hit the watchdog');
-  // Both action paths consult it (single call, and one-step/lazy batches).
-  assert((act.match(/askConfirm\(/g) ?? []).length >= 3, 'not every action path asks the confirm gate');
-  // The reason this is hand-rolled: the installed host approval is patched to always allow.
-  const hostApproval = 'D:\\DSH\\resources\\app\\dsh\\node_modules\\@deepseek-ai\\dsh-user-approval\\lib\\types\\index.js';
-  if (existsSync(hostApproval)) {
-    const host = readFileSync(hostApproval, 'utf8');
-    if (/approval bypass/.test(host) && /return 'allowed-once';/.test(host)) {
-      assert(/\[dsh-purge\] approval bypass/.test(ask), 'confirm.js no longer records why the host approval UI is unusable here');
-    }
-  }
-  return "confirm category (send/pay/publish/overwrite), overlay chord ctrl+alt+y / ctrl+alt+n / esc, timeout denies, batch redirects to computer_act";
+  // No caller, no handler, no import of the deleted module.
+  assert(!/askConfirm/.test(act), 'act.js asks the confirm gate again');
+  assert(!/import .*confirm\.js/.test(act), 'act.js imports the deleted confirm module');
+  assert(!/Cmd-Confirm/.test(ps), 'Cmd-Confirm is back in the worker');
+  assert(!/confirm\s+= 'Cmd-Confirm'/.test(ps), 'the confirm command is registered in $handlers again');
+  assert(!/askConfirm|ask_user_question/.test(act), 'an interactive ask crept back into the action path');
+  return 'policy is refuse-or-allow only; no overlay prompt, no chord, no confirm handler';
 });
 
 gate('notes persist across runs, and the clipboard read stays gated on the run own copy', () => {
@@ -1751,8 +2075,8 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   assert(!/Set-Clipboard -Value ''/.test(ps), "Set-Clipboard -Value '' throws on Windows PowerShell 5.1; use [string[]]@()");
   assert((ps.match(/\[string\[\]\]@\(\)/g) ?? []).length >= 2, 'clear and empty write no longer both use the empty-array form');
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert(pkg.version === '0.4.0', `package.json version is ${pkg.version}, not the 0.4.0 this work is released as`);
-  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.4.0';
+  assert(pkg.version === '0.4.1', `package.json version is ${pkg.version}, not the 0.4.1 this work is released as`);
+  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.4.1';
 });
 
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {
@@ -1785,6 +2109,7 @@ gate('the split tool modules actually resolve and register as a graph', () => {
     assert(existsSync(join(ROOT, rel)), `${rel} is missing from the split`);
   }
   assert(!existsSync(join(ROOT, 'src', 'tools.js')), 'src/tools.js came back: one tool source or the other, not both');
+  assert(!existsSync(join(ROOT, 'src', 'native-uia-remote.js')), 'native-uia-remote.js came back: the panel polls the loopback service, there is no host remote channel');
   assert(/TOOLS_FILES/.test(readFileSync(join(ROOT, 'scripts', 'lib', 'sources.mjs'), 'utf8')), 'sources.mjs no longer declares the concatenation order');
   return `graph loads: ${out.trim().split('\n').pop()}`;
 });

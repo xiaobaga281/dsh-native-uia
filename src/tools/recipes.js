@@ -15,10 +15,16 @@ export async function saveRecipe(dir, recipe) {
   // removed them, and each carries the full step list. Captures were already pruned to the newest
   // twelve; do the same for recipes so a long-lived install cannot fill the disk. Best-effort:
   // a failed prune must never fail the batch the user asked for.
+  //
+  // Ordered by the timestamp in the name, NOT lexicographically: names are `<slug>-<epoch>`, so a
+  // plain string sort groups by slug and would delete the newest recipe of one app while keeping
+  // the oldest of another.
   try {
-    const names = (await readdir(dir)).filter((n) => n.endsWith('.json')).sort();
     const keep = Math.max(1, Number(process.env.DSH_NATIVE_UIA_RECIPE_KEEP ?? 50));
-    for (const stale of names.slice(0, Math.max(0, names.length - keep))) {
+    const names = (await readdir(dir)).filter((n) => n.endsWith('.json'));
+    const stamp = (n) => Number(/(\d{10,})\.json$/.exec(n)?.[1] ?? 0);
+    names.sort((a, b) => stamp(b) - stamp(a));
+    for (const stale of names.slice(keep)) {
       try { await unlink(join(dir, stale)); } catch { /* already gone */ }
     }
   } catch { /* readdir/unlink failed; the recipe is still saved */ }
@@ -41,4 +47,3 @@ export async function loadRecipe(dir, name) {
     return null;
   }
 }
-

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Yuping",
-    "description": "Observe and operate the Windows desktop through the UI Automation element tree: the tree is the primary channel rather than screenshots, so a text-only model can drive it; actions are delivered in the background without moving the cursor or stealing focus; a batch runs in one call with per-step verification, and successful batches are saved as replayable recipes. Policy hard-refuses OS shutdown or sign-out, application exit, and destructive deletes. The panel on this plugin's detail page shows the current target, step count and the last few log lines, and can switch delivery mode or stop the run."
+    "description": "Observe and operate the Windows desktop through the UI Automation element tree: the tree is the primary channel rather than screenshots, so a text-only model can drive it; actions are delivered in the background without moving the cursor or stealing focus; a batch runs in one call with per-step verification, and successful batches are saved as replayable recipes. Policy hard-refuses OS shutdown or sign-out, application exit, destructive deletes, and launching any command shell or script host. The plugin page switches delivery mode, ambient theme, capsule shape and the bottom-edge smoke, applied live and persisted; Esc stops the run."
   }
 }

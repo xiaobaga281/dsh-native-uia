@@ -10,8 +10,8 @@ import { loadToolsSource } from './lib/load-tools-source.mjs';
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const mod = await loadToolsSource('{ registerTools, groupOcrWords, ocrTargets, OCR_COVER }');
 const { registerTools, groupOcrWords, ocrTargets, OCR_COVER: COVER } = mod;
-// COVER is the production set imported straight from src/tools.js — a verbatim copy here used to
-// be the divergence risk (tools.js's list moves, the script's copy silently stays).
+// COVER is the production set pulled out of the real tool sources, not a copy: a verbatim duplicate
+// here is the divergence risk (the tool's list moves, the script's copy silently stays).
 
 const dataDir = join(root, '.test-output', 'measure');
 await fs.mkdir(dataDir, { recursive: true });

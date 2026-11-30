@@ -1,7 +1,7 @@
 import { classifyClose, classifyLaunch } from '../../guard.js';
 import { saveNote } from '../../notes.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import { STR, INT, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
+import { STR, INT, JSON_ARR, text, str, windowOf, aborted, DISARMED_MSG } from '../runtime.js';
 
 /**
  * Tools of the lifecycle domain. Every one takes the shared `d` bundle built by registerTools: the
@@ -9,7 +9,7 @@ import { STR, INT, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js'
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerLifecycle(d) {
-  const { worker, store, dataDir, owned, finishRun, register, refuse, disarmIdle } = d;
+  const { worker, store, dataDir, owned, finishRun, register, refuse, disarmIdle, ensureArmed } = d;
   // The blocks below keep their original indentation so the gate regexes (which were written
   // against the single-file source) still match the concatenated view byte for byte.
 
@@ -25,6 +25,10 @@ export function registerLifecycle(d) {
     timeoutMs: 60000,
     async execute(args, exec) {
       await aborted(exec.signal);
+      // launch puts a new program on the desktop, so it passes the permission gate like any delivery.
+      if (!(await ensureArmed(exec?.agent, exec.signal))) {
+        return DISARMED_MSG;
+      }
       const outcome = classifyLaunch(args.app);
       if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_launch', app: args.app });
       // Pass the tool budget down: the worker widens its own budget to args.timeoutMs+2500, so
@@ -113,7 +117,12 @@ export function registerLifecycle(d) {
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 20000,
-    async execute(args) {
+    async execute(args, exec) {
+      // Window state changes rearrange the person's desktop (activate steals focus by design), so
+      // this is a delivery: it passes the permission gate like everything else.
+      if (!(await ensureArmed(exec?.agent, exec.signal))) {
+        return DISARMED_MSG;
+      }
       const win = windowOf(store, args.windowId);
       if (win === null) {
         return `windowId ${args.windowId} 不在当前窗口列表里——先 computer_windows 拿有效 id（窗口可能已关闭或改了标题）。`;
@@ -172,8 +181,8 @@ export function registerLifecycle(d) {
       store.setTarget(null);
       // Three endings get three words: only outcome=done may say 已完成 — a blocked/failed run
       // rendered as "任务完成" taught the panel (and the model's own next turn) a lie. The panel
-      // already colours both 'blocked' and 'failed' steps as bad (control.html isBad), so the
-      // status values below need no panel change.
+      // already draws both 'blocked' and 'failed' steps as bad, so the status values below need no
+      // panel change.
       const tail = reason ? `（原因：${reason}）` : summary ? `（${summary}）` : '';
       const verdicts = {
         done: { status: 'passed', label: '任务完成，收起指示层', text: `已完成并收起御屏指示层${summary ? `（${summary}）` : ''}。` },

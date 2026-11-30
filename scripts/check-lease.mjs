@@ -82,7 +82,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const indicator = fakeIndicator();
   const activity = new ActivityWindow({ indicator, leaseMs: 300, beatMs: 60 });
   activity.claim();
-  await activity.end({ reason: 'kill' });              // control-page 终止
+  await activity.end({ reason: 'kill' });              // 面板 / Esc 终止
   assert.equal(activity.active, false, 'end() left the window active');
   assert.equal(activity.phase, 'stopped', 'the window does not report stopped after a kill');
   const stopped = indicator.calls.find((c) => c.cmd === 'phase' && c.args.phase === 'stopped');
