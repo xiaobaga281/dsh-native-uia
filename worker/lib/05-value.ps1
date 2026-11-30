@@ -72,6 +72,111 @@ function Read-Value($el, $patterns, $refRec, $useCached) {
   return ''
 }
 
+# ---------------------------------------------------------------- node state
+# A snapshot used to hand the model ONE string per node (`value`), so every state-bearing control
+# read the same: an unchecked checkbox and a checked one both said "Toggle", a selected tab said
+# nothing, an expanded tree node said nothing, a slider at 40% said 40 without its range, and a
+# scrolled list said nothing at all. The model then had to guess or drive blind.
+#
+# $useCached reads the state out of the CacheRequest the snapshot already materialised (no
+# cross-process round-trip). Some providers — Explorer's shell items, several MSAA-bridged apps —
+# answer the pattern lookup and then hand back an EMPTY cached struct; for those the caller may
+# retry this function with $useCached=$false ONCE per node, which is a real round-trip and is
+# therefore budgeted by the snapshot (see Build-SnapshotNode), not spent freely.
+# Did the cached read leave a state we KNOW is readable on the table? Called before spending the
+# one budgeted live read per node. Scroll is deliberately absent: a list that cannot scroll reports
+# NoScroll on both axes and legitimately produces no `scroll` key, so demanding one would burn the
+# whole budget on unscrollable nodes.
+function State-Missing($patterns, $st) {
+  if ($null -eq $patterns -or $patterns.Count -eq 0) { return $false }
+  $want = @(
+    @{ pattern = 'Toggle'; key = 'toggle' },
+    @{ pattern = 'SelectionItem'; key = 'selected' },
+    @{ pattern = 'ExpandCollapse'; key = 'expanded' },
+    @{ pattern = 'RangeValue'; key = 'range' }
+  )
+  foreach ($w in $want) {
+    if ($patterns -contains $w.pattern) {
+      if ($null -eq $st -or -not $st.Contains($w.key)) { return $true }
+    }
+  }
+  return $false
+}
+
+function Get-StatePattern($el, $type, $useCached) {
+  if ($null -eq $el) { return $null }
+  try {
+    if ($useCached) { return $el.GetCachedPattern($type) }
+    return $el.GetCurrentPattern($type)
+  } catch { return $null }
+}
+
+function State-Of($el, $patterns, $useCached) {
+  if ($null -eq $el -or $null -eq $patterns -or $patterns.Count -eq 0) { return $null }
+  $st = [ordered]@{}
+  if ($patterns -contains 'Toggle') {
+    $c = $null
+    $p = Get-StatePattern $el ([System.Windows.Automation.TogglePattern]::Pattern) $useCached
+    if ($null -ne $p) { try { $c = if ($useCached) { $p.Cached } else { $p.Current } } catch { $c = $null } }
+    if ($null -ne $c) {
+      # A provider can answer the lookup and still refuse the struct: the field then reads as '',
+      # and publishing `"expanded": ""` is worse than publishing nothing — it looks like a state
+      # called empty.
+      $sv = ''
+      try { $sv = [string]$c.ToggleState } catch { }
+      if ($sv -ne '') { $st['toggle'] = $sv }
+    }
+  }
+  if ($patterns -contains 'SelectionItem') {
+    $c = $null
+    $p = Get-StatePattern $el ([System.Windows.Automation.SelectionItemPattern]::Pattern) $useCached
+    if ($null -ne $p) { try { $c = if ($useCached) { $p.Cached } else { $p.Current } } catch { $c = $null } }
+    if ($null -ne $c) { try { $st['selected'] = [bool]$c.IsSelected } catch { } }
+  }
+  if ($patterns -contains 'ExpandCollapse') {
+    $c = $null
+    $p = Get-StatePattern $el ([System.Windows.Automation.ExpandCollapsePattern]::Pattern) $useCached
+    if ($null -ne $p) { try { $c = if ($useCached) { $p.Cached } else { $p.Current } } catch { $c = $null } }
+    if ($null -ne $c) {
+      $sv = ''
+      try { $sv = [string]$c.ExpandCollapseState } catch { }
+      if ($sv -ne '') { $st['expanded'] = $sv }
+    }
+  }
+  if ($patterns -contains 'RangeValue') {
+    $c = $null
+    $p = Get-StatePattern $el ([System.Windows.Automation.RangeValuePattern]::Pattern) $useCached
+    if ($null -ne $p) { try { $c = if ($useCached) { $p.Cached } else { $p.Current } } catch { $c = $null } }
+    if ($null -ne $c) {
+      # Minimum/Maximum are what turn "40" into "40 of 0..100" — without them the model cannot tell
+      # a slider at 40% from one pinned at its floor.
+      $rv = [double]$c.Value
+      if (-not [double]::IsNaN($rv)) {
+        $st['range'] = @{ value = $rv; min = [double]$c.Minimum; max = [double]$c.Maximum }
+      }
+    }
+  }
+  if ($patterns -contains 'Scroll') {
+    $c = $null
+    $p = Get-StatePattern $el ([System.Windows.Automation.ScrollPattern]::Pattern) $useCached
+    if ($null -ne $p) { try { $c = if ($useCached) { $p.Cached } else { $p.Current } } catch { $c = $null } }
+    if ($null -ne $c) {
+      $h = [double]$c.HorizontalScrollPercent
+      $v = [double]$c.VerticalScrollPercent
+      # -1 is ScrollPattern.NoScroll: an axis that cannot move is a fact worth keeping only when the
+      # other axis can.
+      if ($h -ge 0 -or $v -ge 0) {
+        $st['scroll'] = @{
+          h = $(if ($h -ge 0) { [Math]::Round($h, 0) } else { -1 })
+          v = $(if ($v -ge 0) { [Math]::Round($v, 0) } else { -1 })
+        }
+      }
+    }
+  }
+  if ($st.Count -eq 0) { return $null }
+  return $st
+}
+
 function SupportedActionOf($patterns) {
   if ($null -eq $patterns) { return 'focus' }
   if ($patterns -contains 'Invoke') { return 'invoke' }

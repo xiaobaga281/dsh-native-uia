@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.4.1**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.5.0**。
 
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
@@ -10,8 +10,8 @@
 | 域 | 工具 | 做什么 |
 |---|---|---|
 | 观察 | `computer_windows` | 列出顶层窗口（windowId、标题、矩形、前台标记） |
-| | `computer_snapshot` | 读窗口的 UIA 树，只回可操作元素与短 ref（e1、e2…）；`depth` 浅扫、`maxNodes`、`compact` 紧凑 |
-| | `computer_find_text` | 在窗口的名称/值里按子串找元素，回 ref |
+| | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；`depth` 浅扫、`maxNodes`、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树） |
+| | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串找元素，回 ref 与中心坐标 |
 | | `computer_parse` | 控件树 + OCR 合并成带坐标的文字描述（Canvas/游戏兜底） |
 | | `computer_capture` | 窗口/屏幕截图（PNG，可裁 `region`） |
 | 动作 | `computer_act` | 对一个 ref 做一个 UIA 动作：invoke / set_value / toggle / select / expand / collapse / scroll_up / scroll_down / focus / text_append；可选 `verify` 校验 |
@@ -31,11 +31,13 @@
 | | `computer_clipboard` | read / write / clear；read 只在本轮自己按过 ctrl+c 后放行 |
 | | `computer_done` | 收尾：`summary`、`outcome`（done / blocked / failed）、`reason`、`note` |
 
-ref 属于一个窗口的一次 revision：新快照使旧 ref 失效；批次里的 ref 都来自同一 revision。
+ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效；`root` 子树快照不升 revision，浅扫得到的 ref 在深挖期间仍然有效。批次里的 ref 都来自同一 revision。
 
 ## 2. 工作方式
 
-**观察优先，像素兜底。** 大窗口先 `depth=4-5` 看骨架，再按 `controlType` / `nameContains` 过滤或加 `depth`/`maxNodes` 深挖；没有 UIA 的 Canvas/游戏走 `computer_parse` + 像素坐标。`computer_act` 默认后台投递；`pointerMode=auto` 时元素不支持 UIA 动作才落到真实光标点击，`foreground` 模式全部像素投递。
+**观察优先，像素兜底。** 大窗口先 `depth=4-5` 看骨架，再用 `root=<容器 ref>` 或 `find_text within=<容器 ref>` 只挖那一块——而不是把整个窗口 `maxNodes` 抬高；没有 UIA 的 Canvas/游戏走 `computer_parse` + 像素坐标。`computer_act` 默认后台投递；`pointerMode=auto` 时元素不支持 UIA 动作才落到真实光标点击，`foreground` 模式全部像素投递。
+
+**节点树怎么读。** 每个节点一行：`ref 类型 "名称" 值 状态 [可做动词] 标志`。状态是 0.5.0 新加的：开关是 `{On}`，选中是 `{选中}`，树节点是 `{Expanded}` / `{Collapsed}` / `{LeafNode}`，滑块是 `{40/0-100}`，列表是 `{滚动 0%/35%}`；`[cut]` 表示走到深度上限、这里就是该下钻的 ref。状态优先从快照缓存读，遇到只回空气的桥接 provider（资源管理器的 shell 项）才补一次实时读，整次快照最多 30 次。树"卡在一个空 Pane"时换 `view:"raw"`——ControlView 是给辅助技术裁剪过的树，raw 会把被藏起来的管道面板也吐出来（同一个资源管理器窗口实测 79 → 89 节点，且因为跳过整树物化，反而更快：731 ms → 523 ms）。
 
 **批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条），`computer_replay` 按名回放，参数可覆盖。
 
@@ -78,13 +80,13 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 85 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 88 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.4.1.tgz
+npm pack                              # → dsh-native-uia-0.5.0.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -93,12 +95,13 @@ npm pack                              # → dsh-native-uia-0.4.1.tgz
 
 - 指示层约 10 fps（分层透明窗），慢速动画台阶感明显。
 - 批次步骤只能是 UIA 动词；打字、按键、拖拽、右键要单独调用指针/键盘工具，且 `click / drag / scroll / mouse` 只接坐标不接 ref。
-- 快照只回一个 `value`，不单独显示 Toggle / Expand / 选中 / 范围 / 滚动状态；只走 ControlView；虚拟化列表只扫已物化节点。
+- 节点树：虚拟化列表只扫已物化节点；`view:"raw"` 能吐出 ControlView 藏起来的节点，但同一棵树上 raw 的节点数可能是 control 的几倍，预算仍由 `maxNodes` 卡住；桥接 provider（部分 MSAA/Win32 老程序）连实时读都不给状态时，该节点就没有 state。
 - 拒收表是名字表，不是沙箱。
 - 剪贴板写入会覆盖用户当前剪贴板。
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.5.0**　节点树取数扩面。节点带 `state`（toggle / selected / expanded / range / scroll），缓存优先、桥接 provider 补一次实时读（整次快照上限 30 次）；`view` 可选 control / raw / content；`root=<ref>` 只扫子树且不升 revision；`find_text within=<ref>` 把"搜进某个容器"变成真的；`[cut]` 标出深度上限处该下钻的节点；渲染每行带状态。实测资源管理器：state 命中 5/79 → 25/79，raw 比 control 多节点且更快（731 → 523 ms）。闸门 85 → 88。
 - **0.4.1**　收口 0.4.0 未提交的部分并清掉旧层残留：删除 `src/confirm.js` 与 worker 的 `Cmd-Confirm`、`confirm` 分类与 `confirmTimeoutMs`（策略只剩放行/硬拒）；`computer_launch` 新增解释器族拒收（`shell` 分类）；删掉无人调用的 `@deepseek-ai/dsh-typert-protocol` 宿主通道（面板一直走回环接口）；去死状态 `visionRoute`/`remoteChannel`、`STYLES.compact`；配方淘汰改按时间戳（原按文件名字典序会删掉较新的配方）；`ACT_VERBS` 不再声称 RangeValue 可 act；README 重写为现在时说明；测试夹具补 `ensureArmed`，确认层用例改为“已武装即投递 / 未武装不过 worker”。
 - **0.4.0**　权限正规化：首次投递经宿主 `userQuestions` 请求授权，停止归 Esc。胶囊定稿 172×44 DIP，鲸鱼 20° 摆尾，薄烟密度场（可开关）。`src/tools.js` 拆成 `src/tools/{runtime,format,ocr,recipes}.js` + `defs/{observe,act,pointer,lifecycle}.js`；worker 正文拆进 `worker/lib/01–10`。动作面补齐：点击修饰键 / 三击、鼠标按住、按键重复与按住、滚轮修饰键、区域裁切、滚动到可见、窗口状态、lazy 逐段、窗口等待、卡死检测。应用笔记、剪贴板门。
 - **0.3.1**　宿主侧行名改为包名 `dsh-native-uia`，删除 `./desktop` 导出与 `locale/desktop/`（修复详情页面板空白）。

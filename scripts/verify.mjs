@@ -1521,6 +1521,67 @@ gate('computer_snapshot exposes depth and passes it through as maxDepth', () => 
   return 'depth parameter declared and forwarded as worker maxDepth';
 });
 
+gate('a snapshot node publishes its state, cached first with one budgeted live read', () => {
+  // The tree used to answer "does this node support Toggle" and never "is it ON". A checked and an
+  // unchecked checkbox rendered identically, a selected row looked like any other row, and the
+  // model had to act blind or take a second observation after every click. State is now part of the
+  // node, read from the cache the snapshot already materialised; providers that hand back an empty
+  // cached struct (Explorer's shell items) get ONE live read, capped per snapshot.
+  const tools = toolsSource();
+  const ps = workerSource();
+  const snap = tools.match(/name: 'computer_snapshot'([\s\S]*?)\n  \}\)\)\);/)?.[1] ?? '';
+  assert(snap !== '', 'computer_snapshot is missing');
+  assert(/state \(toggle\/selected\/expanded\/range\/scroll\)/.test(snap), 'the snapshot description stopped promising node state');
+  assert(/function State-Of\(/.test(ps), 'State-Of is gone: nodes cannot report toggle/selected/expanded/range/scroll');
+  assert(/function State-Missing\(/.test(ps), 'State-Missing is gone: the live fallback can no longer tell a missing field from a missing state');
+  assert(/GetCachedPattern/.test(ps) && /GetCurrentPattern/.test(ps), 'state reads no longer have both a cached and a live path');
+  const cache = ps.match(/\$script:snapPatterns = @\(([\s\S]*?)\)/)?.[1] ?? '';
+  assert(/SelectionItemPattern/.test(cache) && /ScrollPattern/.test(cache), 'the cache request no longer materialises SelectionItem/Scroll, so selected/scroll state silently disappears');
+  assert(/State-Of \$el \$patterns \$true/.test(ps), 'Build-SnapshotNode no longer tries the cached state read');
+  assert(/stateLiveBudget/.test(ps) && /State-Missing \$patterns \$st/.test(ps), 'the live state fallback lost its budget or its trigger');
+  assert(/\$node\['state'\] = \$st/.test(ps), 'the node no longer carries the state it read');
+  // The renderer must actually show it, or the worker pays for fields nobody reads.
+  assert(/function stateText\(/.test(tools), 'the renderer lost stateText: state is collected and never printed');
+  assert(/stateText\(n\.state\)/.test(tools), 'renderTree no longer prints node state');
+  return 'toggle/selected/expanded/range/scroll on the node, cached first, live reads budgeted, rendered';
+});
+
+gate('the tree can be walked in the raw/content views and drilled from a ref subtree', () => {
+  // Coverage is a VIEW question, not a depth question: ControlView is the curated tree providers
+  // publish, and "this Pane has nothing inside" is usually a ControlView answer. Raw exposes the
+  // plumbing panes; a subtree root turns one located container into a cheap deep pass.
+  const tools = toolsSource();
+  const ps = workerSource();
+  assert(/RawViewWalker/.test(ps) && /ContentViewWalker/.test(ps), 'the raw/content walkers are gone: only the curated tree is reachable');
+  assert(/Get-SnapshotWalker \$view/.test(ps), 'Build-Snapshot walks a fixed view again');
+  assert(/StrArg \$A 'view'/.test(ps), 'Build-Snapshot no longer reads the view argument');
+  assert(/\$subReq = if \(\$view -eq 'control'\)/.test(ps), 'a non-control view can reach the one-shot cache path, which cannot honour it');
+  assert(/StrArg \$A 'root'/.test(ps) && /Resolve-Ref \$rootRef/.test(ps), 'the subtree root argument is gone: digging into one container means re-snapshotting the window');
+  assert(/if \(\$null -eq \$rootEl\) \{ \$entry\.revision \+= 1 \}/.test(ps), 'a subtree pass bumps the revision again, which invalidates the skeleton the caller just read');
+  assert(/\$result\['subtree'\] = \$true/.test(ps), 'the reply no longer says it was a subtree pass');
+  const snap = tools.match(/name: 'computer_snapshot'([\s\S]*?)\n  \}\)\)\);/)?.[1] ?? '';
+  assert(/enum: \['control', 'raw', 'content'\]/.test(snap), 'computer_snapshot has no view parameter');
+  assert(/view: args\.view/.test(snap) && /root: args\.root/.test(snap), 'view/root are declared but not forwarded to the worker');
+  assert(/\[cut\]/.test(tools), 'the per-node cut marker is gone: the reply stops saying where the walk stopped');
+  return 'control/raw/content views, subtree root that keeps the revision, per-node cut markers';
+});
+
+gate('find_text can be scoped to one container instead of scanning the window', () => {
+  // The documented rhythm was "find_text into the container you located" with no way to name the
+  // container, so every search paid the whole window (1-3 ms per element). within=<ref> makes the
+  // promise real, and the reply says which scope produced the hits.
+  const tools = toolsSource();
+  const ps = workerSource();
+  assert(/StrArg \$A 'within'/.test(ps) && /Resolve-Ref \$within/.test(ps), 'Cmd-FindText no longer scopes its scan by ref');
+  assert(/\$r\['within'\] = \$within/.test(ps), 'the find_text reply no longer reports its within scope');
+  const ft = tools.match(/name: 'computer_find_text'([\s\S]*?)\n  \}\)\)\);/)?.[1] ?? '';
+  assert(ft !== '', 'computer_find_text is missing');
+  assert(/within: \{ \.\.\.STR/.test(ft), 'computer_find_text has no within parameter');
+  assert(/within: args\.within/.test(ft), 'within is declared but not forwarded to the worker');
+  assert(/scopeText/.test(ft), 'a scoped search no longer says it was scoped, so a zero-hit reply reads as "the text does not exist"');
+  return 'within=<ref> reaches the worker and every reply names its scope';
+});
+
 gate('find_text ranks actionable hits first and labels containers', () => {
   // Searching a window title ("插件") matches the window's own Pane and Document first — both huge,
   // both clickable only in the "focus the window" sense. A model reading top-down picks #1 and
@@ -2075,8 +2136,8 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   assert(!/Set-Clipboard -Value ''/.test(ps), "Set-Clipboard -Value '' throws on Windows PowerShell 5.1; use [string[]]@()");
   assert((ps.match(/\[string\[\]\]@\(\)/g) ?? []).length >= 2, 'clear and empty write no longer both use the empty-array form');
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert(pkg.version === '0.4.1', `package.json version is ${pkg.version}, not the 0.4.1 this work is released as`);
-  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.4.1';
+  assert(pkg.version === '0.5.0', `package.json version is ${pkg.version}, not the 0.5.0 this work is released as`);
+  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.5.0';
 });
 
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {

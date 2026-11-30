@@ -48,6 +48,35 @@ export function renderActionables(nodes, max = 24) {
   return `可操作元素 ${acts.length} 个（@=中心坐标，同名时可直接填进 by.nearPoint 消歧）：${shown.join('、')}${rest}\n`;
 }
 
+/**
+ * The node's own state, in the same line as the node.
+ *
+ * Before this, a snapshot carried one string per node (`value`), so a checked and an unchecked
+ * checkbox rendered identically, a selected tab looked like any other tab, an expanded tree node
+ * and a collapsed one were the same row, and a slider at 40% said "40" with no range to judge it
+ * against. These come from the worker's cached patterns, so they cost no extra round-trip.
+ */
+function stateText(st) {
+  if (!st || typeof st !== 'object') return '';
+  const bits = [];
+  if (st.toggle) bits.push(String(st.toggle));
+  if (st.selected === true) bits.push('选中');
+  if (st.expanded) bits.push(String(st.expanded));
+  if (st.range && Number.isFinite(Number(st.range.value))) {
+    const r = st.range;
+    const range = Number.isFinite(Number(r.min)) && Number.isFinite(Number(r.max))
+      ? `/${Math.round(Number(r.min))}-${Math.round(Number(r.max))}`
+      : '';
+    bits.push(`${Math.round(Number(r.value))}${range}`);
+  }
+  if (st.scroll) {
+    const axis = (v) => (Number(v) >= 0 ? `${Math.round(Number(v))}%` : '-');
+    bits.push(`滚动 ${axis(st.scroll.h)}/${axis(st.scroll.v)}`);
+  }
+  if (bits.length === 0) return '';
+  return ` {${bits.join(' ')}}`;
+}
+
 export function renderTree(nodes, { compact = false, elide = true } = {}) {
   if (nodes.length === 0) return '快照返回 0 个元素';
   const shown = elide ? elideRedundantContainers(nodes) : nodes;
@@ -59,10 +88,17 @@ export function renderTree(nodes, { compact = false, elide = true } = {}) {
       // `disabled` and `offscreen` are the two flags that change whether acting makes sense; the
       // compact form still carries them because they are decision-relevant, unlike class names.
       const flags = [n.enabled === false ? 'disabled' : '', n.isOffscreen === true ? 'offscreen' : ''].filter(Boolean).join(' ');
-      const value = n.value === undefined || n.value === '' ? '' : ` val="${str(n.value, compact ? 24 : 40)}"`;
+      const st = stateText(n.state);
+      // A toggle/expand node's state already IS its value (the worker reads ToggleState as the
+      // value); printing both would make one fact look like two.
+      const value = n.value === undefined || n.value === '' || (st && (n.state?.toggle === n.value || n.state?.expanded === n.value))
+        ? ''
+        : ` val="${str(n.value, compact ? 24 : 40)}"`;
       const pat = acts.length === 0 ? '' : ` [${acts.join(',')}]`;
       const name = str(n.name, compact ? 32 : 48);
-      return `${pad}${n.ref} ${n.controlType} "${name}"${value}${pat}${flags ? ` ${flags}` : ''}`;
+      // Where the walk stopped, per node: this is the exact element to drill into with root=<ref>.
+      const cut = n.cut === true ? ' [cut]' : '';
+      return `${pad}${n.ref} ${n.controlType} "${name}"${value}${st}${pat}${flags ? ` ${flags}` : ''}${cut}`;
     })
     .join('\n');
 }

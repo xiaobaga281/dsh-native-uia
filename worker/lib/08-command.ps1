@@ -1036,6 +1036,14 @@ function Cmd-FindText($A) {
   $max = IntArg $A 'max' 60
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " is gone") }
+  # Scoped search: the documented rhythm "find_text INTO the container you located" had no way to
+  # say which container, so every search re-enumerated the whole window (1-3 ms per element on a
+  # Chromium tree). With a ref the scan starts at that element, which is both narrower and faster.
+  $within = StrArg $A 'within' ''
+  if ($within -ne '') {
+    $reWithin = Resolve-Ref $within $null
+    $ae = $reWithin.ae
+  }
   # ---- cached scan: Activate a PRIVATE request (same property/pattern shape as the snapshot
   # request, incl. pattern availability + RuntimeId), so FindAll returns elements that already
   # carry their cache and the per-element loop reads $c.Cached with no per-node round-trips
@@ -1171,6 +1179,7 @@ function Cmd-FindText($A) {
     $out.Add($item) | Out-Null
   }
   $r = [ordered]@{ windowId = $entry.id; revision = $entry.revision; text = $text; matches = $out; count = $out.Count; scanned = $all.Count; matchedTotal = $matchedTotal; truncated = [bool]$truncated; ms = (MsFrom $st) }
+  if ($within -ne '') { $r['within'] = $within }
   # Position metadata, same contract as snapshot's: advisory fields, omitted on failure.
   try {
     $obsHeader = Window-ObservationHeader $entry

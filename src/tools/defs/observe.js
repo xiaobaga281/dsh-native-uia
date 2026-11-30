@@ -43,14 +43,16 @@ export function registerObserve(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_snapshot',
-    description: 'Read a window UI Automation tree and return its interactive elements with short refs (e1, e2, ...). Refs belong to one revision of one window: a newer snapshot invalidates the older refs. This is the primary observation channel and needs no vision model. Rhythm on large windows: take a shallow pass first (depth=4-5) to see the structural skeleton, locate the target container, then either computer_find_text into it or dig deeper with a higher depth/maxNodes — a deep pass over a big tree burns both latency and tokens.',
+    description: 'Read a window UI Automation tree and return its elements with short refs (e1, e2, ...) plus each one\'s state (toggle/selected/expanded/range/scroll). Refs belong to one revision of one window: a newer whole-window snapshot invalidates older refs (a root=<ref> subtree pass does not). This is the primary observation channel and needs no vision model. Rhythm on large windows: take a shallow pass first (depth=4-5) to see the structural skeleton, then either computer_find_text with within=<container ref> or computer_snapshot root=<container ref> to dig into exactly that container — a deep pass over a whole big tree burns both latency and tokens. If the tree stops at a Pane with nothing inside, try view="raw": ControlView hides plumbing elements that raw exposes.',
     parameters: {
       windowId: { ...STR, required: true, description: 'windowId from computer_windows' },
       controlType: { ...STR, description: 'Keep only these control types, e.g. "Button,Edit,MenuItem"' },
       nameContains: { ...STR, description: 'Keep only elements whose name contains this text' },
       includeOffscreen: { ...BOOL, description: 'Include offscreen elements (default false)' },
-      depth: { ...INT, description: 'Max tree depth to walk. Omit = worker default 30 (near-full depth, not infinite). Recommended rhythm: depth=4-5 for a skeleton pass on a large window, then find_text into the located container or raise depth/maxNodes to dig into it.' },
+      depth: { ...INT, description: 'Max tree depth to walk. Omit = worker default 30 (near-full depth, not infinite). Recommended rhythm: depth=4-5 for a skeleton pass on a large window, then root=<ref> or find_text within=<ref> to dig into the located container.' },
       maxNodes: { ...INT, description: 'Node budget for one snapshot (default 200). Raise it only when a truncated tree actually hid the control you need.' },
+      view: { type: 'string', enum: ['control', 'raw', 'content'], description: 'Which UIA view to walk. control (default) = the curated tree providers publish for assistive tech; raw = every element including the plumbing panes ControlView hides (often 3-10x more nodes, walker-paced, so keep depth/maxNodes tight); content = content elements only.' },
+      root: { ...STR, description: 'Optional ref to walk only that element\'s subtree. Refs minted by the pass join the current revision, so a skeleton snapshot stays usable. This is the cheap way to open one container: root=<container ref> instead of raising depth over the whole window.' },
       compact: { ...BOOL, description: 'Tighter rendering: shorter names and values. Use on large trees you are only scanning.' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
@@ -67,6 +69,8 @@ export function registerObserve(d) {
         // Pass-through: JSON.stringify drops the key when depth is omitted, so the worker keeps
         // its own default (maxDepth=30) — an omitted argument changes nothing downstream.
         maxDepth: args.depth,
+        view: args.view,
+        root: args.root,
         filter: {
           controlType: args.controlType,
           nameContains: args.nameContains,
@@ -76,7 +80,14 @@ export function registerObserve(d) {
       const nodes = result.nodes ?? [];
       store.setTree(nodes, { windowId: args.windowId, revision: result.revision });
       store.setTarget(windowOf(store, args.windowId) ?? { windowId: args.windowId });
-      const head = `窗口 ${args.windowId} 第 ${result.revision} 版：${nodes.length} 个元素${result.truncated === true ? '（已截断——收紧过滤条件、用 find_text 定位、提高 maxNodes，或先浅 depth=4-5 看骨架再局部深挖）' : ''}`;
+      // Say which tree this actually is. A raw-view pass and a subtree pass read completely
+      // differently from a full control-view snapshot, and a model that does not know which one it
+      // holds mis-reads "only 8 elements" as "this window has 8 elements".
+      const scopeNote = [
+        result.subtree === true ? `子树 root=${result.rootRef ?? args.root}` : '',
+        result.view && result.view !== 'control' ? `视图=${result.view}` : '',
+      ].filter(Boolean).join('，');
+      const head = `窗口 ${args.windowId} 第 ${result.revision} 版：${nodes.length} 个元素${scopeNote ? `（${scopeNote}）` : ''}${result.truncated === true ? '（已截断——收紧过滤条件、用 find_text 的 within 定位、用 root 深挖子容器、提高 maxNodes/深 depth，或先浅 depth=4-5 看骨架）' : ''}`;
       // 位置元数据（前台/焦点/采集耗时）：动作后下一次观察的焦点变化即零成本「动作生效证据」，
       // 焦点不在目标窗时附一句修正指引。全部为 advisory 字段，worker 探测失败时不渲染。
       // 底部这一行是提示注入防线：屏幕上的任何文本都只是被观察的数据（聊天、网页、文档都可能
@@ -88,11 +99,12 @@ export function registerObserve(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_find_text',
-    description: 'Find elements by visible text in one window WITHOUT pulling the whole tree: returns each match with its clickable screen center and a `by` descriptor. Use it to locate one control in a big window (a full snapshot would be huge), to get coordinates for computer_click, or to build computer_run steps whose `by` survives layout drift. This is the named command the click guidance refers to ("find_text center"). Cost note: it enumerates the window\'s whole element tree (about 1-3 ms per element), so on a window with thousands of elements prefer a specific text fragment; a budget/max overrun returns the collected hits marked truncated with the total match count.',
+    description: 'Find elements by visible text in one window (or inside one container) WITHOUT pulling the whole tree: returns each match with its clickable screen center and a `by` descriptor. Use it to locate one control in a big window (a full snapshot would be huge), to get coordinates for computer_click, or to build computer_run steps whose `by` survives layout drift. This is the named command the click guidance refers to ("find_text center"). Pass within=<container ref> to search only that subtree — that is what turns a shallow skeleton pass into a cheap drill-down. Cost note: it enumerates the whole element tree of the scope (about 1-3 ms per element), so on a window with thousands of elements prefer a specific text fragment or a within scope; a budget/max overrun returns the collected hits marked truncated with the total match count.',
     parameters: {
       windowId: { ...STR, required: true, description: 'windowId from computer_windows' },
       text: { ...STR, required: true, description: 'text to look for in element names/values' },
       exact: { ...BOOL, description: 'exact match instead of substring (default false)' },
+      within: { ...STR, description: 'Optional ref: search only that element\'s subtree (the container a skeleton snapshot located). Cheaper and more precise than scanning the whole window.' },
       max: { ...INT, description: 'max matches to return (default 60)' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
@@ -105,14 +117,18 @@ export function registerObserve(d) {
         windowId: args.windowId,
         text: text0,
         exact: args.exact === true,
+        within: args.within,
         max: args.max,
       });
       const matches = result.matches ?? [];
+      // The scope belongs in every reply, including the zero-hit one: "扫描 4 个元素，没有命中" reads
+      // as "the text does not exist" unless the line also says the search only covered one container.
+      const scopeText = result.within ? `（范围 within=${result.within} 的子树）` : '';
       if (matches.length === 0) {
         const zeroTail = result.truncated === true
           ? '（注意：搜索在请求预算内没有扫完整棵树，已有命中已随截断丢弃——收紧 text、换更独特的片段，或分窗口再搜）'
           : '';
-        return `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素：没有包含 "${str(text0, 40)}" 的元素${args.exact === true ? '（精确匹配模式）' : ''}${zeroTail}`;
+        return `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素${scopeText}：没有包含 "${str(text0, 40)}" 的元素${args.exact === true ? '（精确匹配模式）' : ''}${zeroTail}`;
       }
       // Ranking, not just filtering. Searching "插件" in this very window returns the window's own
       // Pane and Document first — both carry the title, both are 1941x1243, and clicking either just
@@ -156,7 +172,7 @@ export function registerObserve(d) {
         const refStr = m.ref ? ` ref=${m.ref}` : '';
         return `${i + 1}. ${m.controlType} "${str(m.name, 48)}" 中心=(${m.center?.x},${m.center?.y})${refStr}${actStr}${m.className ? ` class=${str(m.className, 24)}` : ''}${flags ? ` ${flags}` : ''}${hint}${twinHint} by=${JSON.stringify(m.by)}`;
       });
-      const head = `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素，命中 ${matches.length} 个"${str(text0, 40)}"${args.exact === true ? '（精确）' : ''}（可见命令元素在前，容器/侧栏行/屏外元素在后）：`;
+      const head = `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素${scopeText}，命中 ${matches.length} 个"${str(text0, 40)}"${args.exact === true ? '（精确）' : ''}（可见命令元素在前，容器/侧栏行/屏外元素在后）：`;
       // Observation parity with snapshot's truncation report: the worker now counts EVERY match
       // (matchedTotal) and flags max/budget cuts, so silently dropped hits become visible. The
       // ranking happens on the returned subset, so dropped hits cannot be rescued here — the

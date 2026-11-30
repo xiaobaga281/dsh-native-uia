@@ -34,7 +34,12 @@ $script:snapPatterns = @(
   [System.Windows.Automation.ValuePattern]::Pattern,
   [System.Windows.Automation.TogglePattern]::Pattern,
   [System.Windows.Automation.RangeValuePattern]::Pattern,
-  [System.Windows.Automation.ExpandCollapsePattern]::Pattern
+  [System.Windows.Automation.ExpandCollapsePattern]::Pattern,
+  # SelectionItem and Scroll are here for STATE, not for values: without their cached objects a
+  # node can only say "I support selection", never "I am the selected one" or "this list sits at
+  # 35%". Two extra pattern objects per cached element are cheap next to the property set.
+  [System.Windows.Automation.SelectionItemPattern]::Pattern,
+  [System.Windows.Automation.ScrollPattern]::Pattern
 )
 function New-SnapshotCacheRequest($scope) {
   $req = New-Object System.Windows.Automation.CacheRequest
@@ -88,9 +93,19 @@ function Find-CacheRequest {
 
 # The walker used by the snapshot fallback path. One indirection so the test harness can walk a
 # mock tree through the SAME code path (regression-worker.ps1 redefines this and feeds a mock
-# walker); production always gets the ControlViewWalker.
-function Get-SnapshotWalker {
-  return [System.Windows.Automation.TreeWalker]::ControlViewWalker
+# walker); production always gets the ControlViewWalker by default.
+#
+# `view` is the one real breadth lever UIA offers: ControlView is the curated tree providers
+# publish for assistive tech, RawView is EVERY element including the plumbing panes that ControlView
+# hides (in a Chromium/Electron window that is often 3-10x more nodes), ContentView keeps only
+# content elements. A tree that "stops at a Pane with nothing inside" is usually a ControlView
+# answer, and switching to raw is how the model gets past it.
+function Get-SnapshotWalker($view) {
+  switch ($view) {
+    'raw' { return [System.Windows.Automation.TreeWalker]::RawViewWalker }
+    'content' { return [System.Windows.Automation.TreeWalker]::ContentViewWalker }
+    default { return [System.Windows.Automation.TreeWalker]::ControlViewWalker }
+  }
 }
 
 # Builds ONE snapshot node (shared by the one-shot subtree path and the walker fallback): the emit
@@ -143,6 +158,25 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
           if ($v.Length -gt 200) { $node['valueTruncated'] = $true }
         }
       }
+      # State is what makes a tree answerable: "which row is selected", "is it expanded", "how far
+      # is the slider". The cached read is local; providers that hand back an empty cached struct
+      # (Explorer's shell items among them) get ONE live read, budgeted for the whole snapshot so a
+      # bridged window cannot turn state into hundreds of cross-process calls.
+      if ($ctx.wantState) {
+        $st = $null
+        try { $st = State-Of $el $patterns $true } catch { $st = $null }
+        if ($ctx.stateLiveBudget -gt 0 -and (State-Missing $patterns $st)) {
+          $ctx.stateLiveBudget -= 1
+          $st2 = $null
+          try { $st2 = State-Of $el $patterns $false } catch { $st2 = $null }
+          if ($null -ne $st2) { $st = $st2 }
+        }
+        if ($null -ne $st) { $node['state'] = $st }
+      }
+      # Depth cap, said per node instead of only in the header: this is where the walk stopped, so
+      # `computer_snapshot root=<this ref>` is the exact next call, without raising maxNodes over
+      # the whole window.
+      if ($depth -ge $ctx.maxDepth) { $node['cut'] = $true }
       $null = New-Ref $ctx.entry $el $cp $node
       $ctx.nodes.Add($node) | Out-Null
     }
@@ -163,7 +197,24 @@ function Build-Snapshot($entry, $A) {
   if ($maxNodes -gt $script:W.maxRefs) { $maxNodes = $script:W.maxRefs }
   $wantPatterns = BoolArg $A 'patterns' $true
   $wantValues = BoolArg $A 'values' $true
+  $wantState = BoolArg $A 'state' $true
   $maxDepth = IntArg $A 'maxDepth' 30
+  # View and subtree root are the two ways to widen what the tree can show without re-reading the
+  # whole window. `view` only accepts the three real UIA views; anything else stays control, so a
+  # typo cannot silently produce a different tree than the caller asked for.
+  $viewArg = StrArg $A 'view' 'control'
+  $view = 'control'
+  if ($viewArg -eq 'raw' -or $viewArg -eq 'content') { $view = $viewArg }
+  # Resolve the subtree root BEFORE the revision bumps: the ref belongs to the CURRENT revision,
+  # and a subtree pass deliberately does NOT bump it (see below), so the caller's other refs stay
+  # valid while it digs.
+  $rootRef = StrArg $A 'root' ''
+  $rootEl = $null
+  if ($rootRef -ne '') {
+    $reRoot = Resolve-Ref $rootRef $null
+    $rootEl = $reRoot.ae
+    $ae = $rootEl
+  }
   $filter = Dict (ArgOf $A 'filter')
   $fCt = ''; $fCtSet = @{}; $fName = ''; $fClass = ''; $incOff = $true
   if ($null -ne $filter) {
@@ -185,13 +236,16 @@ function Build-Snapshot($entry, $A) {
   $reserve = [Math]::Min($maxNodes, 900)
   $evicted = Evict-ForReservation $reserve
 
-  $entry.revision += 1
+  # A subtree pass is a drill-down inside one revision: the refs it mints join the existing
+  # revision, so the shallow skeleton the caller just read is still usable afterwards. A whole-window
+  # pass IS a new revision, and says so by invalidating older refs.
+  if ($null -eq $rootEl) { $entry.revision += 1 }
   $snap = @{ revision = $entry.revision; windowId = $entry.id; createdTick = TickNow; refs = (New-Object System.Collections.Generic.List[string]); started = (TickNow) }
   $entry.snapshots.Add($snap)
   $entry.lastSeen = (TickNow)
   $script:W.stats.snapshots += 1
 
-  $walker = Get-SnapshotWalker
+  $walker = Get-SnapshotWalker $view
   $req = Snapshot-CacheRequest
   $nodes = New-Object System.Collections.Generic.List[object]
   $siblingLimit = 512
@@ -212,6 +266,11 @@ function Build-Snapshot($entry, $A) {
     incOff         = $incOff
     wantPatterns   = $wantPatterns
     wantValues     = $wantValues
+    wantState      = $wantState
+    maxDepth       = $maxDepth
+    # A live state read is a cross-process round-trip. Thirty of them covers a tree's real controls
+    # without letting a 300-node bridged window spend a second on advisory fields.
+    stateLiveBudget = 30
   }
 
   # ---- one-shot subtree path ---------------------------------------------------------------
@@ -225,7 +284,13 @@ function Build-Snapshot($entry, $A) {
   # control. A provider that refuses the bulk cache (or any failure here) falls back to the
   # per-child walker below, which carries the same emit contract.
   $oneShot = $null
-  $subReq = Subtree-CacheRequest
+  # GetUpdatedCache materialises the provider's OWN view at the requested scope; it cannot be told
+  # to walk RawView. So a non-control view goes through the walker, where the view is explicit.
+  # Measured on an Explorer window: control/depth 5 = 79 nodes in 679 ms (the up-front
+  # materialisation of the whole subtree dominates), raw/depth 5 = 89 nodes in 480 ms. The one-shot
+  # path is still the default because it wins per node on big trees, but raw is not a cost penalty
+  # on every window — the budget is what bounds either path.
+  $subReq = if ($view -eq 'control') { Subtree-CacheRequest } else { $null }
   if ($null -ne $subReq) {
     try {
       $rootC = $ae.GetUpdatedCache($subReq)
@@ -316,6 +381,7 @@ function Build-Snapshot($entry, $A) {
   $result = [ordered]@{
     revision      = $entry.revision
     windowId      = $entry.id
+    view          = $view
     nodeCount     = $nodes.Count
     visited       = $ctx.visited
     truncated     = [bool]$ctx.truncated
@@ -328,6 +394,7 @@ function Build-Snapshot($entry, $A) {
     nodes         = $nodes
   }
   if ($ctx.partialReasons.Count -gt 0) { $result['partialReason'] = (($ctx.partialReasons.Keys | Sort-Object) -join ',') }
+  if ($rootRef -ne '') { $result['rootRef'] = $rootRef; $result['subtree'] = $true }
   if ($ctx.providerErrors -gt 0) { $result['providerErrors'] = $ctx.providerErrors }
   if ($evicted.Count -gt 0) { $result['evicted'] = $evicted }
   if ($nodes.Count -eq 0) { $result['detail'] = 'no nodes matched; check filter or take an unfiltered snapshot' }
