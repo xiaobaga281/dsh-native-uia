@@ -285,6 +285,8 @@ export function apply(ctx, config = {}) {
   // Set when a card outlived its tool call: the host keeps a blocking card answerable as
   // 'continued' after the call dies, so the person may still answer it in the input box. Re-asking
   // would stack a second card on top of a live one — instead the retry gets told the card stands.
+  // A late answer arrives as a new user-question-reply message, not through the rejected ask();
+  // the spoken arm cannot be revoked automatically when that happens.
   let continuedCard = false;
   // True only when the card could not be delivered at all (no userQuestions service, or ask()
   // failed before a card existed). This is what unlocks the spoken fallback; a rejection or a
@@ -311,7 +313,8 @@ export function apply(ctx, config = {}) {
     }
     // continuedCard means the tool call timed out while the host kept the card answerable as
     // 'continued'. The person may be looking at a normal prompt, or at nothing at all; the exact
-    // spoken sentence is the only way to tell, and a later card answer still overrides this arm.
+    // spoken sentence is the only way to tell. A later card answer becomes a new user message,
+    // not a resolution of this rejected promise, so it cannot auto-revoke this arm.
     if (cardUnavailable !== true && !continuedCard) {
       return askInFlight !== null
         ? '授权卡正在等待回答或已给出结果：请以卡片为准；口头授权只在没有卡片时使用。'
@@ -322,9 +325,11 @@ export function apply(ctx, config = {}) {
     }
     store.armed = true;
     logger(continuedCard
-      ? '授权卡已超时但仍在输入框等待；用户口头授权后，桌面控制已启用（之后卡片上的回答仍会覆盖）'
+      ? '授权卡已超时但仍在输入框等待；用户口头授权后，桌面控制已启用（该卡之后若仍可回答，回答会作为新输入处理，本次口头授权不会自动撤销）'
       : '桌面控制已由用户口头授权启用（宿主无法弹出授权卡）', 'warn');
-    return '桌面控制已启用：用户已明确口头授权，本次会话可以投递桌面动作。停止仍用 Esc。';
+    return continuedCard
+      ? '桌面控制已启用：用户已明确口头授权。注意：那张超时卡之后若仍可回答，回答会作为新输入处理，本次授权不会自动撤销；需要撤销请重启宿主。停止仍用 Esc。'
+      : '桌面控制已启用：用户已明确口头授权，本次会话可以投递桌面动作。停止仍用 Esc。';
   };
   const ensureArmed = async (agent, signal) => {
     if (store.armed === true) return true;
