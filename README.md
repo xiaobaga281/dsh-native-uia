@@ -64,7 +64,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式），四态 `observe → act → verify → done/blocked/failed` 常驻显示；壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
 
-指示层是独立进程，坏掉只降级为日志，不影响桌面动作。实测帧率受 `AllowsTransparency` 分层窗限制，约 10 fps。
+指示层是独立进程，坏掉只降级为日志，不影响桌面动作。呼吸由 **33 ms 的 `DispatcherTimer`** 驱动，且 `Tick-Pulse` 对不足 33 ms 的重复 tick 直接丢弃——所以**视觉更新上限约 30 Hz**（这是代码里唯一的确定数）。真实合成帧率由分层透明窗和 GPU 决定，代码不承诺；要量就在诊断模式下开 `DSH_INDICATOR_RENDER_HOOK=1`，读 `renderCallbacks`（真合成帧）与 `framesRendered`（推过更新的 tick）两个计数。
 
 调参（环境变量，物理像素）：`DSH_INDICATOR_RENDER_MS`（33）、`PULSE_MS`（2400）、`RING_PX`（26）、`HALO_PX`（16）、`HALO_ON`（1）、`PILL_TOP_PX`（24）、`IDLE_MS`（120000）、`STOPPED_MS`（1200）、`PUMP_MS`（250）、`RENDER_HOOK`（0）。
 
@@ -97,7 +97,7 @@ npm pack                              # → dsh-native-uia-0.6.1.tgz
 
 ## 7. 已知边界
 
-- 指示层约 10 fps（分层透明窗），慢速动画台阶感明显。
+- 指示层视觉更新上限约 30 Hz（33 ms 定时器 + 同 tick 丢弃）；真实合成帧率取决于分层透明窗与机器，未在代码里固定。`renderHook=1` 的注释记录过一次实测：只推 14 次更新 / 3.4 s，合成回调却有 189 次（≈55 Hz），说明"更新少"与"画面卡"不是一回事。
 - 批次步骤默认只能是 UIA 动词；要混指针/键盘步必须 `lazy:true`（这类批次不存配方）。
 - `set_range` 只对真的暴露 RangeValue 的元素生效（滑块、数值调节器）；普通文本框用它回 `pattern_unsupported`，该用 `set_value`。`scroll_to` 同理需要 ScrollItem。桌面多数窗口只有 Pane 带 ScrollItem，列表项要不要带取决于 provider。
 - 节点树：虚拟化列表只扫已物化节点；`view:"raw"` 能吐出 ControlView 藏起来的节点，但同一棵树上 raw 的节点数可能是 control 的几倍，预算仍由 `maxNodes` 卡住；桥接 provider（部分 MSAA/Win32 老程序）连实时读都不给状态时，该节点就没有 state。
