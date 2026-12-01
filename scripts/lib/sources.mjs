@@ -19,6 +19,7 @@ export const TOOLS_FILES = [
   'src/tools/defs/act.js',
   'src/tools/defs/pointer.js',
   'src/tools/defs/lifecycle.js',
+  'src/tools/defs/permission.js',
   'src/tools/index.js',
 ];
 

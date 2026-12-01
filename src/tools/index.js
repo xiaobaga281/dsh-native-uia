@@ -7,8 +7,9 @@ import { registerObserve } from './defs/observe.js';
 import { registerAct } from './defs/act.js';
 import { registerPointer } from './defs/pointer.js';
 import { registerLifecycle } from './defs/lifecycle.js';
+import { registerPermission } from './defs/permission.js';
 
-export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity, ensureArmed }) {
+export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity, ensureArmed, authorizeManual }) {
   const recipeDir = join(dataDir, 'recipes');
   const disposers = [];
 
@@ -71,7 +72,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
 
   /**
    * One registration point, so "did the model touch the desktop?" is answered once for all
-   * twenty-one tools instead of in every execute(). The wrapper keeps the original `this`, the
+   * twenty-two tools instead of in every execute(). The wrapper keeps the original `this`, the
    * marker that `defineTool` puts on the definition, and the return value; it only observes.
    */
   const register = (definition) => {
@@ -107,11 +108,12 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
     return finishRunInner(args);
   };
 
-  const d = { ctx, worker, store, dataDir, owned, finishRun, activity, ensureArmed, recipeDir, register, refuse, touch, disarmIdle, saveRecipe, listRecipes, loadRecipe, disposers };
+  const d = { ctx, worker, store, dataDir, owned, finishRun, activity, ensureArmed, authorizeManual, recipeDir, register, refuse, touch, disarmIdle, saveRecipe, listRecipes, loadRecipe, disposers };
   registerObserve(d);
   registerAct(d);
   registerPointer(d);
   registerLifecycle(d);
+  registerPermission(d);
 
   return () => {
     void releaseHeldButtons();

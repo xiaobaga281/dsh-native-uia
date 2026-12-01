@@ -39,4 +39,4 @@ export function idleTimeoutMs() {
  * lifecycle) end a disallowed delivery with this same sentence — it was duplicated seven times
  * before, which is exactly how the copies drift apart.
  */
-export const DISARMED_MSG = '桌面控制未获准：本次会话只保留观察。请在输入框上方的请求卡片上选择「允许」，或把需要操控桌面的步骤交回给用户执行；宿主无法弹出授权卡时不会启用桌面控制。';
+export const DISARMED_MSG = '桌面控制未获准：本次会话只保留观察。请在输入框上方的请求卡片上选择「允许」；如果宿主无法弹出授权卡，请让用户明确说出「我允许御屏控制这台电脑」，再调用 computer_authorize；也可以把需要操控桌面的步骤交回给用户执行。';
