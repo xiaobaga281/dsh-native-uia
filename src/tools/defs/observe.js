@@ -145,7 +145,7 @@ export function registerObserve(d) {
       // Text is deliberately NOT actionable: it carries the Text pattern, and treating that as an
       // action made every paragraph of the chat log compete with the menu item being searched for.
       // The tiers themselves live in the module-level rankMatch() so find_text and computer_parse
-      // sort by ONE shared ranking (they used to be two copies and could drift).
+      // sort by ONE shared ranking instead of two copies that can drift apart.
       const CONTAINERS = PASS_THROUGH;
       const isContainer = (m) => CONTAINERS.has(String(m.controlType));
       const actionable = (m) => (m.patterns ?? []).some((p) => ACT_VERBS.has(p));
@@ -232,8 +232,8 @@ export function registerObserve(d) {
       if (args.includeUia !== false) {
         // Same vocabulary as find_text: only nodes carrying a verb the model can actually issue are
         // operable, ranked by the shared rankMatch (commands first, navigation/container rows and
-        // offscreen last). The old filter took ANY pattern-bearing node — Text paragraphs and the
-        // enclosing Pane competed with buttons, and in auto mode acting on one fell through to a
+        // offscreen last). Taking ANY pattern-bearing node would let Text paragraphs and their
+        // enclosing Pane compete with buttons, and in auto mode acting on one falls through to a
         // physical pixel click on the paragraph's center.
         const inter = nodes
           .filter((n) => (n.patterns ?? []).some((p) => ACT_VERBS.has(p)))
@@ -310,8 +310,8 @@ export function registerObserve(d) {
           ? `\n截图像素 = 屏幕像素（scale 1，原生 1:1）：${result.coordinateMap}。可以直接点击图像中的坐标。`
           : `\n截图像素→屏幕坐标（给 computer_click 用）：${result.coordinateMap}。截图 ${result.imageWidth}x${result.imageHeight} 已缩放，需按地图换算。`)
         : '';
-      // A blank capture used to be reported as a success with a tiny image, which reads as "the
-      // screen is small" instead of "this surface could not be painted". Say which it is.
+      // A blank capture reported as a success with a tiny image reads as "the screen is small"
+      // instead of "this surface could not be painted". Say which it is.
       const blank = result.blank === true
         ? '\n⚠ 截图是空白的：这个表面没法用当前方式绘制（窗口最小化/被遮挡，或会话已锁屏）。元素树仍是可信通道；整屏可用 scope="screen"。'
         : '';

@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Locator round trip, no desktop input: a `by` descriptor that find_text hands back must be
- * resolvable by prepare_batch (the same path computer_run/computer_replay take). This is the
- * contract that used to break silently — nth/nearPoint dropped the id/exact conditions, and
- * descriptors were built from truncated display names.
+ * resolvable by prepare_batch (the same path computer_run/computer_replay take). The failure mode
+ * is silent: nth/nearPoint drop the id/exact conditions, and descriptors built from truncated
+ * display names stop matching.
  */
 import { CuaWorker } from '../src/worker-client.js';
 

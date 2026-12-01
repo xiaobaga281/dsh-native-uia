@@ -419,7 +419,10 @@ $workerDeps = @(
   # 缓存扫描、type_text via 分支，全部走真实源码（walker/前台/根窗口由下面 mock 区顶替）。
   'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',
   'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
-  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation'
+  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation',
+  # Snapshot nodes read state now: without these two the per-node catch turns every node into
+  # nodeProviderError and the whole tree comes back empty.
+  'State-Of', 'State-Missing'
 )
 try {
   Invoke-Expression (Get-WorkerFunctionSource $workerDeps)
@@ -634,7 +637,7 @@ if ($null -ne $el) { $n9 = [string]$el.Current.Name; $y9 = [double]$el.Current.B
 Assert-Equal '9.1 取到同名元素' $n9 '复制'
 Assert-Score '9.2 首元素 Y=10（树序第一个）' $y9 10
 Assert-Equal '9.3 matchedBy=strict' $lm.matchedBy 'strict'
-Assert-Score '9.4 score=1.0（历史配方仍是最强匹配）' $lm.score 1.0
+Assert-Score '9.4 score=1.0（已有配方仍是最强匹配）' $lm.score 1.0
 Assert-Equal '9.5 scanned=first（未枚举，与旧 FindFirst 一致）' $lm.scanned 'first'
 
 Section '10. nth 越界 = 终止失败，不静默降级到别的元素'

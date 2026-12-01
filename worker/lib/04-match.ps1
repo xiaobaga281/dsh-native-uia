@@ -6,7 +6,7 @@
 # any function from any other part: neighbour order is not a dependency.
 # ---------------------------------------------------------------- descriptor matching
 # Match ladder, strictly ordered and never silently fuzzy:
-#   1. strict          the caller's AND of exact UIA conditions (unchanged legacy behaviour)
+#   1. strict          the caller's AND of exact UIA conditions (the default exact match)
 #   2. id              automationId (+controlType/className) only; the name is allowed to churn
 #   3. normalizedName  the name's dynamic tail normalised away, then compared exactly
 #   4. prefix          literal substring, ONLY for an explicit nameExact:false
@@ -296,9 +296,9 @@ function Find-ByDescriptor($entry, $by) {
       $keepArg = $wantName
     }
     $cond = Join-UiaCondition $conds
-    # Fast path: the legacy code used FindFirst whenever nothing had to be disambiguated and the
-    # name stayed exact. Keeping that identical shape means a recipe that resolved before resolves
-    # the same way, and the common case does not pay for a full descendant enumeration.
+    # Fast path: FindFirst whenever nothing has to be disambiguated and the name stays exact. A
+    # recipe that resolved before resolves the same way, and the common case does not pay for a
+    # full descendant enumeration.
     if ($tier -eq 'strict' -and $null -eq $keep -and $nth -le 1 -and $null -eq $near) {
       $hit = $null
       try { $hit = $ae.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond) } catch { $hit = $null }
@@ -308,9 +308,8 @@ function Find-ByDescriptor($entry, $by) {
         $lm.score = (Get-MatchScore 'strict' '')
         $lm.degraded = $false
         # FindFirst stops at the first hit, so the REAL number of same-named candidates is unknown
-        # here. Writing 1 used to fake a uniqueness this scan never established (descriptor_match
-        # read exactly that lie, and a same-name ambiguity was invisible in every report). Say what
-        # is true instead: the count is unknown, and the condition is kept so the read-only
+        # here. Writing 1 would fake a uniqueness this scan never established; say what is true
+        # instead: the count is unknown, and the condition is kept so the read-only
         # descriptor_match diagnostic can re-enumerate it and recover the real number.
         $lm.candidateCountKnown = $false
         $lm.fastCond = $cond

@@ -64,9 +64,8 @@ export function groupOcrWords(words, { maxGapFactor = 2.0, lineOverlap = 0.6 } =
  * Exported as a pure function so the same rule is used by the tool, the unit tests and the live
  * A/B measurement — a rule that only exists inside a tool handler cannot be tested or compared.
  */
-// Exported so the measurement script compares against the SAME cover set the tool uses — a
-// second copy in scripts/ had already become a divergence risk (measure-parse used to duplicate
-// this list verbatim).
+// Exported so the measurement script compares against the SAME cover set the tool uses; a copy in
+// scripts/ would drift from this list.
 export const OCR_COVER = new Set(['Button', 'Edit', 'Text', 'Hyperlink', 'ListItem', 'MenuItem', 'CheckBox', 'RadioButton', 'TabItem', 'ComboBox', 'Slider', 'Spinner', 'TreeItem', 'DataItem', 'HeaderItem', 'Link']);
 
 export function ocrCoverers(nodes) {

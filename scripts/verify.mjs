@@ -187,15 +187,15 @@ gate('guard denies every category the user asked to block (MUST FIRE)', () => {
     { action: 'launch', descriptor: {}, extra: 'wscript.exe' },
     { action: 'launch', descriptor: {}, extra: 'mshta.exe' },
     { action: 'launch', descriptor: {}, extra: 'taskmgr.exe' },
-    // The window-close affordance: invoking it ends the application exactly like Alt+F4, and it
-    // used to be allowed because the pattern only knew the words "退出程序"/"关闭程序".
+    // The window-close affordance: invoking it ends the application exactly like Alt+F4, and the
+    // text pattern must catch it even though the label is not "退出程序"/"关闭程序".
     { action: 'invoke', descriptor: { name: '关闭', controlType: 'Button' } },
     { action: 'invoke', descriptor: { name: 'Close', controlType: 'Button' } },
     { action: 'invoke', descriptor: { name: '✕', controlType: 'Button' } },
     { action: 'invoke', descriptor: { name: '×', controlType: 'Button' } },
     // Case variants: computer_run/replay accept free JSON, so a step can carry any case; the
     // worker lower-cases before executing, so the guard must match the same way or "Invoke"
-    // sails past the text refusal while the step still runs (fixed 2026-11-16).
+    // sails past the text refusal while the step still runs.
     { action: 'Invoke', descriptor: { name: 'Shut down', controlType: 'Button' } },
     { action: 'INVOKE', descriptor: { name: 'Exit', controlType: 'MenuItem' } },
     { action: 'Toggle', descriptor: { name: 'Delete all history', controlType: 'Button' } },
@@ -605,7 +605,7 @@ gate('read-only mode refuses every ACTION command at the choke point and lets ev
   const setOf = (name) => {
     const body = client.match(new RegExp(`${name} = new Set\\(\\[([\\s\\S]*?)\\]\\)`))?.[1];
     assert(body !== undefined, `${name} not found`);
-    // The literal carries historical comments ('foreground' was removed…) whose quoted words are
+    // The literal carries a comment naming commands the Set does not contain; its quoted words are
     // NOT set members — parsing them would behaviourally test a command the Set rejects, and a
     // non-member call just pends forever instead of refusing. Parse code lines only.
     const code = body.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
@@ -2253,6 +2253,32 @@ gate('the split tool modules actually resolve and register as a graph', () => {
   assert(!existsSync(join(ROOT, 'src', 'native-uia-remote.js')), 'native-uia-remote.js came back: the panel polls the loopback service, there is no host remote channel');
   assert(/TOOLS_FILES/.test(readFileSync(join(ROOT, 'scripts', 'lib', 'sources.mjs'), 'utf8')), 'sources.mjs no longer declares the concatenation order');
   return `graph loads: ${out.trim().split('\n').pop()}`;
+});
+
+gate('the packaged market index is format 1, points at this package, and ships its icon', () => {
+  const manifest = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  const index = JSON.parse(readFileSync(join(ROOT, 'market', 'index.json'), 'utf8'));
+  assert(index.format === 1, `market index format is ${index.format}`);
+  assert(index.title?.en && index.title?.zh, 'the index has no bilingual title');
+  assert(Array.isArray(index.plugins) && index.plugins.length === 1, 'the index must list exactly this plugin');
+  const entry = index.plugins[0];
+  assert(entry.name === manifest.name, `the index lists ${entry.name}, the package is ${manifest.name}`);
+  assert(entry.icon === 'icon.svg', 'the index icon must stay relative to the index');
+  assert(existsSync(join(ROOT, 'market', 'icon.svg')), 'market/icon.svg is missing');
+  const categories = new Set(Object.keys(index.metadata?.categories ?? {}));
+  assert(categories.has(entry.metadata?.category), `category ${entry.metadata?.category} is not declared`);
+  const labels = new Set(Object.keys(index.metadata?.labels ?? {}));
+  for (const label of entry.metadata?.labels ?? []) assert(labels.has(label), `label ${label} is not declared`);
+  const versions = entry.versions.map((v) => v.version);
+  assert(new Set(versions).size === versions.length, 'the index lists a version twice');
+  assert(versions.includes(manifest.version), `the index does not list the packaged version ${manifest.version}`);
+  for (const v of entry.versions) {
+    assert(/^\d+\.\d+\.\d+$/.test(v.version), `version ${v.version} is not plain SemVer`);
+    assert(Number.isInteger(v.publishTimestamp) && v.publishTimestamp > 0, `version ${v.version} has no publishTimestamp`);
+    assert(v.source?.type === 'npm', `version ${v.version} is not an npm source`);
+  }
+  assert(manifest.files.includes('market'), 'package.json files omits market, so npm never ships the index');
+  return `${versions.length} versions, ${entry.name}@${manifest.version}`;
 });
 
 await Promise.all(inflight); // async gates must settle before the summary counts them

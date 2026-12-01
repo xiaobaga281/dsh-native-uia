@@ -1,0 +1,98 @@
+{
+  "format": 1,
+  "title": {
+    "en": "御屏 Native UIA",
+    "zh": "御屏 Native UIA"
+  },
+  "description": {
+    "en": "Windows UI Automation computer-use for DeepSeek Harness.",
+    "zh": "给 DeepSeek Harness 的 Windows 原生 computer-use 插件。"
+  },
+  "metadata": {
+    "categories": {
+      "automation": {
+        "title": {
+          "en": "Automation",
+          "zh": "自动化"
+        }
+      }
+    },
+    "labels": {
+      "windows": {
+        "title": {
+          "en": "Windows",
+          "zh": "Windows"
+        }
+      },
+      "uia": {
+        "title": {
+          "en": "UI Automation",
+          "zh": "UI Automation"
+        }
+      },
+      "computer-use": {
+        "title": {
+          "en": "Computer Use",
+          "zh": "电脑操控"
+        }
+      }
+    }
+  },
+  "plugins": [
+    {
+      "name": "dsh-native-uia",
+      "title": {
+        "en": "Native UIA",
+        "zh": "御屏"
+      },
+      "description": {
+        "en": "Reads the Windows UI Automation tree instead of pixels: text-only models can inspect controls, act in the background without moving the mouse, verify each batch, and replay successful runs as recipes.",
+        "zh": "以 Windows UI Automation 控件树为主观测通道：纯文本模型即可看懂并操控桌面，动作后台投递、批量执行并逐步校验，成功批次自动存为可回放配方。"
+      },
+      "icon": "icon.svg",
+      "author": "xiaobaga281",
+      "homepage": "https://github.com/xiaobaga281/dsh-native-uia#readme",
+      "repository": {
+        "url": "https://github.com/xiaobaga281/dsh-native-uia"
+      },
+      "metadata": {
+        "category": "automation",
+        "labels": [
+          "windows",
+          "uia",
+          "computer-use"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.6.3",
+          "publishTimestamp": 1796123127,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.2",
+          "publishTimestamp": 1796093517,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.1",
+          "publishTimestamp": 1796093133,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
+          "version": "0.6.0",
+          "publishTimestamp": 1796076962,
+          "source": {
+            "type": "npm"
+          }
+        }
+      ]
+    }
+  ]
+}

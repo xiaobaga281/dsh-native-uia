@@ -10,10 +10,9 @@ function Cmd-Ping($A) {
     try { $script:dpiMode = [Native]::MakeAware() } catch { }
   }
   # The station size comes from the ONE authoritative measurement (Get-VirtScreen: the virtual
-  # screen with its measured fallback chain). Ping used to re-derive it from its own SM_CXSCREEN
-  # read plus the WinForms primary-screen bounds, and also reported a dead "logical" pair no
-  # consumer ever read — a second opinion that disagreed with the pointer channel's answer on
-  # multi-monitor boxes, exactly the silent drift the "measure, never hardcode" rule exists for.
+  # screen with its measured fallback chain). A second derivation (SM_CXSCREEN plus WinForms
+  # primary-screen bounds) disagrees with the pointer channel on multi-monitor boxes — exactly the
+  # silent drift the "measure, never hardcode" rule exists for.
   # MakeAware has already run at startup (and above), so the metrics are physical.
   $v = Get-VirtScreen
   $w = [int]$v.w; $h = [int]$v.h
@@ -389,14 +388,13 @@ function Cmd-PrepareBatch($A) {
       }
       $actName = [string]$s.Item('action')
       # Validate the verb at prepare time. Prepare is the dry run: its whole job is to answer
-      # "would this batch work?" before a single event reaches the desktop. It used to copy the
-      # action through untouched, so "fly" resolved happily and only commit_batch refused it —
-      # the model paid for two round-trips and a revision to learn a typo it could have heard
-      # about immediately.
+      # "would this batch work?" before a single event reaches the desktop. Copying the action
+      # through untouched would let "fly" resolve here and be refused only by commit_batch — two
+      # round-trips and a revision for a typo prepare can name immediately.
       if ($actName -eq '') { Err 'missing_arg' ("step " + $i + " needs an action") }
       # PowerShell's switch is case-INSENSITIVE by default, but the values it compares come from
-      # model-authored JSON and a "Invoke" used to sail through prepare while the case-sensitive
-      # hashtable check later refused it. Normalise once here so prepare and commit agree.
+      # model-authored JSON and the hashtable check below is case-sensitive: without normalisation
+      # "Invoke" passes prepare and is refused at commit. Normalise once here so both agree.
       $actName = $actName.ToLowerInvariant()
       if (-not $script:W.actionNames.ContainsKey($actName)) {
         Err 'unknown_action' ("step " + $i + " action '" + $actName + "' is not one of " + (($script:W.actionNames.Keys | Sort-Object) -join '|'))
@@ -622,8 +620,8 @@ function Cmd-CommitBatch($A) {
     }
   }
   # Every step the batch never reached still gets a result entry, so the reply carries one line
-  # per step. Previously the tail was invisible: the model only had performedCount and one stop
-  # sentence, and could not tell which planned steps were skipped. not_executed means an earlier
+  # per step. Without it the model only has performedCount and one stop sentence, and cannot tell
+  # which planned steps were skipped. not_executed means an earlier
   # step failed or the run was cancelled; the fixed Chinese wording is rendered on the Node side
   # (this file is parsed as ANSI, so Chinese string literals here would corrupt the parser).
   if ($stoppedAt -ge 0) {
@@ -719,8 +717,8 @@ function Cmd-Wait($A) {
 }
 
 function Wait-Window($entry, $cond, $timeoutMs) {
-  # Window-level waits. "did the dialog appear" was previously only expressible as a sleep plus a
-  # list_windows round trip, which is exactly the guesswork computer_wait exists to remove.
+  # Window-level waits: "did the dialog appear" otherwise takes a sleep plus a list_windows round
+  # trip, which is exactly the guesswork computer_wait exists to remove.
   #   window_appears        — a top-level window matching titleContains/class/pid exists; returns its windowId
   #   window_gone           — the given windowId closed, or no window matches the criteria any more
   #   window_title_contains — one known window's title now contains the text (retitle, save-as path)
@@ -1084,20 +1082,18 @@ function Cmd-FindText($A) {
   $matchedTotal = 0
   $truncated = $false
   foreach ($c in $all) {
-    # Same per-element guard as before, but a timeout no longer DISCARDS the command: every hit
-    # already collected is still true, so the partial list returns marked truncated (the old
-    # deadline_exceeded error threw away all of it — the model paid for a full scan and got
-    # nothing back).
+    # Same per-element guard, but a timeout does not discard the command: every hit already
+    # collected is still true, so the partial list returns marked truncated instead of a
+    # deadline_exceeded error that throws away a full scan.
     if ($script:W.dl -ne [Int64]::MaxValue -and (TickNow) -gt $script:W.dl) { $truncated = $true; break }
     try { $cp = if ($usedCached) { $c.Cached } else { $c.Current } } catch { continue }
     $n = [string]$cp.Name
     $ctn = ''
     if ($n -eq '') {
       # A nameless Edit/Document/Text can still carry the text the caller is after (a label-less
-      # input box's content lives in its value, not its name). This used to read $cp.Value — a
-      # property AutomationElementInformation does not HAVE — so it silently returned '' forever
-      # and the documented value search never fired. Read the value from ValuePattern, for that
-      # narrow type set only, so the extra pattern call stays rare on container-heavy trees.
+      # input box's content lives in its value, not its name). AutomationElementInformation has no
+      # Value property, so read it from ValuePattern — for that narrow type set only, so the extra
+      # pattern call stays rare on container-heavy trees.
       try { $ctn = ControlTypeName $cp.ControlType } catch { $ctn = '' }
       if ($ctn -eq 'Edit' -or $ctn -eq 'Document' -or $ctn -eq 'Text') {
         try {
@@ -1151,10 +1147,10 @@ function Cmd-FindText($A) {
     }
     if ([string]$node.automationId -ne '') { $byDesc['automationId'] = [string]$node.automationId }
     if ($nth -gt 1) { $byDesc['nth'] = $nth }
-    # Issue a ref for every hit. find_text used to return only coordinates and a by-descriptor, so
-    # computer_act (which takes a ref and nothing else) could not be driven from a search result —
-    # the model had to fall back to a physical computer_click, moving the real cursor for what
-    # should have been a background action. Refs cost one table entry each and make the two tools
+    # Issue a ref for every hit. Coordinates plus a by-descriptor alone cannot drive computer_act
+    # (which takes a ref and nothing else), so the model would fall back to a physical
+    # computer_click and move the real cursor for what should be a background action. Refs cost one
+    # table entry each and make the two tools
     # compose.
     $refRec = $null
     try { $refRec = New-Ref $entry $c $cp $node } catch { $refRec = $null }
@@ -1171,8 +1167,8 @@ function Cmd-FindText($A) {
       patterns     = $node.patterns
       ref          = $(if ($null -ne $refRec) { $refRec.ref } else { $null })
       center       = @{ x = ($rc.x + [int]($rc.w / 2)); y = ($rc.y + [int]($rc.h / 2)) }
-      # nth is only meaningful once a duplicate exists; a unique hit keeps the old 1-field shape
-      # and nth=1 so recipes saved before this change still replay against the same element.
+      # nth is only meaningful once a duplicate exists; a unique hit keeps nth=1 and a single
+      # by-descriptor field, so existing recipes replay against the same element.
       nth          = $nth
       by           = $byDesc
     }

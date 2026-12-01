@@ -11,10 +11,9 @@ export async function saveRecipe(dir, recipe) {
   const slug = String(recipe.goal).toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'recipe';
   const name = `${slug}-${Date.now()}`;
   await writeFile(join(dir, `${name}.json`), JSON.stringify({ ...recipe, createdAt: new Date().toISOString() }, null, 2), 'utf8');
-  // Recipes are the one directory here that only ever grew: every passing batch adds one, nothing
-  // removed them, and each carries the full step list. Captures were already pruned to the newest
-  // twelve; do the same for recipes so a long-lived install cannot fill the disk. Best-effort:
-  // a failed prune must never fail the batch the user asked for.
+  // Every passing batch adds one recipe and each carries the full step list, so the directory only
+  // grows. Prune to the newest `keep` files so a long-lived install cannot fill the disk.
+  // Best-effort: a failed prune must never fail the batch the user asked for.
   //
   // Ordered by the timestamp in the name, NOT lexicographically: names are `<slug>-<epoch>`, so a
   // plain string sort groups by slug and would delete the newest recipe of one app while keeping

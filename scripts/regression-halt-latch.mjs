@@ -32,7 +32,7 @@ function test(name, fn) {
 test('the latch window and the halt callback are present in the shipped source', () => {
   assert.ok(Number.isFinite(latchMs) && latchMs > 0, 'HALT_LATCH_MS is missing or not a number');
   assert.ok(typeof haltBody === 'string' && haltBody.length > 0, 'the halt callback was not found in index.js');
-  assert.match(haltBody, /killedAt/, 'the halt callback no longer considers when the latch was armed');
+  assert.match(haltBody, /killedAt/, 'the halt callback ignores when the latch was armed');
 });
 
 // Build a store shaped like src/state.js and run the production halt body against it.

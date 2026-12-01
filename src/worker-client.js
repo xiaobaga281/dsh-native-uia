@@ -44,21 +44,20 @@ const ACTION_COMMANDS = new Set([
   // Writing or clearing the clipboard is input on shared state: read-only mode must refuse it, and
   // it deserves the same claim/kill discipline as typing. Reading is deliberately NOT here.
   'clipboard_write', 'clipboard_clear',
-  // 'foreground' was removed with its worker command: no tool ever sent it, and an unsendable
-  // entry in the input whitelist is a policy blind spot (the worker command set dropped
-  // foreground/pointer_state/pointer_move/text_caret together).
+  // No 'foreground', 'pointer_state', 'pointer_move' or 'text_caret' here: the worker has no such
+  // commands, and an unsendable entry in the input whitelist is a policy blind spot.
 ]);
 
 /**
  * Commands that mean "the model is looking at the desktop" for a live run, so they renew the
- * overlay's lease. The lease renews ONLY here and in claim() — the plugin's own heartbeat feeding
- * the renderer is not model activity and cannot extend it (that made runs immortal).
+ * overlay's lease. The lease renews ONLY here and in claim(): the plugin's own heartbeat feeds the
+ * renderer and is not model activity, so it must not extend the lease.
  *
- * This is a whitelist on purpose. Treating "not an action" as "an observation" looked equivalent
- * and was not: the Esc watchdog polls `escape_pressed` every 40 ms, so the else-branch fired a
- * beat ~25×/s. Each beat re-syncs the HWND, re-positions the pill and re-renders its text while
- * the pulse timer is pushing new opacity values on every tick (~30 Hz), and the two interleave into a
- * visible flicker on the ring. Internal probes are not observations and must stay silent here.
+ * This is a whitelist on purpose. "Not an action" is not the same as "an observation": the Esc
+ * watchdog polls `escape_pressed` every 40 ms, so an else-branch would fire a beat ~25×/s. Each
+ * beat re-syncs the HWND, re-positions the pill and re-renders its text while the pulse timer
+ * pushes new opacity values on every tick (~30 Hz), and the two interleave into a visible flicker
+ * on the ring. Internal probes are not observations and must stay silent here.
  */
 const OBSERVE_COMMANDS = new Set([
   'list_windows', 'snapshot', 'describe', 'capture', 'ocr', 'wait', 'prepare_batch',

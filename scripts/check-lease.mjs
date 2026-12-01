@@ -107,7 +107,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('✅ 终止→「御屏 · 已停止」→ 下一次动作重新点亮胶囊（show + acting + 新 subtext）');
 }
 
-// --- 6: no third state exists (the paused state was removed from the product) ---------------------
+// --- 6: no third state exists (the product has only the states its switches can reach) ---------------------
 {
   const indicator = fakeIndicator();
   const activity = new ActivityWindow({ indicator, leaseMs: 200, beatMs: 50 });
@@ -223,9 +223,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 }
 
 // --- 10: the subtext carries batch progress (appName · last step label (N steps)) ----------------
-// The pill's second line used to be just the target app name: store.step recorded every step's
-// label and the stepsRun counter, but none of it reached the overlay, so the person watching the
-// screen could not tell how far the batch had gotten. The composition lives in composeSubtext()
+// The pill's second line carries batch progress, not just the target app name: store.step records
+// every step's label and the stepsRun counter, and all of it has to reach the overlay or the person
+// watching the screen cannot tell how far the batch has gotten. The composition lives in composeSubtext()
 // (activity-window.js, beside the palette — index.js only wires store into it via resolveLabel)
 // and the result must reach the overlay through EVERY send site: claim's show, a claim on a live
 // window (beat), observe's beat, the heartbeat beat, the stale-phase repaint, and the

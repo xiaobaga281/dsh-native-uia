@@ -147,17 +147,15 @@ window.__ModuleLoader__.load({
       const activeTheme = themes.find((t) => t.id === themeId) ?? null;
       // No stop control here: stopping belongs to Esc, which is watched by the always-idle overlay
       // on a 40 ms poll with an edge latch, so it lands even while a long OCR or batch is running.
-      // A button that can only work between commands is the weaker of the two, and it was the last
-      // piece of run-watching on a page that exists to change settings.
+      // A button that can only work between commands is the weaker of the two.
       /**
        * One write path for all three settings.
        *
-       * The panel used to fire and forget, so the control only moved on the next poll -- up to 1.5 s
-       * later, with no feedback in between. That is the "not smooth" complaint: the click landed,
-       * nothing changed, and a moment later the highlight jumped. Now the field is written locally
-       * first (the control moves on the click), the in-flight control shows a pending state, and a
-       * failure puts the old value back with the reason attached. `busy` is the field being written,
-       * so two rows cannot both look pending from one click.
+       * Fire-and-forget would move the control only on the next poll -- up to 1.5 s later, with no
+       * feedback in between: the click lands, nothing changes, then the highlight jumps. The field
+       * is therefore written locally first (the control moves on the click), the in-flight control
+       * shows a pending state, and a failure puts the previous value back with the reason attached.
+       * `busy` is the field being written, so two rows cannot both look pending from one click.
        */
       const [pending, setPending] = react.useState(null);
       const [failed, setFailed] = react.useState('');

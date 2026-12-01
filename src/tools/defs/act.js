@@ -59,7 +59,7 @@ export function registerAct(d) {
       // A missed verify must not read as a passed step: applied stays true (the action WAS
       // delivered), but the step status, the opening word and the follow-up advice all have to
       // say "delivered, not confirmed" — otherwise the model retries a click that may already
-      // have fired (the batch path hard-stops on verify_failed; the single path used to sail on).
+      // have fired (the batch path hard-stops on verify_failed; the single path must match it).
       const verifyMissed = result.verify != null && result.verify.matched !== true;
       store.step({
         label,
@@ -74,10 +74,9 @@ export function registerAct(d) {
       const state = (hasValue(result.before) || hasValue(result.after))
         ? ` before=${JSON.stringify(result.before ?? null)} after=${JSON.stringify(result.after ?? null)}`
         : '';
-      // The verify verdict in the same Chinese shape the batch path renders (the old English
-      // "verify=value_equals:unmatched" detail was a third format for the same data), plus the
-      // observed reading the worker captured while waiting — that is what tells "还没生效" apart
-      // from "值就不对".
+      // The verify verdict in the same Chinese shape the batch path renders, plus the observed
+      // reading the worker captured while waiting — that is what tells "还没生效" apart from
+      // "值就不对".
       const verifyText = result.verify ? ` 校验=${result.verify.matched === true ? '命中' : '未命中'}(${result.verify.type ?? '?'})` : '';
       const effect = result.verify ? (result.verify.matched === true ? ' 效果=校验命中' : ' 效果=校验未命中') : '';
       const observed = verifyMissed && result.verify.observed !== undefined && result.verify.observed !== null
@@ -478,8 +477,8 @@ export function registerAct(d) {
       const type = String(cond.type ?? '');
       const isWindowType = ['window_appears', 'window_gone', 'window_title_contains'].includes(type);
       // Catch the mistake before the worker burns its whole timeout: the four measurement types
-      // read a property of ONE element, so without ref/by there is nothing to measure. The old
-      // path returned "matched:false, error:element_gone" after waiting the full budget, which
+      // read a property of ONE element, so without ref/by there is nothing to measure. Letting it
+      // through would return "matched:false, error:element_gone" after the full budget, which
       // reads as "the element disappeared" rather than "you never named one".
       const needsTarget = ['name_contains', 'value_equals', 'value_changed', 'no_change', 'enabled_is'].includes(type);
       const hasTarget = [cond.ref, cond.by].some((v) => v !== undefined && v !== null && (typeof v === 'string' ? v !== '' : true));

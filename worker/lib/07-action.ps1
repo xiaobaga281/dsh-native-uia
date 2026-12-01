@@ -83,9 +83,9 @@ function Invoke-UiaAction($re, $action, $value, $step) {
   switch ($action) {
     'invoke' {
       # No LegacyIAccessible fallback: the managed client has no LegacyIAccessiblePattern type, so
-      # GetPattern($el, 'LegacyIAccessible') always returned $null and this branch was unreachable.
-      # Patterns come from the ref's cache (Get-RefPattern): a set_value/focus reads the same
-      # pattern in before→action→after, which used to be three GetCurrentPattern round-trips.
+      # GetPattern($el, 'LegacyIAccessible') returns $null. Patterns come from the ref's cache
+      # (Get-RefPattern): a set_value/focus reuses ONE pattern object for before→action→after
+      # instead of three GetCurrentPattern round-trips.
       $p = Get-RefPattern $re 'Invoke'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Invoke") }
       $p.Invoke(); return $via

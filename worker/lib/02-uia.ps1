@@ -24,8 +24,8 @@ function ControlTypeName($ct) {
 $script:patCache = @{}
 # GetSupportedPatterns() returns AutomationPattern objects (NOT AutomationPatternInfo): the
 # usable name is $q.ProgrammaticName, shaped "ValuePatternIdentifiers.Pattern"; $q.Id is a bare
-# int (10002) and has no ProgrammaticName, so reading $q.Id.ProgrammaticName yields '' and every
-# node used to report an empty pattern list.
+# int (10002) and has no ProgrammaticName, so reading $q.Id.ProgrammaticName yields '' for every
+# node — read only ProgrammaticName.
 #
 # The COM call itself cannot be avoided (78% of nodes in a real tree are interactive, so filtering
 # by type saves nothing), but the string work after it can: the same control type yields the same
@@ -47,9 +47,9 @@ function PatternsOf($el) {
     if ($null -ne $sp) {
       # Build the signature cheaply, then look the friendly list up once per distinct signature.
       # Every value that reaches a Hashtable key or a List[string] is normalised to a non-empty
-      # string first: a provider that reports a pattern with no ProgrammaticName and no Id used to
-      # put $null into both, and Hashtable indexing with $null throws "Key cannot be null" — which
-      # surfaced as a whole snapshot failing with internal_error.
+      # string first: a provider can report a pattern with no ProgrammaticName and no Id, and a
+      # $null key throws "Key cannot be null" — which would fail the whole snapshot as
+      # internal_error.
       $sigParts = New-Object System.Collections.Generic.List[string]
       foreach ($q in $sp) {
         $pk = ''
@@ -101,7 +101,7 @@ function PatternsOf($el) {
 # managed wrapper type for that pattern, so it can neither be requested nor reported here, and
 # LegacyIAccessible is deliberately absent from a cached pattern list: the capability table
 # computer_act checks never names it and the rendered tree filters patterns
-# through ACTIONABLE, which never showed it either).
+# through ACTIONABLE, which does not list it).
 $script:cachedPatProps = @(
   'IsDockPatternAvailableProperty', 'IsExpandCollapsePatternAvailableProperty', 'IsGridItemPatternAvailableProperty',
   'IsGridPatternAvailableProperty', 'IsInvokePatternAvailableProperty', 'IsItemContainerPatternAvailableProperty',
@@ -140,8 +140,7 @@ $patternTypes = @{
   Transform         = [System.Windows.Automation.TransformPattern]
   Text              = [System.Windows.Automation.TextPattern]
   GridItem          = [System.Windows.Automation.GridItemPattern]
-  # ScrollItem only became useful with the scroll_to verb; before that its absence was invisible
-  # (nothing asked for it) and adding it would have been a dead table entry.
+  # ScrollItem backs the scroll_to verb; without that verb the entry would be dead.
   ScrollItem        = [System.Windows.Automation.ScrollItemPattern]
 }
 
@@ -154,9 +153,9 @@ function GetPattern($el, $name) {
   } catch { return $null }
 }
 
-# Same lookup as GetPattern, but the pattern OBJECT is kept on the ref record. The act sequence
-# before → action → after used to call GetCurrentPattern for the SAME pattern three times (three
-# cross-process round-trips for one set_value). Invalidated by Resolve-Ref on rebind, because the
+# Same lookup as GetPattern, but the pattern OBJECT is kept on the ref record, so the act sequence
+# before → action → after reuses ONE pattern object instead of three GetCurrentPattern
+# cross-process round-trips for one set_value. Invalidated by Resolve-Ref on rebind, because the
 # cached object is bound to the element it was fetched from.
 function Get-RefPattern($re, $name) {
   if ($null -eq $re) { return $null }
@@ -182,11 +181,9 @@ function RectOf($cp) {
 
 function RuntimeIdKey($el) {
   # Cached elements (snapshot subtree / find_text scan) read the runtime id from the cache —
-  # probe-verified bit-identical to GetRuntimeId() on real trees (the old comment here claimed the
-  # managed cache returns an empty array for RuntimeIdProperty; that was a probe artifact and did
-  # not reproduce on Chromium or Explorer windows, live request or GetUpdatedCache). A live element
-  # (or a provider that never cached it) keeps the live call below; both shapes land in the same
-  # comma-joined string, so the rebind identity check does not change meaning.
+  # probe-verified bit-identical to GetRuntimeId() on real trees, live request or GetUpdatedCache.
+  # A live element (or a provider that never cached it) keeps the live call below; both shapes land
+  # in the same comma-joined string, so the rebind identity check does not change meaning.
   try {
     $rid = $el.GetCachedPropertyValue([System.Windows.Automation.AutomationElement]::RuntimeIdProperty)
     if ($null -ne $rid) { return (($rid | ForEach-Object { [string]$_ }) -join ',') }

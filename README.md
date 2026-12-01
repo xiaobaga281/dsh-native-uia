@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.2**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.3**。
 
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
@@ -62,7 +62,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 ## 4. 指示层
 
-屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式），两种可见状态 `acting`（银白呼吸）/ `stopped`（暖红）常驻，`hidden` 整层收起；壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
+屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式）。可见状态两种：`acting`（银白呼吸）常驻，`stopped`（暖红）短暂显示（默认 1.2 s）后自动收起；`hidden` 整层收起。壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
 
 指示层是独立进程，坏掉只降级为日志，不影响桌面动作。呼吸由 **33 ms 的 `DispatcherTimer`** 驱动，且 `Tick-Pulse` 对不足 33 ms 的重复 tick 直接丢弃——所以**视觉更新上限约 30 Hz**（这是代码里唯一的确定数）。真实合成帧率由分层透明窗和 GPU 决定，代码不承诺、也不统计；诊断时开 `DSH_INDICATOR_RENDER_HOOK=1` 会把 WPF 的 `CompositionTarget.Rendering` 一并接上（实测能把 2560×1600 分层表面顶到 ~55 Hz 合成），`framesRendered` 仍然只数"推过更新的 tick"。
 
@@ -81,23 +81,25 @@ npm run uninstall-plugin
 
 本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 worker / mode / theme / style / mist / kill），只答 JSON。
 
+**DSH 插件市场。** 本包内含一份格式 1 的插件索引（`market/index.json` + `market/icon.svg`），发布后即可作为 DSH 的索引源：插件 → 实验性插件 → 打开「自定义插件索引」→ 发现 → 添加索引源，填 `https://cdn.jsdelivr.net/npm/dsh-native-uia@0.6.3/market/index.json`（国内镜像：`https://registry.npmmirror.com/dsh-native-uia/0.6.3/files/market/index.json`）。索引列出 0.6.0–0.6.3，安装走 npm。
+
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 92 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 93 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.6.2.tgz
+npm pack                              # → dsh-native-uia-0.6.3.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
 
 ## 7. 已知边界
 
-- 指示层视觉更新上限约 30 Hz（33 ms 定时器 + 同 tick 丢弃）；真实合成帧率取决于分层透明窗与机器，未在代码里固定。代码注释记录过一次实测（`renderHook=1`）：只推 14 次更新 / 3.4 s，合成回调却有 189 次（≈55 Hz），说明"更新少"与"画面卡"不是一回事。
+- 指示层视觉更新上限约 30 Hz（33 ms 定时器 + 同 tick 丢弃）；真实合成帧率取决于分层透明窗与机器，代码不承诺。`DSH_INDICATOR_RENDER_HOOK=1` 只用于诊断，会把 WPF 的合成回调接上，不能当成帧率承诺。
 - 批次步骤默认只能是 UIA 动词；要混指针/键盘步必须 `lazy:true`（这类批次不存配方）。
 - `set_range` 只对真的暴露 RangeValue 的元素生效（滑块、数值调节器）；普通文本框用它回 `pattern_unsupported`，该用 `set_value`。`scroll_to` 同理需要 ScrollItem。桌面多数窗口只有 Pane 带 ScrollItem，列表项要不要带取决于 provider。
 - 节点树：虚拟化列表只扫已物化节点；`view:"raw"` 能吐出 ControlView 藏起来的节点，但同一棵树上 raw 的节点数可能是 control 的几倍，预算仍由 `maxNodes` 卡住；桥接 provider（部分 MSAA/Win32 老程序）连实时读都不给状态时，该节点就没有 state。
@@ -106,6 +108,7 @@ npm pack                              # → dsh-native-uia-0.6.2.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.6.3**　整理与上架。清掉全部“旧实现”式注释（worker 库、`src/`、`client/`、校验脚本），代码只描述当前约束；README 按代码复核（`stopped` 只是短暂显示，不是常驻）；新增 `market/index.json`（格式 1）与图标，npm 包内含索引，把 jsDelivr / npmmirror 上的索引地址加进 DSH 即可在「发现」里安装。闸门 92 → 93。
 - **0.6.2**　修“停止后再启动，氛围灯还是红的”。`Hide-Overlay` 只把 phase 改成 `hidden`，不重烤边缘光；`Render-Layout` 又按布局键复用整棵树，所以下一次 `show`（phase=acting）只换了胶囊文字，环形贴图仍是上一次 `stopped` 的红。现在记录环形贴图烘焙时的相位（`ringPhase`），`Show-Overlay` 在 `win.Show()` 之前发现相位与贴图不一致就重烤，启动那一帧不会闪旧色。闸门 91 → 92。
 - **0.6.1**　边缘光改成一整圈。原来四条 `E = 4×环厚` 的渐变带各自铺满整条边，四个角互相重叠、alpha 相加，读出来就是"四条叠着、角上更亮"。现在用 `IndRing` 在 C# 里按**到最近屏幕边的距离**烘焙一张距离场贴图（≤1280 px 宽，上采样由 WPF 做），整屏一个 `Image`，四边亮度一致、四角连续；换阶段只重烤这张图，脉冲照旧只写它一个 `Opacity`。删掉 `New-Bar` / `New-GradH` / `New-Fade` / `New-Vignette` 四个只服务旧四条带的函数。闸门 90 → 91。
 - **0.6.0**　动作面收口。`computer_act` 新增 `deselect` / `add_to_selection`（多选列表叠加，select 会清空别的选择）、`scroll_to`（ScrollItem.ScrollIntoView）、`set_range`（RangeValue.SetValue，按 Min/Max 夹取）；`$patternTypes` 补 `ScrollItem`，能拿到对象才算真的能滚动到可见。`click / drag / scroll / mouse` 收 `ref`，中心坐标由 `describe` 现算。`computer_run` 的 `lazy:true` 支持同批混指针与键盘步（共用策略检查、遇错即停、不存配方），非 lazy 批次明确拒绝混步。真机：`scroll_to` 在资源管理器 Pane 上 applied=true / 21.7 ms。闸门 88 → 90。

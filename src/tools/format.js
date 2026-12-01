@@ -35,10 +35,10 @@ export const ACT_VERBS = new Set(['Invoke', 'Value', 'Toggle', 'SelectionItem', 
 export function renderActionables(nodes, max = 24) {
   const acts = nodes.filter((n) => (n.patterns ?? []).some((p) => ACT_VERBS.has(p)));
   if (acts.length === 0) return '';
-  // Each entry is a complete "ref + controlType + name" metadata row: two same-named buttons used
-  // to render byte-identical, and a model reading only this line could not tell them apart. The
-  // center coordinate doubles as the by.nearPoint input, so same-name disambiguation no longer
-  // needs a second find_text pass over the whole tree.
+  // Each entry is a complete "ref + controlType + name" metadata row: two same-named buttons would
+  // otherwise render byte-identical, and a model reading only this line could not tell them apart.
+  // The center coordinate doubles as the by.nearPoint input, so same-name disambiguation needs no
+  // second find_text pass over the whole tree.
   const shown = acts.slice(0, max).map((n) => {
     const c = n.rect && n.rect.w > 0 ? ` @(${Math.round(n.rect.x + n.rect.w / 2)},${Math.round(n.rect.y + n.rect.h / 2)})` : '';
     return `${n.ref} ${n.controlType}${n.name && n.name.trim() ? ` "${str(n.name, 24)}"` : ''}${c}`;
@@ -161,9 +161,9 @@ export function renderResults(results, performed) {
   const tail = unverified > 0
     ? `\nperformedCount=${performed}（其中 ${unverified} 步没有校验条件：结果只代表已送达，不代表界面已按预期改变）`
     : `\nperformedCount=${performed}`;
-  // Four-state tally so the model does not re-count the lines itself: a batch reply used to give
-  // only performedCount, and 成功/失败/校验未命中/未执行 had to be inferred per row. '校验未命中'
-  // keeps the existing contract wording: the action WAS delivered — do not blindly retry it.
+  // Four-state tally so the model does not re-count the lines itself: performedCount alone leaves
+  // 成功/失败/校验未命中/未执行 to be inferred per row. '校验未命中' keeps the contract wording:
+  // the action WAS delivered — do not blindly retry it.
   const passedCount = results.filter((r) => r.status === 'passed').length;
   const verifyMissedCount = results.filter((r) => r.status === 'verify_failed').length;
   const notExecutedCount = results.filter((r) => r.status === 'not_executed').length;
@@ -298,7 +298,7 @@ export function snapshotNotes(snap) {
  * removed, so nothing the model can act on disappears.
  */
 // Exported so the find_text ladder and any consumer share ONE definition of "a container whose
-// click only focuses the window" — a second copy had already drifted into a different order.
+// click only focuses the window", instead of copies that drift into a different order.
 export const PASS_THROUGH = new Set(['Pane', 'Group', 'Document', 'Custom', 'Window']);
 
 // Navigation rows and real commands, shared by find_text ranking and computer_parse's operable
@@ -310,8 +310,8 @@ export const COMMANDS = new Set(['Button', 'MenuItem', 'Tab', 'TabItem', 'CheckB
 
 /**
  * One ranking for both channels that list clickable things (5 = least clickable):
- * find_text sorts its hits by it and computer_parse sorts its operable list by it. Kept as one
- * function because the tiers used to exist twice and had already started to diverge.
+ * find_text sorts its hits by it and computer_parse sorts its operable list by it. One function,
+ * so the two channels cannot rank the same node differently.
  */
 export function rankMatch(m) {
   if (m.isOffscreen === true) return 5;   // unreachable without scrolling

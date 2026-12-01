@@ -111,8 +111,8 @@ if (mode === 'install') {
       added.push(`${pkg.name} (dependency)`);
     }
   }
-  // The panel used to be its own package; its dependency (and any stray bundle
-  // entry) is stale now that it lives inside this one package.
+  // The panel ships inside this package, so a dependency on its former package (and any stray
+  // bundle entry) is stale.
   const stale = 'dsh-native-uia-ui';
   if (json.dependencies[stale] !== undefined) {
     delete json.dependencies[stale];

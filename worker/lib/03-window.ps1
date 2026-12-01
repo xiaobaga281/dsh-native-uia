@@ -167,8 +167,8 @@ function Evict-ForReservation($needed) {
     if ($null -eq $victim) { break }
     $count = $victim.refs.Count
     foreach ($rk in $victim.refs) {
-      # .Item($null) throws "Key cannot be null" and used to abort the whole snapshot with
-      # internal_error, because a ref list can hold an entry that never became a string key.
+      # A ref list can hold an entry that never became a string key, and .Item($null) throws
+      # "Key cannot be null" — which would abort the whole snapshot with internal_error.
       if ([string]::IsNullOrEmpty([string]$rk)) { continue }
       $r = $null
       if ($script:W.refs.ContainsKey($rk)) { $r = $script:W.refs[$rk] }

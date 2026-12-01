@@ -441,8 +441,8 @@ $script:TEXT = [ordered]@{
 # change must recolour and reword the state without dropping the name itself. The brand is the
 # host (DSH), because the person at the keyboard is sharing their desktop with the harness, not
 # with a plugin — 御屏 is what this thing is called in the plugin list, not what is on their screen.
-# There are two visible phases, not three: a paused state was removed from the product, so the
-# capsule only ever says "acting" or (briefly, on the way out) "stopped".
+# Two visible phases, and no third: the capsule only ever says "acting" or (briefly, on the way
+# out) "stopped".
 $script:PILL = @{
   acting  = ($script:TEXT.brand + ' ' + $script:TEXT.dot + ' ' + $script:TEXT.acting)
   stopped = ($script:TEXT.brand + ' ' + $script:TEXT.dot + ' ' + $script:TEXT.stopped)
@@ -2242,9 +2242,9 @@ function Start-RenderLoop {
     $script:pulseTimer = $t
     $script:S.timers += $t
   }
-  # Subscribing to WPF's render event is only an OBSERVER, and an expensive one: measured on this
-  # box it kept a 2560x1600 layered surface compositing at ~55 Hz even while only 4 updates a
-  # second were pushed (14 pushes -> 189 callbacks in 3.4 s). Off by default, on for diagnostics.
+  # Subscribing to WPF's render event is only an OBSERVER, and an expensive one: it forces
+  # full-surface compositing (measured ~55 Hz on a 2560x1600 layered surface) even when few
+  # updates are pushed. Off by default, on for diagnostics.
   if ($script:renderLoaded -and [int]$CFG.renderHook -eq 1) {
     try {
       [IndWpf]::StartRendering([System.Action]{ On-Frame })

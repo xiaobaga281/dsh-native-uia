@@ -606,8 +606,8 @@ function Cmd-Key($A) {
   }
   $script:W.stats.actionsPerformed += 1
   # Field name is `combo`, not `keys`: a dictionary field literally named "keys" is shadowed by
-  # PowerShell member lookup ($dict.Keys) and used to serialize as {}. JsonOf now uses an enumerator,
-  # and the name stays clear of the collision anyway.
+  # PowerShell member lookup ($dict.Keys) and serialises as {}. JsonOf enumerates entries
+  # explicitly, and the name stays clear of the collision anyway.
   return [ordered]@{ combo = $combo; via = 'physical'; repeat = [int]$repeat; holdMs = [int]$holdMs; ms = [Math]::Round((MsFrom $st), 1) }
 }
 

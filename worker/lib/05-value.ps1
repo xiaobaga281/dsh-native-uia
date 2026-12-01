@@ -62,9 +62,9 @@ function Read-Value($el, $patterns, $refRec, $useCached) {
     if ($null -ne $ep) { try { return [string]$ep.Current.ExpandCollapseState } catch { } }
   }
   # No LegacyIAccessible branch here: the managed UIAutomationClient has no
-  # System.Windows.Automation.LegacyIAccessiblePattern type, so GetPattern could never return one
-  # and this read was unreachable (the pattern name only appears in PatternsOf's report of what the
-  # PROVIDER exposes, never in what this client can obtain).
+  # System.Windows.Automation.LegacyIAccessiblePattern type, so GetPattern cannot return one (the
+  # pattern name only appears in PatternsOf's report of what the PROVIDER exposes, never in what
+  # this client can obtain).
   if ($null -ne $patterns -and $patterns -contains 'Text') {
     $tx = GetPattern $el 'Text'
     if ($null -ne $tx) { try { return [string]$tx.DocumentRange.GetText(200) } catch { } }
@@ -73,10 +73,10 @@ function Read-Value($el, $patterns, $refRec, $useCached) {
 }
 
 # ---------------------------------------------------------------- node state
-# A snapshot used to hand the model ONE string per node (`value`), so every state-bearing control
-# read the same: an unchecked checkbox and a checked one both said "Toggle", a selected tab said
-# nothing, an expanded tree node said nothing, a slider at 40% said 40 without its range, and a
-# scrolled list said nothing at all. The model then had to guess or drive blind.
+# A single `value` string per node cannot describe a state-bearing control: an unchecked and a
+# checked checkbox would both read "Toggle", a selected tab or an expanded tree node would read
+# nothing, a slider at 40% would say 40 without its range, and a scrolled list would say nothing at
+# all — the model can only guess. The structured `state` block below replaces that guesswork.
 #
 # $useCached reads the state out of the CacheRequest the snapshot already materialised (no
 # cross-process round-trip). Some providers — Explorer's shell items, several MSAA-bridged apps —
@@ -230,8 +230,8 @@ function DescriptorOf($re, $live) {
     depth             = $re.depth
     runtimeId         = $re.runtimeId
   }
-  # Attach only when truncation actually happened, so the common short-name descriptor keeps the
-  # old wire shape and no caller can mistake fullName for an always-present field.
+  # Attach only when truncation actually happened: the common short-name descriptor keeps its
+  # plain shape, and no caller can mistake fullName for an always-present field.
   if ($full -ne '' -and $full -ne [string]$d['name']) { $d['fullName'] = $full }
   if ($live -and $null -ne $cp) {
     $v = Read-Value $re.ae $patterns

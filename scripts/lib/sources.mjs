@@ -8,7 +8,7 @@ const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
  * The browser half, the Host half and the gates all have to agree on ONE list order: the tool
  * sources are concatenated in this order for the harness (which strips imports and evaluates the
  * body), and the gates read the same concatenation so a rule can never be checked against a file
- * the runtime no longer loads.
+ * the runtime does not load.
  */
 export const TOOLS_FILES = [
   'src/tools/runtime.js',

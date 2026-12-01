@@ -481,7 +481,7 @@ public static class Native {
     return sb.ToString();
   }
 
-  // win32 truth about where the input focus and the caret actually are. Used to prove that a
+  // win32 truth about where the input focus and the caret actually are; this proves that a
   // physical click landed in a document, rather than only proving that an event was queued.
   [StructLayout(LayoutKind.Sequential)]
   public struct GUITHREADINFO {

@@ -9,7 +9,7 @@
 # (GetFirstChild/GetNextSibling with a request — reflection-confirmed overloads) and, at Subtree
 # scope, to the one-shot GetUpdatedCache path. The request carries the seven properties the node
 # builder reads, PLUS RuntimeIdProperty (probe-verified bit-identical to GetRuntimeId() on real
-# trees — the old "cache returns an empty array" note was a probe artifact and did not reproduce),
+# trees, so the cached read is safe here),
 # PLUS every Is*PatternAvailableProperty the managed client has (19 exist; there is no managed
 # LegacyIAccessible availability property, so a cached pattern list never names it — accepted
 # shrink, see Cached-PatternsOf), PLUS the four value-bearing pattern objects Read-Value's
@@ -252,7 +252,7 @@ function Build-Snapshot($entry, $A) {
   $stack = New-Object System.Collections.Generic.Stack[object]
   $stack.Push(@($ae, 0))
   # Shared mutable walk state: one hashtable, because the node builder is a script-scope function
-  # and cannot see this function's locals. Same fields the old loop locals carried.
+  # and cannot see this function's locals.
   $ctx = @{
     entry          = $entry
     nodes          = $nodes
