@@ -1133,6 +1133,24 @@ gate('a repeated action does not rebuild the capsule, so the intro does not repl
   return 'repeated actions rebuild 0 times; a real look change rebuilds once; stopped recolours in place';
 });
 
+gate('the edge light is one ring, not four bands that add up at the corners', () => {
+  // Reported twice: the frame reads as four strips, and the corners are brighter than the edges. Both
+  // are geometric, not a colour tweak: each band spanned its whole edge, so two bands painted inside
+  // every corner square and their alphas summed. A ring needs a field that depends only on the
+  // distance to the NEAREST edge -- constant along each edge, continuous through the corner.
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  assert(!/function New-Bar\b/.test(server), 'the per-edge band builder is back');
+  assert(!/function New-GradH\b/.test(server), 'the per-edge gradient ramp is back');
+  assert(/public static class IndRing/.test(server), 'the distance-field baker is gone');
+  assert(/Math\.Min\(x, w - 1 - x\)/.test(server) && /Math\.Min\(y, h - 1 - y\)/.test(server),
+    'the ring alpha no longer measures the distance to the nearest edge');
+  const ring = server.slice(server.indexOf('function New-RingTexture'), server.indexOf('function New-CursorGlowSource'));
+  assert(/Add\(\$layer\)/.test(ring) && !/New-Bar/.test(ring), 'Build-Ring still adds more than one layer');
+  assert(/\$script:S\.ringImg/.test(server), 'the ring element is not kept for the pulse and the recolour to drive');
+  assert(/Stretch\]::Fill/.test(ring), 'the ring bitmap is no longer mapped onto the whole window surface');
+  return 'one baked distance-field ring; corners join instead of doubling';
+});
+
 gate('a phase change recolours in place instead of rebuilding the capsule', () => {
   // acting -> stopped used to clear the canvas and rebuild every visual, which replayed
   // Start-PillIntro's 340 ms scale-and-fade on the way out: the person saw the colour turn red AND
@@ -1149,10 +1167,11 @@ gate('a phase change recolours in place instead of rebuilding the capsule', () =
     'Set-PhaseInPlace no longer recolours in place');
   assert(!/if \(\$changed -and \$script:S\.built\) \{ Render-Layout/.test(server),
     'Set-PhaseInPlace rebuilds the tree again: the intro animation replays and stopped flashes twice');
-  // The recolour has to actually touch the ring, or the phase change is invisible.
+  // The recolour has to actually touch the ring, or the phase change is invisible. The ring is ONE
+  // baked texture now, so "recolour" means re-bake with the new palette rather than repaint brushes.
   const look = server.slice(server.indexOf('function Update-PhaseLook'), server.indexOf('function Render-Layout'));
-  assert(/New-GradH \$s\.g0 \$s\.g1/.test(look), 'the in-place recolour no longer repaints the ring');
-  assert(/\$b\.OpacityMask = \(& \$mask/.test(look), 'the in-place recolour no longer repaints the ring mask');
+  assert(/New-RingTexture \$W \$H \$T \$ph/.test(look), 'the in-place recolour no longer re-bakes the edge ring');
+  assert(/\$script:S\.ringImg\.Source = \$fresh/.test(look), 'the recolour no longer swaps the ring texture');
   assert(/\$script:S\.pill\.Effect = \$fresh/.test(look), 'the capsule bloom does not follow the phase: a red stopped capsule would sit in a silver halo');
   return 'phase changes recolour ring + mask + bloom in place; no rebuild, no replayed intro';
 });
@@ -1277,10 +1296,10 @@ gate('the overlay palette is a two-theme catalog, with brand black as the defaul
   // THE actual bug: the ring has to be painted from ringFrom/ringTo, not from the shell's border
   // colour (which both palettes share, so a switch could never change a pixel).
   const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
-  const ringBody = server.slice(server.indexOf('function Build-Ring'), server.indexOf('function New-CursorGlowSource'));
+  const ringBody = server.slice(server.indexOf('function New-RingTexture'), server.indexOf('function New-CursorGlowSource'));
   assert(/\$ph\.g0/.test(ringBody) && /\$ph\.g1/.test(ringBody), 'Build-Ring no longer paints with the palette ramp: the ambient cannot change');
-  assert(!/New-GradH \$ph\.base \$ph\.base/.test(ringBody), 'Build-Ring paints from pillBorder again: both palettes share it, so the switch is invisible');
-  // The shell is explicitly out of scope: both themes must carry the SAME pill colours, so switching
+  assert(!/New-Bar |New-GradH|New-Fade\(|New-Vignette\(/.test(ringBody), 'Build-Ring is composing per-edge bands again: four gradients add up at the corners, which is the "stacked strips" artefact');
+  assert(/New-RingLayer \$W \$H \$T \$ph/.test(ringBody), 'Build-Ring no longer builds the single ring layer');  // The shell is explicitly out of scope: both themes must carry the SAME pill colours, so switching
   // the ambient cannot re-tint the capsule by accident.
   const shell = ['pillBg', 'pillBorder', 'pillText'];
   const drifted = shell.filter((k) => brand[k] !== graphite[k]);
@@ -2176,8 +2195,8 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   assert(!/Set-Clipboard -Value ''/.test(ps), "Set-Clipboard -Value '' throws on Windows PowerShell 5.1; use [string[]]@()");
   assert((ps.match(/\[string\[\]\]@\(\)/g) ?? []).length >= 2, 'clear and empty write no longer both use the empty-array form');
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert(pkg.version === '0.6.0', `package.json version is ${pkg.version}, not the 0.6.0 this work is released as`);
-  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.6.0';
+  assert(pkg.version === '0.6.1', `package.json version is ${pkg.version}, not the 0.6.1 this work is released as`);
+  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.6.1';
 });
 
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {

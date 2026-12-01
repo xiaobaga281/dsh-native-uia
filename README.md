@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.0**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.1**。
 
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
@@ -62,7 +62,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 ## 4. 指示层
 
-屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式），四态 `observe → act → verify → done/blocked/failed` 常驻显示；壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；四边一条渐变边缘光随阶段呼吸；`act` 阶段指针跟一圈光晕。
+屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式），四态 `observe → act → verify → done/blocked/failed` 常驻显示；壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
 
 指示层是独立进程，坏掉只降级为日志，不影响桌面动作。实测帧率受 `AllowsTransparency` 分层窗限制，约 10 fps。
 
@@ -84,13 +84,13 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 90 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 91 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.6.0.tgz
+npm pack                              # → dsh-native-uia-0.6.1.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -106,6 +106,7 @@ npm pack                              # → dsh-native-uia-0.6.0.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.6.1**　边缘光改成一整圈。原来四条 `E = 4×环厚` 的渐变带各自铺满整条边，四个角互相重叠、alpha 相加，读出来就是"四条叠着、角上更亮"。现在用 `IndRing` 在 C# 里按**到最近屏幕边的距离**烘焙一张距离场贴图（≤1280 px 宽，上采样由 WPF 做），整屏一个 `Image`，四边亮度一致、四角连续；换阶段只重烤这张图，脉冲照旧只写它一个 `Opacity`。删掉 `New-Bar` / `New-GradH` / `New-Fade` / `New-Vignette` 四个只服务旧四条带的函数。闸门 90 → 91。
 - **0.6.0**　动作面收口。`computer_act` 新增 `deselect` / `add_to_selection`（多选列表叠加，select 会清空别的选择）、`scroll_to`（ScrollItem.ScrollIntoView）、`set_range`（RangeValue.SetValue，按 Min/Max 夹取）；`$patternTypes` 补 `ScrollItem`，能拿到对象才算真的能滚动到可见。`click / drag / scroll / mouse` 收 `ref`，中心坐标由 `describe` 现算。`computer_run` 的 `lazy:true` 支持同批混指针与键盘步（共用策略检查、遇错即停、不存配方），非 lazy 批次明确拒绝混步。真机：`scroll_to` 在资源管理器 Pane 上 applied=true / 21.7 ms。闸门 88 → 90。
 - **0.5.0**　节点树取数扩面。节点带 `state`（toggle / selected / expanded / range / scroll），缓存优先、桥接 provider 补一次实时读（整次快照上限 30 次）；`view` 可选 control / raw / content；`root=<ref>` 只扫子树且不升 revision；`find_text within=<ref>` 把"搜进某个容器"变成真的；`[cut]` 标出深度上限处该下钻的节点；渲染每行带状态。实测资源管理器：state 命中 5/79 → 25/79，raw 比 control 多节点且更快（731 → 523 ms）。闸门 85 → 88。
 - **0.4.1**　收口 0.4.0 未提交的部分并清掉旧层残留：删除 `src/confirm.js` 与 worker 的 `Cmd-Confirm`、`confirm` 分类与 `confirmTimeoutMs`（策略只剩放行/硬拒）；`computer_launch` 新增解释器族拒收（`shell` 分类）；删掉无人调用的 `@deepseek-ai/dsh-typert-protocol` 宿主通道（面板一直走回环接口）；去死状态 `visionRoute`/`remoteChannel`、`STYLES.compact`；配方淘汰改按时间戳（原按文件名字典序会删掉较新的配方）；`ACT_VERBS` 不再声称 RangeValue 可 act；README 重写为现在时说明；测试夹具补 `ensureArmed`，确认层用例改为“已武装即投递 / 未武装不过 worker”。

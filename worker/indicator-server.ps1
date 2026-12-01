@@ -242,6 +242,68 @@ public static class IndNative {
   public static int PhysWidth { get { try { return GetSystemMetrics(0); } catch { return 0; } } }
   public static int PhysHeight { get { try { return GetSystemMetrics(1); } catch { return 0; } } }
 }
+
+// Edge light: ONE continuous ring, baked as a distance field.
+//
+// Alpha depends on the distance to the NEAREST screen edge, so it is constant along each edge and the
+// four corners join with neither a seam nor a doubled patch. Four per-edge linear gradients cannot do
+// that: where two of them overlap the alphas add, which is what reads as four strips with bright
+// corners instead of one breathing frame. A radial gradient is the other obvious answer and is also
+// wrong -- it brightens the middle of each edge and dims the corners, i.e. the opposite artefact.
+//
+// Two profiles, chosen from the palette, exactly like the old masks: 0 = light bleeding in from the
+// frame (dense at the edge, dissolving inward); 1 = vignette for a darkening ambient (ramps up just
+// inside the edge, holds, then releases, so the frame reads as intentional rather than as a dim border).
+public static class IndRing {
+  public static byte[] Pixels(int w, int h, double e, int r0, int g0, int b0, int r1, int g1, int b1, double amp, int profile) {
+    byte[] px = new byte[w * h * 4];
+    if (w <= 0 || h <= 0 || e <= 0) return px;
+    // Distance to the NEAREST edge: constant along every edge, and at a corner the two nearest edges
+    // meet on the diagonal, so the iso-lines turn a mitre there instead of two bands adding up. A
+    // rounded-rectangle field was tried and read as a bevelled picture frame -- the physical corner
+    // triangle ends up outside the arc and takes full alpha.
+    for (int y = 0; y < h; y++) {
+      double dy = Math.Min(y, h - 1 - y);
+      for (int x = 0; x < w; x++) {
+        double dx = Math.Min(x, w - 1 - x);
+        // Plain minimum of the two nearest-edge distances. Measured alternatives, so nobody retries
+        // them: a rounded-rectangle field put the physical corner outside the arc and painted that
+        // triangle at full alpha (a bevelled picture frame); a smooth minimum rounded the iso-lines
+        // but carved a visibly dimmer notch out of each corner. The min() leaves one gradient crease
+        // on the 45-degree diagonal and is otherwise uniform -- the least artefact of the three.
+        double t = (dx < dy ? dx : dy) / e;
+        if (t >= 1.0) continue;
+        double a;
+        if (profile == 1) {
+          if (t < 0.18) {
+            double u = t / 0.18;
+            a = 0.55 + 0.45 * (u * u * (3.0 - 2.0 * u));
+          } else if (t < 0.46) {
+            a = 1.0;
+          } else {
+            double u = (t - 0.46) / 0.54;
+            a = 1.0 - (u * u * (3.0 - 2.0 * u));
+          }
+        } else {
+          double s = 1.0 - t;
+          a = s * s * s * (s * (s * 6.0 - 15.0) + 10.0);
+        }
+        a *= amp;
+        if (a <= 0.0) continue;
+        if (a > 1.0) a = 1.0;
+        double rr = r0 + (r1 - r0) * t;
+        double gg = g0 + (g1 - g0) * t;
+        double bb = b0 + (b1 - b0) * t;
+        int i = (y * w + x) * 4;
+        px[i + 0] = (byte)(bb * a);
+        px[i + 1] = (byte)(gg * a);
+        px[i + 2] = (byte)(rr * a);
+        px[i + 3] = (byte)(a * 255.0);
+      }
+    }
+    return px;
+  }
+}
 '@
 $script:nativeLoaded = $false
 $script:dpiMode = 0
@@ -487,6 +549,7 @@ $script:S = [ordered]@{
   pill            = $null
   pillText        = $null
   pillSub         = $null
+  ringImg         = $null
   pillOrb         = $null
   pillOrbScale    = $null
   pillOrbHalo     = $null
@@ -803,26 +866,6 @@ function New-Solid($rgb, [double]$a) {
   return $b
 }
 
-function New-GradH($rgb0, $rgb1, [double]$a, [bool]$flip) {
-  # colour ramp across the ring direction, constant alpha
-  $b = New-Object System.Windows.Media.LinearGradientBrush
-  if ($flip) {
-    $b.StartPoint = New-Object System.Windows.Point -ArgumentList 1.0, 0.5
-    $b.EndPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.5
-  } else {
-    $b.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.5
-    $b.EndPoint = New-Object System.Windows.Point -ArgumentList 1.0, 0.5
-  }
-  $s0 = New-Object System.Windows.Media.GradientStop
-  $s0.Color = (ColA $a $rgb0); $s0.Offset = 0.0
-  $s1 = New-Object System.Windows.Media.GradientStop
-  $s1.Color = (ColA $a $rgb1); $s1.Offset = 1.0
-  [void]$b.GradientStops.Add($s0)
-  [void]$b.GradientStops.Add($s1)
-  [void]$b.Freeze()
-  return $b
-}
-
 function Test-DarkAmbient($rgb) {
   # A ramp whose average luminance is below mid-grey is an ambient that DARKENS the screen instead
   # of lighting it. The two need opposite geometry (see New-Vignette), so the distinction has to be
@@ -832,101 +875,62 @@ function Test-DarkAmbient($rgb) {
   return ($l -lt 96.0)
 }
 
-function New-Fade([double]$sx, [double]$sy, [double]$ex, [double]$ey, [double]$strength) {
-  # opacity mask: solid at the monitor edge, fading inward
-  $b = New-Object System.Windows.Media.LinearGradientBrush
-  $b.StartPoint = New-Object System.Windows.Point -ArgumentList $sx, $sy
-  $b.EndPoint = New-Object System.Windows.Point -ArgumentList $ex, $ey
-  $a255 = [int][Math]::Round([Math]::Min(1.0, $strength) * 255.0)
-  # One continuous falloff: no mid-stop shelf, no second hard edge. The old 0.42 shelf plus the
-  # separate solid ring bar is what read as two stacked bands around the screen.
-  foreach ($p in @(
-      @{ o = 0.00; a = $a255 },
-      @{ o = 0.16; a = [int]($a255 * 0.86) },
-      @{ o = 0.36; a = [int]($a255 * 0.58) },
-      @{ o = 0.58; a = [int]($a255 * 0.30) },
-      @{ o = 0.78; a = [int]($a255 * 0.10) },
-      @{ o = 1.00; a = 0 }
-    )) {
-    $gs = New-Object System.Windows.Media.GradientStop
-    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$p.a, 255, 255, 255)
-    $gs.Offset = [double]$p.o
-    [void]$b.GradientStops.Add($gs)
-  }
-  [void]$b.Freeze()
-  return $b
+function New-RingTexture([double]$W, [double]$H, [double]$T, $ph) {
+  # One continuous ring, baked as a distance field: alpha depends on the distance to the NEAREST
+  # screen edge, so brightness is constant along each edge and the four corners join without a seam
+  # or a doubled-up patch. Four per-edge gradients cannot do that -- where two of them overlap the
+  # alphas add, which is what the eye reads as four strips with bright corners instead of one frame.
+  #
+  # Baked at <= 1280 px wide: the field is a smooth gradient, so a 2-3x upscale is invisible, while
+  # a device-resolution bake on a 4K panel would cost 8 MB and ~30 ms on every phase change.
+  if (-not $script:nativeLoaded) { return $null }
+  $sc = [double]$script:S.scale; if ($sc -le 0) { $sc = 1.0 }
+  $wd = [double]$W * $sc; $hd = [double]$H * $sc
+  if ($wd -le 0 -or $hd -le 0) { return $null }
+  $k = 1.0
+  if ($wd -gt 1280.0) { $k = 1280.0 / $wd }
+  $bw = [int][Math]::Max(2, [Math]::Round($wd * $k))
+  $bh = [int][Math]::Max(2, [Math]::Round($hd * $k))
+  $e = [Math]::Max(2.0, [double]$T * 4.0 * $sc * $k)
+  $profile = 0
+  if (Test-DarkAmbient $ph.g0) { $profile = 1 }
+  $px = [IndRing]::Pixels($bw, $bh, $e, [int]$ph.g0[0], [int]$ph.g0[1], [int]$ph.g0[2], [int]$ph.g1[0], [int]$ph.g1[1], [int]$ph.g1[2], 0.85, $profile)
+  $bmp = [System.Windows.Media.Imaging.BitmapSource]::Create($bw, $bh, 96.0, 96.0, [System.Windows.Media.PixelFormats]::Pbgra32, $null, $px, $bw * 4)
+  $bmp.Freeze()
+  return $bmp
 }
 
-function New-Vignette([double]$sx, [double]$sy, [double]$ex, [double]$ey, [double]$strength) {
-  # The mask for a DARK ambient. A black rim drawn with New-Fade's profile is densest at the screen
-  # edge and dissolves inward, which on a dark desktop reads as "the screen is a bit dim at the
-  # border" -- measured at luminance 4..21 against a desktop edge of 75, i.e. it merged into the
-  # wallpaper and was invisible as a deliberate effect. A vignette has the opposite profile: it
-  # ramps UP over the first part of the band, holds at full density through the middle, and then
-  # releases -- so the darkest part sits just inside the edge, where the eye reads it as a frame
-  # rather than as missing pixels. That is what makes a black ambient look intentional.
-  $b = New-Object System.Windows.Media.LinearGradientBrush
-  $b.StartPoint = New-Object System.Windows.Point -ArgumentList $sx, $sy
-  $b.EndPoint = New-Object System.Windows.Point -ArgumentList $ex, $ey
-  $a255 = [int][Math]::Round([Math]::Min(1.0, $strength) * 255.0)
-  foreach ($p in @(
-      @{ o = 0.00; a = [int]($a255 * 0.55) },
-      @{ o = 0.18; a = $a255 },
-      @{ o = 0.46; a = $a255 },
-      @{ o = 0.70; a = [int]($a255 * 0.72) },
-      @{ o = 0.88; a = [int]($a255 * 0.28) },
-      @{ o = 1.00; a = 0 }
-    )) {
-    $gs = New-Object System.Windows.Media.GradientStop
-    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$p.a, 255, 255, 255)
-    $gs.Offset = [double]$p.o
-    [void]$b.GradientStops.Add($gs)
-  }
-  [void]$b.Freeze()
-  return $b
+function New-RingLayer([double]$W, [double]$H, [double]$T, $ph) {
+  # Stretch=Fill maps the baked bitmap onto the window surface in DIPs; its own pixels are only
+  # ~1280 wide, and HighQuality scaling keeps the upscaled gradient free of visible steps.
+  $img = New-Object System.Windows.Controls.Image
+  $img.Width = $W
+  $img.Height = $H
+  $img.Stretch = [System.Windows.Media.Stretch]::Fill
+  $img.Source = (New-RingTexture $W $H $T $ph)
+  if ($null -eq $img.Source) { return $null }
+  [System.Windows.Controls.Canvas]::SetLeft($img, 0.0)
+  [System.Windows.Controls.Canvas]::SetTop($img, 0.0)
+  $img.IsHitTestVisible = $false
+  [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($img, [System.Windows.Media.BitmapScalingMode]::HighQuality)
+  return $img
 }
 
-function New-Bar([double]$x, [double]$y, [double]$w, [double]$h, $fill, $mask) {
-  $r = New-Object System.Windows.Shapes.Rectangle
-  $r.Width = [Math]::Max(0.5, $w)
-  $r.Height = [Math]::Max(0.5, $h)
-  $r.Fill = $fill
-  if ($null -ne $mask) { $r.OpacityMask = $mask }
-  [System.Windows.Controls.Canvas]::SetLeft($r, $x)
-  [System.Windows.Controls.Canvas]::SetTop($r, $y)
-  $r.SnapsToDevicePixels = $true
-  $r.IsHitTestVisible = $false
-  return $r
-}
-
-# Ring geometry for a window surface of W x H DIPs, thickness T DIPs.
-# BOTH pairs of bars span their full edge (horizontals full width, verticals full height) and therefore
-# overlap in the four T x T corner squares. That overlap is what makes the frame continuous -- if either
-# pair is inset, the corner is left to the perpendicular bar's fading tail and reads as a dark break.
-# The corner overlap only lifts alpha a little (pale lavender, perpendicular fades), so it glows rather
-# than burns.
 function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
+  # ONE element, one opacity write per pulse tick. The old build composed four E-wide bands that each
+  # spanned their full edge, so every corner square carried two gradients (alpha added up there) and
+  # the frame read as four strips meeting at bright patches -- the "stacked / layered" report.
   $bars = New-Object System.Collections.Generic.List[object]
   $bloom = New-Object System.Collections.Generic.List[object]
-  # One wide falloff layer per edge, no separate hard ring bar: the edge light is a single soft
-  # gradient that dissolves inward, so there are no stacked bands.
-  #
-  # The ramp is g0 -> g1, i.e. the palette's ringFrom -> ringTo. It used to be base -> base, and
-  # `base` is pillBorder -- which BOTH palettes carry identically. That is why choosing an ambient
-  # moved the stored value and not one pixel of the ring: the theme only ever reached the capsule.
-  #
-  # The MASK depends on whether the ambient lightens or darkens. A light ramp with the edge-dense
-  # falloff looks like light bleeding in from the frame; a dark ramp with the same profile just looks
-  # like a slightly dimmer border that merges into the wallpaper (measured: luminance 4..21 against a
-  # desktop edge of 75 -- present, and invisible as an effect). A dark ambient gets the vignette
-  # profile instead, which puts its darkest band just inside the edge so the eye reads a frame.
-  $dark = Test-DarkAmbient $ph.g0
-  $E = $T * 4.0
-  $mask = if ($dark) { 'New-Vignette' } else { 'New-Fade' }
-  [void]$bloom.Add((New-Bar 0 0 $W $E (New-GradH $ph.g0 $ph.g1 0.85 $false) (& $mask 0.5 0.0 0.5 1.0 1.0)))
-  [void]$bloom.Add((New-Bar 0 ($H - $E) $W $E (New-GradH $ph.g1 $ph.g0 0.85 $false) (& $mask 0.5 1.0 0.5 0.0 1.0)))
-  [void]$bloom.Add((New-Bar 0 0 $E $H (New-GradH $ph.g0 $ph.g1 0.85 $true) (& $mask 0.0 0.5 1.0 0.5 1.0)))
-  [void]$bloom.Add((New-Bar ($W - $E) 0 $E $H (New-GradH $ph.g0 $ph.g1 0.85 $false) (& $mask 1.0 0.5 0.0 0.5 1.0)))
+  $layer = New-RingLayer $W $H $T $ph
+  if ($null -eq $layer) {
+    # Without the native helper there is no distance field. An overlay with no edge light is still a
+    # working overlay; falling back to four gradients would put the artefact back on screen.
+    Log 'ring texture unavailable: edge light skipped'
+  } else {
+    $script:S.ringImg = $layer
+    [void]$bloom.Add($layer)
+  }
   return @{ bars = $bars; bloom = $bloom }
 }
 
@@ -1857,7 +1861,7 @@ function Clear-Canvas {
   # twenty actions must show layoutBuilds = 1, not 20.
   $script:S.layoutBuilds += 1
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
-  $script:S.ring = @(); $script:S.bloom = @()
+  $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
   $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillOrbHalo = $null; $script:S.pillOrbHaloScale = $null; $script:S.pillBars = @()
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
@@ -1887,25 +1891,12 @@ function Update-PhaseLook {
   $W = [double]$m.w / $sc
   $H = [double]$m.h / $sc
   $T = [double]$CFG.ringPx / $sc
-  $dark = Test-DarkAmbient $ph.g0
-  $mask = if ($dark) { 'New-Vignette' } else { 'New-Fade' }
-  # Rebuild only the four ring/bloom bars in place: they are pure colour + mask, no layout state.
-  $E = $T * 4.0
-  # `$edges`, not `$specs`: a gate forbids that name outside the smoke builder, where it used to be
-  # the signature of the drawn mist lobes.
-  $edges = @(
-    @{ x = 0; y = 0; w = $W; h = $E; g0 = $ph.g0; g1 = $ph.g1; flip = $false; m = @(0.5, 0.0, 0.5, 1.0) },
-    @{ x = 0; y = ($H - $E); w = $W; h = $E; g0 = $ph.g1; g1 = $ph.g0; flip = $false; m = @(0.5, 1.0, 0.5, 0.0) },
-    @{ x = 0; y = 0; w = $E; h = $H; g0 = $ph.g0; g1 = $ph.g1; flip = $true; m = @(0.0, 0.5, 1.0, 0.5) },
-    @{ x = ($W - $E); y = 0; w = $E; h = $H; g0 = $ph.g0; g1 = $ph.g1; flip = $false; m = @(1.0, 0.5, 0.0, 0.5) }
-  )
-  $i = 0
-  foreach ($b in @($script:S.bloom)) {
-    if ($null -eq $b -or $i -ge $edges.Count) { break }
-    $s = $edges[$i]
-    $b.Fill = (New-GradH $s.g0 $s.g1 0.85 ([bool]$s.flip))
-    $b.OpacityMask = (& $mask $s.m[0] $s.m[1] $s.m[2] $s.m[3] 1.0)
-    $i++
+  # The ring is ONE baked texture, so a phase change re-bakes it (~10 ms at <= 1280 px wide) instead of
+  # repainting four brushes. Geometry, position and the running breath are untouched: the pulse keeps
+  # driving this element's Opacity exactly as before.
+  if ($null -ne $script:S.ringImg) {
+    $fresh = New-RingTexture $W $H $T $ph
+    if ($null -ne $fresh) { $script:S.ringImg.Source = $fresh }
   }
   # The pill's bloom is the phase accent, so it has to follow too -- otherwise a red stopped phase
   # sits in a silver halo.
@@ -2861,7 +2852,7 @@ function Close-Server([string]$why) {
     $aliveAfter = (Test-HwndAlive)
     Log ('hwnd ' + [Int64]$script:S.hwnd + ' IsWindow before close = ' + $aliveBefore + ', after close = ' + $aliveAfter)
   }
-  try { $script:S.canvas = $null; $script:S.win = $null; $script:S.ring = @(); $script:S.bloom = @() } catch { }
+  try { $script:S.canvas = $null; $script:S.win = $null; $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null } catch { }
   try { if ($null -ne $script:S.app) { $script:S.app.Shutdown() } } catch { }
   try { if ($null -ne $script:dispatcher) { $script:dispatcher.InvokeShutdown() } } catch { }
   # A stuck overlay is the worst failure mode on this list, so unwinding the dispatcher is not
