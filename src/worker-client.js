@@ -57,7 +57,7 @@ const ACTION_COMMANDS = new Set([
  * This is a whitelist on purpose. Treating "not an action" as "an observation" looked equivalent
  * and was not: the Esc watchdog polls `escape_pressed` every 40 ms, so the else-branch fired a
  * beat ~25×/s. Each beat re-syncs the HWND, re-positions the pill and re-renders its text while
- * the pulse timer is pushing new opacity values every 100 ms, and the two interleave into a
+ * the pulse timer is pushing new opacity values on every tick (~30 Hz), and the two interleave into a
  * visible flicker on the ring. Internal probes are not observations and must stay silent here.
  */
 const OBSERVE_COMMANDS = new Set([

@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.1**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.2**。
 
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
@@ -16,7 +16,7 @@
 | | `computer_capture` | 窗口/屏幕截图（PNG，可裁 `region`） |
 | 动作 | `computer_act` | 对一个 ref 做一个 UIA 动作：invoke / set_value / toggle / select / **deselect / add_to_selection** / expand / collapse / scroll_up / scroll_down / **scroll_to** / **set_range** / focus / text_append；可选 `verify` 校验 |
 | | `computer_run` | 批次：先 `prepare_batch` 逐段校验（ref 是否仍有效、元素是否可用），再 `commit_batch`；`lazy` 逐段解析；重复看门狗（3 次落空 / 4 次重复即停）；`lazy:true` 时同批可混指针与键盘步 |
-| | `computer_wait` | 等元素出现/消失、名称/值变化、启用状态、窗口出现/消失/标题变化 |
+| | `computer_wait` | 等元素出现/消失、名称/值变化、静止（`no_change`）、启用状态、窗口出现/消失/标题变化 |
 | | `computer_resolve_window` | 按 windowId / pid / 标题 / 正则 / 类名解析窗口 |
 | | `computer_replay` | 按名字回放已保存的配方（`names:"list"` 列出） |
 | 指针/键盘 | `computer_click` | 点击：`ref`（中心现算）或 `x/y`；左/右/中、双击/三击、修饰键、按压时长 |
@@ -37,9 +37,9 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 **观察优先，像素兜底。** 大窗口先 `depth=4-5` 看骨架，再用 `root=<容器 ref>` 或 `find_text within=<容器 ref>` 只挖那一块——而不是把整个窗口 `maxNodes` 抬高；没有 UIA 的 Canvas/游戏走 `computer_parse` + 像素坐标。`computer_act` 默认后台投递；`pointerMode=auto` 时元素不支持 UIA 动作才落到真实光标点击，`foreground` 模式全部像素投递。
 
-**节点树怎么读。** 每个节点一行：`ref 类型 "名称" 值 状态 [可做动词] 标志`。状态是 0.5.0 新加的：开关是 `{On}`，选中是 `{选中}`，树节点是 `{Expanded}` / `{Collapsed}` / `{LeafNode}`，滑块是 `{40/0-100}`，列表是 `{滚动 0%/35%}`；`[cut]` 表示走到深度上限、这里就是该下钻的 ref。状态优先从快照缓存读，遇到只回空气的桥接 provider（资源管理器的 shell 项）才补一次实时读，整次快照最多 30 次。树"卡在一个空 Pane"时换 `view:"raw"`——ControlView 是给辅助技术裁剪过的树，raw 会把被藏起来的管道面板也吐出来（同一个资源管理器窗口实测 79 → 89 节点，且因为跳过整树物化，反而更快：731 ms → 523 ms）。
+**节点树怎么读。** 每个节点一行：`ref 类型 "名称" 值 状态 [可做动词] 标志`。状态字段：开关是 `{On}`，选中是 `{选中}`，树节点是 `{Expanded}` / `{Collapsed}` / `{LeafNode}`，滑块是 `{40/0-100}`，列表是 `{滚动 0%/35%}`；`[cut]` 表示走到深度上限、这里就是该下钻的 ref。状态优先从快照缓存读，遇到只回空气的桥接 provider（资源管理器的 shell 项）才补一次实时读，整次快照最多 30 次。树"卡在一个空 Pane"时换 `view:"raw"`——ControlView 是给辅助技术裁剪过的树，raw 会把被藏起来的管道面板也吐出来（同一个资源管理器窗口实测 79 → 89 节点，且因为跳过整树物化，反而更快：731 ms → 523 ms）。
 
-**批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条），`computer_replay` 按名回放，参数可覆盖。
+**批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条，`DSH_NATIVE_UIA_RECIPE_KEEP` 可改），`computer_replay` 按名回放，参数可覆盖。
 
 **一个批次里可以混动作，但只有 lazy。** `lazy:true` 时同批可写 `click / double_click / right_click / hover / type / key / scroll / drag / wait` 与 UIA 动词，按顺序一段一段执行、共用同一套策略检查与"遇错即停"；指针步的 `ref` 在执行那一刻现算中心。这类批次**不存配方**——坐标是执行时的产物，回放会打到别处。非 lazy 批次遇到指针步直接拒绝并提示改 `lazy:true` 或拆开调用，一个键都不碰。
 
@@ -62,11 +62,11 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 ## 4. 指示层
 
-屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式），四态 `observe → act → verify → done/blocked/failed` 常驻显示；壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
+屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式），两种可见状态 `acting`（银白呼吸）/ `stopped`（暖红）常驻，`hidden` 整层收起；壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
 
-指示层是独立进程，坏掉只降级为日志，不影响桌面动作。呼吸由 **33 ms 的 `DispatcherTimer`** 驱动，且 `Tick-Pulse` 对不足 33 ms 的重复 tick 直接丢弃——所以**视觉更新上限约 30 Hz**（这是代码里唯一的确定数）。真实合成帧率由分层透明窗和 GPU 决定，代码不承诺；要量就在诊断模式下开 `DSH_INDICATOR_RENDER_HOOK=1`，读 `renderCallbacks`（真合成帧）与 `framesRendered`（推过更新的 tick）两个计数。
+指示层是独立进程，坏掉只降级为日志，不影响桌面动作。呼吸由 **33 ms 的 `DispatcherTimer`** 驱动，且 `Tick-Pulse` 对不足 33 ms 的重复 tick 直接丢弃——所以**视觉更新上限约 30 Hz**（这是代码里唯一的确定数）。真实合成帧率由分层透明窗和 GPU 决定，代码不承诺、也不统计；诊断时开 `DSH_INDICATOR_RENDER_HOOK=1` 会把 WPF 的 `CompositionTarget.Rendering` 一并接上（实测能把 2560×1600 分层表面顶到 ~55 Hz 合成），`framesRendered` 仍然只数"推过更新的 tick"。
 
-调参（环境变量，物理像素）：`DSH_INDICATOR_RENDER_MS`（33）、`PULSE_MS`（2400）、`RING_PX`（26）、`HALO_PX`（16）、`HALO_ON`（1）、`PILL_TOP_PX`（24）、`IDLE_MS`（120000）、`STOPPED_MS`（1200）、`PUMP_MS`（250）、`RENDER_HOOK`（0）。
+调参（环境变量，物理像素）：`DSH_INDICATOR_RENDER_MS`（33）、`DSH_INDICATOR_PULSE_MS`（2400）、`DSH_INDICATOR_RING_PX`（26）、`DSH_INDICATOR_HALO_PX`（16）、`DSH_INDICATOR_HALO_ON`（1）、`DSH_INDICATOR_PILL_TOP_PX`（24）、`DSH_INDICATOR_IDLE_MS`（120000）、`DSH_INDICATOR_STOPPED_MS`（1200）、`DSH_INDICATOR_PUMP_MS`（250）、`DSH_INDICATOR_RENDER_HOOK`（0）、`DSH_INDICATOR_DPI_AWARE`（1）。
 
 ## 5. 安装与配置
 
@@ -79,25 +79,25 @@ npm run uninstall-plugin
 
 运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）。面板（插件详情页的「御屏」配置块）可切换投递方式、氛围光、胶囊样式、薄云，并显示监听 / 只读 / 租约 / 空转四行事实；改完立即生效并持久化。
 
-本机服务：`http://127.0.0.1:3099`（`/api/summary` 轮询、`/api/action` 的 mode / theme / style / mist / kill），只答 JSON。
+本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 worker / mode / theme / style / mist / kill），只答 JSON。
 
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 91 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 92 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.6.1.tgz
+npm pack                              # → dsh-native-uia-0.6.2.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
 
 ## 7. 已知边界
 
-- 指示层视觉更新上限约 30 Hz（33 ms 定时器 + 同 tick 丢弃）；真实合成帧率取决于分层透明窗与机器，未在代码里固定。`renderHook=1` 的注释记录过一次实测：只推 14 次更新 / 3.4 s，合成回调却有 189 次（≈55 Hz），说明"更新少"与"画面卡"不是一回事。
+- 指示层视觉更新上限约 30 Hz（33 ms 定时器 + 同 tick 丢弃）；真实合成帧率取决于分层透明窗与机器，未在代码里固定。代码注释记录过一次实测（`renderHook=1`）：只推 14 次更新 / 3.4 s，合成回调却有 189 次（≈55 Hz），说明"更新少"与"画面卡"不是一回事。
 - 批次步骤默认只能是 UIA 动词；要混指针/键盘步必须 `lazy:true`（这类批次不存配方）。
 - `set_range` 只对真的暴露 RangeValue 的元素生效（滑块、数值调节器）；普通文本框用它回 `pattern_unsupported`，该用 `set_value`。`scroll_to` 同理需要 ScrollItem。桌面多数窗口只有 Pane 带 ScrollItem，列表项要不要带取决于 provider。
 - 节点树：虚拟化列表只扫已物化节点；`view:"raw"` 能吐出 ControlView 藏起来的节点，但同一棵树上 raw 的节点数可能是 control 的几倍，预算仍由 `maxNodes` 卡住；桥接 provider（部分 MSAA/Win32 老程序）连实时读都不给状态时，该节点就没有 state。
@@ -106,6 +106,7 @@ npm pack                              # → dsh-native-uia-0.6.1.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.6.2**　修“停止后再启动，氛围灯还是红的”。`Hide-Overlay` 只把 phase 改成 `hidden`，不重烤边缘光；`Render-Layout` 又按布局键复用整棵树，所以下一次 `show`（phase=acting）只换了胶囊文字，环形贴图仍是上一次 `stopped` 的红。现在记录环形贴图烘焙时的相位（`ringPhase`），`Show-Overlay` 在 `win.Show()` 之前发现相位与贴图不一致就重烤，启动那一帧不会闪旧色。闸门 91 → 92。
 - **0.6.1**　边缘光改成一整圈。原来四条 `E = 4×环厚` 的渐变带各自铺满整条边，四个角互相重叠、alpha 相加，读出来就是"四条叠着、角上更亮"。现在用 `IndRing` 在 C# 里按**到最近屏幕边的距离**烘焙一张距离场贴图（≤1280 px 宽，上采样由 WPF 做），整屏一个 `Image`，四边亮度一致、四角连续；换阶段只重烤这张图，脉冲照旧只写它一个 `Opacity`。删掉 `New-Bar` / `New-GradH` / `New-Fade` / `New-Vignette` 四个只服务旧四条带的函数。闸门 90 → 91。
 - **0.6.0**　动作面收口。`computer_act` 新增 `deselect` / `add_to_selection`（多选列表叠加，select 会清空别的选择）、`scroll_to`（ScrollItem.ScrollIntoView）、`set_range`（RangeValue.SetValue，按 Min/Max 夹取）；`$patternTypes` 补 `ScrollItem`，能拿到对象才算真的能滚动到可见。`click / drag / scroll / mouse` 收 `ref`，中心坐标由 `describe` 现算。`computer_run` 的 `lazy:true` 支持同批混指针与键盘步（共用策略检查、遇错即停、不存配方），非 lazy 批次明确拒绝混步。真机：`scroll_to` 在资源管理器 Pane 上 applied=true / 21.7 ms。闸门 88 → 90。
 - **0.5.0**　节点树取数扩面。节点带 `state`（toggle / selected / expanded / range / scroll），缓存优先、桥接 provider 补一次实时读（整次快照上限 30 次）；`view` 可选 control / raw / content；`root=<ref>` 只扫子树且不升 revision；`find_text within=<ref>` 把"搜进某个容器"变成真的；`[cut]` 标出深度上限处该下钻的节点；渲染每行带状态。实测资源管理器：state 命中 5/79 → 25/79，raw 比 control 多节点且更快（731 → 523 ms）。闸门 85 → 88。

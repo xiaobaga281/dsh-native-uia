@@ -1176,6 +1176,23 @@ gate('a phase change recolours in place instead of rebuilding the capsule', () =
   return 'phase changes recolour ring + mask + bloom in place; no rebuild, no replayed intro';
 });
 
+gate('a show that resumes a stopped run repaints the ring', () => {
+  // Stopped auto-hides with the red palette still baked into the ring element. Render-Layout reuses
+  // the tree on the next show, so without an explicit repaint the capsule announces "running" over
+  // a red edge light -- the "restart after a stop, the ring is red" report.
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  assert(/ringPhase\s*=/.test(server), 'the baked ring phase is no longer tracked: a resumed show cannot tell the palette is stale');
+  const show = server.slice(server.indexOf('function Show-Overlay'), server.indexOf('function Hide-Overlay'));
+  assert(/if \(\$script:S\.phase -ne 'hidden' -and \$script:S\.ringPhase -ne \[string\]\$script:S\.phase\) \{ Update-PhaseLook \}/.test(show),
+    'Show-Overlay no longer repaints a stale ring: resuming after a stop shows a red ring under a running capsule');
+  assert(show.indexOf('Update-PhaseLook') < show.indexOf('win.Show()'),
+    'the repaint happens after the window is shown: the stale colour flashes for a frame');
+  const look = server.slice(server.indexOf('function Update-PhaseLook'), server.indexOf('function Render-Layout'));
+  assert(/\$script:S\.ringPhase = \[string\]\$script:S\.phase/.test(look),
+    'the in-place recolour no longer records which palette the ring now carries');
+  return 'show repaints a stale ring before the window is shown';
+});
+
 gate('a look change is visible on an idle session, not only during a run', () => {
   // Choosing a shape or a palette used to do nothing a person could SEE unless a run was already
   // painting the capsule: `refresh()` returns early when no run is active, so the stored value
@@ -2195,8 +2212,12 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   assert(!/Set-Clipboard -Value ''/.test(ps), "Set-Clipboard -Value '' throws on Windows PowerShell 5.1; use [string[]]@()");
   assert((ps.match(/\[string\[\]\]@\(\)/g) ?? []).length >= 2, 'clear and empty write no longer both use the empty-array form');
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert(pkg.version === '0.6.1', `package.json version is ${pkg.version}, not the 0.6.1 this work is released as`);
-  return 'notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version 0.6.1';
+  // The release number lives in two places a person reads; pin them to each other instead of
+  // hardcoding the current version here, which turns every bump into a gate failure.
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  const claim = readme.match(/当前版本 \*\*([0-9]+\.[0-9]+\.[0-9]+)\*\*/)?.[1];
+  assert(claim === pkg.version, `README advertises version ${claim} while package.json is ${pkg.version}`);
+  return `notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version ${pkg.version} matches README`;
 });
 
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {

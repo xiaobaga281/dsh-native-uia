@@ -26,10 +26,6 @@ export function toolsSource() {
   return TOOLS_FILES.map((rel) => `// ---- ${rel} ----\n${readFileSync(join(root, rel), 'utf8')}`).join('\n');
 }
 
-export function toolsFileList() {
-  return TOOLS_FILES.slice();
-}
-
 /**
  * The PowerShell worker, split the same way: the entry keeps process setup and the stdio loop, the
  * body lives in worker/lib in this order. The entry dot-sources the very list below at run time,

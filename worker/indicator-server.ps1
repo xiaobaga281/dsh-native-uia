@@ -40,8 +40,7 @@
 #   * never activated (ShowActivated=false, WS_EX_NOACTIVATE), never in the taskbar or alt-tab
 #     (ShowInTaskbar=false, WS_EX_TOOLWINDOW), mouse-transparent (WS_EX_TRANSPARENT), and the
 #     visuals are IsHitTestVisible=false as a second line of defence. A watchdog asserts the overlay
-#     never becomes GetForegroundWindow(); if it ever did that is logged and counted
-#     (state().fgThefts) instead of being silently accepted.
+#     never becomes GetForegroundWindow(); if it ever did, that is logged instead of silently accepted.
 #
 # Run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File indicator-server.ps1
 $ErrorActionPreference = 'Stop'
@@ -532,16 +531,12 @@ function Apply-Palette($A) {
 $script:S = [ordered]@{
   startTick       = [Diagnostics.Stopwatch]::GetTimestamp()
   app             = $null
-  dispatcher      = $null
   win             = $null
   canvas          = $null
   ring            = @()
   bloom           = @()
   outline         = $null
   halo            = $null
-  haloBlooms      = @()
-  haloX           = 0
-  haloY           = 0
   haloOn          = $false
   haloCurs        = $null
   haloShape       = [IntPtr]::Zero
@@ -581,37 +576,25 @@ $script:S = [ordered]@{
   textOverride    = ''
   subtext         = ''
   framesRendered  = [Int64]0
-  renderCallbacks = [Int64]0
-  visualUpdates   = [Int64]0
   appliedAlpha    = $null
   renderOn        = $false
-  renderHookOn    = $false
-  renderDriver    = ''
   lastPulseStamp  = [Int64]0
   lastPulseMsWall = [Int64]0
   phaseStartTick  = [Diagnostics.Stopwatch]::GetTimestamp()
-  pulseOffset     = 0.0
-  pulseAlpha      = 0.0
   exStyles        = 0
-  straddle        = $false
   idleHideMs      = [int]$CFG.idleMs
   lastCmdTick     = [Diagnostics.Stopwatch]::GetTimestamp()
-  autoHides       = [Int64]0
-  showCount       = [Int64]0
-  hideCount       = [Int64]0
   hwndCreateCount = [Int64]0
   hwndChanges     = [Int64]0
   hwndSeen        = @()
   fitPasses       = 0
   fitConverged    = $false
   fitDelta        = $null
-  fitRect         = $null
-  fgThefts        = [Int64]0
   fontProbe       = $null
   chosenFont      = ''
   dipW            = 0.0
-  dipH            = 0.0
   ringDip         = 0.0
+  ringPhase       = ''
   pillX           = 0
   pillY           = 0
   pillW           = 0
@@ -929,6 +912,7 @@ function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
     Log 'ring texture unavailable: edge light skipped'
   } else {
     $script:S.ringImg = $layer
+    $script:S.ringPhase = [string]$script:S.phase
     [void]$bloom.Add($layer)
   }
   return @{ bars = $bars; bloom = $bloom }
@@ -1037,7 +1021,6 @@ function Position-Halo {
     $lt = New-Object System.Windows.Media.TranslateTransform -ArgumentList $lx, $ly
     foreach ($it in $script:S.halo.items) { $it.RenderTransform = $lt; $it.Opacity = 1.0 }
     $script:S.haloOn = $true
-    $script:S.haloX = $c[0]; $script:S.haloY = $c[1]
   } elseif ($script:S.haloOn) {
     $script:S.haloOn = $false
     foreach ($it in $script:S.halo.items) { $it.Opacity = 0.0 }
@@ -1245,10 +1228,9 @@ function New-PillOrb($ph, [bool]$inverse) {
   # host uses in its welcome wordmark; it is scaled into an 18 DIP slot so the silhouette stays
   # crisp at any DPI.
   #
-  # The paper capsule used to wrap this in a 20 DIP rounded chip so a white whale had something to
-  # sit on. That chip was the "why does the white capsule's whale have its own background" problem:
-  # the mark carried a second surface the black capsule never had, and the two shapes no longer read
-  # as the same object. The whale is drawn straight onto the shell instead, in ink for paper.
+  # The whale is drawn straight onto the shell, in ink on the paper style: no chip behind it. A chip
+  # that only the paper style carried made its mark read as a second surface the black capsule never
+  # had, and the two styles stopped looking like the same object.
   $wrap = New-Object System.Windows.Controls.Grid
   $wrap.Width = 18; $wrap.Height = 18
   $wrap.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -1307,9 +1289,9 @@ function New-PillMark {
   # A 20 DIP rounded square holding the identity mark, for the `mark` style only -- here the chip IS
   # the shape, so it has a surface of its own on purpose.
   #
-  # The paper capsule used to come through this function too, which is why its whale looked like it
-  # had a separate background: it did. `inverse` now draws the bare whale like `orb` does, in ink,
-  # so no style except this one carries a second surface.
+  # This chip is the shape itself, so it is the one style allowed a second surface. `inverse` draws
+  # the bare whale in ink like `orb`; putting it through this function gives the paper capsule a
+  # background its whale should not have.
   $chip = New-Object System.Windows.Controls.Border
   $chip.Width = 20; $chip.Height = 20
   $chip.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 6
@@ -1580,10 +1562,10 @@ function New-PillFloor([bool]$inverse) {
 function Build-Pill($ph) {
   # Four shapes, two things to decide: the shell (black or paper) and the mark.
   #
-  # ALL FOUR are the same size: 44 DIP, 22 DIP radius. `inverse` used to be grouped with `wave` as
-  # a "dense" two-line shape, so the paper capsule came out 56 DIP tall with a 25 DIP radius and
-  # switching to it moved the pill under the pointer. Size is not part of what "paper" means, so the
-  # shell colour and the height are decided separately now.
+  # ALL FOUR are the same size: 44 DIP, 22 DIP radius. Size is not part of what "paper" means, so
+  # the shell colour and the height are decided separately: grouping `inverse` with `wave` as a
+  # "dense" two-line shape makes the paper capsule 56 DIP tall with a 25 DIP radius, and switching
+  # styles then jumps the pill under the pointer.
   #
   # The mark is the whale on every style. `orb` and `inverse` draw it bare on the shell; `mark`
   # keeps the chip, because that chip IS the shape; `wave` shows bars instead.
@@ -1593,13 +1575,13 @@ function Build-Pill($ph) {
   $border = New-Object System.Windows.Controls.Border
   $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 22
   $border.MinHeight = 44
-  # FIXED width. The capsule used to size to its content, which made its length a function of the
-  # text: the thin-smoke host (186 DIP) was the widest child and stretched every capsule to 218 DIP
-  # with ~80 empty DIP of shell past the type. A fixed length keeps the silhouette stable --
-  # constant shape, constant position of everything inside it, no layout shift when the state word
-  # changes -- and the smoke sheet fills whatever this width is instead of dictating it.
+  # FIXED width. Sizing to content makes the length a function of the text: the thin-smoke host
+  # (186 DIP) is the widest child and stretches every capsule to 218 DIP with ~80 empty DIP of shell
+  # past the type. A fixed length keeps the silhouette stable -- constant shape, constant position of
+  # everything inside it, no layout shift when the state word changes -- and the smoke sheet fills
+  # whatever this width is instead of dictating it.
   # 172 DIP: mark(18) + gap(9) + heading(~34) + gap(10) + longest state word(~78) + padding(26).
-  # 160 was tried and squeezed the heading against the state word; the user settled on 172.
+  # 160 squeezes the heading against the state word; do not go below 172.
   $border.Width = 172.0
   $bgT = $script:S.pillBg; if ($null -eq $bgT) { $bgT = @(11, 13, 16) }
   $bgBrush = New-Object System.Windows.Media.LinearGradientBrush
@@ -1861,11 +1843,11 @@ function Clear-Canvas {
   # twenty actions must show layoutBuilds = 1, not 20.
   $script:S.layoutBuilds += 1
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
-  $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null
+  $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null; $script:S.ringPhase = ''
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
   $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillOrbHalo = $null; $script:S.pillOrbHaloScale = $null; $script:S.pillBars = @()
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
-  $script:S.halo = $null; $script:S.haloBlooms = @(); $script:S.haloOn = $false
+  $script:S.halo = $null; $script:S.haloOn = $false
   $script:S.haloCurs = $null; $script:S.haloShape = [IntPtr]::Zero
 }
 
@@ -1874,10 +1856,9 @@ function Clear-Canvas {
 function Update-PhaseLook {
   # Recolour the live tree for the current phase, WITHOUT rebuilding it.
   #
-  # The phase used to be part of Render-Layout's cache key, so acting -> stopped cleared the canvas
-  # and rebuilt every visual, which replayed the intro animation: the person saw the capsule turn
-  # red and then pop in again -- "the stopped state flashes twice". A phase change only needs new
-  # colours, so this rewrites the brushes that depend on the phase and leaves geometry, layout and
+  # A phase change must not rebuild the tree: clearing the canvas replays the intro animation, so
+  # the capsule turns red and then pops in again -- "the stopped state flashes twice". Phase only
+  # needs new colours, so this rewrites the brushes that depend on it and leaves geometry, layout and
   # the running animations alone.
   #
   # Only the ring/bloom and the pill's own accent depend on the phase; the shell colour, the text
@@ -1898,6 +1879,7 @@ function Update-PhaseLook {
     $fresh = New-RingTexture $W $H $T $ph
     if ($null -ne $fresh) { $script:S.ringImg.Source = $fresh }
   }
+  $script:S.ringPhase = [string]$script:S.phase
   # The pill's bloom is the phase accent, so it has to follow too -- otherwise a red stopped phase
   # sits in a silver halo.
   if ($null -ne $script:S.pill) {
@@ -1933,10 +1915,10 @@ function Render-Layout {
   # restart every animation, which read as one hard flash per tool action. Reuse the live tree and
   # only refresh text/position; the tail and the edge breath keep their phase.
   #
-  # The phase is deliberately NOT part of the key. It used to be, so acting -> stopped rebuilt the
-  # whole tree and replayed Start-PillIntro's 340 ms scale-and-fade on the way out: the person saw
-  # the colour turn red AND the capsule pop in again, which is the "stopped flashes twice" report.
-  # A phase change is a RECOLOUR, and Set-PhaseInPlace already does that in place.
+  # The phase is deliberately NOT part of the key. Putting it there rebuilds the whole tree and
+  # replays Start-PillIntro's 340 ms scale-and-fade on the way out: the colour turns red AND the
+  # capsule pops in again, which is the "stopped flashes twice" report. A phase change is a RECOLOUR,
+  # and Update-PhaseLook already does that in place.
   # The smoke flag IS part of the key: turning it on or off changes which children the tree has, so
   # it is a structural change and has to rebuild. It is a rare, deliberate act (a click on the plugin
   # page), not something that happens per action, so it does not reintroduce the per-action flash.
@@ -1948,7 +1930,6 @@ function Render-Layout {
   }
   $script:S.layoutKey = $layoutKey
   $script:S.dipW = $W
-  $script:S.dipH = $H
   $script:S.ringDip = $T
   $ph = $script:PH[$script:S.phase]
   if ($null -eq $ph) { $ph = $script:PH['acting'] }
@@ -2174,7 +2155,6 @@ function Fit-To-Monitor($m, [int]$maxPasses) {
     $r = Get-WindowRect
     if ($null -eq $r) { return }
     $script:S.fitPasses = $pass
-    $script:S.fitRect = $r
     $dw = [int]$target.w - [int]$r.w
     $dh = [int]$target.h - [int]$r.h
     $dx = [int]$target.x - [int]$r.x
@@ -2209,6 +2189,10 @@ function Show-Overlay($m) {
   $ds = (Get-DeviceScale)
   if ($ds -gt 0) { $script:S.scale = $ds } else { $script:S.scale = ([double]$m.dpi / 96.0) }
   Render-Layout | Out-Null
+  # The tree is reused across a stop, and Hide-Overlay leaves the last baked palette on the ring:
+  # a `show` that resumes with phase=acting would otherwise light a red ring under a running capsule
+  # until the next phase command. Repaint before the window is shown, so no frame flashes the old colour.
+  if ($script:S.phase -ne 'hidden' -and $script:S.ringPhase -ne [string]$script:S.phase) { Update-PhaseLook }
   Move-To-Monitor $m
   if (-not $script:S.visible) {
     $win.Show()      # ShowActivated=false, so this never takes the foreground
@@ -2232,7 +2216,6 @@ function Hide-Overlay([string]$why) {
   }
   try { $script:S.win.Hide() } catch { Log ('hide threw: ' + $_.Exception.Message) }
   $script:S.visible = $false
-  $script:S.hideCount += 1
   $script:S.phase = 'hidden'
   Stop-RenderLoop
   Stop-HaloLoop
@@ -2240,10 +2223,9 @@ function Hide-Overlay([string]$why) {
 }
 
 # ---------------------------------------------------------------- render loop / pulse
-# Only ever called when DSH_INDICATOR_RENDER_HOOK=1. renderCallbacks counts real composition frames;
-# framesRendered counts pulse updates pushed, from timer or render event whichever is driving.
+# Only ever called when DSH_INDICATOR_RENDER_HOOK=1: framesRendered counts pulse updates
+# actually pushed, from the timer or the render event, whichever is driving.
 function On-Frame {
-  $script:S.renderCallbacks += 1
   Pump-Inbox
   Tick-Pulse
 }
@@ -2263,17 +2245,13 @@ function Start-RenderLoop {
   # Subscribing to WPF's render event is only an OBSERVER, and an expensive one: measured on this
   # box it kept a 2560x1600 layered surface compositing at ~55 Hz even while only 4 updates a
   # second were pushed (14 pushes -> 189 callbacks in 3.4 s). Off by default, on for diagnostics.
-  $hooked = $false
   if ($script:renderLoaded -and [int]$CFG.renderHook -eq 1) {
     try {
       [IndWpf]::StartRendering([System.Action]{ On-Frame })
-      $hooked = [bool][IndWpf]::RenderingOn
     } catch {
       Log ('render subscription failed: ' + $_.Exception.Message)
     }
   }
-  $script:S.renderHookOn = $hooked
-  $script:S.renderDriver = if ($hooked) { 'dispatcher-timer+composition-render-event' } else { 'dispatcher-timer' }
   $script:S.renderOn = $true
 }
 
@@ -2281,13 +2259,12 @@ function Stop-RenderLoop {
   if ($script:renderLoaded) { try { [IndWpf]::StopRendering() } catch { } }
   if ($null -ne $script:pulseTimer) { try { $script:pulseTimer.Stop() } catch { } }
   $script:S.renderOn = $false
-  $script:S.renderHookOn = $false
 }
 
 $script:pulseTimer = $null
 $script:haloTimer = $null
 
-# The halo is decoupled from the 100 ms pulse: a dedicated ~16 ms loop repositions it with
+# The halo is decoupled from the pulse tick: a dedicated ~16 ms loop repositions it with
 # GetCursorPos, so it tracks the pointer without the one-beat lag a shared pulse tick would cause.
 function Start-HaloLoop {
   if ($null -ne $script:haloTimer) { return }
@@ -2330,8 +2307,6 @@ function Update-Pulse([Int64]$now) {
     elseif ($alpha -lt $prev - $step) { $alpha = $prev - $step }
   }
   $script:S.appliedAlpha = $alpha
-  $script:S.pulseOffset = $frac
-  $script:S.pulseAlpha = [Math]::Round($alpha, 4)
   foreach ($b in $script:S.ring) { if ($null -ne $b) { $b.Opacity = $alpha } }
   $bloomAlpha = $alpha * 0.72
   foreach ($b in $script:S.bloom) { if ($null -ne $b) { $b.Opacity = $bloomAlpha } }
@@ -2342,7 +2317,7 @@ function Update-Pulse([Int64]$now) {
 }
 
 # One pulse tick, from whatever source raised it. framesRendered counts ticks where a visual update
-# was actually pushed; renderCallbacks counts composition frames WPF presented.
+# was actually pushed; composition frames are not counted here.
 function Tick-Pulse {
   if ($script:S.closing -or -not $script:S.visible) { return }
   $now = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -2351,7 +2326,7 @@ function Tick-Pulse {
   if ($sinceMs -lt [double]$CFG.renderMs) { return }
   $script:S.lastPulseStamp = $now
   $script:S.framesRendered += 1
-  if (Update-Pulse $now) { $script:S.visualUpdates += 1 }
+  [void](Update-Pulse $now)
   Position-Halo
 }
 
@@ -2485,8 +2460,6 @@ function Cmd-Show($A) {
   if ($phase -eq 'hidden') { Hide-Overlay 'show asked for phase hidden' }
   Start-RenderLoop
   Sync-Hwnd | Out-Null
-  $script:S.showCount += 1
-  $script:S.straddle = [bool]$pick.straddle
   $fgAfter = (Get-Fg)
   return [ordered]@{
     visible           = [bool]$script:S.visible
@@ -2869,7 +2842,6 @@ function Close-Server([string]$why) {
 
 # ---------------------------------------------------------------- bootstrap
 $script:dispatcher = [System.Windows.Threading.Dispatcher]::CurrentDispatcher
-$script:S.dispatcher = $script:dispatcher
 $script:pumpAction = [System.Action]{ Pump-Inbox; [IndWake]::Clear() }
 $app = New-Object System.Windows.Application
 $app.ShutdownMode = [System.Windows.ShutdownMode]::OnExplicitShutdown
@@ -2888,7 +2860,6 @@ New-ServerTimer 250 {
   if ($script:S.visible) {
     $idle = (SinceMs $script:S.lastCmdTick)
     if ([int]$script:S.idleHideMs -gt 0 -and $idle -gt [double]$script:S.idleHideMs) {
-      $script:S.autoHides += 1
       $script:S.stats.autoHides += 1
       Log ('idle ' + [Math]::Round($idle, 0) + ' ms > idleHideMs ' + $script:S.idleHideMs + ' -- auto-hiding')
       Hide-Overlay 'idle auto-hide'
@@ -2896,7 +2867,6 @@ New-ServerTimer 250 {
     if ($script:nativeLoaded -and [Int64]$script:S.hwnd -ne 0) {
       try {
         if ((Get-Fg) -eq [Int64]$script:S.hwnd) {
-          $script:S.fgThefts += 1
           Log 'tripwire: the overlay became GetForegroundWindow() despite NOACTIVATE'
         }
       } catch { }

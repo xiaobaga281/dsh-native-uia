@@ -148,7 +148,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // --- 8: the choke point classifies commands, and internal probes stay silent ---------------------
 // This is the flicker regression: the Esc watchdog polls `escape_pressed` every 40 ms. When the
 // client inferred "observation = not an action", each poll renewed the lease and beat the overlay
-// ~8×/s, which interleaved with the 100 ms pulse and made the ring visibly flicker.
+// ~8×/s, which interleaved with the pulse tick and made the ring visibly flicker.
 {
   const { CuaWorker } = await import('../src/worker-client.js');
   const fired = { action: [], observe: [] };
