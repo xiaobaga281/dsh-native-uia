@@ -26,6 +26,7 @@ const EXPECTED = [
   'computer_act', 'computer_run', 'computer_wait', 'computer_resolve_window', 'computer_replay',
   'computer_click', 'computer_drag', 'computer_scroll', 'computer_type', 'computer_key', 'computer_mouse',
   'computer_launch', 'computer_close', 'computer_window', 'computer_done', 'computer_clipboard',
+  'computer_authorize',
 ];
 
 const registered = [];

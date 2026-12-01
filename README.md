@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.5**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.6**。
 
 ![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
 
@@ -21,7 +21,7 @@
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
 
-## 1. 能力一览（21 个工具）
+## 1. 能力一览（22 个工具）
 
 | 域 | 工具 | 做什么 |
 |---|---|---|
@@ -45,6 +45,7 @@
 | | `computer_close` | 只关闭本插件启动的窗口（含确认对话框） |
 | | `computer_window` | activate / restore / minimize / maximize / move / resize |
 | | `computer_clipboard` | read / write / clear；read 只在本轮自己按过 ctrl+c 后放行 |
+| | `computer_authorize` | 仅在授权卡无法弹出时：用户明确说出「我允许御屏控制这台电脑」后，启用本次会话 |
 | | `computer_done` | 收尾：`summary`、`outcome`（done / blocked / failed）、`reason`、`note` |
 
 ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效；`root` 子树快照不升 revision，浅扫得到的 ref 在深挖期间仍然有效。批次里的 ref 都来自同一 revision。
@@ -69,7 +70,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 只有两态：放行 / 硬拒，没有交互式确认。
 
-桌面控制默认关闭。首次投递经宿主 `userQuestions` 弹出授权卡，只有明确选择「允许」才武装本次会话；拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。宿主无法弹出授权卡时不会自动放行，需重启到能正常显示授权卡的宿主后再授权。
+桌面控制默认关闭。首次投递经宿主 `userQuestions` 弹出授权卡，只有明确选择「允许」才武装本次会话；拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。宿主无法弹出授权卡时不会自动放行；用户明确说出「我允许御屏控制这台电脑」后，模型可调用 `computer_authorize` 启用本次会话。这条口头通道只在卡片不可用时开放：卡片可用、仍在等待回答，或用户已经拒绝过，都不会被口头授权覆盖。
 
 - 硬拒类别：`shutdown`（关机/重启/注销及其程序名）、`exit`（退出应用、关窗口、Alt+F4、窗口关闭按钮）、`delete`（删除/清空类）、`loop`（看门狗）、`shell`（命令行与脚本宿主）。拒时回 `[已拦截 <工具>]` + 原因 + 替代建议。
 - 键盘硬拒：`win+l`、`alt+f4` 及关机组合键。
@@ -126,6 +127,7 @@ npm pack                              # → dsh-native-uia-0.6.4.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.6.6**　无弹窗时的口头授权。宿主无法弹出授权卡时，用户明确说出「我允许御屏控制这台电脑」后，可调用 `computer_authorize` 启用本次会话；授权卡可用、仍在等待，或用户已拒绝时，该通道一律拒绝。工具 21 → 22。
 - **0.6.5**　授权失败关闭桌面控制；README 接入宣传图。宿主未挂载 `userQuestions` 时不再自动武装，保持未授权并拒绝投递；拒绝、关闭卡片、请求失败同样保持关闭（观察不受影响）。README 增加头图与四张机制图，图片源文件在 `promo/`，页面通过 CDN 引用。
 - **0.6.4**　市场索引校正。0.6.3 的索引把发布时间写成了未来值，并附了一个实际返回 403 的 npmmirror 镜像；现在 0.6.3 的时间取 npm 真实发布时间，索引地址统一用 jsDelivr 的 `@latest`，不再列不可用的镜像。README 与索引随包发布。
 - **0.6.3**　整理与上架。清掉全部“旧实现”式注释（worker 库、`src/`、`client/`、校验脚本），代码只描述当前约束；README 按代码复核（`stopped` 只是短暂显示，不是常驻）；新增 `market/index.json`（格式 1）与图标，npm 包内含索引，把 jsDelivr 上的索引地址加进 DSH 即可在「发现」里安装。闸门 92 → 93。

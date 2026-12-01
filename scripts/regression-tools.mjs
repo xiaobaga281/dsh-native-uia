@@ -9,7 +9,7 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const registerTools = await loadToolsSource('registerTools');
 const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
-function fixture(call, activity, { armed = true } = {}) {
+function fixture(call, activity, { armed = true, authorizeManual } = {}) {
   const tools = new Map();
   const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
   const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, {
@@ -20,6 +20,7 @@ function fixture(call, activity, { armed = true } = {}) {
     // The session permission gate is a callback in production (ctx.userQuestions behind it); the
     // fixtures default to an armed session so tool bodies stay the thing under test.
     ensureArmed: async () => armed,
+    ...(authorizeManual === undefined ? {} : { authorizeManual }),
     ...(activity === undefined ? {} : { activity }),
   });
   return { tools, store, dispose, execute: (name, args) => tools.get(name).execute(args, { signal: new AbortController().signal }) };
@@ -149,6 +150,19 @@ await test('a send action is delivered when armed, and refused before the worker
   } finally { disarmed.dispose(); }
 });
 
+await test('computer_authorize forwards the spoken phrase instead of arming by itself', async () => {
+  const seen = [];
+  const f = fixture(async () => ({}), undefined, { authorizeManual: (phrase) => { seen.push(phrase); return '口头授权已处理'; } });
+  try {
+    const result = await f.execute('computer_authorize', { phrase: '我允许御屏控制这台电脑' });
+    assert.equal(result, '口头授权已处理');
+    assert.deepEqual(seen, ['我允许御屏控制这台电脑']);
+  } finally { f.dispose(); }
+  const missing = fixture(async () => ({}));
+  try {
+    assert.match(await missing.execute('computer_authorize', {}), /口头授权通道未挂载/);
+  } finally { missing.dispose(); }
+});
 await test('clipboard read is gated on this run having copied something itself', async () => {
   const calls = [];
   const f = fixture(async (cmd) => {

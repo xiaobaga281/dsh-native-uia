@@ -30,7 +30,7 @@ const INDICATOR_SCRIPT = fileURLToPath(new URL('../worker/indicator-server.ps1',
  */
 const HALT_LATCH_MS = 1500;
 
-const GUIDANCE = `Native UIA computer-use tools operate this Windows desktop. Observe with the element tree, not with pictures: computer_windows to find a window, computer_snapshot to read its interactive elements as refs (e1, e2, ...) with a revision number, then act on those refs. Refs belong to one revision: after a newer snapshot of that window the older refs are rejected, so re-snapshot rather than guessing. To locate one control in a big window without pulling the whole tree, computer_find_text searches by text and returns click-ready centers and by descriptors.
+const GUIDANCE = `Native UIA computer-use tools operate this Windows desktop. Desktop control stays off until the person authorizes it. If the host cannot display the permission card, only their explicit sentence “我允许御屏控制这台电脑” may unlock this session: call computer_authorize with that sentence only after they say it, never on your own. Observe with the element tree, not with pictures: computer_windows to find a window, computer_snapshot to read its interactive elements as refs (e1, e2, ...) with a revision number, then act on those refs. Refs belong to one revision: after a newer snapshot of that window the older refs are rejected, so re-snapshot rather than guessing. To locate one control in a big window without pulling the whole tree, computer_find_text searches by text and returns click-ready centers and by descriptors.
 
 Prefer computer_run with a planned batch over one call per click; the batch is policy-checked and verified step by step inside the machine, and it reports performedCount, which is how many actions actually reached the desktop. A delivered click does not prove the outcome: verify from fresh state, and after any cancellation inspect the tree again before retrying because completed input is not rolled back.
 
@@ -286,6 +286,39 @@ export function apply(ctx, config = {}) {
   // 'continued' after the call dies, so the person may still answer it in the input box. Re-asking
   // would stack a second card on top of a live one — instead the retry gets told the card stands.
   let continuedCard = false;
+  // True only when the card could not be delivered at all (no userQuestions service, or ask()
+  // failed before a card existed). This is what unlocks the spoken fallback; a rejection, a
+  // pending card, or a card that timed out with an answer must not become a spoken bypass.
+  let cardUnavailable = false;
+  const MANUAL_AUTH_PHRASE = '我允许御屏控制这台电脑';
+  const normalizeAuthPhrase = (value) => String(value ?? '')
+    .replace(/[\s"'“”‘’.,，。!！?？、;；:：]/g, '');
+  /**
+   * The spoken fallback. The model calls computer_authorize only after the person explicitly says
+   * the sentence; the phrase is verified here, not trusted from the tool description. Every guard
+   * below is deliberately a refusal, never an implicit allow.
+   */
+  const authorizeManual = (phrase) => {
+    if (store.armed === true) return '桌面控制已启用（本次会话已授权）。';
+    if (continuedCard) return '授权卡仍在输入框等待回答：请先处理它；如果确实看不到卡片，重启宿主后再用口头授权。';
+    // A host with no question seam at all can be recognised before the first delivery attempt;
+    // do not make the person trigger a refused action just to discover there is no card.
+    if (cardUnavailable !== true) {
+      const userQuestions = optional('userQuestions');
+      if (!userQuestions || typeof userQuestions.ask !== 'function') cardUnavailable = true;
+    }
+    if (cardUnavailable !== true) {
+      return askInFlight !== null
+        ? '授权卡正在等待回答或已给出结果：请以卡片为准；口头授权只在没有卡片时使用。'
+        : '授权卡可用：请在卡片上选择「允许」；口头授权只在宿主无法弹出授权卡时使用。';
+    }
+    if (normalizeAuthPhrase(phrase) !== normalizeAuthPhrase(MANUAL_AUTH_PHRASE)) {
+      return `口头授权需要用户明确说出「${MANUAL_AUTH_PHRASE}」，再把这句话原样传给 computer_authorize。`;
+    }
+    store.armed = true;
+    logger('桌面控制已由用户口头授权启用（宿主无法弹出授权卡）', 'warn');
+    return '桌面控制已启用：用户已明确口头授权，本次会话可以投递桌面动作。停止仍用 Esc。';
+  };
   const ensureArmed = async (agent, signal) => {
     if (store.armed === true) return true;
     if (continuedCard) return false;
@@ -293,16 +326,18 @@ export function apply(ctx, config = {}) {
     if (!userQuestions || typeof userQuestions.ask !== 'function') {
       // No question seam mounted: there is no channel through which the person can grant
       // permission. Fail closed — desktop control stays off and every delivery is refused at the
-      // worker choke point. Observation remains available, so the person can still see what the
-      // plugin would control before restarting the host with a working question seam.
+      // worker choke point. Observation remains available, and the spoken fallback can still arm
+      // this session if the person explicitly says the authorization sentence.
+      cardUnavailable = true;
       store.armed = false;
-      logger('宿主未挂载 userQuestions 服务，无法取得明确授权：桌面控制保持关闭（观察可用）', 'warn');
+      logger('宿主未挂载 userQuestions 服务，无法弹出授权卡：桌面控制保持关闭（观察可用；用户可明确口头授权后启用）', 'warn');
       return false;
     }
     if (askInFlight === null) {
       // A settled REJECTION stays cached here on purpose: the person said no for this session, and
       // re-asking on every delivery would be nagging. A fresh ask only happens after a host restart
       // (new session) — or if the ask itself failed transiently (askInFlight reset to null above).
+      cardUnavailable = false;
       askInFlight = userQuestions.ask({
         questions: [{
           id: 'desktop-control-permission',
@@ -319,6 +354,9 @@ export function apply(ctx, config = {}) {
         ...(signal !== undefined ? { signal } : {}),
       }).then((answer) => {
         const picked = answer?.answers?.[0]?.selected?.[0] ?? answer?.answers?.[0]?.custom ?? '';
+        // An empty answer means no decision reached us (the card timed out or was dismissed
+        // without a choice); that is still a no-card outcome, so the spoken fallback may be used.
+        cardUnavailable = picked === '';
         store.armed = picked === '允许';
         logger(store.armed
           ? '桌面控制已获准（权限请求：允许）'
@@ -331,9 +369,13 @@ export function apply(ctx, config = {}) {
           // answerable as 'continued'. Mark that so the next delivery attempt does NOT stack a
           // second card on top of the live one — it reports the standing card instead.
           continuedCard = true;
+          cardUnavailable = false;
           logger('权限卡片仍在输入框等待回答（工具调用已超时；允许它即启用本会话桌面控制）', 'warn');
         } else {
-          logger(`权限请求未能送达（保持未武装）：${error?.message ?? error}`, 'warn');
+          // No card reached the user: keep delivery closed, but remember that the spoken
+          // fallback is the remaining explicit path.
+          cardUnavailable = true;
+          logger(`权限请求未能送达（保持未武装；用户可明确口头授权后启用）：${error?.message ?? error}`, 'warn');
           askInFlight = null;   // transient failure: allow a retry on the next delivery attempt
         }
         return false;
@@ -350,6 +392,9 @@ export function apply(ctx, config = {}) {
     // The activation permission ask: delivery tools call this with exec.agent before their first
     // mutating command (see the long comment above the definition).
     ensureArmed,
+    // The spoken fallback for hosts that cannot render the permission card. It refuses while a
+    // card is available, pending, rejected, or already answered; only the exact sentence works.
+    authorizeManual,
     // The tool says "the run is over"; the overlay's owner decides what that looks like. The
     // reason distinguishes WHO ended it: an idle-timeout teardown (reason:'idle') is not the
     // model declaring completion — logging it as 模型宣告完成 misread a silent run as a done one.

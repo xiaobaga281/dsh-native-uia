@@ -1067,11 +1067,30 @@ gate('the first delivery asks permission through the host question card, and ref
   assert(/disarmed: \(\) => store\.armed !== true/.test(index), 'the client does not read the live armed state');
   // The state is visible to the panel.
   assert(/armed: this\.armed === true/.test(state), 'the armed state is not published');
-  // Missing service fails closed: no question seam means no way to obtain explicit permission, so
-  // the session stays disarmed and delivery is refused. It must never arm itself just to start.
-  assert(/store\.armed = false/.test(index) && /无法取得明确授权/.test(index), 'a missing userQuestions service no longer fails closed');
+  // Missing service fails closed: no question seam means no card to answer. The spoken fallback is
+  // a separate, explicit path and must never be reached by the missing-service branch itself.
+  assert(/store\.armed = false/.test(index) && /宿主未挂载 userQuestions 服务，无法弹出授权卡/.test(index), 'a missing userQuestions service no longer fails closed');
   assert(!/宿主未挂载 userQuestions 服务[\s\S]{0,240}?store\.armed = true/.test(index), 'a missing question seam still arms desktop control');
   return 'first delivery asks via ctx.userQuestions (exec.agent routed); only 允许 arms; missing seam denies; disarmed refuses delivery pre-spawn';
+});
+
+gate('when the card cannot be shown, only the exact spoken phrase arms the session', () => {
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const permission = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'permission.js'), 'utf8');
+  // The fallback is unlocked only by a card-delivery failure, never by a rejection or a live card.
+  assert(/let cardUnavailable = false/.test(index), 'the card-unavailable state is missing');
+  assert(/cardUnavailable = true/.test(index), 'a failed card delivery does not unlock the spoken fallback');
+  assert(/cardUnavailable !== true/.test(index), 'the spoken fallback does not refuse when the card is available');
+  assert(/askInFlight !== null/.test(index) && /continuedCard/.test(index), 'the spoken fallback can race a pending card');
+  // The sentence is checked inside the plugin; the tool description is not the trust boundary.
+  assert(/const MANUAL_AUTH_PHRASE = '我允许御屏控制这台电脑'/.test(index), 'the spoken authorization phrase is missing');
+  assert(/normalizeAuthPhrase\(phrase\) !== normalizeAuthPhrase\(MANUAL_AUTH_PHRASE\)/.test(index), 'the spoken phrase is not verified');
+  const manual = index.slice(index.indexOf('const authorizeManual'), index.indexOf('const ensureArmed'));
+  assert(/store\.armed = true/.test(manual), 'the spoken fallback cannot arm the session');
+  // The tool exists, is registered, and forwards the phrase rather than an implicit boolean.
+  assert(/name: 'computer_authorize'/.test(permission), 'computer_authorize is not registered');
+  assert(/authorizeManual\(args\?\.phrase\)/.test(permission), 'computer_authorize does not forward the spoken phrase');
+  return 'spoken fallback only when the card is unavailable; exact sentence required; pending/rejected cards refuse';
 });
 
 gate('the thin smoke can be switched off, and the choice persists', () => {
