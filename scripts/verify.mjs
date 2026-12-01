@@ -1067,10 +1067,11 @@ gate('the first delivery asks permission through the host question card, and ref
   assert(/disarmed: \(\) => store\.armed !== true/.test(index), 'the client does not read the live armed state');
   // The state is visible to the panel.
   assert(/armed: this\.armed === true/.test(state), 'the armed state is not published');
-  // Missing service degrades to armed-with-warning (no question seam = no way to ask), never to a
-  // plugin that cannot start.
-  assert(/跳过权限请求/.test(index), 'a missing userQuestions service no longer degrades gracefully');
-  return 'first delivery asks via ctx.userQuestions (exec.agent routed); only 允许 arms; disarmed refuses delivery pre-spawn';
+  // Missing service fails closed: no question seam means no way to obtain explicit permission, so
+  // the session stays disarmed and delivery is refused. It must never arm itself just to start.
+  assert(/store\.armed = false/.test(index) && /无法取得明确授权/.test(index), 'a missing userQuestions service no longer fails closed');
+  assert(!/宿主未挂载 userQuestions 服务[\s\S]{0,240}?store\.armed = true/.test(index), 'a missing question seam still arms desktop control');
+  return 'first delivery asks via ctx.userQuestions (exec.agent routed); only 允许 arms; missing seam denies; disarmed refuses delivery pre-spawn';
 });
 
 gate('the thin smoke can be switched off, and the choice persists', () => {

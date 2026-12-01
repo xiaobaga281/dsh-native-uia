@@ -168,7 +168,7 @@ export class CuaWorker {
       // un-armed session claims nothing, so it never lights the overlay.
       if (this.disarmed() === true) {
         this.stats.readOnlyRefused++;
-        throw new ReadOnlyError('桌面控制未获准（启动时的权限请求未被允许），投递类动作一律拒绝；观察命令照常');
+        throw new ReadOnlyError('桌面控制未取得明确授权（本次会话的权限请求未被允许），投递类动作一律拒绝；观察命令照常');
       }
       // Read-only observation mode sits one layer ABOVE the halt latch: the refusal must not
       // consume the one-shot latch (that message belongs to the first action after a real stop)
