@@ -1074,14 +1074,15 @@ gate('the first delivery asks permission through the host question card, and ref
   return 'first delivery asks via ctx.userQuestions (exec.agent routed); only 允许 arms; missing seam denies; disarmed refuses delivery pre-spawn';
 });
 
-gate('when the card cannot be shown, only the exact spoken phrase arms the session', () => {
+gate('when the card cannot be shown or has timed out, only the exact spoken phrase arms the session', () => {
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   const permission = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'permission.js'), 'utf8');
-  // The fallback is unlocked only by a card-delivery failure, never by a rejection or a live card.
+  // The fallback is unlocked by a card-delivery failure, never by a rejection or a live card.
   assert(/let cardUnavailable = false/.test(index), 'the card-unavailable state is missing');
   assert(/cardUnavailable = true/.test(index), 'a failed card delivery does not unlock the spoken fallback');
-  assert(/cardUnavailable !== true/.test(index), 'the spoken fallback does not refuse when the card is available');
+  assert(/cardUnavailable !== true && !continuedCard/.test(index), 'the spoken fallback does not refuse when the card is available and not timed out');
   assert(/askInFlight !== null/.test(index) && /continuedCard/.test(index), 'the spoken fallback can race a pending card');
+  assert(/let cardRejected = false/.test(index) && /cardRejected = picked === '拒绝'/.test(index), 'an explicit rejection is not remembered');
   // The sentence is checked inside the plugin; the tool description is not the trust boundary.
   assert(/const MANUAL_AUTH_PHRASE = '我允许御屏控制这台电脑'/.test(index), 'the spoken authorization phrase is missing');
   assert(/normalizeAuthPhrase\(phrase\) !== normalizeAuthPhrase\(MANUAL_AUTH_PHRASE\)/.test(index), 'the spoken phrase is not verified');
@@ -1090,7 +1091,7 @@ gate('when the card cannot be shown, only the exact spoken phrase arms the sessi
   // The tool exists, is registered, and forwards the phrase rather than an implicit boolean.
   assert(/name: 'computer_authorize'/.test(permission), 'computer_authorize is not registered');
   assert(/authorizeManual\(args\?\.phrase\)/.test(permission), 'computer_authorize does not forward the spoken phrase');
-  return 'spoken fallback only when the card is unavailable; exact sentence required; pending/rejected cards refuse';
+  return 'spoken fallback when the card is unavailable or timed out; exact sentence required; a rejection stays final';
 });
 
 gate('the thin smoke can be switched off, and the choice persists', () => {
