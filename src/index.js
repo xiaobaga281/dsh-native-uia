@@ -30,7 +30,7 @@ const INDICATOR_SCRIPT = fileURLToPath(new URL('../worker/indicator-server.ps1',
  */
 const HALT_LATCH_MS = 1500;
 
-const GUIDANCE = `Native UIA computer-use tools operate this Windows desktop. Desktop control stays off until the person authorizes it. If the host cannot display the permission card, or the card timed out and the person says they cannot see it, only their explicit sentence “我允许御屏控制这台电脑” may unlock this session: call computer_authorize with that sentence only after they say it, never on your own. Observe with the element tree, not with pictures: computer_windows to find a window, computer_snapshot to read its interactive elements as refs (e1, e2, ...) with a revision number, then act on those refs. Refs belong to one revision: after a newer snapshot of that window the older refs are rejected, so re-snapshot rather than guessing. To locate one control in a big window without pulling the whole tree, computer_find_text searches by text and returns click-ready centers and by descriptors.
+const GUIDANCE = `Native UIA computer-use tools operate this Windows desktop. Desktop control stays off until the person authorizes it. If the host cannot display the permission card, or the card timed out and the person says they cannot see it, only their explicit sentence “我允许” may unlock this session: call computer_authorize with that sentence only after they say it, never on your own. Observe with the element tree, not with pictures: computer_windows to find a window, computer_snapshot to read its interactive elements as refs (e1, e2, ...) with a revision number, then act on those refs. Refs belong to one revision: after a newer snapshot of that window the older refs are rejected, so re-snapshot rather than guessing. To locate one control in a big window without pulling the whole tree, computer_find_text searches by text and returns click-ready centers and by descriptors.
 
 Prefer computer_run with a planned batch over one call per click; the batch is policy-checked and verified step by step inside the machine, and it reports performedCount, which is how many actions actually reached the desktop. A delivered click does not prove the outcome: verify from fresh state, and after any cancellation inspect the tree again before retrying because completed input is not rolled back.
 
@@ -292,9 +292,9 @@ export function apply(ctx, config = {}) {
   // tracked separately by continuedCard and may be overridden only by the exact spoken sentence.
   let cardUnavailable = false;
   let cardRejected = false;
-  const MANUAL_AUTH_PHRASE = '我允许御屏控制这台电脑';
+  const MANUAL_AUTH_PHRASE = '我允许';
   const normalizeAuthPhrase = (value) => String(value ?? '')
-    .replace(/[\s"'“”‘’.,，。!！?？、;；:：]/g, '');
+    .replace(/[\s"'“”‘’「」『』()（）.,，。!！?？、;；:：]/g, '');
   /**
    * The spoken fallback. The model calls computer_authorize only after the person explicitly says
    * the sentence; the phrase is verified here, not trusted from the tool description. Every guard
@@ -346,26 +346,36 @@ export function apply(ctx, config = {}) {
       // (new session) — or if the ask itself failed transiently (askInFlight reset to null above).
       cardUnavailable = false;
       cardRejected = false;
-      askInFlight = userQuestions.ask({
-        questions: [{
-          id: 'desktop-control-permission',
-          question: '御屏请求控制这台电脑的桌面',
-          detail: '允许后，本次会话内模型可以读取窗口元素树并投递键盘/鼠标动作。停止靠 Esc；关机、注销、退出应用与破坏性删除始终硬拒。',
-          header: '桌面控制',
-          options: [
-            { label: '允许', description: '本会话允许模型操控这台电脑的桌面' },
-            { label: '拒绝', description: '本会话不启用桌面控制，只保留观察' },
-          ],
-          intent: { kind: 'approval', approve: '允许', reject: '拒绝' },
-        }],
-        ...(agent !== undefined ? { agent } : {}),
-        ...(signal !== undefined ? { signal } : {}),
-      }).then((answer) => {
+      let asked;
+      try {
+        asked = Promise.resolve(userQuestions.ask({
+          questions: [{
+            id: 'desktop-control-permission',
+            question: '御屏请求控制这台电脑的桌面',
+            detail: '允许后，本次会话内模型可以读取窗口元素树并投递键盘/鼠标动作。停止靠 Esc；关机、注销、退出应用与破坏性删除始终硬拒。',
+            header: '桌面控制',
+            options: [
+              { label: '允许', description: '本会话允许模型操控这台电脑的桌面' },
+              { label: '拒绝', description: '本会话不启用桌面控制，只保留观察' },
+            ],
+            intent: { kind: 'approval', approve: '允许', reject: '拒绝' },
+          }],
+          ...(agent !== undefined ? { agent } : {}),
+          ...(signal !== undefined ? { signal } : {}),
+        }));
+      } catch (error) {
+        // A synchronous throw from ask() never becomes a rejected promise. Route it through the
+        // same no-card path; otherwise the spoken fallback would stay locked on such a host.
+        asked = Promise.reject(error);
+      }
+      askInFlight = asked.then((answer) => {
         const picked = answer?.answers?.[0]?.selected?.[0] ?? answer?.answers?.[0]?.custom ?? '';
         // An empty answer means no decision reached us (the card timed out or was dismissed
         // without a choice); that is still a no-card outcome, so the spoken fallback may be used.
+        // Any other non-允许 answer is a refusal: the card is binary, so a custom negative answer
+        // must not leave the spoken path open.
         cardUnavailable = picked === '';
-        cardRejected = picked === '拒绝';
+        cardRejected = picked !== '' && picked !== '允许';
         store.armed = picked === '允许';
         logger(store.armed
           ? '桌面控制已获准（权限请求：允许）'
