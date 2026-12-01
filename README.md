@@ -1,6 +1,22 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.4**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.5**。
+
+![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
+
+### 宣传图：机制与指示层
+
+| 先读树，再动手 | 一批，一步，一验 |
+|---|---|
+| UIA 控件树是主观测通道，纯文本模型也能把 `e12` 对到“新建文件夹”。 | `prepare_batch → commit_batch → verify* → computer_replay`，成功批次自动存配方。 |
+| ![控件树](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/02-tree.png) | ![批次](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/03-batch.png) |
+
+| 172 × 44 的呼吸 | 封面 |
+|---|---|
+| 顶部胶囊、20° 尾鳍、2400 ms 整圈边缘光、33 ms tick。 | 御屏与 `dsh-native-uia` 包名。 |
+| ![指示层](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/01-cover.png) |
+
+图片源文件与可复改的 HTML/CSS 在 `promo/`。
 
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
@@ -52,6 +68,8 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 ## 3. 策略边界
 
 只有两态：放行 / 硬拒，没有交互式确认。
+
+桌面控制默认关闭。首次投递经宿主 `userQuestions` 弹出授权卡，只有明确选择「允许」才武装本次会话；拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。宿主无法弹出授权卡时不会自动放行，需重启到能正常显示授权卡的宿主后再授权。
 
 - 硬拒类别：`shutdown`（关机/重启/注销及其程序名）、`exit`（退出应用、关窗口、Alt+F4、窗口关闭按钮）、`delete`（删除/清空类）、`loop`（看门狗）、`shell`（命令行与脚本宿主）。拒时回 `[已拦截 <工具>]` + 原因 + 替代建议。
 - 键盘硬拒：`win+l`、`alt+f4` 及关机组合键。
@@ -108,6 +126,7 @@ npm pack                              # → dsh-native-uia-0.6.4.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.6.5**　授权失败关闭桌面控制；README 接入宣传图。宿主未挂载 `userQuestions` 时不再自动武装，保持未授权并拒绝投递；拒绝、关闭卡片、请求失败同样保持关闭（观察不受影响）。README 增加头图与四张机制图，图片源文件在 `promo/`，页面通过 CDN 引用。
 - **0.6.4**　市场索引校正。0.6.3 的索引把发布时间写成了未来值，并附了一个实际返回 403 的 npmmirror 镜像；现在 0.6.3 的时间取 npm 真实发布时间，索引地址统一用 jsDelivr 的 `@latest`，不再列不可用的镜像。README 与索引随包发布。
 - **0.6.3**　整理与上架。清掉全部“旧实现”式注释（worker 库、`src/`、`client/`、校验脚本），代码只描述当前约束；README 按代码复核（`stopped` 只是短暂显示，不是常驻）；新增 `market/index.json`（格式 1）与图标，npm 包内含索引，把 jsDelivr 上的索引地址加进 DSH 即可在「发现」里安装。闸门 92 → 93。
 - **0.6.2**　修“停止后再启动，氛围灯还是红的”。`Hide-Overlay` 只把 phase 改成 `hidden`，不重烤边缘光；`Render-Layout` 又按布局键复用整棵树，所以下一次 `show`（phase=acting）只换了胶囊文字，环形贴图仍是上一次 `stopped` 的红。现在记录环形贴图烘焙时的相位（`ringPhase`），`Show-Overlay` 在 `win.Show()` 之前发现相位与贴图不一致就重烤，启动那一帧不会闪旧色。闸门 91 → 92。

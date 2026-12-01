@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>御屏 · 02 Control tree</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  .mech-title{position:absolute;left:120px;top:150px;width:1280px;z-index:12}
+  .mech-title .display{margin-top:20px;font-size:96px}
+  .mech-title .lede{font-size:30px;line-height:1.55;margin:26px 0 0;width:1120px}
+  .tree-head{position:absolute;left:120px;top:455px;z-index:12;display:flex;align-items:center;gap:16px;font-family:var(--mono);font-size:14px;letter-spacing:.16em;color:rgba(214,222,233,.40)}
+  .tree-head:after{content:'';width:420px;height:1px;background:linear-gradient(90deg,rgba(214,222,233,.25),transparent)}
+  .tree-wrap{position:absolute;left:120px;top:490px;width:680px;z-index:12}
+  .tree{margin-top:18px}
+  .node{position:relative;display:grid;grid-template-columns:74px minmax(0,1fr) auto auto;gap:12px;align-items:baseline;min-height:58px;padding:13px 14px 13px 28px;border-radius:8px}
+  .node .type{font-family:var(--mono);font-size:15px;letter-spacing:.03em;color:rgba(214,222,233,.54)}
+  .node .name{font-size:22px;font-weight:400;color:rgba(243,246,250,.88);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .node .ref{font-family:var(--mono);font-size:14px;color:rgba(214,222,233,.40)}
+  .node .state{font-family:var(--mono);font-size:13px;color:rgba(214,222,233,.35);white-space:nowrap}
+  .node::before{content:'';position:absolute;left:0;top:50%;width:18px;height:1px;background:rgba(214,222,233,.26)}
+  .node::after{content:'';position:absolute;left:-3px;top:calc(50% - 2px);width:4px;height:4px;border-radius:50%;background:rgba(214,222,233,.55)}
+  .node.root{padding-left:4px}
+  .node.root::before,.node.root::after{display:none}
+  .node.root .type{color:rgba(214,222,233,.74)}
+  .children{margin-left:38px;border-left:1px solid rgba(214,222,233,.15);padding-left:24px}
+  .children>.node::before{left:-24px;width:24px}
+  .children>.node::after{left:-3px}
+  .node.active{background:linear-gradient(90deg,rgba(214,220,228,.10),rgba(214,220,228,.015) 72%,transparent);box-shadow:inset 2px 0 0 rgba(214,220,228,.72);margin-left:-8px;padding-left:36px}
+  .node.active .type{color:rgba(243,246,250,.82)}
+  .node.active .name{color:#fff;font-weight:500}
+  .node.active .ref{color:rgba(243,246,250,.66)}
+  .node.active .state{color:rgba(214,222,233,.60)}
+  .node.active:after{background:#fff;box-shadow:0 0 10px rgba(230,235,242,.7)}
+  .tree-foot{display:flex;gap:22px;margin:26px 0 0 4px;font-family:var(--mono);font-size:13px;letter-spacing:.06em;color:rgba(214,222,233,.30)}
+  .tree-foot b{font-weight:400;color:rgba(214,222,233,.55)}
+
+  .window{position:absolute;left:900px;top:470px;width:580px;height:610px;z-index:11;border-radius:18px;border:1px solid rgba(214,220,228,.16);background:linear-gradient(180deg,rgba(12,15,20,.62),rgba(7,9,12,.54));box-shadow:0 30px 90px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.06);overflow:hidden}
+  .win-bar{height:46px;display:flex;align-items:center;gap:7px;padding:0 18px;border-bottom:1px solid rgba(214,220,228,.08);background:linear-gradient(180deg,rgba(255,255,255,.035),transparent)}
+  .win-bar i{display:block;width:6px;height:6px;border-radius:50%;background:rgba(214,220,228,.28)}
+  .win-title{margin-left:14px;font-size:14px;color:rgba(214,222,233,.50);letter-spacing:.02em}
+  .win-body{display:grid;grid-template-columns:168px 1fr;height:calc(100% - 46px)}
+  .win-side{border-right:1px solid rgba(214,220,228,.07);padding:22px 16px;background:linear-gradient(180deg,rgba(214,220,228,.025),transparent 72%)}
+  .side-item{display:flex;align-items:center;gap:11px;height:38px;padding:0 10px;border-radius:6px;color:rgba(214,222,233,.44);font-size:14px}
+  .side-item i{width:11px;height:11px;border:1px solid rgba(214,220,228,.20);border-radius:2px;flex:0 0 auto}
+  .side-item.on{background:rgba(214,220,228,.075);color:rgba(243,246,250,.78)}
+  .win-main{padding:20px 22px;min-width:0}
+  .toolbar{display:flex;align-items:center;gap:10px;margin-bottom:22px}
+  .tool{font-size:13px;line-height:26px;padding:0 12px;border:1px solid rgba(214,220,228,.13);border-radius:5px;color:rgba(214,222,233,.48);white-space:nowrap}
+  .tool.active{position:relative;color:rgba(255,255,255,.94);border-color:rgba(214,220,228,.52);background:rgba(214,220,228,.08);box-shadow:0 0 22px rgba(214,220,228,.12)}
+  .target{position:absolute;left:50%;top:50%;width:34px;height:34px;border:1px solid rgba(230,235,242,.35);border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 0 18px rgba(230,235,242,.14)}
+  .target:before,.target:after{content:'';position:absolute;background:rgba(230,235,242,.35)}
+  .target:before{left:50%;top:-6px;width:1px;height:46px}
+  .target:after{top:50%;left:-6px;height:1px;width:46px}
+  .file-row{display:flex;align-items:center;gap:12px;height:46px;border-top:1px solid rgba(214,220,228,.055);font-size:13px;color:rgba(214,222,233,.42)}
+  .file-row i{width:13px;height:13px;border:1px solid rgba(214,220,228,.18);border-radius:2px;flex:0 0 auto}
+  .file-row span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .file-row.hl{background:linear-gradient(90deg,rgba(214,220,228,.075),transparent);box-shadow:inset 2px 0 0 rgba(214,220,228,.30)}
+  .win-status{position:absolute;left:0;right:0;bottom:0;height:36px;border-top:1px solid rgba(214,220,228,.07);display:flex;align-items:center;justify-content:space-between;padding:0 18px;font-family:var(--mono);font-size:11px;letter-spacing:.05em;color:rgba(214,222,233,.28);background:rgba(7,9,12,.36)}
+  .beam{position:absolute;left:0;top:0;width:1600px;height:2000px;z-index:14;pointer-events:none;overflow:visible}
+  .beam path{fill:none;stroke:rgba(230,235,242,.42);stroke-width:1.2;stroke-dasharray:4 8}
+  .beam .glow{stroke:rgba(230,235,242,.10);stroke-width:8;stroke-dasharray:none;filter:blur(4px)}
+  .beam-label{display:none}
+  .raw{position:absolute;left:120px;top:1010px;width:660px;z-index:12;border-top:1px solid rgba(214,222,233,.16);padding-top:18px}
+  .raw .h{font-family:var(--mono);font-size:13px;letter-spacing:.14em;color:rgba(214,222,233,.36)}
+  .raw .big{font-family:var(--serif);font-size:44px;font-weight:700;margin:14px 0 8px;color:rgba(243,246,250,.90)}
+  .raw .sub{font-size:16px;line-height:1.65;color:rgba(214,222,233,.44)}
+  .facts{position:absolute;left:900px;top:1120px;width:580px;z-index:12}
+  .fact{display:grid;grid-template-columns:34px 1fr;gap:12px;padding:15px 0;border-top:1px solid rgba(214,222,233,.12)}
+  .fact .n{font-family:var(--mono);font-size:13px;color:rgba(214,222,233,.30)}
+  .fact b{display:block;font-size:20px;font-weight:400;color:rgba(243,246,250,.84);margin-bottom:5px}
+  .fact em{display:block;font-family:var(--mono);font-style:normal;font-size:13px;line-height:1.6;color:rgba(214,222,233,.36)}
+  .fallback{position:absolute;left:120px;top:1230px;width:660px;z-index:12;border-top:1px solid rgba(214,222,233,.16);padding-top:18px}
+  .fallback .h{font-family:var(--mono);font-size:13px;letter-spacing:.14em;color:rgba(214,222,233,.36)}
+  .fallback .line{margin-top:12px;font-size:18px;line-height:1.75;color:rgba(214,222,233,.52)}
+  .fallback code{font-family:var(--mono);font-size:15px;color:rgba(243,246,250,.78)}
+</style></head>
+<body><div class="poster square">
+  <div class="bg studio-soft"></div><div class="veil diagram"></div><div class="grain"></div><div class="scan"></div>
+
+  <div class="topbar"><span class="brandline"><b class="pkg">dsh-native-uia</b><span class="slash">/</span><span class="kicker">MECHANISM 01</span></span><span class="page">02 — 04</span></div>
+  <div class="rule"></div>
+
+  <div class="mech-title">
+    <div class="eyebrow">OBSERVE FIRST / PIXELS AS FALLBACK</div>
+    <h2 class="display h2">先读树，再动手</h2>
+    <p class="lede">UI Automation 控件树是主观测通道。<br>像素与 OCR 只在没有树的地方兜底。</p>
+  </div>
+
+  <div class="tree-head">CONTROL VIEW / REVISION R7</div>
+  <div class="tree-wrap"><div class="tree">
+    <div class="node root">
+      <span class="type">Window</span><span class="name">“资源管理器”</span><span class="ref">w1</span><span class="state">[前台]</span>
+    </div>
+    <div class="children">
+      <div class="node"><span class="type">Pane</span><span class="name">“导航窗格”</span><span class="ref">e3</span><span class="state">[cut]</span></div>
+      <div class="children">
+        <div class="node"><span class="type">List</span><span class="name">“项目列表”</span><span class="ref">e8</span><span class="state">{滚动 0%}</span></div>
+        <div class="node active"><span class="type">Button</span><span class="name">“新建文件夹”</span><span class="ref">e12</span><span class="state">[invoke]</span></div>
+      </div>
+      <div class="node"><span class="type">Edit</span><span class="name">“搜索”</span><span class="ref">e15</span><span class="state">{值 “”}</span></div>
+      <div class="node"><span class="type">Pane</span><span class="name">“详细信息”</span><span class="ref">e21</span><span class="state">[cut]</span></div>
+      <div class="children">
+        <div class="node"><span class="type">Text</span><span class="name">“修改日期”</span><span class="ref">e27</span><span class="state">{排序}</span></div>
+      </div>
+    </div>
+  </div>
+  <div class="tree-foot"><span>ref <b>e12</b> · 同一 revision</span><span>状态优先读缓存</span><span>整窗快照才失效</span></div></div>
+
+  <div class="window">
+    <div class="win-bar"><i></i><i></i><i></i><span class="win-title">资源管理器</span></div>
+    <div class="win-body">
+      <div class="win-side">
+        <div class="side-item on"><i></i>快速访问</div>
+        <div class="side-item"><i></i>桌面</div>
+        <div class="side-item"><i></i>下载</div>
+        <div class="side-item"><i></i>文档</div>
+        <div class="side-item"><i></i>图片</div>
+      </div>
+      <div class="win-main">
+        <div class="toolbar">
+          <span class="tool">新建</span>
+          <span class="tool active">新建文件夹<span class="target"></span></span>
+          <span class="tool">排序</span>
+          <span class="tool">查看</span>
+        </div>
+        <div class="file-row"><i></i><span>2026-11 月报.xlsx</span></div>
+        <div class="file-row hl"><i></i><span>发布清单.md</span></div>
+        <div class="file-row"><i></i><span>截图</span></div>
+        <div class="file-row"><i></i><span>归档</span></div>
+        <div class="file-row"><i></i><span>README.md</span></div>
+        <div class="file-row"><i></i><span>dsh-native-uia</span></div>
+        <div class="file-row"><i></i><span>recipes</span></div>
+        <div class="file-row"><i></i><span>notes</span></div>
+      </div>
+    </div>
+    <div class="win-status"><span>8 个项目</span><span>已选择 1 项</span></div>
+  </div>
+
+  <svg class="beam" viewBox="0 0 1600 2000" aria-hidden="true">
+    <defs><marker id="ar" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8" fill="rgba(230,235,242,.55)" stroke="none"/></marker></defs>
+    <path class="glow" d="M 800 711 C 880 711, 1000 565, 1200 565"/>
+    <path d="M 800 711 C 880 711, 1000 565, 1200 565" marker-end="url(#ar)"/>
+    <circle cx="800" cy="711" r="4" fill="rgba(243,246,250,.9)"/>
+    <circle cx="800" cy="711" r="11" fill="none" stroke="rgba(230,235,242,.22)"/>
+    <circle cx="1200" cy="565" r="4" fill="rgba(243,246,250,.9)"/>
+  </svg>
+  <div class="beam-label">ref → 现算中心</div>
+
+  <div class="raw"><div class="h">VIEW: RAW</div><div class="big">79 → 89</div><div class="sub">ControlView 会裁掉管道面板；<br>raw 把藏起来的节点吐出来，反而更快。<br>状态优先读缓存，桥接 provider 才补一次实时读。</div></div>
+  <div class="facts">
+    <div class="fact"><span class="n">01</span><div><b>先看骨架</b><em>depth 4–5 / 大窗口不一次扫穿</em></div></div>
+    <div class="fact"><span class="n">02</span><div><b>只挖一块</b><em>root=&lt;ref&gt; / 不升 revision</em></div></div>
+    <div class="fact"><span class="n">03</span><div><b>搜进容器</b><em>find_text within=&lt;ref&gt;</em></div></div>
+  </div>
+
+  <div class="fallback"><div class="h">FALLBACK / NO TREE</div><div class="line">Canvas、游戏与自绘窗口没有 UIA 树，<br>才交给 <code>computer_parse</code> + OCR + 像素坐标。</div></div>
+
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+</div></body></html>

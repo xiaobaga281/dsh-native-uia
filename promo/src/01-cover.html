@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>御屏 · 01 Cover</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  .cover-title{position:absolute;left:120px;top:170px;width:640px;z-index:12}
+  .cover-title .display{margin-top:20px;font-size:220px}
+  .cover-title .lede{font-size:34px;line-height:1.6;margin:34px 0 0;width:560px}
+  .cover-title .tagrow{margin-top:44px}
+  .cover-meta{position:absolute;left:120px;top:720px;width:520px;z-index:12;border-top:1px solid rgba(214,222,233,.16);padding-top:22px}
+  .cover-meta .pkgmark{font-family:var(--mono);font-size:44px;letter-spacing:.02em;color:rgba(243,246,250,.90);white-space:nowrap}
+  .cover-meta .pkgsub{font-family:var(--mono);font-size:13px;letter-spacing:.08em;color:rgba(214,222,233,.38);margin-top:14px}
+  .cover-hero{position:absolute;left:680px;top:470px;width:840px;height:600px;z-index:9}
+  .cover-hero .screen{position:absolute;inset:0}
+  .cover-capsule{position:absolute;left:110px;top:220px;z-index:12}
+  .dim{position:absolute;left:110px;top:390px;z-index:13;display:flex;align-items:center;gap:12px;font-family:var(--mono);font-size:14px;letter-spacing:.08em;color:rgba(214,222,233,.40)}
+  .dim:before{content:'';display:block;width:46px;height:1px;background:rgba(214,222,233,.26)}
+  .dim b{font-weight:400;color:rgba(214,222,233,.64)}
+  .spec{position:absolute;left:120px;right:120px;top:1120px;z-index:12;display:grid;grid-template-columns:repeat(3,1fr);gap:56px}
+  .spec .item{padding-top:22px;border-top:1px solid rgba(214,222,233,.16)}
+  .spec .n{display:block;font-family:var(--mono);font-size:14px;letter-spacing:.16em;color:rgba(214,222,233,.38);margin-bottom:18px}
+  .spec b{display:block;font-family:var(--serif);font-size:34px;font-weight:700;letter-spacing:.02em;color:rgba(243,246,250,.92);margin-bottom:12px}
+  .spec em{display:block;font-family:var(--mono);font-style:normal;font-size:14px;line-height:1.7;letter-spacing:.04em;color:rgba(214,222,233,.38)}
+</style></head>
+<body><div class="poster square">
+  <div class="bg studio"></div><div class="veil cover"></div><div class="grain"></div><div class="scan"></div>
+
+  <div class="topbar"><span class="brandline"><b class="pkg">dsh-native-uia</b><span class="slash">/</span><span class="kicker">NATIVE COMPUTER USE</span></span><span class="page">01 — 04</span></div>
+  <div class="rule"></div>
+
+  <div class="cover-title">
+    <div class="eyebrow">WINDOWS 10 / 11 · DSH DESKTOP</div>
+    <h1 class="display h1">御屏</h1>
+    <p class="lede">让纯文本模型，<br>看懂并操控 Windows 桌面。</p>
+    <div class="tagrow">
+      <span class="tag">UIA 控件树</span>
+      <span class="tag">后台投递</span>
+      <span class="tag">批次校验</span>
+    </div>
+  </div>
+
+  <div class="cover-meta">
+    <div class="pkgmark">dsh-native-uia</div>
+    <div class="pkgsub">0.6.4 / MIT &nbsp;·&nbsp; 21 TOOLS &nbsp;·&nbsp; 93 GATES</div>
+  </div>
+
+  <div class="cover-hero">
+    <div class="screen">
+      <div class="ring blur"></div><div class="ring"></div>
+      <div class="surface"><span class="dot"></span>
+        <div class="ui"><div class="side"></div><div class="main">
+          <div class="bar"></div>
+          <div class="row"><i></i><span></span></div>
+          <div class="row active"><i></i><span></span></div>
+          <div class="row"><i></i><span></span></div>
+          <div class="row short"><i></i><span></span></div>
+          <div class="row"><i></i><span></span></div>
+          <div class="row short"><i></i><span></span></div>
+        </div></div>
+      </div>
+    </div>
+    <div class="capsule cover-capsule" style="--u:3.5">
+      <span class="mist"></span><span class="mist near"></span>
+      <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
+      <span class="brand">DSH</span><span class="state">正在操控电脑</span>
+    </div>
+    <div class="dim"><b>172 × 44 DIP</b> · fixed shell</div>
+  </div>
+
+  <div class="spec">
+    <div class="item"><span class="n">01 / OBSERVE</span><b>控件树优先</b><em>UI Automation tree<br>as the main channel</em></div>
+    <div class="item"><span class="n">02 / DISPATCH</span><b>后台投递</b><em>no mouse move<br>no focus steal</em></div>
+    <div class="item"><span class="n">03 / VERIFY</span><b>批次校验</b><em>prepare → commit<br>→ read back → recipe</em></div>
+  </div>
+
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+</div></body></html>

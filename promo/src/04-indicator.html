@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>御屏 · 04 Indicator</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  .ind-title{position:absolute;left:120px;top:140px;width:1320px;z-index:12}
+  .ind-title .display{margin-top:20px;font-size:90px}
+  .ind-title .lede{font-size:34px;line-height:1.4;margin:26px 0 0;color:rgba(243,246,250,.82)}
+  .ind-title .sub{margin-top:14px;font-family:var(--mono);font-size:14px;letter-spacing:.08em;color:rgba(214,222,233,.38)}
+
+  .hero-halo{position:absolute;left:210px;top:410px;width:1180px;height:400px;z-index:4;pointer-events:none;background:radial-gradient(ellipse at 50% 46%,rgba(214,220,228,.13),rgba(214,220,228,.04) 44%,transparent 70%);filter:blur(16px)}
+  .frame{position:absolute;left:120px;top:420px;width:1360px;height:420px;z-index:6;border:1px solid rgba(214,220,228,.34);border-radius:28px;box-shadow:0 0 100px rgba(214,220,228,.20),0 0 280px rgba(214,220,228,.09),inset 0 0 110px rgba(214,220,228,.035)}
+  .frame:before{content:'';position:absolute;inset:-10px;border-radius:36px;border:1px solid rgba(214,220,228,.10);filter:blur(8px)}
+  .frame:after{content:'';position:absolute;inset:0;border-radius:inherit;background:linear-gradient(180deg,rgba(214,220,228,.045),transparent 24%,transparent 76%,rgba(0,0,0,.18));pointer-events:none}
+  .frame-note{position:absolute;left:22px;bottom:18px;z-index:8;font-family:var(--mono);font-size:11px;letter-spacing:.08em;color:rgba(214,222,233,.30)}
+  .frame-top{position:absolute;left:120px;right:120px;top:402px;height:1px;z-index:7;background:linear-gradient(90deg,transparent,rgba(214,222,233,.28) 12%,rgba(214,222,233,.28) 88%,transparent)}
+
+  .hero-capsule{position:absolute;left:404px;top:510px;z-index:12;--u:4.6}
+  .hero-capsule .ghost{clip-path:inset(0 0 0 54%);transform-origin:76% 58%;filter:blur(calc(.5px * var(--u)));}
+  .hero-capsule .ghost.a{transform:rotate(10deg)}
+  .hero-capsule .ghost.b{transform:rotate(-7deg)}
+  .hero-capsule .mist{opacity:.55;height:calc(13px * var(--u));background-image:url('../assets/mist-hero-far.png');filter:blur(calc(1px * var(--u)));-webkit-mask-image:linear-gradient(0deg,#000 0%,rgba(0,0,0,.72) 46%,transparent 100%);mask-image:linear-gradient(0deg,#000 0%,rgba(0,0,0,.72) 46%,transparent 100%)}
+  .hero-capsule .mist.near{opacity:.32;height:calc(10px * var(--u));background-image:url('../assets/mist-hero-near.png')}
+  .hero-dim{position:absolute;left:50%;top:722px;transform:translateX(-50%);z-index:13;font-family:var(--mono);font-size:12px;letter-spacing:.10em;color:rgba(214,222,233,.44);white-space:nowrap}
+
+  .lab{position:absolute;z-index:20;font-family:var(--mono);color:rgba(224,231,240,.78);width:250px}
+  .lab .big{display:block;font-size:30px;letter-spacing:-.02em;color:#F3F6FA;line-height:1.05;white-space:nowrap}
+  .lab .small{display:block;margin-top:7px;font-family:var(--sans);font-size:14px;line-height:1.55;color:rgba(214,222,233,.48);white-space:nowrap}
+  .lab .tick{display:block;width:26px;height:1px;background:rgba(214,222,233,.48);margin-bottom:10px}
+  .lab.tail{left:120px;top:448px}
+  .lab.mist{left:120px;top:710px}
+  .lab.edge{left:1100px;top:428px;width:350px;text-align:right}
+  .lab.edge .tick{margin-left:auto}
+  .lab.ticklab{left:1100px;top:700px;width:350px;text-align:right}
+  .lab.ticklab .tick{margin-left:auto}
+  .leaders{position:absolute;inset:0;z-index:15;pointer-events:none;overflow:visible}
+  .leaders path{fill:none;stroke:rgba(214,222,233,.34);stroke-width:1}
+  .leaders circle{fill:#D6DCE5;stroke:none}
+  .leaders circle.halo{fill:none;stroke:rgba(214,222,233,.30);stroke-width:1}
+
+  .forms{position:absolute;left:120px;right:120px;top:890px;z-index:12;display:grid;grid-template-columns:repeat(4,1fr);gap:26px}
+  .form{border-top:1px solid rgba(214,222,233,.15);padding-top:18px;min-width:0}
+  .form .caprow{height:50px;display:flex;align-items:center}
+  .form .meta{margin-top:13px;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:rgba(214,222,233,.30)}
+  .form .name{font-size:19px;color:rgba(243,246,250,.84);margin-top:4px}
+  .form .det{margin-top:5px;font-family:var(--mono);font-size:11px;line-height:1.5;color:rgba(214,222,233,.34);white-space:nowrap}
+
+  .moods{position:absolute;left:120px;top:1070px;width:700px;z-index:12;display:flex;gap:38px}
+  .mood{width:318px}
+  .mood .mh{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:rgba(214,222,233,.30);margin-bottom:10px}
+  .swatch{height:58px;border:1px solid rgba(214,220,228,.28);border-radius:3px;box-shadow:inset 0 1px 0 rgba(255,255,255,.10),inset 0 0 0 1px rgba(0,0,0,.18)}
+  .swatch.brand{background:linear-gradient(90deg,#2A2E34,#000000)}
+  .swatch.graphite{background:linear-gradient(90deg,#E6EBF2,#8593AA)}
+  .mood .mn{font-size:20px;color:rgba(243,246,250,.82);margin-top:12px}
+  .mood .mv{font-family:var(--mono);font-size:12px;color:rgba(214,222,233,.38);margin-top:5px}
+  .shellnote{position:absolute;left:120px;top:1200px;width:700px;z-index:12;font-family:var(--mono);font-size:11px;line-height:1.7;letter-spacing:.03em;color:rgba(214,222,233,.28)}
+
+  .stop{position:absolute;left:880px;top:1070px;width:600px;z-index:12;border-left:1px solid rgba(232,54,93,.55);padding-left:24px}
+  .stop .sh{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:rgba(214,222,233,.30)}
+  .stop .capsule{margin-top:18px}
+  .stop .st{margin-top:18px;font-size:25px;color:rgba(243,246,250,.86)}
+  .stop .sd{margin-top:6px;font-size:13px;line-height:1.65;color:rgba(214,222,233,.40)}
+
+  .footnote{position:absolute;left:120px;top:1270px;width:1250px;z-index:12;font-family:var(--mono);font-size:11px;line-height:1.8;letter-spacing:.03em;color:rgba(214,222,233,.28)}
+  .footnote b{font-weight:400;color:rgba(214,222,233,.44)}
+</style></head>
+<body><div class="poster square">
+  <div class="bg studio"></div><div class="veil interface"></div><div class="grain"></div><div class="scan"></div>
+
+  <div class="topbar"><span class="brandline"><b class="pkg">dsh-native-uia</b><span class="slash">/</span><span class="kicker">INDICATOR 03</span></span><span class="page">04 — 04</span></div>
+  <div class="rule"></div>
+
+  <div class="ind-title">
+    <div class="eyebrow">SCREEN TOP / FIXED SHELL</div>
+    <h2 class="display h2">172 × 44 的呼吸</h2>
+    <p class="lede">整颗不动，只有尾鳍在摆。</p>
+    <div class="sub">WPF 指示层 / 四种形态 / 两种氛围光 / 一整圈距离场</div>
+  </div>
+
+  <div class="hero-halo"></div>
+  <div class="frame-top"></div>
+  <div class="frame"><div class="frame-note">整圈距离场 · 四边连续 · 换阶段只重烤这张图</div></div>
+
+  <div class="capsule hero-capsule">
+    <span class="mist"></span><span class="mist near"></span>
+    <div class="whale-slot">
+      <img class="whale ghost b" src="../assets/whale-silver.svg" alt="">
+      <img class="whale ghost a" src="../assets/whale-silver.svg" alt="">
+      <img class="whale" src="../assets/whale-silver.svg" alt="">
+    </div>
+    <span class="brand">DSH</span><span class="state">正在操控电脑</span>
+  </div>
+  <div class="hero-dim">172 × 44 DIP / r22 / fixed shell</div>
+
+  <div class="lab tail"><span class="tick"></span><span class="big">20° / 1200ms</span><span class="small">尾鳍摆尾 · 只动尾部控制点</span></div>
+  <div class="lab mist"><span class="tick"></span><span class="big">55s / 31s</span><span class="small">fBm 两层薄雾 · 同向漂移</span></div>
+  <div class="lab edge"><span class="tick"></span><span class="big">2400ms</span><span class="small">整圈边缘光 · 0.68–1.00 呼吸</span></div>
+  <div class="lab ticklab"><span class="tick"></span><span class="big">33ms</span><span class="small">tick · 视觉更新上限 ≈30Hz</span></div>
+
+  <svg class="leaders" viewBox="0 0 1600 2000" aria-hidden="true">
+    <path d="M 330 486 L 420 486 L 520 620"/>
+    <circle cx="520" cy="620" r="3.5"/>
+    <circle class="halo" cx="520" cy="620" r="10"/>
+    <path d="M 330 748 L 420 748 L 480 710"/>
+    <circle cx="480" cy="710" r="3.5"/>
+    <circle class="halo" cx="480" cy="710" r="10"/>
+    <path d="M 1100 464 L 1280 464 L 1460 450"/>
+    <circle cx="1460" cy="450" r="3.5"/>
+    <circle class="halo" cx="1460" cy="450" r="10"/>
+    <path d="M 1100 738 L 1180 738 L 1200 700"/>
+    <circle cx="1200" cy="700" r="3.5"/>
+    <circle class="halo" cx="1200" cy="700" r="10"/>
+  </svg>
+
+  <div class="forms">
+    <div class="form">
+      <div class="caprow"><div class="capsule" style="--u:1.1"><span class="mist"></span><span class="mist near"></span><div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div><span class="brand">DSH</span><span class="state">就绪</span></div></div>
+      <div class="meta">01 / ORB</div><div class="name">深黑</div><div class="det">无玻璃珠 / 银鲸直接画在壳上</div>
+    </div>
+    <div class="form">
+      <div class="caprow"><div class="capsule wave" style="--u:1.1"><span class="mist"></span><span class="mist near"></span><div class="bars"><i></i><i></i><i></i></div><span class="brand">DSH</span><span class="state">连接</span></div></div>
+      <div class="meta">02 / WAVE</div><div class="name">声波</div><div class="det">3 × 2.4 DIP / 620ms 周期</div>
+    </div>
+    <div class="form">
+      <div class="caprow"><div class="capsule mark" style="--u:1.1"><span class="mist"></span><span class="mist near"></span><div class="chip"><div class="whale-slot"><img class="whale" src="../assets/whale-ink.svg" alt=""></div></div><span class="brand">DSH</span><span class="state">就绪</span></div></div>
+      <div class="meta">03 / MARK</div><div class="name">标块</div><div class="det">20 DIP chip / 13 DIP 鲸</div>
+    </div>
+    <div class="form">
+      <div class="caprow"><div class="capsule inverse" style="--u:1.1"><span class="mist"></span><span class="mist near"></span><div class="whale-slot"><img class="whale" src="../assets/whale-ink.svg" alt=""></div><span class="brand">DSH</span><span class="state">就绪</span></div></div>
+      <div class="meta">04 / INVERSE</div><div class="name">反白</div><div class="det">白壳黑字 / 浅色壁纸</div>
+    </div>
+  </div>
+
+  <div class="moods">
+    <div class="mood"><div class="mh">ATMOSPHERE / 01</div><div class="swatch brand"></div><div class="mn">品牌黑</div><div class="mv">#2A2E34 → #000000</div></div>
+    <div class="mood"><div class="mh">ATMOSPHERE / 02</div><div class="swatch graphite"></div><div class="mn">石墨银</div><div class="mv">#E6EBF2 → #8593AA</div></div>
+  </div>
+  <div class="shellnote">胶囊壳色不随主题变： #0B0D10 / #A9B4C4 / #F2F5FA<br>氛围光只换屏幕边缘，不换壳。</div>
+
+  <div class="stop">
+    <div class="sh">STOPPED / WARM RED</div>
+    <div class="capsule stopped" style="--u:1.6"><span class="mist"></span><div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div><span class="brand">DSH</span><span class="state">已停止</span></div>
+    <div class="st">暖红 · 1.2s 后收起</div>
+    <div class="sd">Esc 随时停止；停止后 1.5s 内拒绝继续投递。</div>
+  </div>
+
+  <div class="footnote"><b>33 ms</b> DispatcherTimer · 视觉上限约 30 Hz；<b>DSH_INDICATOR_RENDER_HOOK=1</b> 只用于诊断，不承诺帧率。<br>尾鳍 20° / 1200 ms / AutoReverse；边缘光 2400 ms 呼吸；薄雾 55 s / 31 s 同向漂移。</div>
+
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+</div></body></html>

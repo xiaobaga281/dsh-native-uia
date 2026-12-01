@@ -20,3 +20,10 @@ dist/
 .DS_Store
 Thumbs.db
 .zcode/
+
+# Promo build scratch (final PNGs and source assets are tracked)
+promo/.edge-profile/
+promo/src/test-*.html
+promo/src/test-*.png
+promo/src/preview-*.png
+promo/src/crop-*.png

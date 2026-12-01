@@ -291,11 +291,13 @@ export function apply(ctx, config = {}) {
     if (continuedCard) return false;
     const userQuestions = optional('userQuestions');
     if (!userQuestions || typeof userQuestions.ask !== 'function') {
-      // No question seam mounted: there is no channel to ask through. Arms with a warning — and
-      // Esc still stops everything at any moment.
-      store.armed = true;
-      logger('宿主未挂载 userQuestions 服务，跳过权限请求（Esc 仍可随时停止）', 'warn');
-      return true;
+      // No question seam mounted: there is no channel through which the person can grant
+      // permission. Fail closed — desktop control stays off and every delivery is refused at the
+      // worker choke point. Observation remains available, so the person can still see what the
+      // plugin would control before restarting the host with a working question seam.
+      store.armed = false;
+      logger('宿主未挂载 userQuestions 服务，无法取得明确授权：桌面控制保持关闭（观察可用）', 'warn');
+      return false;
     }
     if (askInFlight === null) {
       // A settled REJECTION stays cached here on purpose: the person said no for this session, and

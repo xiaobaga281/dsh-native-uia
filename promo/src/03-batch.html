@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>御屏 · 03 Batch</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  .batch-title{position:absolute;left:120px;top:150px;width:1330px;z-index:12}
+  .batch-title .display{margin-top:20px;font-size:96px}
+  .batch-title .lede{font-size:30px;line-height:1.55;margin:26px 0 0;width:1180px}
+  .steps-head{position:absolute;left:120px;top:415px;z-index:12;display:flex;align-items:center;gap:18px;font-family:var(--mono);font-size:13px;letter-spacing:.14em;color:rgba(214,222,233,.38)}
+  .steps-head b{font-weight:400;color:rgba(243,246,250,.68)}
+  .step-row{position:absolute;left:120px;top:450px;z-index:13;display:flex;align-items:center;gap:0}
+  .step{position:relative;width:54px;height:46px;border:1px solid rgba(214,220,228,.24);border-radius:7px;background:rgba(10,13,17,.42);display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:15px;color:rgba(243,246,250,.78);letter-spacing:.05em;box-shadow:inset 0 1px 0 rgba(255,255,255,.05)}
+  .step .ck{position:absolute;right:5px;top:3px;font-family:var(--mono);font-size:9px;color:rgba(243,246,250,.55)}
+  .step-link{width:44px;height:1px;background:linear-gradient(90deg,rgba(214,220,228,.36),rgba(214,220,228,.14));position:relative}
+  .step-link:after{content:'';position:absolute;right:-1px;top:-2px;width:4px;height:4px;border-top:1px solid rgba(214,220,228,.36);border-right:1px solid rgba(214,220,228,.36);transform:rotate(45deg)}
+  .step-note{margin-left:24px;font-family:var(--mono);font-size:13px;letter-spacing:.05em;color:rgba(214,222,233,.34);white-space:nowrap}
+  .step-note b{font-weight:400;color:rgba(243,246,250,.58)}
+
+  .veil.batch{background:
+    radial-gradient(ellipse at 42% 34%,rgba(214,220,228,.07),transparent 50%),
+    linear-gradient(180deg,rgba(5,6,8,.60) 0%,rgba(5,6,8,.78) 14%,rgba(5,6,8,.86) 44%,rgba(5,6,8,.80) 74%,#050607 100%)}
+  .pipeline{position:absolute;left:120px;top:535px;width:1360px;height:300px;z-index:12}
+  .rail{position:absolute;left:0;right:0;top:224px;height:34px;border-top:1px solid rgba(214,220,228,.20);border-bottom:1px solid rgba(214,220,228,.09);background:linear-gradient(180deg,rgba(214,220,228,.075),rgba(0,0,0,.18) 52%,rgba(255,255,255,.02));box-shadow:0 1px 0 rgba(255,255,255,.025)}
+  .rail:before{content:'';position:absolute;left:0;right:0;top:16px;height:1px;background:rgba(230,235,242,.24);box-shadow:0 0 10px rgba(230,235,242,.18)}
+  .station{position:absolute;top:0;width:300px}
+  .station .no{font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:rgba(214,222,233,.34)}
+  .station .fn{font-family:var(--mono);font-size:25px;letter-spacing:-.01em;color:rgba(243,246,250,.92);margin-top:10px;white-space:nowrap}
+  .station .cn{font-size:22px;color:rgba(243,246,250,.84);margin-top:16px}
+  .station .ds{font-size:14px;line-height:1.55;color:rgba(214,222,233,.42);margin-top:9px;width:246px}
+  .station .node{position:absolute;left:0;top:215px;width:20px;height:20px;border-radius:50%;border:1px solid rgba(230,235,242,.55);background:rgba(7,9,12,.9);box-shadow:0 0 0 5px rgba(7,9,12,.55),0 0 20px rgba(230,235,242,.18)}
+  .station .node:after{content:'';position:absolute;left:6px;top:6px;width:6px;height:6px;border-radius:50%;background:rgba(243,246,250,.92);box-shadow:0 0 10px rgba(243,246,250,.6)}
+  .station.hot .fn{color:#fff}
+  .station.hot .node{border-color:rgba(255,255,255,.82);box-shadow:0 0 0 5px rgba(7,9,12,.55),0 0 28px rgba(230,235,242,.34)}
+  .station.hot .node:after{background:#fff;box-shadow:0 0 14px rgba(255,255,255,.9)}
+  .station.hot .cn{color:#fff}
+  .pipeline:after{content:'* verify 为提交后的回读阶段，不是单独工具';position:absolute;left:0;top:270px;font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:rgba(214,222,233,.28)}
+
+  .ledger{position:absolute;left:120px;top:830px;width:860px;z-index:12}
+  .ledger .lh{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1px solid rgba(214,222,233,.18);padding-bottom:12px}
+  .ledger .lh span:first-child{font-family:var(--mono);font-size:13px;letter-spacing:.14em;color:rgba(214,222,233,.38)}
+  .ledger .lh span:last-child{font-family:var(--mono);font-size:12px;letter-spacing:.06em;color:rgba(214,222,233,.28)}
+  .led-row{display:grid;grid-template-columns:48px 86px minmax(0,1fr) 54px 60px;gap:12px;align-items:center;height:45px;border-bottom:1px solid rgba(214,222,233,.075);font-family:var(--mono);font-size:13px;color:rgba(214,222,233,.42)}
+  .led-row .n{color:rgba(214,222,233,.28)}
+  .led-row .t{color:rgba(214,222,233,.58)}
+  .led-row .nm{font-family:var(--sans);font-size:17px;color:rgba(243,246,250,.78)}
+  .led-row .rf{color:rgba(214,222,233,.34)}
+  .led-row .ok{display:flex;align-items:center;gap:6px;color:rgba(243,246,250,.64)}
+  .led-row .ok i{width:5px;height:5px;border-radius:50%;background:rgba(243,246,250,.78);box-shadow:0 0 8px rgba(243,246,250,.4)}
+  .ledger .lf{margin-top:14px;font-family:var(--mono);font-size:12px;letter-spacing:.06em;color:rgba(214,222,233,.28)}
+
+  .recipe{position:absolute;left:1030px;top:830px;width:450px;z-index:13;border:1px solid rgba(214,220,228,.20);border-radius:12px;background:linear-gradient(180deg,rgba(18,22,28,.72),rgba(6,8,11,.66));box-shadow:0 30px 80px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.06);padding:22px 24px 18px}
+  .recipe .rh{display:flex;justify-content:space-between;font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:rgba(214,222,233,.36)}
+  .recipe .goal{font-family:var(--serif);font-size:30px;font-weight:700;color:rgba(243,246,250,.94);margin:20px 0 4px}
+  .recipe .kv{display:flex;gap:18px;font-family:var(--mono);font-size:13px;color:rgba(214,222,233,.42);margin-top:12px}
+  .recipe .kv b{font-weight:400;color:rgba(243,246,250,.72)}
+  .recipe .replay{margin-top:22px;padding-top:18px;border-top:1px solid rgba(214,222,233,.12);font-family:var(--mono);font-size:14px;line-height:1.7;color:rgba(243,246,250,.80)}
+  .recipe .replay em{font-style:normal;color:rgba(214,222,233,.38)}
+  .recipe .path{margin-top:14px;font-family:var(--mono);font-size:11px;letter-spacing:.02em;color:rgba(214,222,233,.30)}
+
+  .watch{position:absolute;left:1030px;top:1130px;width:450px;z-index:12;border-left:2px solid rgba(232,54,93,.55);padding-left:18px}
+  .watch .wh{font-family:var(--mono);font-size:12px;letter-spacing:.14em;color:rgba(214,222,233,.34)}
+  .watch .big{font-family:var(--serif);font-size:46px;font-weight:700;color:rgba(243,246,250,.90);margin:8px 0 4px}
+  .watch .big small{font-family:var(--sans);font-size:15px;font-weight:400;color:rgba(214,222,233,.42);margin-left:10px}
+  .watch .ds{font-size:14px;line-height:1.6;color:rgba(214,222,233,.42)}
+  .lazy{position:absolute;left:120px;top:1200px;width:860px;z-index:12;border-top:1px solid rgba(214,222,233,.14);padding-top:16px;display:flex;gap:40px}
+  .lazy .it{font-size:14px;line-height:1.65;color:rgba(214,222,233,.40)}
+  .lazy code{font-family:var(--mono);font-size:13px;color:rgba(243,246,250,.74)}
+  .lazy b{display:block;font-weight:400;font-family:var(--mono);font-size:12px;letter-spacing:.12em;color:rgba(214,222,233,.30);margin-bottom:6px}
+  .pull{position:absolute;left:120px;top:1280px;width:860px;z-index:12;border-top:1px solid rgba(214,222,233,.16);padding-top:22px}
+  .pull .ph{font-family:var(--mono);font-size:12px;letter-spacing:.16em;color:rgba(214,222,233,.30)}
+  .pull .pt{font-family:var(--serif);font-size:44px;font-weight:700;line-height:1.3;letter-spacing:-.02em;color:rgba(243,246,250,.90);margin-top:12px;white-space:nowrap}
+  .pull .pn{margin-top:12px;font-size:14px;line-height:1.7;color:rgba(214,222,233,.42)}
+</style></head>
+<body><div class="poster square">
+  <div class="bg metal"></div><div class="veil batch"></div><div class="grain"></div><div class="scan"></div>
+
+  <div class="topbar"><span class="brandline"><b class="pkg">dsh-native-uia</b><span class="slash">/</span><span class="kicker">MECHANISM 02</span></span><span class="page">03 — 04</span></div>
+  <div class="rule"></div>
+
+  <div class="batch-title">
+    <div class="eyebrow">PREPARE → COMMIT → READ BACK</div>
+    <h2 class="display h2">一批，一步，一验</h2>
+    <p class="lede">computer_run 先把每一步定位、校验，再统一投递；<br>失败即停，成功自动存成配方。</p>
+  </div>
+
+  <div class="steps-head"><b>5 STEPS</b> / ALL VERIFIED</div>
+  <div class="step-row">
+    <div class="step">01<span class="ck">✓</span></div><div class="step-link"></div>
+    <div class="step">02<span class="ck">✓</span></div><div class="step-link"></div>
+    <div class="step">03<span class="ck">✓</span></div><div class="step-link"></div>
+    <div class="step">04<span class="ck">✓</span></div><div class="step-link"></div>
+    <div class="step">05<span class="ck">✓</span></div>
+    <div class="step-note">同一批次 / 同一 revision</div>
+  </div>
+
+  <div class="pipeline">
+    <div class="rail"></div>
+    <div class="station" style="left:0"><div class="no">01 / PREPARE</div><div class="fn">prepare_batch</div><div class="cn">逐段定位</div><div class="ds">strict → automationId<br>→ 名称 → 子串</div><div class="node"></div></div>
+    <div class="station hot" style="left:340px"><div class="no">02 / COMMIT</div><div class="fn">commit_batch</div><div class="cn">后台投递</div><div class="ds">默认不动鼠标、不抢焦点<br>按同一 revision 执行</div><div class="node"></div></div>
+    <div class="station" style="left:680px"><div class="no">03 / VERIFY</div><div class="fn">verify*</div><div class="cn">回读校验</div><div class="ds">每一步确认结果<br>落空即停</div><div class="node"></div></div>
+    <div class="station" style="left:1020px"><div class="no">04 / RECIPE</div><div class="fn">computer_replay</div><div class="cn">配方回放</div><div class="ds">全通过才落盘<br>按名回放，参数可覆盖</div><div class="node"></div></div>
+  </div>
+
+  <div class="ledger">
+    <div class="lh"><span>BATCH LEDGER / R7</span><span>5 STEPS · 5 PASS</span></div>
+    <div class="led-row"><span class="n">01</span><span class="t">Button</span><span class="nm">“新建文件夹”</span><span class="rf">e12</span><span class="ok"><i></i>ok</span></div>
+    <div class="led-row"><span class="n">02</span><span class="t">Edit</span><span class="nm">“名称”</span><span class="rf">e18</span><span class="ok"><i></i>ok</span></div>
+    <div class="led-row"><span class="n">03</span><span class="t">Button</span><span class="nm">“创建”</span><span class="rf">e22</span><span class="ok"><i></i>ok</span></div>
+    <div class="led-row"><span class="n">04</span><span class="t">List</span><span class="nm">“项目列表”</span><span class="rf">e8</span><span class="ok"><i></i>ok</span></div>
+    <div class="led-row"><span class="n">05</span><span class="t">Button</span><span class="nm">“导出”</span><span class="rf">e31</span><span class="ok"><i></i>ok</span></div>
+    <div class="lf">refs 绑定 revision；换窗口才重读，同批不重定位。</div>
+  </div>
+
+  <div class="recipe">
+    <div class="rh"><span>RECIPE / SAVED</span><span>r7</span></div>
+    <div class="goal">goal: “导出月报”</div>
+    <div class="kv"><span>steps <b>5</b></span><span>verified <b>true</b></span><span>overrides <b>allowed</b></span></div>
+    <div class="replay">→ computer_replay(“导出月报”)<br><em># 参数可覆盖，步骤顺序不变</em></div>
+    <div class="path">~/.dsh/native-uia/recipes/ · keep 50</div>
+  </div>
+
+  <div class="watch">
+    <div class="wh">WATCHDOG / STOP</div>
+    <div class="big">3 / 4<small>次落空 / 次重复</small></div>
+    <div class="ds">失败即停，重复也停；<br>不把错误动作再投一遍。</div>
+  </div>
+
+  <div class="lazy">
+    <div class="it"><b>LAZY: TRUE</b>同批可混指针与键盘；这类批次不存配方。</div>
+    <div class="it"><b>POINTER MODE</b>auto 才在控件不支持时落到真实光标。</div>
+    <div class="it"><b>LEASE</b>每次调用续租约；静默 20 s 自动收尾。</div>
+  </div>
+
+  <div class="pull">
+    <div class="ph">THE DIFFERENCE</div>
+    <div class="pt">不是脚本回放，是带校验的批次。</div>
+    <div class="pn">每一步都有 ref、结果与失败边界；<br>全通过才写成配方。</div>
+  </div>
+
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+</div></body></html>

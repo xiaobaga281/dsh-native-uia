@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>御屏 · 00 Hero</title>
+<link rel="stylesheet" href="poster.css">
+<style>
+  .hero-left{position:absolute;left:120px;top:206px;width:640px;z-index:12}
+  .hero-left .display{font-size:192px;margin-top:18px}
+  .hero-left .lede{font-size:32px;line-height:1.55;margin:28px 0 0;width:600px}
+  .hero-left .tagrow{margin-top:34px}
+  .hero-left .tag{font-size:15px}
+  .hero-right{position:absolute;left:772px;top:174px;width:708px;height:468px;z-index:9}
+  .hero-right .screen{position:absolute;inset:0}
+  .hero-right .screen .ring{border-radius:38px}
+  .hero-right .screen .ring.blur{border-radius:46px}
+  .hero-right .screen .surface{border-radius:30px;inset:9px}
+  .hero-right .screen .surface:after{background:
+    linear-gradient(90deg,transparent 0 6%,rgba(214,220,228,.04) 6% 6.1%,transparent 6.1% 100%),
+    repeating-linear-gradient(0deg,transparent 0 42px,rgba(214,220,228,.045) 42px 43px,transparent 43px 86px)}
+  .hero-right .screen .ui{grid-template-columns:22% 1fr;top:10%}
+  .hero-right .screen .ui .main{padding:16px 24px 0}
+  .hero-right .screen .ui .row{height:38px}
+  .hero-capsule{position:absolute;left:148px;top:166px;z-index:12;--u:2.4}
+  .hero-caption{position:absolute;left:148px;top:286px;z-index:13;display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:11px;letter-spacing:.07em;color:rgba(214,222,233,.40)}
+  .hero-caption:before{content:'';width:32px;height:1px;background:rgba(214,222,233,.26)}
+  .hero-caption b{font-weight:400;color:rgba(214,222,233,.62)}
+
+  .strip{position:absolute;left:120px;right:120px;top:676px;z-index:12;display:grid;grid-template-columns:repeat(3,1fr);gap:48px}
+  .strip .item{border-top:1px solid rgba(214,222,233,.16);padding-top:14px}
+  .strip .n{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:rgba(214,222,233,.32)}
+  .strip b{display:block;font-family:var(--serif);font-size:25px;font-weight:700;color:rgba(243,246,250,.90);margin-top:8px}
+  .strip em{display:block;font-family:var(--mono);font-style:normal;font-size:11.5px;line-height:1.55;color:rgba(214,222,233,.38);margin-top:5px}
+</style></head>
+<body><div class="poster wide">
+  <div class="bg studio"></div><div class="veil cover"></div><div class="grain"></div><div class="scan"></div>
+
+  <div class="topbar"><span class="brandline"><b class="pkg">dsh-native-uia</b><span class="slash">/</span><span class="kicker">NATIVE COMPUTER USE</span></span><span class="page">README / HERO</span></div>
+  <div class="rule"></div>
+
+  <div class="hero-left">
+    <div class="eyebrow">WINDOWS 10 / 11 · DSH DESKTOP</div>
+    <h1 class="display h1">御屏</h1>
+    <p class="lede">让纯文本模型，<br>看懂并操控 Windows 桌面。</p>
+    <div class="tagrow"><span class="tag">UIA 控件树</span><span class="tag">后台投递</span><span class="tag">批次校验</span></div>
+  </div>
+
+  <div class="hero-right">
+    <div class="screen">
+      <div class="ring blur"></div><div class="ring"></div>
+      <div class="surface"><span class="dot"></span>
+        <div class="ui"><div class="side"></div><div class="main">
+          <div class="bar"></div>
+          <div class="row"><i></i><span></span></div>
+          <div class="row active"><i></i><span></span></div>
+          <div class="row"><i></i><span></span></div>
+          <div class="row short"><i></i><span></span></div>
+          <div class="row"><i></i><span></span></div>
+        </div></div>
+      </div>
+    </div>
+    <div class="capsule hero-capsule"><span class="mist"></span><span class="mist near"></span><div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div><span class="brand">DSH</span><span class="state">正在操控电脑</span></div>
+    <div class="hero-caption"><b>172 × 44 DIP</b> · fixed shell</div>
+  </div>
+
+  <div class="strip">
+    <div class="item"><div class="n">01 / OBSERVE</div><b>先读控件树</b><em>UI Automation tree<br>pixels only as fallback</em></div>
+    <div class="item"><div class="n">02 / DISPATCH</div><b>后台投递</b><em>no mouse move<br>no focus steal</em></div>
+    <div class="item"><div class="n">03 / VERIFY</div><b>一批一验</b><em>prepare → commit<br>→ read back → recipe</em></div>
+  </div>
+
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+</div></body></html>
