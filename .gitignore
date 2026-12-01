@@ -15,6 +15,7 @@ dist/
 
 # Harness scratch space: regression-tools.mjs / measure-parse.mjs write here
 .test-output/
+smoke-capture-*.png
 
 # Editor / OS noise
 .DS_Store

@@ -1082,9 +1082,10 @@ gate('when the card cannot be shown or has timed out, only the exact spoken phra
   assert(/cardUnavailable = true/.test(index), 'a failed card delivery does not unlock the spoken fallback');
   assert(/cardUnavailable !== true && !continuedCard/.test(index), 'the spoken fallback does not refuse when the card is available and not timed out');
   assert(/askInFlight !== null/.test(index) && /continuedCard/.test(index), 'the spoken fallback can race a pending card');
-  assert(/let cardRejected = false/.test(index) && /cardRejected = picked === '拒绝'/.test(index), 'an explicit rejection is not remembered');
+  assert(/asked = Promise\.reject\(error\)/.test(index), 'a synchronous ask() throw bypasses the no-card path');
+  assert(/let cardRejected = false/.test(index) && /cardRejected = picked !== '' && picked !== '允许'/.test(index), 'an explicit rejection is not remembered');
   // The sentence is checked inside the plugin; the tool description is not the trust boundary.
-  assert(/const MANUAL_AUTH_PHRASE = '我允许御屏控制这台电脑'/.test(index), 'the spoken authorization phrase is missing');
+  assert(/const MANUAL_AUTH_PHRASE = '我允许'/.test(index), 'the spoken authorization phrase is missing');
   assert(/normalizeAuthPhrase\(phrase\) !== normalizeAuthPhrase\(MANUAL_AUTH_PHRASE\)/.test(index), 'the spoken phrase is not verified');
   const manual = index.slice(index.indexOf('const authorizeManual'), index.indexOf('const ensureArmed'));
   assert(/store\.armed = true/.test(manual), 'the spoken fallback cannot arm the session');

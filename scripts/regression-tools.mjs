@@ -154,9 +154,9 @@ await test('computer_authorize forwards the spoken phrase instead of arming by i
   const seen = [];
   const f = fixture(async () => ({}), undefined, { authorizeManual: (phrase) => { seen.push(phrase); return '口头授权已处理'; } });
   try {
-    const result = await f.execute('computer_authorize', { phrase: '我允许御屏控制这台电脑' });
+    const result = await f.execute('computer_authorize', { phrase: '我允许' });
     assert.equal(result, '口头授权已处理');
-    assert.deepEqual(seen, ['我允许御屏控制这台电脑']);
+    assert.deepEqual(seen, ['我允许']);
   } finally { f.dispose(); }
   const missing = fixture(async () => ({}));
   try {

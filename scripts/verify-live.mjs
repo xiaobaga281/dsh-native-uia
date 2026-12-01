@@ -51,7 +51,7 @@ check('control server answers', true, BASE);
 check('session block present', snapshot.session !== undefined, JSON.stringify(snapshot.session?.stats ?? {}));
 check('policy names the blocked categories', Array.isArray(snapshot.session?.policy?.deniedCategories), (snapshot.session?.policy?.deniedCategories ?? []).join(','));
 check('policy refusals are marked non-approvable', snapshot.session?.policy?.approvable === false, `approvable=${snapshot.session?.policy?.approvable}`);
-check('vision route reported as a measured fact', typeof snapshot.session?.stats?.visionRoute === 'boolean', `visionRoute=${snapshot.session?.stats?.visionRoute}`);
+check('session counters are measured numbers', ['stepsRun', 'actions', 'blocked', 'refused'].every((key) => typeof snapshot.session?.stats?.[key] === 'number'), JSON.stringify(snapshot.session?.stats ?? {}));
 check('target starts unclaimed', snapshot.session?.target === null, JSON.stringify(snapshot.session?.target));
 
 const summary = JSON.parse((await httpJson('/api/summary')).body);
