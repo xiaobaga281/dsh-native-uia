@@ -1095,6 +1095,13 @@ gate('when the card cannot be shown or has timed out, only the exact spoken phra
   return 'spoken fallback when the card is unavailable or timed out; exact sentence required; a rejection stays final';
 });
 
+gate('the timed-card note does not promise an automatic revocation', () => {
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  assert(!/超时卡片后续再回答「拒绝」仍会关闭桌面控制/.test(readme), 'the README still promises an automatic revocation');
+  assert(/不会自动撤销/.test(readme), 'the README does not disclose that the spoken arm survives a late card answer');
+  return 'late card answers become user-question-reply messages; the spoken arm is not auto-revoked';
+});
+
 gate('the thin smoke can be switched off, and the choice persists', () => {
   // The smoke is decoration: it carries no state and the capsule is fully legible without it. So it
   // is the person's switch, on its own axis (any shape can have it), persisted like the palette.
