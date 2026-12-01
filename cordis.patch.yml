@@ -1,11 +1,10 @@
-# 御屏 · 桌面操控 — 一个包两行组件（与灵犀同构）。
-#   · /desktop 行（子路径）= 桌面操控工具，可单独关；provider 在前。
-#   · 裸名行 = 卡片 + 会话面板 —— client-modules 只从已挂载 loader 条目上发现 dsh.client，
-#     且强制一包一个 client 源，所以面板必须挂这一行；它的存在就是页签的开关。
-#     （漏写这一行 = 重启后面板页签消失，2026-10-15 实测过。）
+# dsh-native-uia —— 一行组件。
+#
+# 这一行是本包自己的 Host 半侧：桌面操控工具、本机状态服务与屏幕指示层。挂上它，
+# 本包才会被 client-module 扫描器发现（`dsh.client` 从 Loader 行挂载的那个包的
+# 清单里读，且行必须是包名本身，不能是子路径），浏览器半侧因此随它一起下发，
+# 面板作为 `plugins.bundle.config` 配置块渲染在本包自己的详情页上，不单独占一行。
+
 - insert:
     - id: native-uia
-      name: 'dsh-native-uia/desktop'
-
-    - id: native-uia-panel
       name: 'dsh-native-uia'

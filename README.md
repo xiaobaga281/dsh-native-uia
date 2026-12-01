@@ -1,432 +1,121 @@
-# dsh-native-uia — DeepSeek Harness 原生桌面操控插件
+# 御屏 · dsh-native-uia
 
-给官方桌面端（`@deepseek-ai/dsh-desktop`，本包在 0.2.0-rc.2 上验证）加 computer-use 能力。
-主观测通道是 **Windows UI Automation 控件树**，不是截图：纯文本模型就能操控桌面，
-截图只是 Canvas / 自绘界面的兜底支路。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.4**。
 
-## 为什么不是"配了多模态模型才给用"
+- 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
+- 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
 
-| 通道 | 每步成本 | 失效方式 |
+## 1. 能力一览（21 个工具）
+
+| 域 | 工具 | 做什么 |
 |---|---|---|
-| 像素回环（Anthropic CU / Operator / Copilot Studio） | ~4.8k token/步，2–5 s | 主题、字号、窗口移动、布局重排 |
-| 控件树回环（本插件） | 一次 snapshot 约 1.4k token，与屏幕分辨率无关 | 只在看不到树的应用上失效（Canvas、游戏、部分 Electron） |
+| 观察 | `computer_windows` | 列出顶层窗口（windowId、标题、矩形、前台标记） |
+| | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；`depth` 浅扫、`maxNodes`、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树） |
+| | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串找元素，回 ref 与中心坐标 |
+| | `computer_parse` | 控件树 + OCR 合并成带坐标的文字描述（Canvas/游戏兜底） |
+| | `computer_capture` | 窗口/屏幕截图（PNG，可裁 `region`） |
+| 动作 | `computer_act` | 对一个 ref 做一个 UIA 动作：invoke / set_value / toggle / select / **deselect / add_to_selection** / expand / collapse / scroll_up / scroll_down / **scroll_to** / **set_range** / focus / text_append；可选 `verify` 校验 |
+| | `computer_run` | 批次：先 `prepare_batch` 逐段校验（ref 是否仍有效、元素是否可用），再 `commit_batch`；`lazy` 逐段解析；重复看门狗（3 次落空 / 4 次重复即停）；`lazy:true` 时同批可混指针与键盘步 |
+| | `computer_wait` | 等元素出现/消失、名称/值变化、静止（`no_change`）、启用状态、窗口出现/消失/标题变化 |
+| | `computer_resolve_window` | 按 windowId / pid / 标题 / 正则 / 类名解析窗口 |
+| | `computer_replay` | 按名字回放已保存的配方（`names:"list"` 列出） |
+| 指针/键盘 | `computer_click` | 点击：`ref`（中心现算）或 `x/y`；左/右/中、双击/三击、修饰键、按压时长 |
+| | `computer_drag` | 按下—拖动—释放；`ref` → `toRef`，或任意 `x/y` 组合 |
+| | `computer_scroll` | 滚轮：`ref`（滚在元素中心）或 `x/y`、方向、格数、修饰键 |
+| | `computer_type` | 输入文本（≤ 4000 字）：键盘逐键或剪贴板粘贴（多行/非 ASCII） |
+| | `computer_key` | 组合键（如 `ctrl+s`、`alt+tab`），可重复、可按住 |
+| | `computer_mouse` | move（可给 `ref`）/ down / up / position |
+| 生命周期 | `computer_launch` | 启动应用：`app`（路径 / Windows 目录 / 应用执行别名 / App Paths / PATH / 开始菜单快捷方式）、`msAppAlias` 或 `uri` |
+| | `computer_close` | 只关闭本插件启动的窗口（含确认对话框） |
+| | `computer_window` | activate / restore / minimize / maximize / move / resize |
+| | `computer_clipboard` | read / write / clear；read 只在本轮自己按过 ctrl+c 后放行 |
+| | `computer_done` | 收尾：`summary`、`outcome`（done / blocked / failed）、`reason`、`note` |
 
-所以多模态是**支路**而不是**闸门**。截图片落盘成 PNG 并返回路径，由宿主自带的
-`read_image` 决定是否进模型——它已经有正确的路由能力判定（不在支持 image 的路由上
-拒绝写入历史），本插件不复制这套判定，也就不承担把图片塞进纯文本历史的后果。
+ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效；`root` 子树快照不升 revision，浅扫得到的 ref 在深挖期间仍然有效。批次里的 ref 都来自同一 revision。
 
-## 安装 / 卸载
+## 2. 工作方式
 
-### 拿到这个包的人怎么装
+**观察优先，像素兜底。** 大窗口先 `depth=4-5` 看骨架，再用 `root=<容器 ref>` 或 `find_text within=<容器 ref>` 只挖那一块——而不是把整个窗口 `maxNodes` 抬高；没有 UIA 的 Canvas/游戏走 `computer_parse` + 像素坐标。`computer_act` 默认后台投递；`pointerMode=auto` 时元素不支持 UIA 动作才落到真实光标点击，`foreground` 模式全部像素投递。
 
-1. **解压到一个稳定的目录**，不要放进 DeepSeek Harness 的安装目录（`resources\app.asar` 旁边）——应用更新或重装会把那里清掉。推荐：
-   - Windows：`C:\Users\<你>\.dsh\plugins\dsh-native-uia`
-   - 或任意路径，如 `D:\plugins\dsh-native-uia`
-2. 在该目录下执行：
+**节点树怎么读。** 每个节点一行：`ref 类型 "名称" 值 状态 [可做动词] 标志`。状态字段：开关是 `{On}`，选中是 `{选中}`，树节点是 `{Expanded}` / `{Collapsed}` / `{LeafNode}`，滑块是 `{40/0-100}`，列表是 `{滚动 0%/35%}`；`[cut]` 表示走到深度上限、这里就是该下钻的 ref。状态优先从快照缓存读，遇到只回空气的桥接 provider（资源管理器的 shell 项）才补一次实时读，整次快照最多 30 次。树"卡在一个空 Pane"时换 `view:"raw"`——ControlView 是给辅助技术裁剪过的树，raw 会把被藏起来的管道面板也吐出来（同一个资源管理器窗口实测 79 → 89 节点，且因为跳过整树物化，反而更快：731 ms → 523 ms）。
 
-   ```bash
-   node scripts/install.mjs install
-   ```
+**批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条，`DSH_NATIVE_UIA_RECIPE_KEEP` 可改），`computer_replay` 按名回放，参数可覆盖。
 
-   这个脚本只改 profile `package.json` 的两个键（`dsh.profile.bundles` 与 `dependencies`），
-   写入的是 **`link:<本目录绝对路径>`**，并在改动前留一份 `.bak-<时间戳>` 备份。
-   它从脚本自身位置推导安装路径，因此放在哪都能装，不依赖用户名或盘符。
-3. **重启 DeepSeek Harness**。重启后 `127.0.0.1:3099` 起控制页服务，会话视图出现「电脑操控」标签。
+**一个批次里可以混动作，但只有 lazy。** `lazy:true` 时同批可写 `click / double_click / right_click / hover / type / key / scroll / drag / wait` 与 UIA 动词，按顺序一段一段执行、共用同一套策略检查与"遇错即停"；指针步的 `ref` 在执行那一刻现算中心。这类批次**不存配方**——坐标是执行时的产物，回放会打到别处。非 lazy 批次遇到指针步直接拒绝并提示改 `lazy:true` 或拆开调用，一个键都不碰。
 
-需要 `node`（≥18）。若 `DSH_PROFILE` 指向非默认 profile，可显式指定：
+**指针吃 ref。** `computer_click / drag / scroll / mouse` 都收 `ref`（也可继续用 `x/y`），中心坐标由 worker 的 `describe` 现算，省掉调用方自己拿 rect 做算术、也避开"快照到点击之间元素挪了位"。
 
-```bash
-node scripts/install.mjs install      # 默认 ~/.dsh/profiles/desktop
-DSH_PROFILE=my-profile node scripts/install.mjs install   # 只写 profile 名也可以
+**应用笔记。** `computer_done` 的 `note` 写进 `~/.dsh/native-uia/notes/<app>.json`，下次对该应用的观察回话里注入（上限、去重、清洗）。
+
+**租约与收尾。** 每次工具调用续租约（默认 300 s，`DSH_NATIVE_UIA_LEASE_MS`）；工具调用静默 20 s 自动收尾（`DSH_NATIVE_UIA_IDLE_MS`）；Esc 随时停止本轮，停止后 1.5 s 内拒绝继续投递。
+
+## 3. 策略边界
+
+只有两态：放行 / 硬拒，没有交互式确认。
+
+- 硬拒类别：`shutdown`（关机/重启/注销及其程序名）、`exit`（退出应用、关窗口、Alt+F4、窗口关闭按钮）、`delete`（删除/清空类）、`loop`（看门狗）、`shell`（命令行与脚本宿主）。拒时回 `[已拦截 <工具>]` + 原因 + 替代建议。
+- 键盘硬拒：`win+l`、`alt+f4` 及关机组合键。
+- `computer_launch` 拒收 `shutdown / logoff / taskkill / psshutdown / restart / poweroff.exe`，以及解释器族：`cmd / powershell / pwsh / wscript / cscript / mshta / rundll32 / regsvr32 / reg / wsl / bash / wt / conhost / taskmgr / msconfig / mmc`。没有这一条，前面每一张表都能被一行命令行绕过去。
+- `computer_close` 只关本插件 `launch` 出来的窗口。
+- **这不是沙箱**：拒收靠名字表，可被改名的程序或命令行绕过。
+- 只读观察模式：`DSH_NATIVE_UIA_READ_ONLY=1`，所有投递类命令在 worker 咽喉点拒绝，观察命令照常。
+
+## 4. 指示层
+
+屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式）。可见状态两种：`acting`（银白呼吸）常驻，`stopped`（暖红）短暂显示（默认 1.2 s）后自动收起；`hidden` 整层收起。壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
+
+指示层是独立进程，坏掉只降级为日志，不影响桌面动作。呼吸由 **33 ms 的 `DispatcherTimer`** 驱动，且 `Tick-Pulse` 对不足 33 ms 的重复 tick 直接丢弃——所以**视觉更新上限约 30 Hz**（这是代码里唯一的确定数）。真实合成帧率由分层透明窗和 GPU 决定，代码不承诺、也不统计；诊断时开 `DSH_INDICATOR_RENDER_HOOK=1` 会把 WPF 的 `CompositionTarget.Rendering` 一并接上（实测能把 2560×1600 分层表面顶到 ~55 Hz 合成），`framesRendered` 仍然只数"推过更新的 tick"。
+
+调参（环境变量，物理像素）：`DSH_INDICATOR_RENDER_MS`（33）、`DSH_INDICATOR_PULSE_MS`（2400）、`DSH_INDICATOR_RING_PX`（26）、`DSH_INDICATOR_HALO_PX`（16）、`DSH_INDICATOR_HALO_ON`（1）、`DSH_INDICATOR_PILL_TOP_PX`（24）、`DSH_INDICATOR_IDLE_MS`（120000）、`DSH_INDICATOR_STOPPED_MS`（1200）、`DSH_INDICATOR_PUMP_MS`（250）、`DSH_INDICATOR_RENDER_HOOK`（0）、`DSH_INDICATOR_DPI_AWARE`（1）。
+
+## 5. 安装与配置
+
+```powershell
+# 在本目录
+npm run install-plugin   # 把本包注册进 ~/.dsh/profiles/desktop/package.json（bundles + dependencies），留时间戳备份
+npm run status           # 查看 bundle / dep / panel 状态
+npm run uninstall-plugin
 ```
 
-### 本机维护
+运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）。面板（插件详情页的「御屏」配置块）可切换投递方式、氛围光、胶囊样式、薄云，并显示监听 / 只读 / 租约 / 空转四行事实；改完立即生效并持久化。
 
-```bash
-node scripts/install.mjs install     # 写入 profile 的 bundles + dependencies，自动备份
-node scripts/install.mjs status
-node scripts/install.mjs remove      # 只删自己那两条，其它条目不动
+本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 worker / mode / theme / style / mist / kill），只答 JSON。
+
+**DSH 插件市场。** 本包内含一份格式 1 的插件索引（`market/index.json` + `market/icon.svg`），发布后即可作为 DSH 的索引源：插件 → 实验性插件 → 打开「自定义插件索引」→ 发现 → 添加索引源，填 `https://cdn.jsdelivr.net/npm/dsh-native-uia@latest/market/index.json`。索引列出 0.6.0 起的版本，安装走 npm。
+
+## 6. 验证与打包
+
+```powershell
+npm run check                         # 静态闸门 93 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
+node scripts/smoke.mjs                # worker 启停与 ping
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
+node scripts/regression-tools.mjs     # 工具面回归
+node scripts/regression-quality.mjs   # 渲染质量
+npm pack                              # → dsh-native-uia-0.6.4.tgz
 ```
 
-安装后**重启 DeepSeek Harness**。重启后插件在 `127.0.0.1:3099` 起一个控制页服务，
-会话视图里出现「电脑操控」标签（iframe 嵌本地服务，与 LSE 插件同构）。
-
-端口被占用时插件拒绝激活（这个绑定同时是本机单实例锁）；宿主日志会给出失败原因。
-
-## 模型看到的工具
-
-| 工具 | 作用 |
-|---|---|
-| `computer_windows` | 列出可见顶层窗口，拿 `windowId` |
-| `computer_snapshot` | 读控件树 → 短 ref（`e1`…）+ `revision`；新快照作废旧 ref。`depth` 可选（缺省 = worker 默认 30，近全深），先 depth=4-5 看骨架再深挖 |
-| `computer_find_text` | 按文本找元素，不必拉整棵树：命中项带 **`ref`** + 可点中心坐标 + `by` 描述符，按"能不能点"排序；结果头部带前台窗口/焦点观察（`focusInWindow` 标注焦点是否在本窗） |
-| `computer_act` | 单动作：invoke / set_value / toggle / select / expand / scroll / focus |
-| `computer_run` | **一次调用批量执行**，逐步本地校验，失败即停并报 `performedCount`；结果尾部带四态批次汇总（通过/失败/校验未命中/未执行），批次期间出现新窗口会警示 |
-| `computer_wait` | 等条件而不是猜 sleep |
-| `computer_resolve_window` | 按 pid/title/class/titleRegex 解析或等待窗口，拿当前 `windowId`（窗口重开、改标题后的重新定位） |
-| `computer_capture` | PNG 截图：`scope="window"`（默认，PrintWindow + `PW_RENDERFULLCONTENT`）或 `scope="screen"`（**整个桌面，含所有显示器**） |
-| `computer_launch` / `computer_close` | 启动并按需关闭**本插件自己开的**窗口 |
-| `computer_replay` | 回放成功批次的配方；元素按描述符重绑定，布局漂移后仍能跑 |
-| `computer_type` | 输入文本：`via="keyboard"`（默认）逐字符投递，或 `via="clipboard"` 一次粘贴——覆盖用户剪贴板且不恢复，长文本（>500 字）或含换行建议用 |
-| `computer_done` | 收尾宣告：`outcome: done/blocked/failed` + `reason`，立即收起指示层；blocked/failed 表示受阻/放弃，不显示"已完成" |
-
-### find_text 的排序：按"能不能点"
-
-2026-10-18 真机实测（打开 DSH 设置→花费并截图）暴露：搜"设置"时，**agent 自己的对话正文**
-（Text 节点，全部 offscreen）抢占了前 5 名，真正的 `MenuItem "设置"` 排第 6；搜"花费"时，
-侧栏会话标题（TreeItem）压在 `Button "花费"` 前面。原因是旧的排序只区分"容器/非容器"。
-
-现在按固定优先级排（同一档内保持扫描顺序）：
-
-| 档 | 条件 | 理由 |
-|---|---|---|
-| 0 | Button / MenuItem / Tab / CheckBox … 且有可用 pattern | 真正的命令控件 |
-| 1 | 其它带可操作 pattern 的类型 | 少见但能点 |
-| 2 | 其余（如纯 Text） | 可读，不可点 |
-| 3 | TreeItem / ListItem / DataItem | 侧栏会话行：是导航，不是目标 |
-| 4 | Pane / Document / Window / Group | 点它只是聚焦窗口 |
-| 5 | `isOffscreen: true` | 不滚动就点不到，绝不能排在可见元素前面 |
-
-**`Text` 不算可操作**——它带 `Text` pattern，若算作可操作，聊天记录里每一段都会和真控件抢位。
-
-同时**每个命中都签发 `ref`**：此前 find_text 只给坐标和 by 描述符，而 `computer_act` 只收 ref，
-导致搜索结果只能退化成物理 `computer_click`（移动真实鼠标）。现在 `computer_act ref=eN` 可直接接。
-
-### 截图：单窗口 vs 整屏
-
-早先只能截**单个窗口**，屏幕上的其它东西（第二个应用、别的进程的对话框、任务栏、副屏）在模型眼里
-根本不存在——这就是"设备屏幕截不全"。现在两条路：
-
-| scope | 截什么 | 实现 |
-|---|---|---|
-| `window`（默认） | 一扇窗口，可在后台、不被遮挡 | `PrintWindow(PW_RENDERFULLCONTENT)`，失败退 `PrintWindow(0)`，再退屏幕 BitBlt |
-| `screen` | **整个虚拟桌面**（多显示器、负原点都算） | `StretchBlt` 从虚拟屏原点整块拷贝，HALFTONE 缩放着色让缩小后的文字仍可读 |
-
-两者都会回传 `coordinateMap`（`screenX = <原点> + imgX * <scale>`），可直接喂 `computer_click`。
-
-**`maxDim` 是"长边上限"，不是目标宽度**。它按比例同时缩宽高：1941×1243 的窗口传
-`maxDim=1600` 得到 1600×1024（scale 1.2131），比例不变、不裁剪。默认值：
-
-| scope | 默认 `maxDim` | 结果 |
-|---|---|---|
-| `window` | **0（原生 1:1）** | 窗口真实像素，scale = 1，坐标直接等于屏幕坐标 |
-| `screen` | **0（原生 1:1）** | 桌面真实像素（本机 2560×1600），坐标可直接点 |
-
-两个 scope 都默认原生：缩小后的截图会静默损害可读性（小字糊掉）并引入缩放系数——"看起来被裁掉"
-往往就是缩放造成的错觉。要省 token 时显式传 `maxDim`（如 1600）。
-
-### 整屏截图会临时隐藏御屏自己的浮层
-
-指示层是**always-on-top** 的 WPF 窗口，所以桌面 GDI 抓屏会**正确地把御屏自己录进去**：顶部
-"御屏·正在操控"胶囊 + 四周紫色光晕。这既是污染证据，在截图预览打开时还会递归拍到"截图的截图"。
-
-现在 `scope="screen"` 走 `ActivityWindow.withoutIndicator()`：先把指示层切到 `hidden`，等一个
-WPF 调度轮次（50 ms）让 HWND 真正不可见，再采样桌面，最后**立刻恢复原来的 phase**（`acting`
-或 `stopped`）。实测同一块屏，有浮层 1,068,169 字节 / 无浮层 966,504 字节，像素确有差异，
-恢复后 `visible=true`，整个隐藏→采样→恢复耗时约 330 ms。
-
-`scope="window"` **不做**这个切换：`PrintWindow(hwnd)` 只渲染该窗口，本来就不含浮层，为它隐藏
-只会让人看到一次无谓的闪烁。
-
-**屏幕尺寸一律实测，绝不硬编码**：`GetSystemMetrics(SM_XVIRTUALSCREEN..SM_CYVIRTUALSCREEN)` 取虚拟屏
-原点与尺寸，失败退主屏 metrics，再失败退 `Screen.PrimaryScreen.Bounds`，三者都测不到就报
-`screen_unknown` 而不是猜一个 1920x1080——猜错会让每次坐标归一化都静默偏到别处。`capture_screen`
-的返回里带上实测的 `screenRect`，模型能直接看到真实分辨率。
-
-## 速度与准确性（2026-10-17 实测调优）
-
-### 先说结论：坐标是准的，错在"选了谁"
-
-同一台机器上实测坐标链路**误差 0 像素**：`SendInput` 绝对坐标请求 `(530,392)`，光标读回
-`(530,392)`；五个测试点（含 2400,1500 屏幕角落）全部 0 偏差。150% DPI 下 worker 走
-PerMonitorV2 + `MOUSEEVENTF_ABSOLUTE|VIRTUALDESK` 归一化，这条换算是对的。
-
-所以"agent 老是点不准"的真因在**语义**：模型拿到的是对的坐标，但**选错了元素**。三个具体陷阱：
-
-| 陷阱 | 现象 | 修法 |
-|---|---|---|
-| 容器排第一 | 搜"插件"时，窗口自身的 `Pane`/`Document`（1941x1243）先命中，点它只是聚焦窗口 | find_text 按可操作性排序，容器排最后并标注 `←容器，click 只会聚焦窗口` |
-| 同名不可分 | 窗口里有 2 个 `Button "新建会话"`，`by` 只带 name+type，`FindFirst` 永远给第一个 | `by` 携带 `nth`（第几个）/`nearPoint`（离哪最近），同名元素各自可寻址 |
-| 静默无效 | `invoke` 一个没有 InvokePattern 的 Pane 返回成功，模型以为点中了 | before===after 时明确回话"没有观察到任何状态变化"，并指向 find_text |
-
-`nth` 实测有效：同为 `by={name:"新建会话",controlType:"Button"}`，`nth=1` 解析到
-`_2H3hWW_brand`（侧栏顶部），`nth=2` 解析到 `_2H3hWW_newSession`（新建按钮），是两个不同控件。
-
-### 速度
-
-snapshot 是热路径，成本几乎全在**跨进程 COM 往返**上，不在数据量：一个节点的
-`$el.Current` 之后每个属性访问仍是一次往返，加上 `GetSupportedPatterns` 一次，实测
-13.6 ms/节点。四处改动把它降到 **7.4–8.1 ms/节点**（同窗口、同 200 节点）：
-
-1. **属性只读一次**——`Name`/`ClassName`/`ControlType`/`IsOffscreen`/`AutomationId`/`IsEnabled`
-   先落到局部变量再组节点；旧代码把 `AutomationId`/`IsEnabled`/`IsOffscreen` 各读了两次。
-2. **模式集合按签名缓存**——同一控件类型的模式集合高度重复，命中后跳过字符串正则与去重。
-3. **默认节点预算 300 → 200**——尾部多半是模型从不操作的窗口装饰；截断时会明说，并指出
-   三条出路（收紧过滤、用 `find_text`、提高 `maxNodes`）。
-4. **渲染只留可操作模式**——`ScrollItem,Transform,ItemContainer` 这类对"能不能点"无影响，
-   从渲染里去掉让树小约 28%（300 节点：7075 → 5107 token）。
-
-**2026-11-18 再提速：一次跨进程调用物化整树**。Snapshot-CacheRequest 属性清单 7 → 27
-（+RuntimeId +19 个 Is*PatternAvailable，另加 Value/Toggle/RangeValue/ExpandCollapse 四个 pattern 对象），
-新增 Subtree 作用域请求：`GetUpdatedCache(Subtree)` **一次跨进程调用物化整树**（实测 0.10–0.16 ms/节点，
-对照 Activate+FindAll ~1.5、逐子 walker ~4.4），内存计数队列递归 emit，失败/超限回退原 walker 路径。
-同窗口 300 节点实测：9.16/9.85 → **2.065/2.41 ms/节点（约 4×）**，snapshot 墙钟 2749/2956 →
-619/723 ms（目标窗是活跃应用，稳定态略高于 2 ms/节点的示例线，在基线噪声 ±20% 区间内）。3000 节点
-硬上限保留——GetUpdatedCache 的整树成本在检查前已经付过，它是止损不是限费。`find_text` 同轮缓存化
-（独立 CacheRequest + `$c.Cached` 读值，live 回退兜底）：827/548 → 293/355 ms。`computer_snapshot`
-新增可选 `depth`（透传 worker `maxDepth`，缺省 = worker 默认 30）：建议 depth=4-5 先看骨架，再用
-find_text 或提高 depth/maxNodes 深挖。
-
-准确性上多了一行**可操作摘要**：快照头部先列 `ref "名字"`（实测 200 节点里 66 个），模型常常
-直接挑中目标去 `computer_act`，不必在整棵树里扫。`compact: true` 进一步压缩名字与值。
-
-顺带修掉一个**既存崩溃**：`Evict-ForReservation` 与 `PatternsOf` 会用 `$null` 去索引 Hashtable，
-抛 `Key cannot be null`，表现是**整个 snapshot 偶发 internal_error**——只在触发淘汰或遇到
-"无名字也无 Id 的模式"时出现，所以随手跑测试永远看不见。两处都改成 `ContainsKey` 先行。
-
-## 架构
-
-```
-cordis apply()  ──►  src/tools.js   模型面工具 + defineTool
-                    src/guard.js    唯一的策略判定点（含 classifyKeys/classifyBatch/classifyLoop，worker 不含策略）
-                    src/worker-client.js  stdio JSON-lines，ASCII 转义
-                    src/dashboard.js     127.0.0.1 控制页 API/SSE
-                    worker/uia-worker.ps1  PowerShell 5.1 + System.Windows.Automation
-                    worker/ps-stdio.ps1    两 PS 进程共享的 stdio JSON 框架（dot-source，Send-Ok/Send-Err 留在各自宿主）
-```
-
-worker 是**独立进程**：UIA 调用能阻塞，进程内跑会拖死宿主事件循环；官方
-`dsh-host-directory-picker-native` 出于同一理由也把 Win32/COM 调用放进子进程。
-零新增依赖（无 koffi、无 npm 安装、无编译），所以不需要 `allowBuilds` 审批。
-
-批量动作走两阶段：`prepare_batch` 只解析描述符不做任何事，Node 侧经 `guard.classifyBatch`
-逐条过策略（先查防循环，再查逐步策略），全绿才 `commit_batch`（带 `revision`，不匹配就
-0 动作拒收）。控制页的 PAUSE/KILL 不靠约定，卡在 `worker.call()` 这个所有输入的必经点上；
-只读观察模式（激活时 `DSH_NATIVE_UIA_READ_ONLY=1` 置位）也在同一个咽喉点、claim 之前拒绝
-全部投递类命令（`read_only_mode`，不点亮指示层），观察命令照常。
-
-## 屏幕指示层（顶部居中胶囊）
-
-指示层由 `worker/indicator-server.ps1` 绘制，`src/activity-window.js` 驱动，**只有一个所有者**
-（`index.js`；工具层不碰它——这条不变量由 `verify.mjs` 的闸门守着）。**只有两个可见状态**：
-
-| 相位 | 什么时候 | 胶囊文字 |
-|---|---|---|
-| `acting` | 一个会改动桌面的动作开始 | 御屏 · 正在操控（淡紫） |
-| `stopped` | 控制页终止 / Esc / `computer_done` | 御屏 · 已停止（红），1200 ms 后收起（`DSH_INDICATOR_STOPPED_MS` 可调） |
-
-> 曾经有一个"暂停"态（`waiting`：御屏 · 等待确认，琥珀）——控制页的 PAUSE 按钮早已移除，
-> 后端调用点也随之不存在，于是**整个暂停能力被删掉了**，包括 `store.paused`、`pause`/`resume`
-> 两个命令和渲染端的等待相位。停手由**终止**和 **Esc** 承担：二者都把 `killed` 闩住，下一个
-> 试图落盘的动作会在 `worker.call()` 咽喉点被拦下并回话（这一次拦截同时清除闩锁）；
-> **再下一个动作会自动重启 worker**
-> （这是既有设计，见 `verify.mjs` 的相应闸门）。要彻底关掉，用宿主"插件"页的组件开关。
-
-指示层进程崩溃不需要人工干预：Node 侧懒启动会在下一次指示层命令（下一次动作的
-`claim`、心跳或收尾）自动重新派生进程，退出事件以 warn 级写进面板日志。（实测过一次
-WPF 合成线程 COM 崩溃：WER 1001，`DUCE.Channel.SyncFlush`，Node 只看到 exit 2。）
-
-租约与心跳分工不同（各由 `verify.mjs` 闸门钉住）：**租约**（默认 300 秒，`DSH_NATIVE_UIA_LEASE_MS`
-可覆盖）只被**真实工具调用**续——动作 `claim`、只读观测（`snapshot`/`windows`/`capture`/`parse`/
-`find_text`）`observe`；它到期就是"模型忘了调 `computer_done`"的自动收尾兜底：静默的 run 必在
-租约内以红色「已停止」熄灭，不会永生。曾有的设计让 30 秒心跳顺手续租，胶囊就再也停不下来了。
-**心跳只喂渲染层**（防 think gap 期间指示层的 `idleHideMs` 看门狗先收 capsule），不续租；一个命令
-真正在飞时（busy）过期自动推迟而不是硬收。**只读会话本身不会点亮指示层**：`observe()` 只对
-已经在跑的 run 生效。
-
-**空闲自熄**（默认 20 秒，`DSH_NATIVE_UIA_IDLE_MS` 可覆盖）是租约之内更快的一层：18 个工具全部
-经 `registerTools` 里同一个包装器 `touch()`，所以"模型还在不在动桌面"只判定一次。模型停止调用
-工具后倒计时开始，到点即以 `finishRun` 收尾——这正是"agent 用完御屏不会主动关闭"的修复。它
-**不续租**（与心跳同理，由闸门钉住），并且只在 `store.running === true` 时武装，只读会话不会
-为一个不存在的 run 安排收尾。显式 `computer_done` 会解除计时器并把 `target` 清成 `null`，所以
-"完成"之后面板不会再挂着上一轮的目标窗口。
-
-Esc 由**指示层进程**感知（它常驻且空闲，毫秒级应答），worker 只在指示层不可用时兜底。两个通道
-都读 `GetAsyncKeyState` 的**低位**（"自上次查询以来按过"）而不只是高位（"此刻是否按住"）：
-轮询间隔 40 ms 时，一次短于间隔的轻点也不会被漏掉——这是"点 ESC 停止很慢"的修复。
-
-## 策略边界（按"开发自用"设定）
-
-硬拒、且**不可批准**：系统关机/重启/注销、退出程序、破坏性删除。
-被拒的步骤在 `commit_batch` 之前就被拦下，`performedCount=0`。
-`computer_close` 只允许关闭本插件启动的窗口。
-
-窗口的**关闭按钮**（`关闭` / `Close` / `✕` / `×`）与 `Alt+F4` 同级：invoke 它等于结束整个应用，
-所以归入 exit 一并拦住。这条是补上的漏洞——早先的模式只认"退出程序/关闭程序"这种长短语，而真实
-UIA 树里窗口关闭按钮就叫"关闭"，于是最顺手的绕过方式一直躺在策略边界之内。不误伤 `取消`、`确定`、
-`最小化`/`最大化` 以及"关闭对话框"这类正常操作（闸门同时钉住"必须拦住"和"不得误伤"两侧）。
-
-已知未覆盖的口子，不假装：模型仍可让目标应用自己触发删除（例如选中后按键盘），
-也可通过 `launch` 起一个能关机的程序再用输入操作它——`shutdown.exe`/`logoff`/
-`taskkill` 这几个名字已进拒收表，但这是**名字表**，不是能力沙箱。要真边界请把它
-当"防手滑"而不是"防对抗"。
-
-## 验证
-
-```bash
-node scripts/verify.mjs       # 静态闸门：解析、策略、契约、两态、心跳不续租、Esc 走指示层、工具与 worker 能力对齐、SSE 扇出防护
-node scripts/check-lease.mjs  # 指示层行为：租约/心跳/观察续租/终止重启/探针静默/静默自熄（不需要桌面）
-node scripts/smoke.mjs        # 只读真机：spawn worker、树、find_text、指示层 escape_pressed、截图、负测
-node scripts/verify-live.mjs  # 重启宿主后：向运行中的插件进程要 /api/state 并断言（含「契约横幅」= 加载的是哪一代代码）
-```
-
-离线跑用的是 `defineTool` 的结构化桩，因此**参数 DSL 的真校验只有在宿主里加载插件才算数**；
-输入路径的端到端验证放在 `node scripts/smoke.mjs`（只读）与 `node scripts/verify-live*.mjs`（真机）。
-
-## 发布包
-
-```bash
-npm pack      # → dsh-native-uia-0.2.0.tgz（package/ 为根）
-```
-
-包内即 `files` 列表 + `README.md` + `LICENSE`：`src/`、`worker/`（含 `bin/ocr.exe`）、`web/`、`client/`、`scripts/`、`locale/`、`icon.svg`、`cordis.patch.yml`。
-
-源码仓库：<https://github.com/xiaobaga281/dsh-native-uia>
-
-## 变更记录
-
-### 0.2.0
-
-围绕"点不准 / 截不全"的一轮实测修复（同机实测数据见各节）：
-
-- **`find_text` 结果按可点击性排序**：命令控件 → 其它可操作 → 文本 → 侧栏导航行 → 容器 → 屏外。
-  之前搜"设置"会被 agent 自己的对话正文（Text、屏外）淹没，真正的 `MenuItem` 排到第 6。
-- **`find_text` 每个命中签发 `ref`**：此前只给坐标和 by 描述符，而 `computer_act` 只收 ref，
-  搜索结果只能退化成物理点击（移动真实鼠标）。
-- **同名元素可单独寻址**：`by` 支持 `nth`（第几个）与 `nearPoint`（离哪最近）。窗口里两个
-  `Button "新建会话"` 之前永远只能命中第一个。
-- **`computer_act` 的无效动作判定改为能力表**：以前用 `before === after`，而按钮没有 Value，
-  导致每个正常按钮都被误报"没有状态变化"。
-- **整屏截图 `scope="screen"`**：此前只能截单窗口，桌面其余部分对模型不存在。
-- **整屏截图时临时隐藏御屏浮层**：指示层是 always-on-top，GDI 抓屏会把它自己录进去
-  （顶部胶囊 + 紫色光晕），预览打开时还会递归拍到"截图的截图"。现在隐藏 → 采样 → 立即恢复。
-- **截图默认原生 1:1**：`maxDim` 是"长边上限"而非目标宽度；默认不再静默缩放。
-- **`prepare_batch` 校验动作名**：`fly` 之前能通过 dry run，直到 commit 才报错；大小写也统一。
-- **`computer_wait` 缺目标时立即报错**：以前要空等整个超时，再回一个误导性的 `element_gone`。
-- **修既存崩溃**：淘汰与模式缓存用 `$null` 索引 Hashtable，会让整个 snapshot 偶发 `internal_error`。
-- **安装脚本可移植**：安装路径从脚本自身位置推导，不再写死某个用户目录；`DSH_PROFILE`
-  支持 profile 名或绝对路径两种写法。
-
-闸门：`node scripts/check-lease.mjs` / `node scripts/verify.mjs`（59 项）/ `node scripts/smoke.mjs`（11 项）全绿。
-
-**2026-11-15 体验审查优化**（评审发现逐条修复）：
-
-- **动作名大小写归一**：`classify` 首行统一转小写，`computer_act`/`computer_run`/`computer_replay` 与定位消歧四个消费路径共用同一判定，`Invoke`/`INVOKE` 等大写写法不再绕过屏蔽；MUST FIRE 闸门补 3 条大写用例。
-- **键盘组合纳入同一屏蔽管道**：guard 新增 `classifyKeys`（`win+l`→shutdown、`alt+f4`→exit），`computer_key` 改调它，拒绝文案与类别统一维护。
-- **Esc 终止语义如实**：判停收尾补 worker 关停，与控制页终止顺序对齐；`worker_dead` 与"用户已终止"分开回话，被终止批次已完成动作不回滚、配方不落盘，后续步骤显示"未执行"，run 与 replay 表述统一。
-- **激活不再阻塞在冷启动**：激活期 worker 握手改后台执行，失败仅写 warn 日志，下一次桌面命令自动重试派生。
-- **state 类 SSE 事件携带真实数据**：target/windows/tree/killed/running/busy/pointerMode 各帧带面板可直接渲染的载荷，控制页就地补丁不整体刷新（不冲掉 policy/stats），并新增闸门钉住帧形状与消费分支。
-- **能力表诚实化**：NEEDED 删除 worker 拿不到的 `LegacyIAccessible`/`ScrollItem`，focus 整键移出（无需 pattern）；校验未命中的警告区分"未送达"与"已送达但可能未生效"。
-- **截断名字不再进配方**：worker 对被截断的元素名补发未截断全名；保存与回放统一走 `recipeBy`（超长取前缀 + `nameExact:false`），回放中途重定位的新选择器也写回配方。
-- **`find_text` 大窗口不丢结果**：超时/上限改为截断标记，返回 `matchedTotal`/`truncated` 并提示"命中总数 N 个，只返回了前 M 个"；无名 Edit/Document/Text 改用 ValuePattern 读值（旧路径恒空）。
-- **worker 快路径诚实化**：`descriptor_match` 重枚举确认效果，回归断言按新语义钉住。
-- **快照与动作提速**：worker 共享 Snapshot-CacheRequest 缓存走树（实测 9.8/8.6 → 7.7/7.4 ms/node）；pattern 对象按 ref 缓存，act 三段探测共享一次 `GetCurrentPattern`；删除恒空路径的 `Marshal.ReleaseComObject`。
-- **步边界查 deadline**：批次每步边界与 verify 前检查超时，到点即停不再拖满整个命令。
-- **多窗口批次提前拒绝**：prepare 检测到批次内 revision 变化即报 `multi_window_batch`（dry run 阶段拒绝），不再"prepare 必过、commit 必死"。
-- **批次错误给自纠指引**：commit 失败按 worker 实际错误码（stale_revision/revision_mismatch/descriptor_unresolved/unknown_window/worker_dead）翻译指引并写步骤记录。
-- **校验未命中如实回话**：`computer_act` 校验未命中时步骤记 `verify_failed`，回话注明"动作已送达，勿直接重试"，附用 `find_text` 重新定位的出路。
-- **close 先验边界**：`computer_close` 对不在窗口列表的 windowId 直接报错（不记 blocked）；拒绝非本轮认领的窗口时注明"不是本插件本轮启动的"。
-- **在飞批次不被空闲收尾腰斩**：空闲定时器拆出 `fireIdle`，busy 期间重排一次；`finishRun` 区分 idle（静默超时）与 done（模型宣告完成），idleMs 加 NaN 守卫与下限钳制。
-- **超时显式可控，launch 超时可救**：act/prepare_batch/commit_batch/wait/launch/resolve_window 显式透传 `timeoutMs`；launch 超时后按应用叶名补查一次，命中补挂 owned 并回话确认。
-- **降级定位可见**：degraded 步骤行内显示"定位=阶梯(分数%)"；定位备注合并提交现场重解析（优先）与预检两级并标注阶段。
-- **resolve 回执标注窗口状态**：显示前台/不在前台、已最小化，并附"建议先最大化再取坐标"。
-- **可操作摘要更可用**：摘要项为完整 ref + controlType + 名称，附中心坐标（可直接填 `by.nearPoint` 消歧）。
-- **`computer_parse` 与 `find_text` 同序**：UIA 段改用同一可点击性排序与 ACT_VERBS 过滤，标题措辞与过滤集合绑定。
-- **`computer_wait` 补 `no_change`**：工具描述补充"等界面稳定"条件及一行示例。
-- **回放补指针模式**：replay 的 commit_batch 带 `mode: pointerMode`，与实时路径一致。
-- **共享常量单源**：`PASS_THROUGH`/`OCR_COVER`/`NAVIGATION`/`COMMANDS` 提为模块级导出，find_text 的容器表与 measure-parse 复用同一来源，消除逐字拷贝。
-- **worker 死命令清理**：删 Cmd-Foreground/PointerState/PointerMove/TextCaret 与 Cmd-Hide/Cmd-State，指示器命令契约收缩为 show/beat/phase/shutdown/ping。
-- **Cmd-Ping 改权威测量**：调用 `Get-VirtScreen` 取屏幕尺寸，无 DPI 错位；"不许硬编码分辨率"闸门扩到 Cmd-Ping。
-- **worker 脚本加 UTF-8 BOM**：无 BOM 时 PowerShell 5.1 按 GBK 误读中文字面量，会吞掉收尾引号使 worker 整体无法解析；加 BOM 后 parseErrors=0，固定中文文案改由 Node 侧渲染。
-- **控制页修正**：重扫按钮真扫描（复用观察通道，续租不点亮新 run）；输入框内 Esc 保留本地取消语义，不再误杀 run；删恒为 0 的"缓存"统计、无使用者的 .pill CSS、MODE_ZH 死键；approve 化石命名改 `pending.ack`；截图去死参数，改"最新截图"无条件刷新。
-- **verify 自报闸门总数**：汇总行由脚本输出"N gates: …"，数字不再手写漂移；Esc 轮询注释与实际 40 ms 对齐（数字本身仍由闸门直接钉住）。
-- **测试脚本去重**：三份"读源码→剥 import→注桩"的逐字拷贝抽为 `scripts/lib/load-tools-source.mjs`，regression-quality/regression-tools/measure-parse 各改一行调用。
-
-闸门：`node scripts/verify.mjs`（59 项）/ `node scripts/check-lease.mjs` 全绿。
-
-**2026-11-16 唯一体系收口**（评审遗留项逐条落地）：
-
-- **stdio 框架抽成共享文件**：新建 `worker/ps-stdio.ps1`，worker 与指示层两 PS 进程改为 dot-source
-  同一份 10 个共享函数（Esc/JsonOf/OneLine/Err/ArgOf/IntArg/StrArg/BoolArg/Dict/Split-Err）；
-  Send-Ok/Send-Err 写各自宿主的 stats 并带各自装饰，有意留在宿主。其中 Split-Err 统一取 worker
-  超集版——指示层对 COM 类错误的响应码由"一律 internal_error"变为分流 `element_gone`/`uia_error`
-  （显式声明的行为变更）；Dict 统一取 worker 宽松版，指示层三个调用点全部先有 IDictionary 守卫，
-  可观察行为不变。
-- **批量策略预检单入口**：`guard.classifyBatch` 收编 `computer_run`/`computer_replay` 两处内联
-  for+classify 循环，首个 deny 携带 index；拒绝回话与步骤记账逐字不变。verify 补负向正则钉住
-  "内联循环不得回流"。
-- **屏幕测量口径收尾**：`Cmd-Ping` 删除无消费方的 `logical` 死字段（src/ 与 web/ 全无引用）；
-  "不许硬编码分辨率"闸门扩两条——Cmd-Ping 函数体剥注释后不得出现 logical，全文件 `.Bounds` 次数
-  必须与 `Get-VirtScreen` 块内相等且 >0（回退链之外零调用点）。
-- **死能力文案清零**：worker 日志前缀 `pointer_state:` → `pointer:`；Esc 轮询旧文案 120 ms 改
-  40 ms（频率叙述 ~8×/s → ~25×/s），与实测轮询一致。verify 补负向断言：指示层 dispatch 表不得再出现
-  `hide`/`state` 条目，activity-window.js 与 index.js 无对应调用——"phase 是唯一隐藏入口"钉成显式不变量。
-- **Cmd-Describe 读 ref 缓存**：描述符直接取 ref 记录缓存（与 Cmd-PrepareBatch 同语义），只有
-  rebound 换元素分支实读元素；describe 的第二次跨进程往返代价消失（Node 侧调用点不动）。
-- **指示层 subtext 携带批次进度**：新增 `composeSubtext(store)`——「目标应用名 · 最近一步 label（N 步）」；
-  计数取 `counters.stepsRun` 而非 `steps.length`（steps 有 200 条 trim 上限，取长度会让长跑进度
-  永远停在 200）；无目标/无步骤时保持旧行为。check-lease 新增第 10 节钉住六类发送点全链路透传。
-- **控制页双目标真值源收口**：`targetWid()` 注释声明服务端 target 帧 + `S.localTarget` 乐观回退为
-  有意保留；`applyPartial` 与 `applySnapshot` 在 target 为空时清 `S.localTarget`，修掉
-  `computer_done` 清目标后面板仍挂旧目标的残留。
-
-闸门：`node scripts/verify.mjs`（59 项）/ `node scripts/check-lease.mjs` / `node scripts/regression-tools.mjs`（5/5）/
-`node scripts/regression-quality.mjs`（13/13）/ `powershell scripts/regression-worker.ps1`（156/156）全绿。
-
-**2026-11-18 速度能力质量进阶**（评审意见逐条落地）：
-
-- **快照一次性缓存子树**：Snapshot-CacheRequest 属性清单 7→27（+RuntimeId +19 个 Is*PatternAvailable，
-  另加 Value/Toggle/RangeValue/ExpandCollapse 四个 pattern 对象，闸门钉 IsInvoke+RuntimeId），改用
-  `GetUpdatedCache(Subtree)` 一次跨进程调用物化整树、内存计数队列递归 emit（弃 FindAll 方案——实测慢 15×）；
-  3000 节点硬上限保留，定位为「止损不是限费」；失败/超限回退原 walker 路径（回退 catch 有闸门钉住），emit
-  统一进 Build-SnapshotNode，过滤/maxNodes/maxDepth/siblingLimit/partialReasons 逐节点容错契约不变；
-  Cached-ValueOf 仅快照路径启用缓存值，act/wait/verify 保持活读。实测同窗口 300 节点：9.16/9.85 →
-  **2.065/2.41 ms/节点（约 4×）**，snapshot 墙钟 2749/2956 → 619/723 ms（≤800 阈值过）；稳定态略高于
-  2 ms/节点的示例线——目标窗是活跃应用、在基线噪声 ±20% 区间内，如实报告。
-- **`computer_find_text` 缓存化**：独立 Find-CacheRequest（不与快照请求共享，防同线程互踩），Activate
-  作用域内 FindAll 直接读 `$c.Cached`，失败回退原 live 路径（词样共存，闸门钉住）；AutomationElementMode=Full
-  保活 ref；顺带修掉 Activate 返回值污染函数输出流的问题（`[void]`）。实测 findTextMsP50 827/548 →
-  293/355 ms（约 2×）。
-- **`computer_snapshot` 加 `depth`**：可选 INT 透传 worker `maxDepth`；缺省时键被 JSON.stringify 丢弃，
-  worker 保持自身默认 30（近全深，非无限）；description 补「depth=4-5 先看骨架 → find_text 或提高
-  depth/maxNodes 深挖」的浅→深节奏，截断提示补 depth 出路。零 worker 改动。
-- **观察头部**：snapshot/find_text 结果附前台窗口（title/class/pid/app/isTarget）+ FocusedElement
-  （controlType/name/pid/app）+ `focusInWindow`（pid 比对，advisory）；焦点探测受预算软约束（预算 ≤150ms
-  跳过）、try/catch 容错缺省不带字段；Node 侧 observationLine 渲染（全部 str() 截断），焦点不在本窗时
-  提示先 `resolve_window` 或带 windowId 聚焦。真机验证前台/焦点/focusInWindow=true 全部正确。
-- **`computer_type` 加剪贴板通道**：`via: "keyboard" | "clipboard"`——clipboard 走 Set-Clipboard（争用
-  重试 1 次，失败 `clipboard_failed`）+ ctrl+v（复用 Cmd-Key 管道），键盘路径语义不变；非法 via 报
-  `bad_arg`（负测钉住）；description 明示「覆盖用户剪贴板且不恢复、长文本（>500 字）或含换行建议
-  clipboard」并给 value_equals 判据指引。真机投递用例不入 smoke.mjs（其只读契约），放独立 opt-in 脚本
-  `scripts/verify-live-clipboard.mjs`（`DSH_TEST_CLIPBOARD=1` 门控，默认零桌面接触，结束后恢复原剪贴板）。
-- **`computer_done` 加 `outcome`**：enum `done/blocked/failed` + `reason`，收尾文案三态「已完成并收起御屏
-  指示层 / 受阻未完成（原因）/ 失败放弃（原因）」；面板 step status 用 passed/blocked/failed（面板原生
-  认识，零面板改动）。
-- **批次四态汇总 + 单源常量**：`NOT_EXECUTED_TEXT` 提为模块级导出（PASS_THROUGH/OCR_COVER 同款先例）；
-  renderResults 尾部新增「批次汇总：通过 n / 失败 k（首条原因）/ 校验未命中 x / 未执行 m」；verify 的
-  两参渲染闸门改为实际执行 renderResults 喂四态桩，并断言「未执行」字面量全文件仅出现一次。
-- **防循环护栏**：guard 新增 `loop` 类与 `classifyLoop`——滚动族（scroll_up/scroll_down/pointer_scroll）
-  同键「连续」≥3 次且重复段内无 verify 才 deny（落在第 3 次出现处），滚动-点击交替、不同目标交替、段内
-  带 verify 都放行；worker 新增 `Read-ScrollPercent` 与 verify 条件 `scroll_percent_changed`（|当前百分比
-  −动作前读数| ≥ expect，默认 1），动作前基线只在「本步是滚动动作或 verify 声明该类型」时补读，无关节点
-  零额外跨进程 pattern 读。
-- **批次窗口 diff**：`commit_batch` 在 phase 2 前后各一次 RootWindows，hwnd 集合差 →
-  `newWindows[{hwnd,pid,title,class}]`（排除御屏指示层进程），无新窗口时键缺席（两态契约）；Node 渲染
-  newWindowNote 双保险再过滤，空 diff 零输出，非空提示「先确认是否弹窗/对话框并处理，避免它的按钮文本
-  混进下一次定位」。
-- **只读观察模式**：激活时由 `DSH_NATIVE_UIA_READ_ONLY=1` 置位（会话期固定）；`ReadOnlyError`
-  （`read_only_mode`）在 `worker.call()` 咽喉点、claim 之前拒绝全部 9 条投递命令——不点亮指示层、不消耗
-  halt 闩锁、不到 busy，观察命令照常；POLICY.note 随 env 改写点名开关与 read_only_mode。
-- **测量脚本**：新增 `scripts/bench-live.mjs`（msPerNode/snapshotMs/findTextMs 分位数 + nodesFull vs
-  findScanned 对照：489 vs 492 差 0.6%，ControlViewWalker 与 raw FindAll 的 provider 差异）。
-
-闸门（本机实跑）：`node scripts/verify.mjs`（68 项）/ `node scripts/check-lease.mjs`（含新增第 11 节只读
-咽喉点断言）/ `node scripts/regression-tools.mjs`（7/7）/ `node scripts/regression-quality.mjs`（15/15）/
-`powershell scripts/regression-worker.ps1`（222/222，156 → +66：16 节 scroll_percent_changed、17 节快照
-一次性路径契约、18 节 find_text 契约、19 节窗口 diff 三态、20 节 via 负测）/ `node scripts/smoke.mjs`
-（11/11）全绿。
-
-### 0.1.0
-
-首个可用版本：UIA 控件树为主通道、后台投递动作、批量执行与逐步校验、配方回放、
-截图兜底、ESC 中断、静默自动收尾。
+真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
+
+## 7. 已知边界
+
+- 指示层视觉更新上限约 30 Hz（33 ms 定时器 + 同 tick 丢弃）；真实合成帧率取决于分层透明窗与机器，代码不承诺。`DSH_INDICATOR_RENDER_HOOK=1` 只用于诊断，会把 WPF 的合成回调接上，不能当成帧率承诺。
+- 批次步骤默认只能是 UIA 动词；要混指针/键盘步必须 `lazy:true`（这类批次不存配方）。
+- `set_range` 只对真的暴露 RangeValue 的元素生效（滑块、数值调节器）；普通文本框用它回 `pattern_unsupported`，该用 `set_value`。`scroll_to` 同理需要 ScrollItem。桌面多数窗口只有 Pane 带 ScrollItem，列表项要不要带取决于 provider。
+- 节点树：虚拟化列表只扫已物化节点；`view:"raw"` 能吐出 ControlView 藏起来的节点，但同一棵树上 raw 的节点数可能是 control 的几倍，预算仍由 `maxNodes` 卡住；桥接 provider（部分 MSAA/Win32 老程序）连实时读都不给状态时，该节点就没有 state。
+- 拒收表是名字表，不是沙箱。
+- 剪贴板写入会覆盖用户当前剪贴板。
+
+## 8. 变更记录（压缩版，细节见 git）
+
+- **0.6.4**　市场索引校正。0.6.3 的索引把发布时间写成了未来值，并附了一个实际返回 403 的 npmmirror 镜像；现在 0.6.3 的时间取 npm 真实发布时间，索引地址统一用 jsDelivr 的 `@latest`，不再列不可用的镜像。README 与索引随包发布。
+- **0.6.3**　整理与上架。清掉全部“旧实现”式注释（worker 库、`src/`、`client/`、校验脚本），代码只描述当前约束；README 按代码复核（`stopped` 只是短暂显示，不是常驻）；新增 `market/index.json`（格式 1）与图标，npm 包内含索引，把 jsDelivr 上的索引地址加进 DSH 即可在「发现」里安装。闸门 92 → 93。
+- **0.6.2**　修“停止后再启动，氛围灯还是红的”。`Hide-Overlay` 只把 phase 改成 `hidden`，不重烤边缘光；`Render-Layout` 又按布局键复用整棵树，所以下一次 `show`（phase=acting）只换了胶囊文字，环形贴图仍是上一次 `stopped` 的红。现在记录环形贴图烘焙时的相位（`ringPhase`），`Show-Overlay` 在 `win.Show()` 之前发现相位与贴图不一致就重烤，启动那一帧不会闪旧色。闸门 91 → 92。
+- **0.6.1**　边缘光改成一整圈。原来四条 `E = 4×环厚` 的渐变带各自铺满整条边，四个角互相重叠、alpha 相加，读出来就是"四条叠着、角上更亮"。现在用 `IndRing` 在 C# 里按**到最近屏幕边的距离**烘焙一张距离场贴图（≤1280 px 宽，上采样由 WPF 做），整屏一个 `Image`，四边亮度一致、四角连续；换阶段只重烤这张图，脉冲照旧只写它一个 `Opacity`。删掉 `New-Bar` / `New-GradH` / `New-Fade` / `New-Vignette` 四个只服务旧四条带的函数。闸门 90 → 91。
+- **0.6.0**　动作面收口。`computer_act` 新增 `deselect` / `add_to_selection`（多选列表叠加，select 会清空别的选择）、`scroll_to`（ScrollItem.ScrollIntoView）、`set_range`（RangeValue.SetValue，按 Min/Max 夹取）；`$patternTypes` 补 `ScrollItem`，能拿到对象才算真的能滚动到可见。`click / drag / scroll / mouse` 收 `ref`，中心坐标由 `describe` 现算。`computer_run` 的 `lazy:true` 支持同批混指针与键盘步（共用策略检查、遇错即停、不存配方），非 lazy 批次明确拒绝混步。真机：`scroll_to` 在资源管理器 Pane 上 applied=true / 21.7 ms。闸门 88 → 90。
+- **0.5.0**　节点树取数扩面。节点带 `state`（toggle / selected / expanded / range / scroll），缓存优先、桥接 provider 补一次实时读（整次快照上限 30 次）；`view` 可选 control / raw / content；`root=<ref>` 只扫子树且不升 revision；`find_text within=<ref>` 把"搜进某个容器"变成真的；`[cut]` 标出深度上限处该下钻的节点；渲染每行带状态。实测资源管理器：state 命中 5/79 → 25/79，raw 比 control 多节点且更快（731 → 523 ms）。闸门 85 → 88。
+- **0.4.1**　收口 0.4.0 未提交的部分并清掉旧层残留：删除 `src/confirm.js` 与 worker 的 `Cmd-Confirm`、`confirm` 分类与 `confirmTimeoutMs`（策略只剩放行/硬拒）；`computer_launch` 新增解释器族拒收（`shell` 分类）；删掉无人调用的 `@deepseek-ai/dsh-typert-protocol` 宿主通道（面板一直走回环接口）；去死状态 `visionRoute`/`remoteChannel`、`STYLES.compact`；配方淘汰改按时间戳（原按文件名字典序会删掉较新的配方）；`ACT_VERBS` 不再声称 RangeValue 可 act；README 重写为现在时说明；测试夹具补 `ensureArmed`，确认层用例改为“已武装即投递 / 未武装不过 worker”。
+- **0.4.0**　权限正规化：首次投递经宿主 `userQuestions` 请求授权，停止归 Esc。胶囊定稿 172×44 DIP，鲸鱼 20° 摆尾，薄烟密度场（可开关）。`src/tools.js` 拆成 `src/tools/{runtime,format,ocr,recipes}.js` + `defs/{observe,act,pointer,lifecycle}.js`；worker 正文拆进 `worker/lib/01–10`。动作面补齐：点击修饰键 / 三击、鼠标按住、按键重复与按住、滚轮修饰键、区域裁切、滚动到可见、窗口状态、lazy 逐段、窗口等待、卡死检测。应用笔记、剪贴板门。
+- **0.3.1**　宿主侧行名改为包名 `dsh-native-uia`，删除 `./desktop` 导出与 `locale/desktop/`（修复详情页面板空白）。
+- **0.3.0**　前端收口：删本地控制页 `web/control.html`、`/api/stream`、`/api/screenshot`、`store.screenshot`；服务只答 JSON；面板搬进插件详情页。
+- **0.2.0**　首个公开版本：UIA 快照 / 后台投递 / 批次校验 / 配方 / 策略。

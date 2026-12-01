@@ -58,8 +58,13 @@ function JsonOf($o) {
   if ($o -is [string]) { return '"' + (Esc $o) + '"' }
   if ($o -is [System.Collections.IDictionary]) {
     $parts = New-Object System.Collections.Generic.List[string]
-    foreach ($k in $o.Keys) {
-      $v = $o[$k]
+    # GetEnumerator(), never $o.Keys: PowerShell's member lookup resolves `$dict.Keys` to the VALUE
+    # of a dictionary entry literally named "keys" before it resolves the .Keys property, so a
+    # result field called `keys` serialized as {} (the iteration walked the string 'shift' and
+    # indexed the dictionary by character). Enumerator entries are immune to member shadowing.
+    foreach ($entry in $o.GetEnumerator()) {
+      $k = $entry.Key
+      $v = $entry.Value
       # A field explicitly marked [DBNull]::Value is emitted as JSON null. Ordinary $null values
       # stay dropped (many consumers distinguish "absent" from "null", e.g. act.before/after), so
       # an intentional null has to be opted into case by case.

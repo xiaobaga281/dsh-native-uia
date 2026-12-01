@@ -82,7 +82,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const indicator = fakeIndicator();
   const activity = new ActivityWindow({ indicator, leaseMs: 300, beatMs: 60 });
   activity.claim();
-  await activity.end({ reason: 'kill' });              // control-page 终止
+  await activity.end({ reason: 'kill' });              // 面板 / Esc 终止
   assert.equal(activity.active, false, 'end() left the window active');
   assert.equal(activity.phase, 'stopped', 'the window does not report stopped after a kill');
   const stopped = indicator.calls.find((c) => c.cmd === 'phase' && c.args.phase === 'stopped');
@@ -107,7 +107,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('✅ 终止→「御屏 · 已停止」→ 下一次动作重新点亮胶囊（show + acting + 新 subtext）');
 }
 
-// --- 6: no third state exists (the paused state was removed from the product) ---------------------
+// --- 6: no third state exists (the product has only the states its switches can reach) ---------------------
 {
   const indicator = fakeIndicator();
   const activity = new ActivityWindow({ indicator, leaseMs: 200, beatMs: 50 });
@@ -148,7 +148,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // --- 8: the choke point classifies commands, and internal probes stay silent ---------------------
 // This is the flicker regression: the Esc watchdog polls `escape_pressed` every 40 ms. When the
 // client inferred "observation = not an action", each poll renewed the lease and beat the overlay
-// ~8×/s, which interleaved with the 100 ms pulse and made the ring visibly flicker.
+// ~8×/s, which interleaved with the pulse tick and made the ring visibly flicker.
 {
   const { CuaWorker } = await import('../src/worker-client.js');
   const fired = { action: [], observe: [] };
@@ -223,9 +223,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 }
 
 // --- 10: the subtext carries batch progress (appName · last step label (N steps)) ----------------
-// The pill's second line used to be just the target app name: store.step recorded every step's
-// label and the stepsRun counter, but none of it reached the overlay, so the person watching the
-// screen could not tell how far the batch had gotten. The composition lives in composeSubtext()
+// The pill's second line carries batch progress, not just the target app name: store.step records
+// every step's label and the stepsRun counter, and all of it has to reach the overlay or the person
+// watching the screen cannot tell how far the batch has gotten. The composition lives in composeSubtext()
 // (activity-window.js, beside the palette — index.js only wires store into it via resolveLabel)
 // and the result must reach the overlay through EVERY send site: claim's show, a claim on a live
 // window (beat), observe's beat, the heartbeat beat, the stale-phase repaint, and the

@@ -5,7 +5,7 @@
  * and `dependencies`. Both edits are derived from the file as it is on disk,
  * never from a copied-out list, and every run leaves a timestamped backup.
  */
-import { readFileSync, writeFileSync, copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, existsSync } from 'node:fs';
 import { dirname, join, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
@@ -25,7 +25,6 @@ const PLUGIN_ROOT = process.env.DSH_PLUGIN_ROOT ?? join(homedir(), '.dsh', 'plug
  * (`dsh.client` in the same manifest), so there are no component packages to
  * link and no rows beyond the one bare-name row the patch inserts.
  */
-import { readdirSync } from 'node:fs';
 const ALL = [{ name: CORE_NAME, dir: CORE_DIR }];
 // DSH_PROFILE is often a bare profile NAME ("desktop"), not a path — the host exports it that way.
 // Joining it directly produced "desktop\package.json" relative to the cwd and status failed with
@@ -112,8 +111,8 @@ if (mode === 'install') {
       added.push(`${pkg.name} (dependency)`);
     }
   }
-  // The panel used to be its own package; its dependency (and any stray bundle
-  // entry) is stale now that it lives inside this one package.
+  // The panel ships inside this package, so a dependency on its former package (and any stray
+  // bundle entry) is stale.
   const stale = 'dsh-native-uia-ui';
   if (json.dependencies[stale] !== undefined) {
     delete json.dependencies[stale];

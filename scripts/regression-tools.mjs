@@ -9,10 +9,19 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const registerTools = await loadToolsSource('registerTools');
 const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
-function fixture(call) {
+function fixture(call, activity, { armed = true } = {}) {
   const tools = new Map();
-  const store = { running: false, windows: [], pointerMode: 'background', counters: {}, step() {}, actionDone() {}, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
-  const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, { worker: { call, epoch: 1 }, store, dataDir, owned: new Map() });
+  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
+  const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, {
+    worker: { call, epoch: 1 },
+    store,
+    dataDir,
+    owned: new Map(),
+    // The session permission gate is a callback in production (ctx.userQuestions behind it); the
+    // fixtures default to an armed session so tool bodies stay the thing under test.
+    ensureArmed: async () => armed,
+    ...(activity === undefined ? {} : { activity }),
+  });
   return { tools, store, dispose, execute: (name, args) => tools.get(name).execute(args, { signal: new AbortController().signal }) };
 }
 let passed = 0;
@@ -39,7 +48,8 @@ await test('recipe retains substring, duplicate index and proximity selector', a
   try { const result = await f.execute('computer_run', { windowId: 'w1', goal: 'selector-regression', steps: [{ by, action: 'invoke' }] }); const name = result.match(/已存配方：([^（\n]+)/)[1]; const recipe = JSON.parse(await fs.readFile(join(dataDir, 'recipes', name + '.json'), 'utf8')); assert.deepEqual(recipe.steps[0].by, by); } finally { f.dispose(); }
 });
 await test('verification failure reports delivered action without object-string noise', async () => {
-  const f = fixture(async (cmd) => cmd === 'prepare_batch' ? { allResolved: true, revision: 1, descriptors: [{ name: 'Submit', controlType: 'Button' }] } : { stoppedAt: 0, performedCount: 1, results: [{ index: 0, action: 'invoke', performed: true, status: 'verify_failed', verify: { type: 'element_appears', matched: false } }] });
+  // Name is deliberately neutral: "Submit" would (correctly) stop at the confirm gate now.
+  const f = fixture(async (cmd) => cmd === 'prepare_batch' ? { allResolved: true, revision: 1, descriptors: [{ name: 'Run', controlType: 'Button' }] } : { stoppedAt: 0, performedCount: 1, results: [{ index: 0, action: 'invoke', performed: true, status: 'verify_failed', verify: { type: 'element_appears', matched: false } }] });
   try { const result = await f.execute('computer_run', { windowId: 'w1', goal: 'verify', steps: [{ by: { name: 'Submit' }, action: 'invoke' }] }); assert.match(result, /performedCount=1/); assert.match(result, /勿直接重试/); assert.match(result, /未命中\(element_appears\)/); assert.doesNotMatch(result, /\[object Object\]/); } finally { f.dispose(); }
 });
 await test('computer_snapshot depth is an optional integer forwarded as maxDepth', async () => {
@@ -76,8 +86,8 @@ await test('computer_done declares done/blocked/failed endings distinctly', asyn
     const failed = await f.execute('computer_done', { outcome: 'failed', reason: '目标窗口持续失焦' });
     assert.match(failed, /失败放弃/);
     assert.doesNotMatch(failed, /已完成/, 'a failed ending must not render as 已完成');
-    // The panel step carries the three statuses verbatim (control.html already colours
-    // blocked/failed as bad); only the done ending counts as passed.
+    // The step records carry the three statuses verbatim (the panel colours blocked/failed as
+    // bad); only the done ending counts as passed.
     assert.deepEqual(steps.map((s) => s.status), ['passed', 'blocked', 'failed']);
     assert.deepEqual(steps.map((s) => s.label), ['任务完成，收起指示层', '受阻未完成，收起指示层', '失败放弃，收起指示层']);
     // An unknown/omitted outcome falls back to done.
@@ -85,4 +95,143 @@ await test('computer_done declares done/blocked/failed endings distinctly', asyn
     assert.match(fallback, /已完成并收起御屏指示层/);
   } finally { f.dispose(); }
 });
+await test('lazy batches resolve and deliver one step at a time', async () => {
+  const calls = [];
+  const f = fixture(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'prepare_batch') return { allResolved: true, revision: 7, descriptors: [{ index: 0, name: '确定', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } }] };
+    if (cmd === 'commit_batch') return { results: [{ index: 0, status: 'passed', performed: true, action: 'invoke', ms: 2 }], performedCount: 1 };
+    return {};
+  });
+  try {
+    const res = await f.execute('computer_run', { windowId: 'w1', goal: '两级菜单', lazy: true, saveRecipe: false, steps: [{ by: { name: '文件' }, action: 'invoke' }, { by: { name: '新建' }, action: 'invoke' }] });
+    assert.deepEqual(calls, ['prepare_batch', 'commit_batch', 'prepare_batch', 'commit_batch'], 'lazy mode must not pre-resolve the whole batch');
+    assert.match(res, /逐段模式/);
+    assert.match(res, /performedCount=2/);
+    assert.doesNotMatch(res, /逐段执行在第/);
+  } finally { f.dispose(); }
+});
+
+await test('repeating the same failing action is called out instead of invited', async () => {
+  let n = 0;
+  const f = fixture(async (cmd) => {
+    if (cmd === 'describe') return { name: '确定', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } };
+    if (cmd === 'act') { n += 1; return { applied: true, via: 'uia', ms: 2, verify: { type: 'value_equals', matched: false, observed: 'unchanged' } }; }
+    return {};
+  });
+  try {
+    const runs = [];
+    for (let i = 0; i < 4; i += 1) runs.push(await f.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' }));
+    assert.doesNotMatch(runs[0], /停止重复调用/);
+    assert.doesNotMatch(runs[1], /停止重复调用/);
+    assert.match(runs[2], /连续 3 次校验未命中/);
+    assert.match(runs[2], /computer_done outcome="blocked"/);
+    assert.equal(n, 4, 'the watchdog must not suppress the action itself');
+  } finally { f.dispose(); }
+});
+await test('a send action is delivered when armed, and refused before the worker when not', async () => {
+  let acted = 0;
+  const send = { name: '发送', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 1, y: 1, w: 10, h: 10 } };
+  const armed = fixture(async (cmd) => { if (cmd === 'describe') return send; if (cmd === 'act') { acted += 1; return { applied: true, via: 'uia', ms: 2 }; } return {}; });
+  try {
+    // The confirm family is gone: sending is ordinary work now, delivered without asking anyone.
+    const result = await armed.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
+    assert.match(result, /已执行/);
+    assert.doesNotMatch(result, /已拦截|ctrl\+alt\+y/);
+    assert.equal(acted, 1, 'an armed session must deliver the action');
+  } finally { armed.dispose(); }
+  const calls = [];
+  const disarmed = fixture(async (cmd) => { calls.push(cmd); if (cmd === 'describe') return send; return {}; }, undefined, { armed: false });
+  try {
+    const result = await disarmed.execute('computer_act', { windowId: 'w1', ref: 'e1', action: 'invoke' });
+    assert.match(result, /桌面控制未获准/);
+    assert.deepEqual(calls, [], 'a disarmed session must not reach the worker at all');
+  } finally { disarmed.dispose(); }
+});
+
+await test('clipboard read is gated on this run having copied something itself', async () => {
+  const calls = [];
+  const f = fixture(async (cmd) => {
+    calls.push(cmd);
+    if (cmd === 'key') return { ms: 1, repeat: 1 };
+    if (cmd === 'clipboard_read') return { text: 'hello', length: 5, empty: false };
+    return {};
+  });
+  try {
+    const denied = await f.execute('computer_clipboard', { op: 'read' });
+    assert.match(denied, /读取被拦/);
+    assert.match(denied, /ctrl\+c/);
+    assert.equal(calls.filter((c) => c === 'clipboard_read').length, 0, 'a gated read must not reach the worker');
+    await f.execute('computer_key', { keys: 'ctrl+c' });
+    assert.ok(f.store.ctrlCAt > 0, 'ctrl+c did not open the clipboard gate');
+    const got = await f.execute('computer_clipboard', { op: 'read' });
+    assert.match(got, /hello/);
+    assert.equal(calls.filter((c) => c === 'clipboard_read').length, 1);
+  } finally { f.dispose(); }
+});
+
+await test('a finished run can leave a note that the next observation brings back', async () => {
+  const f = fixture(async () => ({}));
+  try {
+    const done = await f.execute('computer_done', { summary: '画了一棵树', note: '树控件是自绘的，直接用 computer_parse', app: 'mspaint' });
+    assert.match(done, /已记下 mspaint 的笔记/);
+    const file = join(dataDir, 'notes', 'mspaint.json');
+    const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(saved.notes[0].text, '树控件是自绘的，直接用 computer_parse');
+    // The same sentence twice must not double-store it.
+    await f.execute('computer_done', { note: '树控件是自绘的，直接用 computer_parse', app: 'mspaint' });
+    const again = JSON.parse(await fs.readFile(file, 'utf8'));
+    assert.equal(again.notes.length, 1);
+  } finally { f.dispose(); }
+  const g = fixture(async (cmd) => cmd === 'list_windows' ? { windows: [{ windowId: 'w1', pid: 4, appName: 'mspaint', title: '未命名 - 画图', rect: { w: 800, h: 600 } }] } : {});
+  try {
+    const list = await g.execute('computer_windows', {});
+    assert.match(list, /笔记（mspaint）/);
+    assert.match(list, /computer_parse/);
+  } finally { g.dispose(); }
+});
+
+await test('a click can name a ref instead of coordinates, and the centre comes from its rect now', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') return { ref: 'e3', windowId: 'w1', name: '保存', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 100, y: 200, w: 40, h: 20 } };
+    if (cmd === 'pointer_target') return { under: { title: 'w1', class: 'Button' } };
+    if (cmd === 'pointer_click') return { ms: 3, via: 'physical', under: { title: 'w1' }, mods: [] };
+    return {};
+  });
+  try {
+    const result = await f.execute('computer_click', { windowId: 'w1', ref: 'e3' });
+    const click = calls.find((c) => c.cmd === 'pointer_click');
+    assert.ok(click, 'the click never reached the worker');
+    assert.equal(click.body.x, 120, 'x must be the rect centre, not 0');
+    assert.equal(click.body.y, 210, 'y must be the rect centre, not 0');
+    assert.match(result, /已点击 e3/);
+  } finally { f.dispose(); }
+});
+
+await test('a mixed batch runs pointer steps in lazy mode and refuses to pretend otherwise', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') return { ref: 'e3', windowId: 'w1', name: '搜索', controlType: 'Edit', availablePatterns: ['Value'], rect: { x: 10, y: 10, w: 100, h: 20 } };
+    if (cmd === 'pointer_target') return { under: { title: 'w1', class: 'Edit' } };
+    return {};
+  });
+  try {
+    // Non-lazy: the whole point of that mode is that every target resolves before anything runs.
+    const refused = await f.execute('computer_run', { windowId: 'w1', goal: '混动作', steps: [{ action: 'click', ref: 'e3' }] });
+    assert.match(refused, /lazy: true/);
+    assert.deepEqual(calls, [], 'a refused mixed batch must not touch the worker');
+    // Lazy: click → type → key, each delivered on its own, stopping only on failure.
+    const result = await f.execute('computer_run', {
+      windowId: 'w1', goal: '混动作', lazy: true, saveRecipe: true,
+      steps: [{ action: 'click', ref: 'e3' }, { action: 'type', text: 'hello' }, { action: 'key', keys: 'enter' }],
+    });
+    assert.deepEqual(calls.map((c) => c.cmd), ['describe', 'pointer_click', 'type_text', 'key']);
+    assert.match(result, /performedCount=3/);
+    assert.match(result, /含指针步骤的批次不存配方/);
+  } finally { f.dispose(); }
+});
+
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

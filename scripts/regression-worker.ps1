@@ -94,6 +94,25 @@ function Initialize-WorkerSource {
   }
   $all = $script:workerAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
   foreach ($f in $all) { if (-not $script:fnAst.ContainsKey($f.Name)) { $script:fnAst[$f.Name] = $f } }
+  # The body was split into worker/lib (the entry dot-sources it in the order sources.mjs declares).
+  # Parse every part so Get-WorkerFunctionSource still finds the real definition; a part with a
+  # syntax error fails here instead of at the first live tool call.
+  $libDir = Join-Path (Split-Path -Parent $script:workerPath) 'lib'
+  $script:partAsts = New-Object System.Collections.Generic.List[object]
+  if (Test-Path -LiteralPath $libDir) {
+    foreach ($part in (Get-ChildItem -LiteralPath $libDir -Filter '*.ps1' | Sort-Object Name)) {
+      $tp = $null
+      $ep = $null
+      $partAst = [System.Management.Automation.Language.Parser]::ParseFile($part.FullName, [ref]$tp, [ref]$ep)
+      if ($ep.Count -gt 0) {
+        foreach ($e in $ep) { Write-Host ('PARSE  ' + $part.Name + ' L' + $e.Extent.StartLineNumber + ': ' + $e.Message) }
+        throw ($part.Name + ' 解析失败, ' + $ep.Count + ' 个语法错误')
+      }
+      $script:partAsts.Add($partAst) | Out-Null
+      $allPart = $partAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
+      foreach ($f in $allPart) { if (-not $script:fnAst.ContainsKey($f.Name)) { $script:fnAst[$f.Name] = $f } }
+    }
+  }
   # 共享 stdio 框架在 worker/ps-stdio.ps1（worker 在运行时 dot-source 它）。按函数名抽取
   # 也要把它的 FunctionDefinitionAst 并进来，否则 $workerDeps 里的 Dict/JsonOf/Split-Err/
   # Esc 等会在 Get-WorkerFunctionSource 报"worker 里没有函数 X"。
@@ -122,6 +141,14 @@ function Get-WorkerFunctionSource([string[]]$names) {
 }
 
 function Get-WorkerAssignmentValue([string]$leftText) {
+  # $handlers / $defaultBudget moved into worker/lib/10-dispatch.ps1 with the split: search every
+  # parsed part, not just the entry, or the dispatch tests read "no handler" and pass on nothing.
+  if ($null -ne $script:partAsts) {
+    foreach ($ast in $script:partAsts) {
+      $hit = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $leftText }, $true) | Select-Object -First 1
+      if ($null -ne $hit) { return (Invoke-Expression $hit.Right.Extent.Text) }
+    }
+  }
   $a = $script:workerAst.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq $leftText }, $true) | Select-Object -First 1
   if ($null -eq $a) { return $null }
   return (Invoke-Expression $a.Right.Extent.Text)
@@ -383,6 +410,8 @@ $workerDeps = @(
   'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg',
   # GetPattern 缓存层：Read-Value 第三参路由到这里，不加载就会在 commit 用例里 CommandNotFound。
   'Get-RefPattern',
+  # 屏外元素先滚动到可见：Cmd-CommitBatch 每步动作前都会调用它，缺了就在 15.x 里整批失败。
+  'Ensure-InView',
   # verify 求值管道：Eval-Once（scroll_percent_changed 用例）/ Target-Element（其目标解析）/
   # Read-ScrollPercent（滚动百分比动作前读数）。
   'Eval-Once', 'Target-Element', 'Read-ScrollPercent',
@@ -390,7 +419,10 @@ $workerDeps = @(
   # 缓存扫描、type_text via 分支，全部走真实源码（walker/前台/根窗口由下面 mock 区顶替）。
   'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',
   'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
-  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation'
+  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation',
+  # Snapshot nodes read state now: without these two the per-node catch turns every node into
+  # nodeProviderError and the whole tree comes back empty.
+  'State-Of', 'State-Missing'
 )
 try {
   Invoke-Expression (Get-WorkerFunctionSource $workerDeps)
@@ -605,7 +637,7 @@ if ($null -ne $el) { $n9 = [string]$el.Current.Name; $y9 = [double]$el.Current.B
 Assert-Equal '9.1 取到同名元素' $n9 '复制'
 Assert-Score '9.2 首元素 Y=10（树序第一个）' $y9 10
 Assert-Equal '9.3 matchedBy=strict' $lm.matchedBy 'strict'
-Assert-Score '9.4 score=1.0（历史配方仍是最强匹配）' $lm.score 1.0
+Assert-Score '9.4 score=1.0（已有配方仍是最强匹配）' $lm.score 1.0
 Assert-Equal '9.5 scanned=first（未枚举，与旧 FindFirst 一致）' $lm.scanned 'first'
 
 Section '10. nth 越界 = 终止失败，不静默降级到别的元素'
