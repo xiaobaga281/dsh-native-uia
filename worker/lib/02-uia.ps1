@@ -166,6 +166,22 @@ function Get-RefPattern($re, $name) {
   return $p
 }
 
+function Set-UiaValue($re, $text) {
+  # One guarded write path for set_value, text_append and the ref channel of type_text.
+  # Read-only is a refusal, not a caught-and-swallowed exception: Err throws by design.
+  $p = Get-RefPattern $re 'Value'
+  if ($null -eq $p) {
+    Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value")
+  }
+  $ro = $false
+  try { $ro = [bool]$p.Current.IsReadOnly } catch { }
+  if ($ro) {
+    Err 'read_only' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' is read only")
+  }
+  try { $p.SetValue([string]$text) } catch { Err 'action_failed' ('ValuePattern.SetValue threw: ' + $_.Exception.Message) }
+  return $p
+}
+
 function RectOf($cp) {
   try {
     $r = $cp.BoundingRectangle

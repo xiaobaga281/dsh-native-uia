@@ -414,9 +414,9 @@ $workerDeps = @(
   'Normalize-NameText', 'Get-NameSimilarity', 'Test-ExplicitFalse', 'Join-UiaCondition', 'Get-MatchScore',
   'Get-LocatorFields', 'New-MatchCandidate', 'New-MatchCandidateList', 'Select-DescriptorHit', 'Find-ByDescriptor',
   'Dict', 'ArgOf', 'Err', 'TruncStr', 'TickNow', 'Test-Deadline', 'RectOf', 'ControlTypeName',
-  'Cmd-DescriptorMatch', 'Window-Entry', 'StrArg', 'JsonOf', 'Esc', 'OneLine',
+  'Cmd-DescriptorMatch', 'Window-Entry', 'StrArg', 'JsonOf', 'Esc', 'OneLine', 'ProcNameOf',
   'Cmd-PrepareBatch', 'Cmd-CommitBatch', 'ListOf', 'IntArg', 'BoolArg', 'Split-Err', 'MsFrom',
-  'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg',
+  'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg', 'Set-UiaValue',
   # GetPattern 缓存层：Read-Value 第三参路由到这里，不加载就会在 commit 用例里 CommandNotFound。
   'Get-RefPattern',
   # 屏外元素先滚动到可见：Cmd-CommitBatch 每步动作前都会调用它，缺了就在 15.x 里整批失败。
@@ -426,14 +426,13 @@ $workerDeps = @(
   'Eval-Once', 'Target-Element', 'Read-ScrollPercent',
   # 快照/扫描/输入通道（P-01/P-02/P-05）：一次性子树路径 + walker 回退、缓存可用性、find_text
   # 缓存扫描、type_text via 分支，全部走真实源码（walker/前台/根窗口由下面 mock 区顶替）。
-  'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',
-  'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
+  'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',  'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
   'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation',
   # 0.7.0: empty-tree diagnosis, monitor inventory and the bounded system tree. They are loaded so
   # a future case can call them without CommandNotFound; the same goes for the password guard and
   # the window-info/screen helpers the new command composes.
   'Get-EmptyTreeHint', 'Get-Screens', 'Screen-IndexOfRect', 'Is-PasswordRef',
-  'Cmd-SystemTree', 'WindowInfo', 'ProcNameOf', 'Cmd-Act',
+  'Cmd-Act',
   # Snapshot nodes read state now: without these two the per-node catch turns every node into
   # nodeProviderError and the whole tree comes back empty.
   'State-Of', 'State-Missing'
@@ -956,12 +955,12 @@ Assert-Equal '17.18c 默认 auto 走 walker' ([string]$snap17auto['materialize']
 Assert-Int '17.18d 默认 auto 不调用 GetUpdatedCache' ([int]$script:mockAe.GetUpdatedCalls) 0
 Assert-Int '17.18e walker 仍收全树 4 节点' ([int]$snap17auto['nodeCount']) 4
 
-# 显式大请求才会自动 bulk：maxNodes>=600 且 maxDepth>=15。
+# 显式大请求才会自动 bulk：maxNodes>=1200 且 maxDepth>=15（默认 600 始终 walker）。
 Reset-WorkerState
 $entry17big = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
 $script:W.windows['w1'] = $entry17big
 $script:mockAe = New-MockSnapshotWindow $root17
-$snap17big = Build-Snapshot $entry17big @{ windowId = 'w1'; maxNodes = 600; maxDepth = 15 }
+$snap17big = Build-Snapshot $entry17big @{ windowId = 'w1'; maxNodes = 1200; maxDepth = 15 }
 Assert-Equal '17.18f 大请求 auto 选择 bulk' ([string]$snap17big['materialize']) 'bulk'
 Assert-Int '17.18g 大请求只调用一次 GetUpdatedCache' ([int]$script:mockAe.GetUpdatedCalls) 1
 
@@ -1125,6 +1124,34 @@ try { $r20 = Cmd-TypeText @{ text = 'hi' } } catch { $code20 = 'threw' }
 Assert-Equal '20.2 缺省 via=keyboard 正常（[Native] 桩，不真发输入）' $code20 ''
 Assert-Int '20.3 键盘路径 chars=2' ([int]$r20['chars']) 2
 
+# 20.4-20.6: ref path is UIA background write; it must return before Ensure-Pointer and honor read-only.
+Reset-WorkerState
+$script:W.windows['w1'] = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$el20 = New-MockSnapElement '输入' 'Edit' @()
+$ref20 = @{
+  ref = 'e200'; windowId = 'w1'; revision = 1; ae = $el20; runtimeId = '4242,200'
+  controlType = 'Edit'; name = '输入'; className = 'Mock'; automationId = 'input'; patterns = @('Value')
+  enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 1
+  password = $false; rebound = $false; patCache = @{}
+}
+$script:W.refs['e200'] = $ref20
+$global:typedRef = ''
+$pat20 = [pscustomobject]@{ Current = [pscustomobject]@{ IsReadOnly = $false } }
+$pat20 | Add-Member -MemberType ScriptMethod -Name SetValue -Value { param($v) $global:typedRef = [string]$v }
+$ref20.patCache = @{ Value = $pat20 }
+$r20ref = Cmd-TypeText @{ ref = 'e200'; text = '后台' }
+Assert-Equal '20.4 ref 走 UIA 后台通道' ([string]$r20ref['via']) 'uia'
+Assert-Int '20.5 ref 不发送物理按键' ([int]$r20ref['sent']) 0
+Assert-Equal '20.6 ValuePattern 收到文本' ([string]$global:typedRef) '后台'
+$pat20ro = [pscustomobject]@{ Current = [pscustomobject]@{ IsReadOnly = $true } }
+$ref20ro = $ref20.Clone()
+$ref20ro.ref = 'e201'
+$ref20ro.patCache = @{ Value = $pat20ro }
+$script:W.refs['e201'] = $ref20ro
+$code20ro = ''
+try { Cmd-TypeText @{ ref = 'e201'; text = 'x' } } catch { $c20ro, $m20ro = Split-Err $_; $code20ro = $c20ro }
+Assert-Equal '20.7 只读 ref 拒绝写入' $code20ro 'read_only'
+
 Section '20b. 0.7.0：空树诊断 / 密码守卫 / 密码值不回显'
 Reset-WorkerState
 $script:W.procNames['4242'] = 'chrome'
@@ -1182,48 +1209,6 @@ $actPw = Cmd-Act @{ ref = 'e101'; action = 'set_value'; value = 'x'; noScrollInt
 Assert-Bool '20c.1 动作结果标记 passwordRedacted' ([bool]$actPw['passwordRedacted']) $true
 Assert-Equal '20c.2 before 为空（未读密码值）' ([string]$actPw['before']) ''
 Assert-Equal '20c.3 after 为空（未读密码值）' ([string]$actPw['after']) ''
-
-Section '21. 0.7.0：有界系统树（窗口/子节点/节点预算/过滤/屏幕）'
-Reset-WorkerState
-function Get-Screens { return ,@([ordered]@{ x = 0; y = 0; w = 1920; h = 1080; workX = 0; workY = 0; workW = 1920; workH = 1040; scale = 1.0; primary = $true }) }
-function ProcNameOf($procId) { if ([int]$procId -eq 5002) { return 'app2' } return 'app1' }
-function Ensure-Window($hwnd, $w) { return @{ id = ('w' + [string]$hwnd); hwnd = [int]$hwnd; pid = [int]$w.Current.ProcessId; class = 'Mock'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]); element = $w.element } }
-function Window-Ae($entry) { return $entry.element }
-$stEl1 = New-MockSnapElement '根一' 'Window' @((New-MockSnapElement '子一' 'Button' @()), (New-MockSnapElement '子二' 'Button' @()))
-$stEl2 = New-MockSnapElement '根二' 'Window' @((New-MockSnapElement '子三' 'Button' @()))
-$stEl3 = New-MockSnapElement '根三' 'Window' @()
-function New-SystemTreeRoot($hwnd, $procId, $title, $element) {
-  $cp = [pscustomobject]@{ NativeWindowHandle = [int]$hwnd; ProcessId = [int]$procId; Name = $title; ClassName = 'Mock'; BoundingRectangle = [pscustomobject]@{ X = 0.0; Y = 0.0; Width = 600.0; Height = 400.0 }; IsEnabled = $true; IsOffscreen = $false }
-  return [pscustomobject]@{ Current = $cp; element = $element }
-}
-$script:mockRootCalls = 0
-$script:mockRootBefore = @(
-  (New-SystemTreeRoot 7001 5001 'App One' $stEl1),
-  (New-SystemTreeRoot 7002 5002 'App Two' $stEl2),
-  (New-SystemTreeRoot 7003 5001 'App Three' $stEl3)
-)
-$script:mockRootAfter = $script:mockRootBefore
-$sys = Cmd-SystemTree @{ depth = 2; maxWindows = 2; childrenPerWindow = 1; maxNodes = 4 }
-Assert-Equal '21.1 kind=desktop' ([string]$sys['kind']) 'desktop'
-Assert-Int '21.2 totalWindows=3（截断前诚实计数）' ([int]$sys['totalWindows']) 3
-Assert-Int '21.3 returnedWindows=2（maxWindows 生效）' ([int]$sys['returnedWindows']) 2
-Assert-Int '21.4 nodeCount=4（2 窗 + 2 子）' ([int]$sys['nodeCount']) 4
-Assert-Bool '21.5 truncated=true' ([bool]$sys['truncated']) $true
-Assert-Int '21.6 screens 清单 1 块' ([int]$sys['screens'].Count) 1
-Assert-Int '21.7 首窗屏索引=0' ([int]$sys['windows'][0]['screen']) 0
-Assert-Int '21.8 首窗只回 1 个子节点' ([int]$sys['windows'][0]['children'].Count) 1
-Assert-Bool '21.9 首窗子节点已截断' ([bool]$sys['windows'][0]['childrenTruncated']) $true
-
-$script:mockRootCalls = 0
-$sys1 = Cmd-SystemTree @{ depth = 1; maxWindows = 10; childrenPerWindow = 4; maxNodes = 40 }
-Assert-Int '21.10 depth=1 只回窗口，不回子节点' ([int]$sys1['nodeCount']) 3
-Assert-Int '21.11 depth=1 首窗 children 为空' ([int]$sys1['windows'][0]['children'].Count) 0
-Assert-Bool '21.12 depth=1 不标 childrenTruncated' ([bool]$sys1['windows'][0]['childrenTruncated']) $false
-
-$script:mockRootCalls = 0
-$sysApp = Cmd-SystemTree @{ depth = 1; maxWindows = 10; app = 'app2' }
-Assert-Int '21.13 app 过滤只回 1 个窗口' ([int]$sysApp['returnedWindows']) 1
-Assert-Equal '21.14 app 过滤保留目标标题' ([string]$sysApp['windows'][0]['title']) 'App Two'
 
 # ================================================================ 汇总
 $total = $script:pass + $script:fail

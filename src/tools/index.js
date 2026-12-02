@@ -72,7 +72,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
 
   /**
    * One registration point, so "did the model touch the desktop?" is answered once for all
-   * twenty-three tools instead of in every execute(). The wrapper keeps the original `this`, the
+   * twenty-two tools instead of in every execute(). The wrapper keeps the original `this`, the
    * marker that `defineTool` puts on the definition, and the return value; it only observes.
    */
   const register = (definition) => {

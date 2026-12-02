@@ -8,7 +8,6 @@
 $handlers = @{
   ping           = 'Cmd-Ping'
   list_windows   = 'Cmd-ListWindows'
-  system_tree    = 'Cmd-SystemTree'
   resolve_window = 'Cmd-ResolveWindow'
   snapshot       = 'Cmd-Snapshot'
   describe       = 'Cmd-Describe'
@@ -54,7 +53,6 @@ $defaultBudget = @{
   set_pointer_mode = 3000
   escape_pressed = 2000
   list_windows   = 8000
-  system_tree    = 10000
   pointer_click  = 5000
   pointer_drag   = 8000
   pointer_scroll = 8000

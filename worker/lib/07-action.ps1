@@ -1,4 +1,4 @@
-# 07-action.ps1 -- element actions and wait conditions
+﻿# 07-action.ps1 -- element actions and wait conditions
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -91,21 +91,17 @@ function Invoke-UiaAction($re, $action, $value, $step) {
       $p.Invoke(); return $via
     }
     'set_value' {
-      $p = Get-RefPattern $re 'Value'
-      if ($null -eq $p) {
-        Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value")
-      }
-      try { if ($p.Current.IsReadOnly) { Err 'read_only' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' is read only") } } catch { }
-      $p.SetValue([string]$value); return $via
+      Set-UiaValue $re ([string]$value) | Out-Null
+      return $via
     }
     'text_append' {
       if (Is-PasswordRef $re) { Err 'password_redacted' 'text_append cannot read a password field; use set_value or type' }
       $p = Get-RefPattern $re 'Value'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value, cannot append") }
-      try { if ($p.Current.IsReadOnly) { Err 'read_only' 'element is read only' } } catch { }
       $cur = ''
       try { $cur = [string]$p.Current.Value } catch { $cur = '' }
-      $p.SetValue($cur + [string]$value); return $via
+      Set-UiaValue $re ($cur + [string]$value) | Out-Null
+      return $via
     }
     'toggle' {
       $p = Get-RefPattern $re 'Toggle'

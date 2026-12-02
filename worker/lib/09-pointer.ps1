@@ -1,4 +1,4 @@
-# 09-pointer.ps1 -- physical pointer channel and window actions
+﻿# 09-pointer.ps1 -- physical pointer channel and window actions
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -524,12 +524,23 @@ function Resolve-KeyVk($tok) {
 }
 
 function Cmd-TypeText($A) {
-  Ensure-Pointer
   $text = ArgOf $A 'text'
   if ($null -eq $text) { Err 'missing_arg' 'type_text needs text' }
   $text = [string]$text
   if ($text.Length -gt 4000) { Err 'too_long' 'type_text accepts at most 4000 characters' }
   if ($text -eq '') { return [ordered]@{ sent = 0; chars = 0; ms = 0 } }
+  # Background path: a ref writes through ValuePattern, exactly like set_value. It never raises
+  # the window, never moves the pointer and never touches the clipboard. This is the preferred
+  # typing channel; the physical SendInput path below is only for controls without ValuePattern.
+  $ref = StrArg $A 'ref' ''
+  if ($ref -ne '') {
+    $re = Resolve-Ref $ref $A
+    $st = TickNow
+    Set-UiaValue $re $text | Out-Null
+    $script:W.stats.actionsPerformed += 1
+    return [ordered]@{ sent = 0; chars = [int]$text.Length; via = 'uia'; ref = $ref; ms = [Math]::Round((MsFrom $st), 1) }
+  }
+  Ensure-Pointer
   # via = keyboard (default, per-character SendInput, semantics unchanged) | clipboard (write the
   # whole text with Set-Clipboard — built into Windows PowerShell 5.1, zero dependencies — and
   # deliver ONE ctrl+v through the same event pipeline Cmd-Key uses). The clipboard path is for

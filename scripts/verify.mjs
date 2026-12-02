@@ -1564,13 +1564,15 @@ gate('the two snapshot crash sites cannot regress to a null Hashtable key', () =
 
 gate('the snapshot stays cheap and readable for a text model', () => {
   const tools = toolsSource();
-  // Default node budget: every node is a COM round-trip AND tokens, so the default must not creep
-  // back to the old 300 without someone noticing.
-  assert(/maxNodes: args\.maxNodes \?\? 200/.test(tools), 'the snapshot default node budget changed: 200 is the measured speed/size trade');
+  const workerSnap = readFileSync(join(ROOT, 'worker', 'lib', '06-snapshot.ps1'), 'utf8');
+  // Default node budget: every node is a COM round-trip AND tokens, so the 600 background-read
+  // default must not silently drift without a deliberate decision.
+  assert(/maxNodes: args\.maxNodes \?\? 600/.test(tools), 'the snapshot default node budget changed: 600 is the background-read default');
+  assert(/\$maxNodes = IntArg \$A 'maxNodes' 600/.test(workerSnap), 'the worker snapshot default disagrees with the tool default');
   // Non-actionable patterns are pure noise in a rendered tree.
   assert(/const ACTIONABLE = new Set\(\[/.test(tools), 'the actionable-pattern filter is gone: every UIA pattern is rendered again');
   assert(/renderActionables\(nodes\)/.test(tools), 'the actionable summary line is no longer printed before the tree');
-  return 'default 200 nodes, actionable-only patterns, summary line before the tree';
+  return 'default 600 nodes, actionable-only patterns, summary line before the tree';
 });
 
 gate('computer_snapshot exposes depth and passes it through as maxDepth', () => {

@@ -2,7 +2,7 @@ import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
-import { renderWindows, ACT_VERBS, renderActionables, renderTree, renderSystemTree, observationLine, snapshotNotes, PASS_THROUGH, rankMatch } from '../format.js';
+import { renderWindows, ACT_VERBS, renderActionables, renderTree, observationLine, snapshotNotes, PASS_THROUGH, rankMatch } from '../format.js';
 import { ocrTargets } from '../ocr.js';
 import { noteHint } from '../../notes.js';
 
@@ -42,44 +42,6 @@ export function registerObserve(d) {
 
 
   d.disposers.push(register(defineTool({
-    name: 'computer_system_tree',
-    description: 'Read a BOUNDED desktop overview: the desktop root, its top-level windows, and optionally a few immediate children per window. This is a system-level map, not a full UIA tree and not a substitute for computer_snapshot. It never materialises the whole desktop subtree: windows are capped, children per window are capped, and total nodes are capped. Use it to see what is open across applications or to pick a window; then call computer_snapshot for that window to get refs and the complete actionable tree.',
-    parameters: {
-      depth: { ...INT, description: '1 = desktop + top-level windows only; 2 = also list a few immediate children per window (default 2). Values are clamped to 1-2.' },
-      maxWindows: { ...INT, description: 'Maximum top-level windows to return (default 30, clamp 1-80)' },
-      childrenPerWindow: { ...INT, description: 'Maximum immediate children per window at depth=2 (default 4, clamp 0-12)' },
-      maxNodes: { ...INT, description: 'Total node budget for windows + children (default 240, clamp 1-400)' },
-      app: { ...STR, description: 'Optional case-insensitive filter on process name or window title' },
-      onlyVisible: { ...BOOL, description: 'Only include visible/top-level windows (default true)' },
-    },
-    output: { schema: STR, render: (_args, value) => text(value) },
-    timeoutMs: 15000,
-    isConcurrencySafe: true,
-    async execute(args, exec) {
-      await aborted(exec.signal);
-      const result = await worker.call('system_tree', {
-        depth: args.depth,
-        maxWindows: args.maxWindows,
-        childrenPerWindow: args.childrenPerWindow,
-        maxNodes: args.maxNodes,
-        app: args.app,
-        onlyVisible: args.onlyVisible !== false,
-      });
-      const windows = result.windows ?? [];
-      if (windows.length > 0) {
-        // A system-tree call is often the first observation, and its list is deliberately capped.
-        // Merge rather than replace: dropping windows outside this page would make a later
-        // computer_snapshot/windowOf lookup lose metadata it already had.
-        const byId = new Map((store.windows ?? []).map((w) => [w.windowId, w]));
-        for (const w of windows) byId.set(w.windowId, w);
-        store.setWindows([...byId.values()]);
-      }
-      return renderSystemTree(result);
-    },
-  })));
-
-
-  d.disposers.push(register(defineTool({
     name: 'computer_snapshot',
     description: 'Read a window UI Automation tree and return its elements with short refs (e1, e2, ...) plus each one\'s state (toggle/selected/expanded/range/scroll). Refs belong to one revision of one window: a newer whole-window snapshot invalidates older refs (a root=<ref> subtree pass does not). This is the primary observation channel and needs no vision model. Rhythm on large windows: take a shallow pass first (depth=4-5) to see the structural skeleton, then either computer_find_text with within=<container ref> or computer_snapshot root=<container ref> to dig into exactly that container — a deep pass over a whole big tree burns both latency and tokens. If the tree stops at a Pane with nothing inside, try view="raw": ControlView hides plumbing elements that raw exposes.',
     parameters: {
@@ -88,9 +50,9 @@ export function registerObserve(d) {
       nameContains: { ...STR, description: 'Keep only elements whose name contains this text' },
       includeOffscreen: { ...BOOL, description: 'Include offscreen elements (default false)' },
       depth: { ...INT, description: 'Max tree depth to walk. Omit = worker default 30 (near-full depth, not infinite). Recommended rhythm: depth=4-5 for a skeleton pass on a large window, then root=<ref> or find_text within=<ref> to dig into the located container.' },
-      maxNodes: { ...INT, description: 'Node budget for one snapshot (default 200). Raise it only when a truncated tree actually hid the control you need.' },
+      maxNodes: { ...INT, description: 'Node budget for one snapshot (default 600, cap 2000). Raise it only when a truncated tree actually hid the control you need; compact rendering keeps a large tree readable.' },
       view: { type: 'string', enum: ['control', 'raw', 'content'], description: 'Which UIA view to walk. control (default) = the curated tree providers publish for assistive tech; raw = every element including the plumbing panes ControlView hides (often 3-10x more nodes, walker-paced, so keep depth/maxNodes tight); content = content elements only.' },
-      materialize: { type: 'string', enum: ['auto', 'walker', 'bulk'], description: 'How the worker reads the tree. auto (default) uses the bounded per-child walker for normal snapshots and only chooses the one-shot bulk cache for explicitly large/deep requests (maxNodes>=600 and depth>=15). bulk is faster per node but materialises the provider\'s whole subtree before maxNodes applies — opt in only for a known-large tree; walker is always bounded by maxNodes/depth.' },
+      materialize: { type: 'string', enum: ['auto', 'walker', 'bulk'], description: 'How the worker reads the tree. auto (default) uses the bounded per-child walker for normal snapshots and only chooses the one-shot bulk cache for explicitly large/deep requests (maxNodes>=1200 and depth>=15). bulk is faster per node but materialises the provider\'s whole subtree before maxNodes applies — opt in only for a known-large tree; walker is always bounded by maxNodes/depth.' },
       root: { ...STR, description: 'Optional ref to walk only that element\'s subtree. Refs minted by the pass join the current revision, so a skeleton snapshot stays usable. This is the cheap way to open one container: root=<container ref> instead of raising depth over the whole window.' },
       compact: { ...BOOL, description: 'Tighter rendering: shorter names and values. Use on large trees you are only scanning.' },
     },
@@ -104,7 +66,7 @@ export function registerObserve(d) {
       // for a materially faster, smaller snapshot on the common case.
       const result = await worker.call('snapshot', {
         windowId: args.windowId,
-        maxNodes: args.maxNodes ?? 200,
+        maxNodes: args.maxNodes ?? 600,
         // Pass-through: JSON.stringify drops the key when depth is omitted, so the worker keeps
         // its own default (maxDepth=30) — an omitted argument changes nothing downstream.
         maxDepth: args.depth,
@@ -256,7 +218,7 @@ export function registerObserve(d) {
     description: 'One fused, actionable view of a window for a model that cannot see the screen: the UIA tree PLUS OCR of the rendered pixels. Text that Windows OCR reads but no named UIA element already covers is appended as clickable pseudo-targets (screen x,y). This is how you drive self-drawn / UIA-hostile apps (canvas UIs, custom toolkits, some Electron/Qt/Java apps, games) where computer_snapshot returns almost nothing. Use the listed x,y with computer_click; use a ref with computer_act for real UIA elements. Adds no model — OCR is the OS component, the shim is ~7 KB.',
     parameters: {
       windowId: { ...STR, required: true, description: 'windowId from computer_windows' },
-      maxNodes: { ...INT, description: 'UIA node budget (default 300)' },
+      maxNodes: { ...INT, description: 'UIA node budget (default 600, cap 2000)' },
       includeUia: { ...BOOL, description: 'also list the UIA interactive elements (default true)' },
       region: { ...JSON_ARR, description: 'OCR only this window-space box [x0,y0,x1,y1] — cropping first is what makes small text legible (zoom)' },
     },

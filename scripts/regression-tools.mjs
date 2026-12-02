@@ -184,6 +184,24 @@ await test('clipboard read is gated on this run having copied something itself',
   } finally { f.dispose(); }
 });
 
+await test('computer_type with a ref writes through UIA instead of the pointer', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'type_text') return { via: 'uia', sent: 0, chars: 5, ref: 'e2', ms: 1 };
+    return {};
+  });
+  try {
+    const out = await f.execute('computer_type', { ref: 'e2', text: 'hello' });
+    assert.match(out, /UIA .*后台/);
+    assert.match(out, /未移动鼠标/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].cmd, 'type_text');
+    assert.equal(calls[0].body.ref, 'e2');
+    assert.equal(calls[0].body.via, 'keyboard');
+  } finally { f.dispose(); }
+});
+
 await test('a finished run can leave a note that the next observation brings back', async () => {
   const f = fixture(async () => ({}));
   try {
@@ -215,12 +233,30 @@ await test('a click can name a ref instead of coordinates, and the centre comes 
     return {};
   });
   try {
-    const result = await f.execute('computer_click', { windowId: 'w1', ref: 'e3' });
+    const result = await f.execute('computer_click', { windowId: 'w1', ref: 'e3', background: false });
     const click = calls.find((c) => c.cmd === 'pointer_click');
     assert.ok(click, 'the click never reached the worker');
     assert.equal(click.body.x, 120, 'x must be the rect centre, not 0');
     assert.equal(click.body.y, 210, 'y must be the rect centre, not 0');
     assert.match(result, /已点击 e3/);
+  } finally { f.dispose(); }
+});
+
+await test('a ref click defaults to a background UIA action and never calls the pointer', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') return { ref: 'e3', windowId: 'w1', name: '保存', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 100, y: 200, w: 40, h: 20 } };
+    if (cmd === 'act') return { ms: 2, action: 'invoke' };
+    if (cmd === 'pointer_click') throw new Error('background click must not reach the pointer');
+    return {};
+  });
+  try {
+    const result = await f.execute('computer_click', { windowId: 'w1', ref: 'e3' });
+    assert.match(result, /已在后台 invoke/);
+    assert.match(result, /未移动鼠标/);
+    assert.equal(calls.some((c) => c.cmd === 'pointer_click'), false);
+    assert.equal(calls.find((c) => c.cmd === 'act')?.body.action, 'invoke');
   } finally { f.dispose(); }
 });
 
@@ -245,30 +281,6 @@ await test('a mixed batch runs pointer steps in lazy mode and refuses to pretend
     assert.deepEqual(calls.map((c) => c.cmd), ['describe', 'pointer_click', 'type_text', 'key']);
     assert.match(result, /performedCount=3/);
     assert.match(result, /含指针步骤的批次不存配方/);
-  } finally { f.dispose(); }
-});
-
-await test('system_tree is a bounded, ref-less map that also carries monitor geometry', async () => {
-  const calls = [];
-  const f = fixture(async (cmd, body) => {
-    calls.push({ cmd, body });
-    return {
-      kind: 'desktop',
-      screens: [{ x: 0, y: 0, w: 1920, h: 1080, workX: 0, workY: 0, workW: 1920, workH: 1040, scale: 1, primary: true }],
-      totalWindows: 3, returnedWindows: 1, nodeCount: 2, truncated: true,
-      windows: [{ windowId: 'w1', pid: 4, appName: 'demo', title: 'Demo', rect: { w: 800, h: 600 }, screen: 0, revision: 1, children: [{ controlType: 'Button', name: 'OK', password: true, focus: true }], childrenTruncated: true }],
-    };
-  });
-  try {
-    const out = await f.execute('computer_system_tree', { depth: 2, maxWindows: 1, childrenPerWindow: 1, maxNodes: 2 });
-    assert.deepEqual(calls, [{ cmd: 'system_tree', body: { depth: 2, maxWindows: 1, childrenPerWindow: 1, maxNodes: 2, app: undefined, onlyVisible: true } }]);
-    assert.match(out, /桌面系统树（有界概览）/);
-    assert.match(out, /屏0: 0,0 1920x1080 @1 \[primary\]/);
-    assert.match(out, /w1/);
-    assert.match(out, /password focus/);
-    assert.match(out, /行内没有 ref/);
-    assert.doesNotMatch(out, / ref=/);
-    assert.equal(f.store.windows.length, 1);
   } finally { f.dispose(); }
 });
 

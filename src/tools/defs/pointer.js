@@ -64,7 +64,7 @@ export function registerPointer(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_click',
-    description: 'Move the real cursor and click. Target it EITHER with ref (preferred: the centre is computed from the element\'s own rect on this call, so a moved row or a scrolled list still lands correctly) OR with physical (x,y) for surfaces that have no element (canvas, OCR hit, screenshot). Use it for self-drawn UIs (WeChat), for right/double/triple clicks, or when the action must be visible. windowId is required and the click is refused if that window is not actually under the point.',
+    description: 'Click a target. With a ref and a plain left single click, the DEFAULT is a UIA background action (Invoke / Toggle / Select / Expand): no cursor move, no window raise, no focus theft. Pass background:false when you explicitly need a real physical click, or use x,y for surfaces with no element (canvas, OCR hit, screenshot). Right/double/triple clicks and modifiers always take the physical path. windowId is required and the physical path is refused if that window is not actually under the point.',
     parameters: {
       windowId: { ...STR, required: true, description: 'The window you expect to be under the point; used as the target gate' },
       ref: { ...STR, description: 'Element ref from the newest snapshot of this window — alternative to x,y; the (x,y) is derived from its current rect' },
@@ -74,12 +74,30 @@ export function registerPointer(d) {
       triple: { ...BOOL, description: 'triple-click (select a paragraph / whole line); implies not double' },
       modifiers: { type: 'array', items: { type: 'string' }, description: 'held during the click: ctrl / shift / alt / win — e.g. ["ctrl"] to add to a selection' },
       durationMs: { ...INT, description: 'cursor glide time (default auto by distance)' },
+      background: { ...BOOL, description: 'with ref + left single click: true (default) uses a UIA pattern and never touches the cursor; false forces the physical pointer path' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 30000,
     async execute(args, exec) {
       await aborted(exec.signal);
       if (!(await gate(exec))) return DISARMED_MSG;
+      const plain = !args.double && !args.triple && (args.button ?? 'left') === 'left' && normMods(args.modifiers).length === 0;
+      if (args.ref && plain && args.background !== false) {
+        const desc = await worker.call('describe', { ref: String(args.ref) });
+        if (!desc || String(desc.windowId ?? '') !== String(args.windowId)) {
+          return `ref ${args.ref} 不属于窗口 ${args.windowId}（当前 ${desc?.windowId ?? '未知'}）：重新快照后再操作`;
+        }
+        const pats = Array.isArray(desc.availablePatterns) ? desc.availablePatterns : [];
+        const pair = [['Invoke', 'invoke'], ['Toggle', 'toggle'], ['SelectionItem', 'select'], ['ExpandCollapse', 'expand']].find(([p]) => pats.includes(p));
+        if (pair) {
+          const [pat, action] = pair;
+          const r = await worker.call('act', { ref: String(args.ref), action, noScrollIntoView: true });
+          store.actionDone(1);
+          store.step({ label: `后台${action} ${args.ref}`, kind: 'uia', status: 'passed', ms: r.ms, detail: `${pat} on ${str(desc.controlType, 24)}` });
+          return `已在后台 ${action}${args.ref}${desc.name ? `「${str(desc.name, 30)}」` : ''}（${pat}），未移动鼠标、未抢焦点、未改剪贴板。`;
+        }
+        return `ref ${args.ref} 没有可后台点击的 Invoke / Toggle / SelectionItem / ExpandCollapse 模式；未移动鼠标。需要物理点击时显式传 background:false，或改用 computer_act 的 focus/set_value。`;
+      }
       const p = await resolvePoint(args);
       if (p.error) return p.error;
       const { x, y } = p;
@@ -162,11 +180,12 @@ export function registerPointer(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_type',
-    description: 'Type text into the focused control. Click the input first (computer_click) or pass windowId to focus it. Default via="keyboard" sends per-character Unicode events and does not touch the clipboard. For long text (>500 chars) or text containing newlines use via:"clipboard": the full text is written with Set-Clipboard and delivered as one ctrl+v paste — note it OVERWRITES the user\'s clipboard and does not restore it. After typing, computer_wait {type:"value_equals", ref} gives a deterministic check that the content landed.',
+    description: 'Type text into one control. Preferred: pass ref from the newest snapshot — the worker writes through UI Automation ValuePattern in the background, never raising the window, moving the pointer or touching the clipboard. Without ref, the legacy path targets the already-focused control (or raises windowId) with per-character SendInput; use that only when the control has no ValuePattern. For long text (>500 chars) or text with newlines without ref, via:"clipboard" writes one Set-Clipboard + ctrl+v paste — note it OVERWRITES the user\'s clipboard and does not restore it. After typing, computer_wait {type:"value_equals", ref} gives a deterministic check that the content landed.',
     parameters: {
       text: { ...STR, required: true, description: 'text to type, up to 4000 chars' },
-      via: { type: 'string', enum: ['keyboard', 'clipboard'], description: 'keyboard (default) = per-character events; clipboard = Set-Clipboard + ctrl+v, overwrites the user clipboard and does not restore; prefer for >500 chars or text with newlines' },
-      windowId: { ...STR, description: 'optional: raise+focus this window before typing' },
+      ref: { ...STR, description: 'Element ref from the newest snapshot: background ValuePattern.SetValue, no focus/mouse/clipboard side effects. Preferred.' },
+      via: { type: 'string', enum: ['keyboard', 'clipboard'], description: 'legacy path only (no ref): keyboard (default) = per-character events; clipboard = Set-Clipboard + ctrl+v, overwrites the user clipboard and does not restore; prefer for >500 chars or text with newlines' },
+      windowId: { ...STR, description: 'legacy path only (no ref): raise+focus this window before typing. Omit to use the current focus.' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 20000,
@@ -176,9 +195,12 @@ export function registerPointer(d) {
       const t = String(args.text ?? '');
       if (t === '') return 'text 为空';
       const via = args.via === 'clipboard' ? 'clipboard' : 'keyboard';
-      const r = await worker.call('type_text', { text: t, windowId: args.windowId ? String(args.windowId) : '', via });
+      const r = await worker.call('type_text', { text: t, ref: args.ref ? String(args.ref) : '', windowId: args.windowId ? String(args.windowId) : '', via });
       store.actionDone(1);
       store.step({ label: `输入 ${str(t, 24)} (${t.length} 字)`, kind: 'pointer', status: 'passed', ms: r.ms });
+      if (r.via === 'uia') {
+        return `已通过 UIA ValuePattern 后台写入 ${t.length} 个字符，耗时 ${r.ms}ms；未移动鼠标、未抢焦点、未改剪贴板。可用 computer_wait {type:"value_equals", ref:"${args.ref}"} 校验。`;
+      }
       // The clipboard path is one paste, not 8000 key events — the honest answer names the channel
       // AND the side effect the caller accepted (the clipboard is overwritten, not restored).
       return via === 'clipboard'

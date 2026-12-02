@@ -24,39 +24,6 @@ function renderScreens(screens) {
  * two levels, and pretending otherwise would let a model try to act on a system-tree row. The
  * first line names the cap so "only 6 windows" cannot be misread as "only 6 windows exist".
  */
-export function renderSystemTree(result) {
-  const screens = Array.isArray(result?.screens) ? result.screens : [];
-  const windows = Array.isArray(result?.windows) ? result.windows : [];
-  const total = Number(result?.totalWindows ?? windows.length);
-  const capNote = result?.truncated === true ? '，已截断' : '';
-  const filterNote = result?.app ? `，过滤 app="${str(result.app, 30)}"` : '';
-  const lines = [`桌面系统树（有界概览）：${screens.length} 块屏，${total} 个窗口（返回 ${windows.length}${capNote}${filterNote}）`];
-  const screenText = renderScreens(screens);
-  if (screenText) lines.push(screenText);
-  if (windows.length === 0) {
-    lines.push('没有可见窗口。');
-    return lines.join('\n');
-  }
-  for (const w of windows) {
-    const flags = [
-      w.isForeground ? 'foreground' : '',
-      w.isMinimized ? 'minimized' : '',
-      w.screen >= 0 ? `屏${w.screen}` : '',
-    ].filter(Boolean).join(' ');
-    lines.push(`${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 64)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${flags ? `  ${flags}` : ''}  revision=${w.revision ?? '?'}`);
-    const children = Array.isArray(w.children) ? w.children : [];
-    children.forEach((c, i) => {
-      const last = i === children.length - 1 && w.childrenTruncated !== true;
-      const mark = last ? '└' : '├';
-      const cflags = [c.password === true ? 'password' : '', c.focus === true ? 'focus' : '', c.isOffscreen === true ? 'offscreen' : ''].filter(Boolean).join(' ');
-      lines.push(`  ${mark} ${c.controlType} "${str(c.name, 48)}"${c.className ? ` class=${str(c.className, 20)}` : ''}${cflags ? ` ${cflags}` : ''}`);
-    });
-    if (w.childrenTruncated === true) lines.push('  └ …子节点已截断（用 computer_snapshot 看完整树）');
-  }
-  lines.push('这是系统级地图，不是控件树：行内没有 ref；要对某个窗口操作，先 computer_snapshot windowId=<该窗口>。');
-  return lines.join('\n');
-}
-
 // Only the patterns that change what the model can DO with the node. The full UIA list is noise:
 // "ScrollItem,Transform,ItemContainer,Window" appears on hundreds of rows and no decision depends
 // on it, while Invoke/Value/Toggle/SelectionItem/ExpandCollapse/RangeValue/Scroll are exactly the

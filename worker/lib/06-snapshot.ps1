@@ -244,8 +244,9 @@ function Get-EmptyTreeHint($entry, $view) {
 function Build-Snapshot($entry, $A) {
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " (hwnd " + $entry.hwnd + ") is gone") }
-  $maxNodes = IntArg $A 'maxNodes' 300
+  $maxNodes = IntArg $A 'maxNodes' 600
   if ($maxNodes -lt 1) { $maxNodes = 1 }
+  if ($maxNodes -gt 2000) { $maxNodes = 2000 }
   if ($maxNodes -gt $script:W.maxRefs) { $maxNodes = $script:W.maxRefs }
   $wantPatterns = BoolArg $A 'patterns' $true
   $wantValues = BoolArg $A 'values' $true
@@ -269,7 +270,7 @@ function Build-Snapshot($entry, $A) {
   $materialize = 'walker'
   if ($matArg -eq 'bulk' -and $view -eq 'control' -and $rootRef -eq '') {
     $materialize = 'bulk'
-  } elseif ($matArg -eq 'auto' -and $view -eq 'control' -and $rootRef -eq '' -and $maxNodes -ge 600 -and $maxDepth -ge 15) {
+  } elseif ($matArg -eq 'auto' -and $view -eq 'control' -and $rootRef -eq '' -and $maxNodes -ge 1200 -and $maxDepth -ge 15) {
     $materialize = 'bulk'
   }
   # Resolve the subtree root BEFORE the revision bumps: the ref belongs to the CURRENT revision,
@@ -299,7 +300,7 @@ function Build-Snapshot($entry, $A) {
   } else {
     $incOff = BoolArg $A 'includeOffscreen' $true
   }
-  $reserve = [Math]::Min($maxNodes, 900)
+  $reserve = [Math]::Min($maxNodes, 2000)
   $evicted = Evict-ForReservation $reserve
 
   # A subtree pass is a drill-down inside one revision: the refs it mints join the existing

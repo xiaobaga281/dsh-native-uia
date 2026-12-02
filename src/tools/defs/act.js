@@ -203,8 +203,8 @@ export function registerAct(d) {
       const text0 = String(step.text ?? step.value ?? '');
       if (text0 === '') return { status: 'failed', detail: 'type 步需要 text' };
       const via = step.via === 'clipboard' ? 'clipboard' : 'keyboard';
-      await worker.call('type_text', { text: text0, windowId: step.windowId ? String(step.windowId) : '', via });
-      return done(`输入 ${text0.length} 字（${via}${via === 'clipboard' ? '，已覆盖剪贴板' : ''}）`, 1);
+      const r = await worker.call('type_text', { text: text0, ref: step.ref ? String(step.ref) : '', windowId: step.windowId ? String(step.windowId) : '', via });
+      return done(`输入 ${text0.length} 字（${r?.via === 'uia' ? 'UIA 后台' : via}${r?.via !== 'uia' && via === 'clipboard' ? '，已覆盖剪贴板' : ''}）`, 1);
     }
     const pt = await pointOfStep(step, fallbackWindow);
     if (pt.error) return { status: 'failed', detail: pt.error, performed: 0 };
