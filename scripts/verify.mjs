@@ -2256,6 +2256,18 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   return `notes capped/deduped/sanitised and read back by observations; clipboard read gated on ctrl+c; version ${pkg.version} matches README`;
 });
 
+gate('the desktop system tree stays a background read', () => {
+  const worker = readFileSync(join(ROOT, 'worker', 'lib', '08-command.ps1'), 'utf8');
+  const start = worker.indexOf('function Cmd-SystemTree');
+  const end = worker.indexOf('\nfunction Cmd-Snapshot', start);
+  assert(start >= 0 && end > start, 'Cmd-SystemTree is missing from the worker');
+  const body = worker.slice(start, end);
+  for (const call of ['SetForegroundWindow', 'SetFocus', 'SendInput', 'mouse_event', 'SetCursorPos']) {
+    assert(!new RegExp(call + '\\s*\\(').test(body), `Cmd-SystemTree must stay background-only; found ${call}()`);
+  }
+  return 'system tree reads UIA/window state only; no focus, key or pointer API';
+});
+
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {
   const entry = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
   const files = workerFileList();

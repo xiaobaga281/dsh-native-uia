@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.7.1**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.7.2**。
 
 ![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
 
@@ -21,11 +21,12 @@
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
 
-## 1. 能力一览（22 个工具）
+## 1. 能力一览（23 个工具）
 
 | 域 | 工具 | 做什么 |
 |---|---|---|
 | 观察 | `computer_windows` | 列出顶层窗口（windowId、标题、矩形、屏索引、前台标记），并附显示器清单（物理坐标、工作区、DPI 缩放、主屏） |
+| | `computer_system_tree` | **有界桌面系统树（后台只读）**：桌面 → 顶层窗口 → 每窗少量直接子节点；窗口数 / 每窗子节点 / 总节点三重封顶，不铸 ref、不抬窗、不抢焦点、不动鼠标；先看全景，再 `computer_snapshot windowId=…` 下钻 |
 | | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；新增 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段。`depth` 浅扫、`maxNodes`（默认 600，可到 2000）、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树）、`materialize`（auto / walker / bulk） |
 | | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串、精确、**正则**或 **controlType** 找元素，回 ref 与中心坐标；`caseSensitive` 可控 |
 | | `computer_parse` | 控件树 + OCR 合并成带坐标的文字描述（Canvas/游戏兜底） |
@@ -60,9 +61,11 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 **节点预算。** 单次快照默认 **600** 节点（0.7.0 的 200 已提高），上限 2000；ref 预留同步提高到 2000，避免大快照刚拿到 ref 就被旧快照淘汰。超过 600 时优先 `compact`、`root=<ref>` 下钻或 `maxNodes` 显式提高，不要无脑拉全树。
 
+**系统树是后台地图，不是控件树。** `computer_system_tree` 只回桌面 → 顶层窗口 → 每窗最多几个直接子节点：默认 320 个总节点（上限 600）、每窗 5 个直接子节点（上限 16）、最多 30 个窗口。它不铸 ref、不升 revision、不做全桌面 Subtree；`isForeground` 只读，不调用 `SetForegroundWindow` / `SetFocus` / `SendInput` / 指针 API，所以不会抢焦点或鼠标。要对某个窗口操作，先 `computer_snapshot windowId=<该窗口>`。
+
 **物化有上限，默认走 walker。** `materialize:"auto"`（默认）对普通快照逐子节点走有界 walker；只有 `maxNodes>=1200` 且 `depth>=15` 的显式大请求才自动用一次性 `GetUpdatedCache(Subtree)`。`bulk` 可手动 opt-in，但它会先把 provider 的整棵子树物化再套 `maxNodes`，超大 Chromium 树会慢且吃内存；`root=<ref>` 子树永远走 walker。结果里的 `materialize` / `materializeRequested` / `materializeFallback` 会说明实际路径。
 
-**显示器清单一并给。** `computer_windows` 回 `screens`：每块屏的物理坐标、工作区、DPI 缩放和主屏标记；窗口带 `screen` 索引，多屏/缩放下不用再猜坐标原点。`computer_capture` 的屏幕范围仍走实测虚拟屏，不硬编码分辨率。
+**显示器清单一并给。** `computer_windows` 和 `computer_system_tree` 回 `screens`：每块屏的物理坐标、工作区、DPI 缩放和主屏标记；窗口带 `screen` 索引，多屏/缩放下不用再猜坐标原点。`computer_capture` 的屏幕范围仍走实测虚拟屏，不硬编码分辨率。
 
 **批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条，`DSH_NATIVE_UIA_RECIPE_KEEP` 可改），`computer_replay` 按名回放，参数可覆盖。
 
@@ -113,13 +116,13 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 95 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 96 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.7.1.tgz
+npm pack                              # → dsh-native-uia-0.7.2.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -135,7 +138,8 @@ npm pack                              # → dsh-native-uia-0.7.1.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
-- **0.7.1**　方向校正：不做桌面→顶层窗口的系统树，节点树回到单窗口/root 子树；`computer_type` 新增 `ref` 后台 UIA ValuePattern 写入，默认不抬窗、不动鼠标、不改剪贴板；`computer_snapshot` 默认节点预算 200→600、上限 2000，ref 预留 900→2000；工具 23→22。
+- **0.7.2**　恢复桌面→顶层窗口的有界系统树，但作为纯后台只读地图：不抬窗、不抢焦点、不动鼠标、不铸 ref；默认 320 节点 / 上限 600、每窗 5 个子节点；工具 22→23。
+- **0.7.1**　后台输入与节点预算：`computer_type` 新增 `ref` 后台 UIA ValuePattern 写入，`computer_click` 的 ref 左键默认走 UIA 后台动作；`computer_snapshot` 默认节点预算 200→600、上限 2000，ref 预留 900→2000。
 - **0.7.0**　节点树扩展。`computer_snapshot` 增加 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段；密码框永不回显 value，快照、`find_text`、`describe`、动作前后回读与 `verify` 全部跳过值读取。`computer_find_text` 增加 `controlType` / `regex` / `caseSensitive`，正则上限 256 字符、单次匹配 250 ms 超时。`computer_windows` 回显示器清单与窗口屏索引。空树时按进程识别 Chromium/Electron 并给 `raw` / OCR 兜底诊断。快照新增 `materialize`（auto / walker / bulk）：默认有界 walker，只有显式大请求才自动一次性物化。
 - **0.6.9**　授权文案审查补丁。撤掉 0.6.7 关于“超时卡片后续回答会自动覆盖口头授权”的错误承诺：DSH 会把迟到的卡片回答作为新的 `user-question-reply` 消息送入会话，不会回填已经结束的 `ask()`，插件无法自动撤销已启用的口头授权。运行时授权判定与工具数不变；需要撤销时重启宿主。
 - **0.6.8**　口头授权句缩短。固定句从「我允许御屏控制这台电脑」改为「我允许」；只接受精确匹配（忽略空白与标点），不接受其他变体。授权卡返回的任何非空、非「允许」答案都按拒绝处理；`ask()` 同步抛错也归入无卡回退，避免口头通道被绕过或锁死。授权状态机与工具数不变。实时校验中去掉已删除的 `visionRoute` 旧断言，改为检查当前会话计数器。

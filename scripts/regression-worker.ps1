@@ -414,7 +414,7 @@ $workerDeps = @(
   'Normalize-NameText', 'Get-NameSimilarity', 'Test-ExplicitFalse', 'Join-UiaCondition', 'Get-MatchScore',
   'Get-LocatorFields', 'New-MatchCandidate', 'New-MatchCandidateList', 'Select-DescriptorHit', 'Find-ByDescriptor',
   'Dict', 'ArgOf', 'Err', 'TruncStr', 'TickNow', 'Test-Deadline', 'RectOf', 'ControlTypeName',
-  'Cmd-DescriptorMatch', 'Window-Entry', 'StrArg', 'JsonOf', 'Esc', 'OneLine', 'ProcNameOf',
+  'Cmd-DescriptorMatch', 'Window-Entry', 'StrArg', 'JsonOf', 'Esc', 'OneLine', 'ProcNameOf', 'Cmd-SystemTree', 'WindowInfo', 'Get-Screens', 'Screen-IndexOfRect',
   'Cmd-PrepareBatch', 'Cmd-CommitBatch', 'ListOf', 'IntArg', 'BoolArg', 'Split-Err', 'MsFrom',
   'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg', 'Set-UiaValue',
   # GetPattern 缓存层：Read-Value 第三参路由到这里，不加载就会在 commit 用例里 CommandNotFound。
@@ -1209,6 +1209,48 @@ $actPw = Cmd-Act @{ ref = 'e101'; action = 'set_value'; value = 'x'; noScrollInt
 Assert-Bool '20c.1 动作结果标记 passwordRedacted' ([bool]$actPw['passwordRedacted']) $true
 Assert-Equal '20c.2 before 为空（未读密码值）' ([string]$actPw['before']) ''
 Assert-Equal '20c.3 after 为空（未读密码值）' ([string]$actPw['after']) ''
+
+Section '21. 0.7.2：有界系统树（后台只读）（窗口/子节点/节点预算/过滤/屏幕）'
+Reset-WorkerState
+function Get-Screens { return ,@([ordered]@{ x = 0; y = 0; w = 1920; h = 1080; workX = 0; workY = 0; workW = 1920; workH = 1040; scale = 1.0; primary = $true }) }
+function ProcNameOf($procId) { if ([int]$procId -eq 5002) { return 'app2' } return 'app1' }
+function Ensure-Window($hwnd, $w) { return @{ id = ('w' + [string]$hwnd); hwnd = [int]$hwnd; pid = [int]$w.Current.ProcessId; class = 'Mock'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]); element = $w.element } }
+function Window-Ae($entry) { return $entry.element }
+$stEl1 = New-MockSnapElement '根一' 'Window' @((New-MockSnapElement '子一' 'Button' @()), (New-MockSnapElement '子二' 'Button' @()))
+$stEl2 = New-MockSnapElement '根二' 'Window' @((New-MockSnapElement '子三' 'Button' @()))
+$stEl3 = New-MockSnapElement '根三' 'Window' @()
+function New-SystemTreeRoot($hwnd, $procId, $title, $element) {
+  $cp = [pscustomobject]@{ NativeWindowHandle = [int]$hwnd; ProcessId = [int]$procId; Name = $title; ClassName = 'Mock'; BoundingRectangle = [pscustomobject]@{ X = 0.0; Y = 0.0; Width = 600.0; Height = 400.0 }; IsEnabled = $true; IsOffscreen = $false }
+  return [pscustomobject]@{ Current = $cp; element = $element }
+}
+$script:mockRootCalls = 0
+$script:mockRootBefore = @(
+  (New-SystemTreeRoot 7001 5001 'App One' $stEl1),
+  (New-SystemTreeRoot 7002 5002 'App Two' $stEl2),
+  (New-SystemTreeRoot 7003 5001 'App Three' $stEl3)
+)
+$script:mockRootAfter = $script:mockRootBefore
+$sys = Cmd-SystemTree @{ depth = 2; maxWindows = 2; childrenPerWindow = 1; maxNodes = 4 }
+Assert-Equal '21.1 kind=desktop' ([string]$sys['kind']) 'desktop'
+Assert-Int '21.2 totalWindows=3（截断前诚实计数）' ([int]$sys['totalWindows']) 3
+Assert-Int '21.3 returnedWindows=2（maxWindows 生效）' ([int]$sys['returnedWindows']) 2
+Assert-Int '21.4 nodeCount=4（2 窗 + 2 子）' ([int]$sys['nodeCount']) 4
+Assert-Bool '21.5 truncated=true' ([bool]$sys['truncated']) $true
+Assert-Int '21.6 screens 清单 1 块' ([int]$sys['screens'].Count) 1
+Assert-Int '21.7 首窗屏索引=0' ([int]$sys['windows'][0]['screen']) 0
+Assert-Int '21.8 首窗只回 1 个子节点' ([int]$sys['windows'][0]['children'].Count) 1
+Assert-Bool '21.9 首窗子节点已截断' ([bool]$sys['windows'][0]['childrenTruncated']) $true
+
+$script:mockRootCalls = 0
+$sys1 = Cmd-SystemTree @{ depth = 1; maxWindows = 10; childrenPerWindow = 4; maxNodes = 40 }
+Assert-Int '21.10 depth=1 只回窗口，不回子节点' ([int]$sys1['nodeCount']) 3
+Assert-Int '21.11 depth=1 首窗 children 为空' ([int]$sys1['windows'][0]['children'].Count) 0
+Assert-Bool '21.12 depth=1 不标 childrenTruncated' ([bool]$sys1['windows'][0]['childrenTruncated']) $false
+
+$script:mockRootCalls = 0
+$sysApp = Cmd-SystemTree @{ depth = 1; maxWindows = 10; app = 'app2' }
+Assert-Int '21.13 app 过滤只回 1 个窗口' ([int]$sysApp['returnedWindows']) 1
+Assert-Equal '21.14 app 过滤保留目标标题' ([string]$sysApp['windows'][0]['title']) 'App Two'
 
 # ================================================================ 汇总
 $total = $script:pass + $script:fail

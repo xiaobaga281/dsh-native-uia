@@ -116,6 +116,137 @@ function Cmd-ListWindows($A) {
   return [ordered]@{ windows = $out; count = $out.Count; totalRefs = $script:W.totalRefs; screens = $screens }
 }
 
+function Cmd-SystemTree($A) {
+  # Read-only desktop map. This path must stay background: no SetForegroundWindow, no SetFocus,
+  # no SendInput and no pointer movement. isForeground is only read for display.
+  $st = TickNow
+  $onlyVisible = BoolArg $A 'onlyVisible' $true
+  $maxWindows = IntArg $A 'maxWindows' 30
+  if ($maxWindows -lt 1) { $maxWindows = 1 }
+  if ($maxWindows -gt 80) { $maxWindows = 80 }
+  $childrenPerWindow = IntArg $A 'childrenPerWindow' 5
+  if ($childrenPerWindow -lt 0) { $childrenPerWindow = 0 }
+  if ($childrenPerWindow -gt 16) { $childrenPerWindow = 16 }
+  $maxNodes = IntArg $A 'maxNodes' 320
+  if ($maxNodes -lt 1) { $maxNodes = 1 }
+  if ($maxNodes -gt 600) { $maxNodes = 600 }
+  $depth = IntArg $A 'depth' 2
+  if ($depth -lt 1) { $depth = 1 }
+  if ($depth -gt 2) { $depth = 2 }
+  $app = StrArg $A 'app' ''
+  $needle = $app.ToLowerInvariant()
+  $screens = Get-Screens
+
+  # Build the window list first, then apply the display caps. This keeps totalWindows honest even
+  # when maxWindows truncates the rendered set.
+  $entries = New-Object System.Collections.Generic.List[object]
+  foreach ($w in (RootWindows)) {
+    $cp = $null
+    try { $cp = $w.Current } catch { continue }
+    $hwnd = [int]$cp.NativeWindowHandle
+    if ($hwnd -eq 0) { continue }
+    $rc = RectOf $cp
+    $iconic = $false
+    try { $iconic = [Native]::IsIconic([IntPtr]$hwnd) } catch { }
+    $vis = $false
+    try { $vis = [Native]::IsWindowVisible([IntPtr]$hwnd) } catch { }
+    if ($onlyVisible -and (($rc.w -le 0 -or $rc.h -le 0) -or (-not $vis -and -not $iconic))) { continue }
+    $e = Ensure-Window $hwnd $w
+    if ($null -eq $e) { continue }
+    $info = WindowInfo $e $cp $screens
+    $info['isMinimized'] = $iconic
+    # Keep the resolved entry on the record so pass 2 drills into THIS window, not the last $e.
+    $info['_entry'] = $e
+    if ($needle -ne '') {
+      $hay = ([string]$info.appName + ' ' + [string]$info.title).ToLowerInvariant()
+      if ($hay.IndexOf($needle, [StringComparison]::Ordinal) -lt 0) { continue }
+    }
+    $entries.Add($info) | Out-Null
+  }
+
+  $totalWindows = $entries.Count
+  $truncated = ($totalWindows -gt $maxWindows)
+  $windows = New-Object System.Collections.Generic.List[object]
+  $nodeCount = 0
+  foreach ($info in $entries) {
+    Test-Deadline 'system_tree'
+    if ($windows.Count -ge $maxWindows -or $nodeCount -ge $maxNodes) { $truncated = $true; break }
+    $nodeCount += 1
+    $node = [ordered]@{}
+    foreach ($k in @($info.Keys)) { if ($k -ne '_entry') { $node[$k] = $info[$k] } }
+    $node['children'] = @()
+    $node['childrenTruncated'] = $false
+    if ($depth -ge 2 -and $childrenPerWindow -gt 0 -and $nodeCount -lt $maxNodes) {
+      $children = New-Object System.Collections.Generic.List[object]
+      $hasMore = $false
+      $wae = $null
+      try { $wae = Window-Ae $info['_entry'] } catch { $wae = $null }
+      if ($null -ne $wae) {
+        $req = Snapshot-CacheRequest
+        $walker = $null
+        try { $walker = Get-SnapshotWalker 'control' } catch { $walker = $null }
+        $child = $null
+        if ($null -ne $walker) {
+          try {
+            $child = if ($null -ne $req) { $walker.GetFirstChild($wae, $req) } else { $walker.GetFirstChild($wae) }
+          } catch { $child = $null }
+        }
+        $seen = 0
+        while ($null -ne $child) {
+          $seen += 1
+          if ($seen -gt $childrenPerWindow -or $nodeCount -ge $maxNodes) { $hasMore = $true; break }
+          try {
+            $ccp = if ($null -ne $req) { $child.Cached } else { $child.Current }
+            if ($null -ne $ccp) {
+              $cct = ''
+              try { $cct = ControlTypeName $ccp.ControlType } catch { }
+              $cname = [string]$ccp.Name
+              $cpass = $false
+              try { $cpass = [bool]$ccp.IsPassword } catch { }
+              $cfocus = $false
+              try { $cfocus = [bool]$ccp.HasKeyboardFocus } catch { }
+              $ch = [ordered]@{
+                controlType = $cct
+                name = (TruncStr $cname 120)
+                className = [string]$ccp.ClassName
+                automationId = [string]$ccp.AutomationId
+                rect = RectOf $ccp
+                enabled = [bool]$ccp.IsEnabled
+                isOffscreen = [bool]$ccp.IsOffscreen
+              }
+              if ($cpass) { $ch['password'] = $true }
+              if ($cfocus) { $ch['focus'] = $true }
+              $children.Add($ch) | Out-Null
+              $nodeCount += 1
+            }
+          } catch { }
+          try {
+            $child = if ($null -ne $req) { $walker.GetNextSibling($child, $req) } else { $walker.GetNextSibling($child) }
+          } catch { $child = $null }
+        }
+      }
+      $node['children'] = $children
+      $node['childrenTruncated'] = [bool]$hasMore
+      if ($hasMore) { $truncated = $true }
+    }
+    $windows.Add($node) | Out-Null
+  }
+
+  $result = [ordered]@{
+    kind = 'desktop'
+    depth = $depth
+    screens = $screens
+    windows = $windows
+    totalWindows = $totalWindows
+    returnedWindows = $windows.Count
+    nodeCount = $nodeCount
+    truncated = [bool]$truncated
+    ms = (MsFrom $st)
+  }
+  if ($app -ne '') { $result['app'] = $app }
+  return $result
+}
+
 function Cmd-Snapshot($A) {
   $entry = Window-Entry (StrArg $A 'windowId' '')
   return Build-Snapshot $entry $A
