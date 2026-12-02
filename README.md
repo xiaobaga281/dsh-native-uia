@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.7.2**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.7.3**。
 
 ![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
 
@@ -123,7 +123,7 @@ node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.7.2.tgz
+npm pack                              # → dsh-native-uia-0.7.3.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -139,6 +139,7 @@ npm pack                              # → dsh-native-uia-0.7.2.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.7.3**　配置页收口。运行中切换投递时先持久化再刷新胶囊，光晕立即按新模式重绘；详情页按 **外观 → 行为 → 启动参数（只读）** 分组，去掉配置块内重复的「御屏」行；「投递」改名「元素动作投递」，并标注只作用于 `computer_act` 与批次，`computer_click` / `computer_type` 的 ref 默认不变。新增 `verify:config` 实机审计与配置分组闸门，静态闸门 96→97。
 - **0.7.2**　恢复桌面→顶层窗口的有界系统树，但作为纯后台只读地图：不抬窗、不抢焦点、不动鼠标、不铸 ref；默认 320 节点 / 上限 600、每窗 5 个子节点；工具 22→23。
 - **0.7.1**　后台输入与节点预算：`computer_type` 新增 `ref` 后台 UIA ValuePattern 写入，`computer_click` 的 ref 左键默认走 UIA 后台动作；`computer_snapshot` 默认节点预算 200→600、上限 2000，ref 预留 900→2000。
 - **0.7.0**　节点树扩展。`computer_snapshot` 增加 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段；密码框永不回显 value，快照、`find_text`、`describe`、动作前后回读与 `verify` 全部跳过值读取。`computer_find_text` 增加 `controlType` / `regex` / `caseSensitive`，正则上限 256 字符、单次匹配 250 ms 超时。`computer_windows` 回显示器清单与窗口屏索引。空树时按进程识别 Chromium/Electron 并给 `raw` / OCR 兜底诊断。快照新增 `materialize`（auto / walker / bulk）：默认有界 walker，只有显式大请求才自动一次性物化。
