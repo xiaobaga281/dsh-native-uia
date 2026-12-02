@@ -198,7 +198,11 @@ export function apply(ctx, config = {}) {
         // Push to a live worker now; if it is not running, the mode rides on every act/commit_batch
         // call's `mode` arg, so a lazily-respawned worker still picks it up on the next action.
         if (worker.running) { try { await worker.call('set_pointer_mode', { mode: store.pointerMode }, { timeoutMs: 5000 }); } catch { /* next act carries it */ } }
+        // The capsule's cursor halo is drawn from the mode carried by its last show/phase. Without
+        // this repaint, a switch made during a run would reach the worker but the halo would keep
+        // the old mode until the next command -- the page would look like it changed nothing.
         saveSettings();
+        await activity.refresh();
         logger(`桌面动作模式已切换为 ${store.pointerMode}`);
         return { ok: true, mode: store.pointerMode };
       }

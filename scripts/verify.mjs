@@ -987,11 +987,15 @@ gate('the config block is keyed to this package and only writes what it can pers
   assert(/config: this\.config\?\.\(\)/.test(dash), 'the summary no longer carries the config facts the block prints');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/config: \(\) => \(\{[\s\S]{0,220}?host, port, readOnly/.test(index), 'index.js no longer publishes the bind/read-only facts');
+  // Mode is not only a worker setting: the capsule's halo reads it from the last show/phase. A live
+  // run must be repainted on the switch, or the page changes while the halo keeps the old mode.
+  const modeBranch = index.slice(index.indexOf("if (kind === 'mode')"), index.indexOf("if (kind === 'theme')"));
+  assert(/await activity\.refresh\(\)/.test(modeBranch), 'a live pointerMode switch does not repaint the capsule');
   // One definition for the idle window: the countdown and the report must not drift.
   const tools = toolsSource();
   assert(/idleMs: idleTimeoutMs\(\)/.test(index), 'index.js re-derives the idle window instead of reading idleTimeoutMs()');
   assert(/const idleMs = idleTimeoutMs\(\);/.test(tools), 'the countdown no longer reads idleTimeoutMs(): the number printed would drift from the one enforced');
-  return 'keyed by package name; writes pointerMode/theme/style; the rest is reported, not editable';
+  return 'keyed by package name; all four settings persist, reach their runtime consumer and repaint live';
 });
 
 gate('the icon cannot blob at the size the card renders it', () => {

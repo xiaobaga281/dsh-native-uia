@@ -117,6 +117,7 @@ npm run uninstall-plugin
 
 ```powershell
 npm run check                         # 静态闸门 96 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run verify:config                 # 真机审计详情页四项配置：改值→summary→settings.json，结束自动恢复
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）

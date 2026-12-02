@@ -26,6 +26,7 @@
   ],
   "scripts": {
     "check": "node scripts/verify.mjs",
+    "verify:config": "node scripts/verify-config.mjs",
     "test:permission": "node --experimental-loader ./scripts/lib/dsh-tools-stub.mjs ./scripts/regression-permission.mjs",
     "install-plugin": "node scripts/install.mjs install",
     "uninstall-plugin": "node scripts/install.mjs remove",
