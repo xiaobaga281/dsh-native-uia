@@ -166,11 +166,18 @@ function Cmd-SystemTree($A) {
 
   $totalWindows = $entries.Count
   $truncated = ($totalWindows -gt $maxWindows)
+  $partialReasons = @{}
+  if ($totalWindows -gt $maxWindows) { $partialReasons['maxWindows'] = $true }
   $windows = New-Object System.Collections.Generic.List[object]
   $nodeCount = 0
   foreach ($info in $entries) {
     Test-Deadline 'system_tree'
-    if ($windows.Count -ge $maxWindows -or $nodeCount -ge $maxNodes) { $truncated = $true; break }
+    if ($windows.Count -ge $maxWindows -or $nodeCount -ge $maxNodes) {
+      $truncated = $true
+      if ($windows.Count -ge $maxWindows) { $partialReasons['maxWindows'] = $true }
+      if ($nodeCount -ge $maxNodes) { $partialReasons['maxNodes'] = $true }
+      break
+    }
     $nodeCount += 1
     $node = [ordered]@{}
     foreach ($k in @($info.Keys)) { if ($k -ne '_entry') { $node[$k] = $info[$k] } }
@@ -194,7 +201,16 @@ function Cmd-SystemTree($A) {
         $seen = 0
         while ($null -ne $child) {
           $seen += 1
-          if ($seen -gt $childrenPerWindow -or $nodeCount -ge $maxNodes) { $hasMore = $true; break }
+          if ($seen -gt $childrenPerWindow) {
+            $hasMore = $true
+            $partialReasons['childrenPerWindow'] = $true
+            break
+          }
+          if ($nodeCount -ge $maxNodes) {
+            $hasMore = $true
+            $partialReasons['maxNodes'] = $true
+            break
+          }
           try {
             $ccp = if ($null -ne $req) { $child.Cached } else { $child.Current }
             if ($null -ne $ccp) {
@@ -244,6 +260,9 @@ function Cmd-SystemTree($A) {
     ms = (MsFrom $st)
   }
   if ($app -ne '') { $result['app'] = $app }
+  if ($truncated -and $partialReasons.Count -gt 0) {
+    $result['partialReason'] = (($partialReasons.Keys | Sort-Object) -join ',')
+  }
   return $result
 }
 

@@ -18,7 +18,7 @@ export function registerObserve(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_windows',
-    description: 'List the visible top-level windows on this desktop with their windowId, process and title. Call this before any other desktop work.',
+    description: 'List the visible top-level windows as a FLAT list with windowId, process, title and rect. Use this for a quick window pick; use computer_system_tree when you need the desktop -> window -> immediate-children map. Call this before any other desktop work.',
     parameters: {
       app: { ...STR, description: 'Optional case-insensitive filter on process name or title' },
     },
@@ -44,7 +44,7 @@ export function registerObserve(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_system_tree',
-    description: 'Read a BOUNDED desktop overview in the background: the desktop root, its top-level windows, and optionally a few immediate children per window. This is a system-level map, not a full UIA tree and not a substitute for computer_snapshot. It never materialises the whole desktop subtree: windows, children per window and total nodes are capped. It never raises a window, steals focus, moves the pointer or touches the clipboard. Use it to see what is open across applications or to pick a window; then call computer_snapshot for that window to get refs and the complete actionable tree.',
+    description: 'Read a BOUNDED desktop overview in the background: the desktop root, its top-level windows, and optionally a few immediate children per window. This is the map; computer_windows is the flat window list. It is a system-level map, not a full UIA tree and not a substitute for computer_snapshot. It never materialises the whole desktop subtree: windows, children per window and total nodes are capped. It never raises a window, steals focus, moves the pointer or touches the clipboard. Use it to see what is open across applications or to pick a window; then call computer_snapshot for that window to get refs and the complete actionable tree.',
     parameters: {
       depth: { ...INT, description: '1 = desktop + top-level windows only; 2 = also list a few immediate children per window (default 2). Values are clamped to 1-2.' },
       maxWindows: { ...INT, description: 'Maximum top-level windows to return (default 30, clamp 1-80)' },
@@ -121,10 +121,22 @@ export function registerObserve(d) {
       // Say which tree this actually is. A raw-view pass and a subtree pass read completely
       // differently from a full control-view snapshot, and a model that does not know which one it
       // holds mis-reads "only 8 elements" as "this window has 8 elements".
+      const matLabels = {
+        explicit_walker: '显式 walker',
+        auto_walker_below_threshold: 'auto 未达阈值',
+        walker_root: '子树固定 walker',
+        walker_non_control: '非 control 固定 walker',
+        explicit_bulk: '显式 bulk',
+        auto_bulk_large: 'auto 大请求',
+        bulk_failed_fallback: 'bulk 失败回退',
+      };
+      const matNote = result.materialize
+        ? `物化=${result.materialize}${result.materializeReason ? `（${matLabels[result.materializeReason] ?? result.materializeReason}）` : ''}`
+        : '';
       const scopeNote = [
         result.subtree === true ? `子树 root=${result.rootRef ?? args.root}` : '',
         result.view && result.view !== 'control' ? `视图=${result.view}` : '',
-        result.materialize === 'bulk' ? '物化=bulk' : '',
+        matNote,
       ].filter(Boolean).join('，');
       const head = `窗口 ${args.windowId} 第 ${result.revision} 版：${nodes.length} 个元素${scopeNote ? `（${scopeNote}）` : ''}${result.truncated === true ? '（已截断——收紧过滤条件、用 find_text 的 within 定位、用 root 深挖子容器、提高 maxNodes/深 depth，或先浅 depth=4-5 看骨架）' : ''}`;
       // 位置元数据（前台/焦点/采集耗时）：动作后下一次观察的焦点变化即零成本「动作生效证据」，

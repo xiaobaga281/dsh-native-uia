@@ -292,6 +292,7 @@ await test('system_tree is a bounded, background, ref-less map that also carries
       kind: 'desktop',
       screens: [{ x: 0, y: 0, w: 1920, h: 1080, workX: 0, workY: 0, workW: 1920, workH: 1040, scale: 1, primary: true }],
       totalWindows: 3, returnedWindows: 1, nodeCount: 2, truncated: true,
+      partialReason: 'maxWindows,childrenPerWindow',
       windows: [{ windowId: 'w1', pid: 4, appName: 'demo', title: 'Demo', rect: { w: 800, h: 600 }, screen: 0, revision: 1, children: [{ controlType: 'Button', name: 'OK', password: true, focus: true }], childrenTruncated: true }],
     };
   });
@@ -302,6 +303,7 @@ await test('system_tree is a bounded, background, ref-less map that also carries
     assert.match(out, /屏0: 0,0 1920x1080 @1 \[primary\]/);
     assert.match(out, /w1/);
     assert.match(out, /password focus/);
+    assert.match(out, /已截断（窗口数上限、每窗子节点上限）/);
     assert.match(out, /行内没有 ref/);
     assert.doesNotMatch(out, / ref=/);
     assert.equal(f.store.windows.length, 1);
@@ -313,15 +315,18 @@ await test('snapshot forwards materialize and never renders a password value', a
   const f = fixture(async (cmd, body) => {
     calls.push({ cmd, body });
     return {
-      revision: 7, materialize: 'bulk', materializeRequested: 'bulk', nodeCount: 1, visited: 1,
-      nodes: [{ ref: 'e1', controlType: 'Edit', name: '密码', password: true, value: 'TOP-SECRET', help: '输入密码', accel: 'Ctrl+K', focus: true, enabled: true, isOffscreen: false, rect: { x: 1, y: 2, w: 10, h: 10 }, patterns: [] }],
+      revision: 7, materialize: 'bulk', materializeRequested: 'bulk', materializeReason: 'explicit_bulk',
+      stateBudgetExhausted: true, nodeCount: 1, visited: 1,
+      nodes: [{ ref: 'e1', controlType: 'Edit', name: '密码', password: true, value: 'TOP-SECRET', stateMissing: true, help: '输入密码', accel: 'Ctrl+K', focus: true, enabled: true, isOffscreen: false, rect: { x: 1, y: 2, w: 10, h: 10 }, patterns: [] }],
     };
   });
   try {
     const out = await f.execute('computer_snapshot', { windowId: 'w1', materialize: 'bulk' });
     assert.equal(calls[0].body.materialize, 'bulk');
-    assert.match(out, /物化=bulk/);
+    assert.match(out, /物化=bulk（显式 bulk）/);
     assert.match(out, /password/);
+    assert.match(out, /state-missing/);
+    assert.match(out, /状态实时补读预算已用完/);
     assert.match(out, /help="输入密码"/);
     assert.match(out, /accel="Ctrl\+K"/);
     assert.doesNotMatch(out, /TOP-SECRET/, 'password value leaked into the rendered tree');

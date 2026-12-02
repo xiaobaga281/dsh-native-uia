@@ -944,6 +944,7 @@ Assert-Equal '17.17 ref 的 runtimeId 来自缓存' ([string]$script:W.refs['e2'
 Assert-True '17.18 节点字段齐全' (($n17[1].Contains('controlType') -and $n17[1].Contains('automationId') -and $n17[1].Contains('enabled') -and $n17[1].Contains('isOffscreen') -and $n17[1].Contains('rect'))) 'missing node fields'
 Assert-Equal '17.18a 显式 bulk 生效（materialize=bulk）' ([string]$snap17['materialize']) 'bulk'
 Assert-Equal '17.18b 请求值原样回传（materializeRequested=bulk）' ([string]$snap17['materializeRequested']) 'bulk'
+Assert-Equal '17.18b2 物化原因=explicit_bulk' ([string]$snap17['materializeReason']) 'explicit_bulk'
 
 # 默认 auto：普通大小/深度必须走有界 walker，不能悄悄物化整棵子树。GetUpdatedCache 一次都不应发生。
 Reset-WorkerState
@@ -952,6 +953,7 @@ $script:W.windows['w1'] = $entry17auto
 $script:mockAe = New-MockSnapshotWindow $root17
 $snap17auto = Build-Snapshot $entry17auto @{ windowId = 'w1' }
 Assert-Equal '17.18c 默认 auto 走 walker' ([string]$snap17auto['materialize']) 'walker'
+Assert-Equal '17.18c2 物化原因=auto_walker_below_threshold' ([string]$snap17auto['materializeReason']) 'auto_walker_below_threshold'
 Assert-Int '17.18d 默认 auto 不调用 GetUpdatedCache' ([int]$script:mockAe.GetUpdatedCalls) 0
 Assert-Int '17.18e walker 仍收全树 4 节点' ([int]$snap17auto['nodeCount']) 4
 
@@ -962,6 +964,7 @@ $script:W.windows['w1'] = $entry17big
 $script:mockAe = New-MockSnapshotWindow $root17
 $snap17big = Build-Snapshot $entry17big @{ windowId = 'w1'; maxNodes = 1200; maxDepth = 15 }
 Assert-Equal '17.18f 大请求 auto 选择 bulk' ([string]$snap17big['materialize']) 'bulk'
+Assert-Equal '17.18f2 物化原因=auto_bulk_large' ([string]$snap17big['materializeReason']) 'auto_bulk_large'
 Assert-Int '17.18g 大请求只调用一次 GetUpdatedCache' ([int]$script:mockAe.GetUpdatedCalls) 1
 
 # maxNodes 截断：emit 层契约不变（truncated + partialReason['maxNodes']，ref 只铸已产出节点）。
@@ -1009,6 +1012,7 @@ Assert-Int '17.30 回退路径 ref 登记数=4' ([int]$script:W.refs.Count) 4
 Assert-True '17.31 回退路径无 childProviderError' (([string]$snap17e['partialReason']).IndexOf('childProviderError') -lt 0) ('partialReason=' + [string]$snap17e['partialReason'])
 Assert-Equal '17.32 显式 bulk 在无 GetUpdatedCache 时降级为 walker' ([string]$snap17e['materialize']) 'walker'
 Assert-Bool '17.33 降级被标记（materializeFallback=true）' ([bool]$snap17e['materializeFallback']) $true
+Assert-Equal '17.33b 降级原因=bulk_failed_fallback' ([string]$snap17e['materializeReason']) 'bulk_failed_fallback'
 Assert-Equal '17.34 请求值仍保留 bulk' ([string]$snap17e['materializeRequested']) 'bulk'
 
 Section '18. find_text：缓存扫描契约（命中/ref/nth/by/matchedTotal/truncated）（P-02）'
@@ -1236,6 +1240,7 @@ Assert-Int '21.2 totalWindows=3（截断前诚实计数）' ([int]$sys['totalWin
 Assert-Int '21.3 returnedWindows=2（maxWindows 生效）' ([int]$sys['returnedWindows']) 2
 Assert-Int '21.4 nodeCount=4（2 窗 + 2 子）' ([int]$sys['nodeCount']) 4
 Assert-Bool '21.5 truncated=true' ([bool]$sys['truncated']) $true
+Assert-Equal '21.5a partialReason 覆盖三类预算' ([string]$sys['partialReason']) 'childrenPerWindow,maxNodes,maxWindows'
 Assert-Int '21.6 screens 清单 1 块' ([int]$sys['screens'].Count) 1
 Assert-Int '21.7 首窗屏索引=0' ([int]$sys['windows'][0]['screen']) 0
 Assert-Int '21.8 首窗只回 1 个子节点' ([int]$sys['windows'][0]['children'].Count) 1
@@ -1246,11 +1251,35 @@ $sys1 = Cmd-SystemTree @{ depth = 1; maxWindows = 10; childrenPerWindow = 4; max
 Assert-Int '21.10 depth=1 只回窗口，不回子节点' ([int]$sys1['nodeCount']) 3
 Assert-Int '21.11 depth=1 首窗 children 为空' ([int]$sys1['windows'][0]['children'].Count) 0
 Assert-Bool '21.12 depth=1 不标 childrenTruncated' ([bool]$sys1['windows'][0]['childrenTruncated']) $false
+Assert-Bool '21.12a 未截断时不输出 partialReason' ($null -eq $sys1['partialReason']) $true
 
 $script:mockRootCalls = 0
 $sysApp = Cmd-SystemTree @{ depth = 1; maxWindows = 10; app = 'app2' }
 Assert-Int '21.13 app 过滤只回 1 个窗口' ([int]$sysApp['returnedWindows']) 1
 Assert-Equal '21.14 app 过滤保留目标标题' ([string]$sysApp['windows'][0]['title']) 'App Two'
+
+Section '22. snapshot 状态实时补读预算（stateBudgetExhausted/stateMissing）'
+Reset-WorkerState
+# 32 个节点都声明 Toggle，但缓存态始终为空：预算 30 次实时补读用完后，剩下 2 个节点必须
+# 明确标成 state-missing，而不是让“没有 state”看起来像“这个控件本来没有状态”。
+function PatternsOf($el) { return @('Toggle') }
+function State-Of($el, $patterns, $useCached) { return $null }
+$budgetKids = New-Object System.Collections.Generic.List[object]
+for ($i = 1; $i -le 31; $i++) {
+  $budgetKids.Add((New-MockSnapElement ('预算子' + [string]$i) 'CheckBox' @())) | Out-Null
+}
+$budgetRoot = New-MockSnapElement '预算根' 'Window' $budgetKids.ToArray()
+$script:mockAe = New-MockSnapshotWindow $budgetRoot
+$entryBudget = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'SnapWnd'; revision = 1; element = $script:mockAe; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entryBudget
+$snapBudget = Build-Snapshot $entryBudget @{ windowId = 'w1'; materialize = 'bulk'; values = $false }
+Assert-Int '22.1 32 个节点全收' ([int]$snapBudget['nodeCount']) 32
+Assert-Bool '22.2 结果标记 stateBudgetExhausted=true' ([bool]$snapBudget['stateBudgetExhausted']) $true
+$budgetMissing = @($snapBudget['nodes'] | Where-Object { [bool]$_['stateMissing'] })
+Assert-Int '22.3 超出预算的 2 个节点被标记' ([int]$budgetMissing.Count) 2
+Assert-True '22.4 首节点未被标记' (-not $snapBudget['nodes'][0].Contains('stateMissing')) 'first node wrongly marked'
+Assert-Bool '22.5 末节点被标记' ([bool]$snapBudget['nodes'][-1]['stateMissing']) $true
+Assert-True '22.6 标记节点没有 state' (-not $snapBudget['nodes'][-1].Contains('state')) 'marked node still has state'
 
 # ================================================================ 汇总
 $total = $script:pass + $script:fail

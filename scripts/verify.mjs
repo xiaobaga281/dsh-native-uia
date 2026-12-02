@@ -2287,6 +2287,25 @@ gate('the desktop system tree stays a background read', () => {
   return 'system tree reads UIA/window state only; no focus, key or pointer API';
 });
 
+gate('both tree surfaces explain their bounds and read strategy', () => {
+  const ps08 = readFileSync(join(ROOT, 'worker', 'lib', '08-command.ps1'), 'utf8');
+  const ps06 = readFileSync(join(ROOT, 'worker', 'lib', '06-snapshot.ps1'), 'utf8');
+  for (const reason of ['maxWindows', 'maxNodes', 'childrenPerWindow']) {
+    assert(ps08.includes(`$partialReasons['${reason}']`), `system tree never records ${reason} as a truncation reason`);
+  }
+  assert(ps08.includes("$result['partialReason']"), 'system tree does not return partialReason');
+  assert(ps06.includes("$materializeReason = 'auto_walker_below_threshold'") && ps06.includes("$materializeReason = 'auto_bulk_large'"), 'snapshot does not distinguish the auto materialize branches');
+  assert(/materializeReason\s*=\s*\$materializeReason/.test(ps06), 'snapshot does not return materializeReason');
+  assert(ps06.includes('$ctx.stateBudgetExhausted = $true') && ps06.includes("$node['stateMissing'] = $true"), 'snapshot never marks an exhausted state budget per node');
+  const tools = toolsSource();
+  const win = tools.slice(tools.indexOf("name: 'computer_windows'"), tools.indexOf("name: 'computer_system_tree'"));
+  assert(/FLAT list/.test(win) && /computer_system_tree/.test(win), 'computer_windows does not contrast its flat list with computer_system_tree');
+  const sys = tools.slice(tools.indexOf("name: 'computer_system_tree'"), tools.indexOf("name: 'computer_snapshot'"));
+  assert(/computer_windows is the flat window list/.test(sys), 'computer_system_tree does not name the flat-list sibling');
+  assert(/state-missing/.test(tools) && /stateBudgetExhausted/.test(tools) && /materializeReason/.test(tools), 'the renderer drops one of the new snapshot diagnostics');
+  return 'system tree names every cap; snapshot names its walker/bulk choice and per-node state budget gap';
+});
+
 gate('the worker body lives in lib, and the entry dot-sources the same list the gates read', () => {
   const entry = readFileSync(join(ROOT, 'worker', 'uia-worker.ps1'), 'utf8');
   const files = workerFileList();

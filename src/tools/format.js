@@ -28,7 +28,15 @@ export function renderSystemTree(result) {
   const screens = Array.isArray(result?.screens) ? result.screens : [];
   const windows = Array.isArray(result?.windows) ? result.windows : [];
   const total = Number(result?.totalWindows ?? windows.length);
-  const capNote = result?.truncated === true ? '，已截断' : '';
+  const reasonLabels = { maxWindows: '窗口数上限', maxNodes: '节点预算上限', childrenPerWindow: '每窗子节点上限' };
+  const reasonText = String(result?.partialReason ?? '')
+    .split(',')
+    .filter(Boolean)
+    .map((reason) => reasonLabels[reason] ?? reason)
+    .join('、');
+  const capNote = result?.truncated === true
+    ? `，已截断${reasonText ? `（${reasonText}）` : ''}`
+    : '';
   const filterNote = result?.app ? `，过滤 app="${str(result.app, 30)}"` : '';
   const lines = [`桌面系统树（有界概览，后台只读）：${screens.length} 块屏，${total} 个窗口（返回 ${windows.length}${capNote}${filterNote}）`];
   const screenText = renderScreens(screens);
@@ -133,6 +141,7 @@ function auxText(n, compact) {
   const bits = [];
   if (n.password === true) bits.push('password');
   if (n.focus === true) bits.push('focus');
+  if (n.stateMissing === true) bits.push('state-missing');
   if (n.help) bits.push(`help="${str(n.help, compact ? 40 : 80)}"`);
   if (n.accel) bits.push(`accel="${str(n.accel, compact ? 24 : 40)}"`);
   if (n.accessKey) bits.push(`access="${str(n.accessKey, compact ? 16 : 24)}"`);
@@ -354,6 +363,7 @@ export function snapshotNotes(snap) {
   if (snap.truncated) notes.push('元素树已截断，可收紧过滤条件或提高 maxNodes。');
   if (snap.partialReason) notes.push(`元素树仅部分可读：${Array.isArray(snap.partialReason) ? snap.partialReason.join('；') : snap.partialReason}`);
   if (snap.materializeFallback === true) notes.push('bulk 物化失败，本次已降级为有界 walker。');
+  if (snap.stateBudgetExhausted === true) notes.push('状态实时补读预算已用完；标记 state-missing 的节点只读到缓存、状态仍缺。');
   if (snap.diagnosisHint) notes.push(`空树诊断：${snap.diagnosisHint}`);
   return notes.length ? `\n⚠ ${notes.join(' ')}` : '';
 }

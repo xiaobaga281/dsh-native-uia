@@ -190,11 +190,19 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
       if ($ctx.wantState -and -not $password) {
         $st = $null
         try { $st = State-Of $el $patterns $true } catch { $st = $null }
-        if ($ctx.stateLiveBudget -gt 0 -and (State-Missing $patterns $st)) {
-          $ctx.stateLiveBudget -= 1
-          $st2 = $null
-          try { $st2 = State-Of $el $patterns $false } catch { $st2 = $null }
-          if ($null -ne $st2) { $st = $st2 }
+        if (State-Missing $patterns $st) {
+          if ($ctx.stateLiveBudget -gt 0) {
+            $ctx.stateLiveBudget -= 1
+            $st2 = $null
+            try { $st2 = State-Of $el $patterns $false } catch { $st2 = $null }
+            if ($null -ne $st2) { $st = $st2 }
+          } else {
+            # The node declares a state pattern but the cached read came back empty, and the
+            # snapshot-wide live-read budget is gone. Mark the node so "no state" is not misread
+            # as "this control has no state"; the result also carries stateBudgetExhausted.
+            $ctx.stateBudgetExhausted = $true
+            $node['stateMissing'] = $true
+          }
         }
         if ($null -ne $st) { $node['state'] = $st }
       }
@@ -267,6 +275,19 @@ function Build-Snapshot($entry, $A) {
   $matArg = StrArg $A 'materialize' 'auto'
   $rootRef = StrArg $A 'root' ''
   if ($matArg -ne 'auto' -and $matArg -ne 'walker' -and $matArg -ne 'bulk') { $matArg = 'auto' }
+  # Why the actual reader is walker or bulk. This is diagnostic output, not policy: the caller can
+  # see whether an auto request crossed the 1200/15 threshold, or whether root/view forced walker.
+  $materializeReason = 'explicit_walker'
+  if ($matArg -eq 'bulk') {
+    if ($view -ne 'control') { $materializeReason = 'walker_non_control' }
+    elseif ($rootRef -ne '') { $materializeReason = 'walker_root' }
+    else { $materializeReason = 'explicit_bulk' }
+  } elseif ($matArg -eq 'auto') {
+    if ($view -ne 'control') { $materializeReason = 'walker_non_control' }
+    elseif ($rootRef -ne '') { $materializeReason = 'walker_root' }
+    elseif ($maxNodes -ge 1200 -and $maxDepth -ge 15) { $materializeReason = 'auto_bulk_large' }
+    else { $materializeReason = 'auto_walker_below_threshold' }
+  }
   $materialize = 'walker'
   if ($matArg -eq 'bulk' -and $view -eq 'control' -and $rootRef -eq '') {
     $materialize = 'bulk'
@@ -338,6 +359,7 @@ function Build-Snapshot($entry, $A) {
     # A live state read is a cross-process round-trip. Thirty of them covers a tree's real controls
     # without letting a 300-node bridged window spend a second on advisory fields.
     stateLiveBudget = 30
+    stateBudgetExhausted = $false
   }
 
   # ---- one-shot subtree path ---------------------------------------------------------------
@@ -451,6 +473,7 @@ function Build-Snapshot($entry, $A) {
     view          = $view
     materialize   = $(if ($null -ne $oneShot) { 'bulk' } else { 'walker' })
     materializeRequested = $matArg
+    materializeReason = $materializeReason
     nodeCount     = $nodes.Count
     visited       = $ctx.visited
     truncated     = [bool]$ctx.truncated
@@ -462,8 +485,12 @@ function Build-Snapshot($entry, $A) {
     msPerNode     = if ($nodes.Count -gt 0) { [Math]::Round($ms / $nodes.Count, 3) } else { 0 }
     nodes         = $nodes
   }
-  if ($materialize -eq 'bulk' -and $null -eq $oneShot) { $result['materializeFallback'] = $true }
+  if ($materialize -eq 'bulk' -and $null -eq $oneShot) {
+    $result['materializeFallback'] = $true
+    $result['materializeReason'] = 'bulk_failed_fallback'
+  }
   if ($ctx.partialReasons.Count -gt 0) { $result['partialReason'] = (($ctx.partialReasons.Keys | Sort-Object) -join ',') }
+  if ($ctx.stateBudgetExhausted) { $result['stateBudgetExhausted'] = $true }
   if ($rootRef -ne '') { $result['rootRef'] = $rootRef; $result['subtree'] = $true }
   if ($ctx.providerErrors -gt 0) { $result['providerErrors'] = $ctx.providerErrors }
   if ($evicted.Count -gt 0) { $result['evicted'] = $evicted }
