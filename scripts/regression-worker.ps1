@@ -347,6 +347,13 @@ function New-MockSnapElement([string]$name, [string]$ct, [object[]]$children = @
 # 全部元素（find_text 扫描）。没有 GetUpdatedCache 的窗口对象（New-MockWindow）走 walker 回退。
 function New-MockSnapshotWindow($rootEl, [object[]]$findElements = @()) {
   $ae = [pscustomobject]@{ CachedRoot = $rootEl; AllElements = @($findElements); GetUpdatedCalls = 0 }
+  # The wrapper must also be walkable: Build-Snapshot's default auto path uses the per-child
+  # walker, and it starts from the object Window-Ae returns. Without these aliases the walker
+  # would see a property-less wrapper and report childProviderError on the first step.
+  $ae | Add-Member -MemberType NoteProperty -Name Current -Value $rootEl.Current
+  $ae | Add-Member -MemberType NoteProperty -Name Cached -Value $rootEl.Cached
+  $ae | Add-Member -MemberType NoteProperty -Name Children -Value $rootEl.Children
+  $ae | Add-Member -MemberType NoteProperty -Name CachedChildren -Value $rootEl.CachedChildren
   $ae | Add-Member -MemberType ScriptMethod -Name GetUpdatedCache -Value {
     param($req)
     $this.GetUpdatedCalls = $this.GetUpdatedCalls + 1
@@ -372,7 +379,9 @@ function Reset-WorkerState {
   $script:W.refOrder = New-Object System.Collections.Generic.List[string]
   $script:W.refSeq = 0
   $script:W.totalRefs = 0
+  $script:W.procNames = @{}
   $script:nativeLoaded = $true
+  $script:stdErr = [Console]::Error
   $script:escCache = @{}
   $script:snapProps = Get-WorkerAssignmentValue '$script:snapProps'
   $script:snapPatterns = Get-WorkerAssignmentValue '$script:snapPatterns'
@@ -420,6 +429,11 @@ $workerDeps = @(
   'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',
   'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
   'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation',
+  # 0.7.0: empty-tree diagnosis, monitor inventory and the bounded system tree. They are loaded so
+  # a future case can call them without CommandNotFound; the same goes for the password guard and
+  # the window-info/screen helpers the new command composes.
+  'Get-EmptyTreeHint', 'Get-Screens', 'Screen-IndexOfRect', 'Is-PasswordRef',
+  'Cmd-SystemTree', 'WindowInfo', 'ProcNameOf', 'Cmd-Act',
   # Snapshot nodes read state now: without these two the per-node catch turns every node into
   # nodeProviderError and the whole tree comes back empty.
   'State-Of', 'State-Missing'
@@ -909,7 +923,7 @@ $root17 = New-MockSnapElement '根窗' 'Window' @($c17a, $c17b)
 $entry17 = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
 $script:W.windows['w1'] = $entry17
 $script:mockAe = New-MockSnapshotWindow $root17
-$snap17 = Build-Snapshot $entry17 @{ windowId = 'w1' }
+$snap17 = Build-Snapshot $entry17 @{ windowId = 'w1'; materialize = 'bulk' }
 Assert-Int '17.1 一次性路径节点数=整树 4 节点' ([int]$snap17['nodeCount']) 4
 Assert-Int '17.2 visited=4' ([int]$snap17['visited']) 4
 Assert-Bool '17.3 truncated=false' ([bool]$snap17['truncated']) $false
@@ -929,13 +943,34 @@ Assert-Equal '17.15 第四节点=子乙' ([string]$n17[3]['name']) '子乙'
 Assert-Equal '17.16 节点 patterns 来自 mock' ((@($n17[0]['patterns']) -join ',')) 'Invoke'
 Assert-Equal '17.17 ref 的 runtimeId 来自缓存' ([string]$script:W.refs['e2']['runtimeId']) '77,102'
 Assert-True '17.18 节点字段齐全' (($n17[1].Contains('controlType') -and $n17[1].Contains('automationId') -and $n17[1].Contains('enabled') -and $n17[1].Contains('isOffscreen') -and $n17[1].Contains('rect'))) 'missing node fields'
+Assert-Equal '17.18a 显式 bulk 生效（materialize=bulk）' ([string]$snap17['materialize']) 'bulk'
+Assert-Equal '17.18b 请求值原样回传（materializeRequested=bulk）' ([string]$snap17['materializeRequested']) 'bulk'
+
+# 默认 auto：普通大小/深度必须走有界 walker，不能悄悄物化整棵子树。GetUpdatedCache 一次都不应发生。
+Reset-WorkerState
+$entry17auto = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17auto
+$script:mockAe = New-MockSnapshotWindow $root17
+$snap17auto = Build-Snapshot $entry17auto @{ windowId = 'w1' }
+Assert-Equal '17.18c 默认 auto 走 walker' ([string]$snap17auto['materialize']) 'walker'
+Assert-Int '17.18d 默认 auto 不调用 GetUpdatedCache' ([int]$script:mockAe.GetUpdatedCalls) 0
+Assert-Int '17.18e walker 仍收全树 4 节点' ([int]$snap17auto['nodeCount']) 4
+
+# 显式大请求才会自动 bulk：maxNodes>=600 且 maxDepth>=15。
+Reset-WorkerState
+$entry17big = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.windows['w1'] = $entry17big
+$script:mockAe = New-MockSnapshotWindow $root17
+$snap17big = Build-Snapshot $entry17big @{ windowId = 'w1'; maxNodes = 600; maxDepth = 15 }
+Assert-Equal '17.18f 大请求 auto 选择 bulk' ([string]$snap17big['materialize']) 'bulk'
+Assert-Int '17.18g 大请求只调用一次 GetUpdatedCache' ([int]$script:mockAe.GetUpdatedCalls) 1
 
 # maxNodes 截断：emit 层契约不变（truncated + partialReason['maxNodes']，ref 只铸已产出节点）。
 Reset-WorkerState
 $entry17b = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
 $script:W.windows['w1'] = $entry17b
 $script:mockAe = New-MockSnapshotWindow $root17
-$snap17b = Build-Snapshot $entry17b @{ windowId = 'w1'; maxNodes = 2 }
+$snap17b = Build-Snapshot $entry17b @{ windowId = 'w1'; maxNodes = 2; materialize = 'bulk' }
 Assert-Int '17.19 maxNodes=2 截断到 2 节点' ([int]$snap17b['nodeCount']) 2
 Assert-Bool '17.20 truncated=true' ([bool]$snap17b['truncated']) $true
 Assert-True '17.21 partialReason 含 maxNodes' (([string]$snap17b['partialReason']).IndexOf('maxNodes') -ge 0) ('partialReason=' + [string]$snap17b['partialReason'])
@@ -946,7 +981,7 @@ Reset-WorkerState
 $entry17c = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
 $script:W.windows['w1'] = $entry17c
 $script:mockAe = New-MockSnapshotWindow $root17
-$snap17c = Build-Snapshot $entry17c @{ windowId = 'w1'; maxDepth = 1 }
+$snap17c = Build-Snapshot $entry17c @{ windowId = 'w1'; maxDepth = 1; materialize = 'bulk' }
 Assert-Int '17.23 maxDepth=1 收 3 节点（depth 0..1，孙不入树）' ([int]$snap17c['nodeCount']) 3
 Assert-Bool '17.24 truncated=true' ([bool]$snap17c['truncated']) $true
 Assert-True '17.25 partialReason 含 maxDepth' (([string]$snap17c['partialReason']).IndexOf('maxDepth') -ge 0) ('partialReason=' + [string]$snap17c['partialReason'])
@@ -958,7 +993,7 @@ Reset-WorkerState
 $entry17d = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
 $script:W.windows['w1'] = $entry17d
 $script:mockAe = New-MockSnapshotWindow $root17
-$snap17d = Build-Snapshot $entry17d @{ windowId = 'w1'; filter = @{ controlType = 'Button' } }
+$snap17d = Build-Snapshot $entry17d @{ windowId = 'w1'; filter = @{ controlType = 'Button' }; materialize = 'bulk' }
 Assert-Int '17.26 filter=Button 只 emit 两个 Button' ([int]$snap17d['nodeCount']) 2
 Assert-Int '17.27 visited 不受 filter 影响' ([int]$snap17d['visited']) 4
 
@@ -968,11 +1003,14 @@ Reset-WorkerState
 $entry17e = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
 $script:W.windows['w1'] = $entry17e
 $script:mockAe = $root17
-$snap17e = Build-Snapshot $entry17e @{ windowId = 'w1' }
+$snap17e = Build-Snapshot $entry17e @{ windowId = 'w1'; materialize = 'bulk' }
 Assert-Int '17.28 回退路径节点数=4' ([int]$snap17e['nodeCount']) 4
 Assert-Bool '17.29 回退路径 truncated=false' ([bool]$snap17e['truncated']) $false
 Assert-Int '17.30 回退路径 ref 登记数=4' ([int]$script:W.refs.Count) 4
 Assert-True '17.31 回退路径无 childProviderError' (([string]$snap17e['partialReason']).IndexOf('childProviderError') -lt 0) ('partialReason=' + [string]$snap17e['partialReason'])
+Assert-Equal '17.32 显式 bulk 在无 GetUpdatedCache 时降级为 walker' ([string]$snap17e['materialize']) 'walker'
+Assert-Bool '17.33 降级被标记（materializeFallback=true）' ([bool]$snap17e['materializeFallback']) $true
+Assert-Equal '17.34 请求值仍保留 bulk' ([string]$snap17e['materializeRequested']) 'bulk'
 
 Section '18. find_text：缓存扫描契约（命中/ref/nth/by/matchedTotal/truncated）（P-02）'
 Reset-WorkerState
@@ -1003,6 +1041,31 @@ $ft0 = Cmd-FindText @{ windowId = 'w1'; text = '不存在的词' }
 Assert-Int '18.14 无命中 count=0' ([int]$ft0['count']) 0
 Assert-Int '18.15 无命中 matchedTotal=0' ([int]$ft0['matchedTotal']) 0
 Assert-Int '18.16 ref 表登记=3+1（max 截断的不铸）' ([int]$script:W.refs.Count) 4
+
+# 0.7.0 filters: control type narrowing, regex anchoring, case sensitivity, exact/regex exclusion.
+$ftct = Cmd-FindText @{ windowId = 'w1'; text = '保存'; controlType = 'Text' }
+Assert-Int '18.17 controlType=Text 只留 1 个' ([int]$ftct['count']) 1
+Assert-Equal '18.18 结果回传 controlType' ([string]$ftct['controlType']) 'Text'
+$ftrx = Cmd-FindText @{ windowId = 'w1'; text = '^保存$'; regex = $true }
+Assert-Int '18.19 regex ^保存$ 命中 2 个（不匹配“保存的草稿”）' ([int]$ftrx['count']) 2
+Assert-Bool '18.20 结果回传 regex=true' ([bool]$ftrx['regex']) $true
+$ftcase = Cmd-FindText @{ windowId = 'w1'; text = '保存'; caseSensitive = $true }
+Assert-Int '18.21 caseSensitive 不影响同大小写命中' ([int]$ftcase['count']) 3
+Assert-Bool '18.22 结果回传 caseSensitive=true' ([bool]$ftcase['caseSensitive']) $true
+$ftbad = ''
+try { $null = Cmd-FindText @{ windowId = 'w1'; text = '保存'; exact = $true; regex = $true } } catch { $ftbad = [string]$_.Exception.Message }
+Assert-True '18.23 exact+regex 同时出现必须拒绝' ($ftbad.IndexOf('ERR|invalid_arg|') -ge 0) ('message=' + $ftbad)
+
+# Case sensitivity is a real predicate, not just a wire field: Alpha / alpha must split.
+$ftUpper = New-MockSnapElement 'Alpha' 'Button' @()
+$ftLower = New-MockSnapElement 'alpha' 'Button' @()
+$root18b = New-MockSnapElement '' 'Window' @($ftUpper, $ftLower)
+$script:W.windows['w1'] = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 6; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:mockAe = New-MockSnapshotWindow $root18b @($root18b, $ftUpper, $ftLower)
+$ftcs = Cmd-FindText @{ windowId = 'w1'; text = 'Alpha'; caseSensitive = $true }
+Assert-Int '18.24 caseSensitive=true 只命中 Alpha' ([int]$ftcs['count']) 1
+$ftci = Cmd-FindText @{ windowId = 'w1'; text = 'Alpha'; caseSensitive = $false }
+Assert-Int '18.25 caseSensitive=false 命中 Alpha+alpha' ([int]$ftci['count']) 2
 
 Section '19. commit_batch：批次前后顶层窗口 diff（newWindows 两态 + 指示层 pid 排除）（P-09）'
 Reset-WorkerState
@@ -1061,6 +1124,106 @@ $code20 = ''
 try { $r20 = Cmd-TypeText @{ text = 'hi' } } catch { $code20 = 'threw' }
 Assert-Equal '20.2 缺省 via=keyboard 正常（[Native] 桩，不真发输入）' $code20 ''
 Assert-Int '20.3 键盘路径 chars=2' ([int]$r20['chars']) 2
+
+Section '20b. 0.7.0：空树诊断 / 密码守卫 / 密码值不回显'
+Reset-WorkerState
+$script:W.procNames['4242'] = 'chrome'
+$hintWeb = Get-EmptyTreeHint @{ pid = 4242 } 'control'
+Assert-Equal '20b.1 Chromium 进程识别为 electron_a11y' ([string]$hintWeb['kind']) 'electron_a11y'
+$script:W.procNames['4242'] = 'notepad'
+$hintCtl = Get-EmptyTreeHint @{ pid = 4242 } 'control'
+Assert-Equal '20b.2 ControlView 空树提示 raw' ([string]$hintCtl['kind']) 'empty_control_view'
+$hintRaw = Get-EmptyTreeHint @{ pid = 4242 } 'raw'
+Assert-Equal '20b.3 raw 也空时给出权限/窗口提示' ([string]$hintRaw['kind']) 'empty_raw_view'
+Assert-True '20b.4 空树提示带可读文本' ([string]$hintWeb['hint']).Length -gt 20 'hint too short'
+
+Assert-Bool '20b.5 Is-PasswordRef 认缓存标记' (Is-PasswordRef @{ password = $true }) $true
+Assert-Bool '20b.6 Is-PasswordRef 普通 ref 不误报' (Is-PasswordRef @{ password = $false }) $false
+
+$pwEl = New-MockSnapElement '密码' 'Edit' @()
+$pwEl.Current | Add-Member -MemberType NoteProperty -Name IsPassword -Value $true -Force
+$pwEl.Cached | Add-Member -MemberType NoteProperty -Name IsPassword -Value $true -Force
+$pwRef = @{
+  ref = 'e99'; windowId = 'w1'; revision = 1; ae = $pwEl; runtimeId = '4242,99'
+  controlType = 'Edit'; name = '密码'; className = 'Mock'; automationId = 'pw'; patterns = @('Value')
+  enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 1
+  password = $true; rebound = $false; patCache = @{}
+}
+$pwDesc = DescriptorOf $pwRef $true
+Assert-Bool '20b.7 密码 ref 的描述符标记 password=true' ([bool]$pwDesc['password']) $true
+Assert-True '20b.8 密码 ref 的描述符没有 value 键' (-not $pwDesc.Contains('value')) 'password value leaked'
+$pwRef2 = @{
+  ref = 'e100'; windowId = 'w1'; revision = 1; ae = $pwEl; runtimeId = '4242,100'
+  controlType = 'Edit'; name = '密码'; className = 'Mock'; automationId = 'pw'; patterns = @('Value')
+  enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 1
+  password = $true; rebound = $false; patCache = @{}
+}
+$script:W.windows['w1'] = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$script:W.refs['e100'] = $pwRef2
+$pwResult = Eval-Once 'value_equals' $null @{ type = 'value_equals'; ref = 'e100'; expect = 'secret' } '' @{ e100 = $pwRef2 } $null
+Assert-Equal '20b.9 密码字段的 value_equals 返回 password_redacted' ([string]$pwResult['error']) 'password_redacted'
+Assert-Bool '20b.10 密码字段的 value_equals 不命中' ([bool]$pwResult['matched']) $false
+
+Section '20c. 0.7.0：密码 ref 的动作前后回读被跳过'
+Reset-WorkerState
+$actPwEl = New-MockSnapElement '密码' 'Edit' @()
+$actPwEl.Current | Add-Member -MemberType NoteProperty -Name IsPassword -Value $true -Force
+$actPwEl.Cached | Add-Member -MemberType NoteProperty -Name IsPassword -Value $true -Force
+$script:W.windows['w1'] = @{ id = 'w1'; hwnd = 4200; pid = 4242; class = 'ChatWnd'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]) }
+$actPwRef = @{
+  ref = 'e101'; windowId = 'w1'; revision = 1; ae = $actPwEl; runtimeId = '4242,101'
+  controlType = 'Edit'; name = '密码'; className = 'Mock'; automationId = 'pw'; patterns = @('Value')
+  enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 1
+  password = $true; rebound = $false; patCache = @{}
+}
+$script:W.refs['e101'] = $actPwRef
+function Read-Value { throw 'password value was read' }
+$actPw = Cmd-Act @{ ref = 'e101'; action = 'set_value'; value = 'x'; noScrollIntoView = $true }
+Assert-Bool '20c.1 动作结果标记 passwordRedacted' ([bool]$actPw['passwordRedacted']) $true
+Assert-Equal '20c.2 before 为空（未读密码值）' ([string]$actPw['before']) ''
+Assert-Equal '20c.3 after 为空（未读密码值）' ([string]$actPw['after']) ''
+
+Section '21. 0.7.0：有界系统树（窗口/子节点/节点预算/过滤/屏幕）'
+Reset-WorkerState
+function Get-Screens { return ,@([ordered]@{ x = 0; y = 0; w = 1920; h = 1080; workX = 0; workY = 0; workW = 1920; workH = 1040; scale = 1.0; primary = $true }) }
+function ProcNameOf($procId) { if ([int]$procId -eq 5002) { return 'app2' } return 'app1' }
+function Ensure-Window($hwnd, $w) { return @{ id = ('w' + [string]$hwnd); hwnd = [int]$hwnd; pid = [int]$w.Current.ProcessId; class = 'Mock'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]); element = $w.element } }
+function Window-Ae($entry) { return $entry.element }
+$stEl1 = New-MockSnapElement '根一' 'Window' @((New-MockSnapElement '子一' 'Button' @()), (New-MockSnapElement '子二' 'Button' @()))
+$stEl2 = New-MockSnapElement '根二' 'Window' @((New-MockSnapElement '子三' 'Button' @()))
+$stEl3 = New-MockSnapElement '根三' 'Window' @()
+function New-SystemTreeRoot($hwnd, $procId, $title, $element) {
+  $cp = [pscustomobject]@{ NativeWindowHandle = [int]$hwnd; ProcessId = [int]$procId; Name = $title; ClassName = 'Mock'; BoundingRectangle = [pscustomobject]@{ X = 0.0; Y = 0.0; Width = 600.0; Height = 400.0 }; IsEnabled = $true; IsOffscreen = $false }
+  return [pscustomobject]@{ Current = $cp; element = $element }
+}
+$script:mockRootCalls = 0
+$script:mockRootBefore = @(
+  (New-SystemTreeRoot 7001 5001 'App One' $stEl1),
+  (New-SystemTreeRoot 7002 5002 'App Two' $stEl2),
+  (New-SystemTreeRoot 7003 5001 'App Three' $stEl3)
+)
+$script:mockRootAfter = $script:mockRootBefore
+$sys = Cmd-SystemTree @{ depth = 2; maxWindows = 2; childrenPerWindow = 1; maxNodes = 4 }
+Assert-Equal '21.1 kind=desktop' ([string]$sys['kind']) 'desktop'
+Assert-Int '21.2 totalWindows=3（截断前诚实计数）' ([int]$sys['totalWindows']) 3
+Assert-Int '21.3 returnedWindows=2（maxWindows 生效）' ([int]$sys['returnedWindows']) 2
+Assert-Int '21.4 nodeCount=4（2 窗 + 2 子）' ([int]$sys['nodeCount']) 4
+Assert-Bool '21.5 truncated=true' ([bool]$sys['truncated']) $true
+Assert-Int '21.6 screens 清单 1 块' ([int]$sys['screens'].Count) 1
+Assert-Int '21.7 首窗屏索引=0' ([int]$sys['windows'][0]['screen']) 0
+Assert-Int '21.8 首窗只回 1 个子节点' ([int]$sys['windows'][0]['children'].Count) 1
+Assert-Bool '21.9 首窗子节点已截断' ([bool]$sys['windows'][0]['childrenTruncated']) $true
+
+$script:mockRootCalls = 0
+$sys1 = Cmd-SystemTree @{ depth = 1; maxWindows = 10; childrenPerWindow = 4; maxNodes = 40 }
+Assert-Int '21.10 depth=1 只回窗口，不回子节点' ([int]$sys1['nodeCount']) 3
+Assert-Int '21.11 depth=1 首窗 children 为空' ([int]$sys1['windows'][0]['children'].Count) 0
+Assert-Bool '21.12 depth=1 不标 childrenTruncated' ([bool]$sys1['windows'][0]['childrenTruncated']) $false
+
+$script:mockRootCalls = 0
+$sysApp = Cmd-SystemTree @{ depth = 1; maxWindows = 10; app = 'app2' }
+Assert-Int '21.13 app 过滤只回 1 个窗口' ([int]$sysApp['returnedWindows']) 1
+Assert-Equal '21.14 app 过滤保留目标标题' ([string]$sysApp['windows'][0]['title']) 'App Two'
 
 # ================================================================ 汇总
 $total = $script:pass + $script:fail

@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.6.9**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.7.0**。
 
 ![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
 
@@ -21,13 +21,14 @@
 - 运行要求：Windows 10/11（UI Automation 客户端走 .NET Framework，由 PowerShell 5.1 承载），DSH 桌面端，Node ≥ 18。
 - 组成：`src/`（DSH 插件主进程：工具定义、策略、状态、面板服务）、`worker/`（两个 PowerShell 进程：`uia-worker.ps1` 观察与投递，`indicator-server.ps1` 屏幕指示层）、`client/`（面板）、`scripts/`（闸门与回归）。
 
-## 1. 能力一览（22 个工具）
+## 1. 能力一览（23 个工具）
 
 | 域 | 工具 | 做什么 |
 |---|---|---|
-| 观察 | `computer_windows` | 列出顶层窗口（windowId、标题、矩形、前台标记） |
-| | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；`depth` 浅扫、`maxNodes`、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树） |
-| | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串找元素，回 ref 与中心坐标 |
+| 观察 | `computer_windows` | 列出顶层窗口（windowId、标题、矩形、屏索引、前台标记），并附显示器清单（物理坐标、工作区、DPI 缩放、主屏） |
+| | `computer_system_tree` | **有界系统树概览**：桌面 → 顶层窗口 → 每窗少量直接子节点；窗口数、每窗子节点数、总节点数三重封顶。只做地图，不铸 ref；要对某窗操作再 `computer_snapshot windowId=…` |
+| | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；新增 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段。`depth` 浅扫、`maxNodes`、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树）、`materialize`（auto / walker / bulk） |
+| | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串、精确、**正则**或 **controlType** 找元素，回 ref 与中心坐标；`caseSensitive` 可控 |
 | | `computer_parse` | 控件树 + OCR 合并成带坐标的文字描述（Canvas/游戏兜底） |
 | | `computer_capture` | 窗口/屏幕截图（PNG，可裁 `region`） |
 | 动作 | `computer_act` | 对一个 ref 做一个 UIA 动作：invoke / set_value / toggle / select / **deselect / add_to_selection** / expand / collapse / scroll_up / scroll_down / **scroll_to** / **set_range** / focus / text_append；可选 `verify` 校验 |
@@ -48,13 +49,21 @@
 | | `computer_authorize` | 仅在授权卡无法弹出或已超时时：用户明确说出「我允许」后，启用本次会话 |
 | | `computer_done` | 收尾：`summary`、`outcome`（done / blocked / failed）、`reason`、`note` |
 
-ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效；`root` 子树快照不升 revision，浅扫得到的 ref 在深挖期间仍然有效。批次里的 ref 都来自同一 revision。
+ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效；`root` 子树快照不升 revision，浅扫得到的 ref 在深挖期间仍然有效。批次里的 ref 都来自同一 revision。密码框（`password=true`）永不回显 value：快照、`find_text`、`describe`、动作前后回读与 `verify` 全部跳过值读取。
 
 ## 2. 工作方式
 
 **观察优先，像素兜底。** 大窗口先 `depth=4-5` 看骨架，再用 `root=<容器 ref>` 或 `find_text within=<容器 ref>` 只挖那一块——而不是把整个窗口 `maxNodes` 抬高；没有 UIA 的 Canvas/游戏走 `computer_parse` + 像素坐标。`computer_act` 默认后台投递；`pointerMode=auto` 时元素不支持 UIA 动作才落到真实光标点击，`foreground` 模式全部像素投递。
 
-**节点树怎么读。** 每个节点一行：`ref 类型 "名称" 值 状态 [可做动词] 标志`。状态字段：开关是 `{On}`，选中是 `{选中}`，树节点是 `{Expanded}` / `{Collapsed}` / `{LeafNode}`，滑块是 `{40/0-100}`，列表是 `{滚动 0%/35%}`；`[cut]` 表示走到深度上限、这里就是该下钻的 ref。状态优先从快照缓存读，遇到只回空气的桥接 provider（资源管理器的 shell 项）才补一次实时读，整次快照最多 30 次。树"卡在一个空 Pane"时换 `view:"raw"`——ControlView 是给辅助技术裁剪过的树，raw 会把被藏起来的管道面板也吐出来（同一个资源管理器窗口实测 79 → 89 节点，且因为跳过整树物化，反而更快：731 ms → 523 ms）。
+**节点树怎么读。** 每个节点一行：`ref 类型 "名称" 值 状态 [可做动词] 辅助字段 标志`。状态字段：开关是 `{On}`，选中是 `{选中}`，树节点是 `{Expanded}` / `{Collapsed}` / `{LeafNode}`，滑块是 `{40/0-100}`，列表是 `{滚动 0%/35%}`；`[cut]` 表示走到深度上限、这里就是该下钻的 ref。辅助字段（有值才打印）：`help`（工具提示）、`accel`（快捷键）、`access`（访问键）、`status`（ItemStatus）、`loc`（本地化类型）、`focus`（当前键盘焦点）、`password`（密码框，永不打印值）。状态优先从快照缓存读，遇到只回空气的桥接 provider（资源管理器的 shell 项）才补一次实时读，整次快照最多 30 次。
+
+**空树先诊断，不要瞎猜。** `nodeCount=0` 且几乎没访问到节点时，快照会带 `diagnosis` / `diagnosisHint`：Chromium/Electron 宿主（chrome、msedge、Code、Slack、Discord、Notion、Teams、Spotify、Figma、Obsidian 等）提示等加载、开 accessibility 或试 `view:"raw"`；ControlView 空树先试 raw；raw 也空则提示 UIA 拒绝、权限或窗口失效，并给 `computer_parse` OCR 兜底。过滤条件导致零命中时不会误报成空树。
+
+**物化有上限，默认走 walker。** `materialize:"auto"`（默认）对普通快照逐子节点走有界 walker；只有 `maxNodes>=600` 且 `depth>=15` 的显式大请求才自动用一次性 `GetUpdatedCache(Subtree)`。`bulk` 可手动 opt-in，但它会先把 provider 的整棵子树物化再套 `maxNodes`，超大 Chromium 树会慢且吃内存；`root=<ref>` 子树永远走 walker。结果里的 `materialize` / `materializeRequested` / `materializeFallback` 会说明实际路径。
+
+**系统树是有界地图，不是控件树。** `computer_system_tree` 只回桌面 → 顶层窗口 → 每窗最多几个直接子节点，窗口数 / 每窗子节点数 / 总节点数三重封顶，不铸 ref、不升 revision、不做全桌面 Subtree。行内没有 ref；要对某个窗口操作，先 `computer_snapshot windowId=<该窗口>`。
+
+**显示器清单一并给。** `computer_windows` 和 `computer_system_tree` 回 `screens`：每块屏的物理坐标、工作区、DPI 缩放和主屏标记；窗口带 `screen` 索引，多屏/缩放下不用再猜坐标原点。`computer_capture` 的屏幕范围仍走实测虚拟屏，不硬编码分辨率。
 
 **批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条，`DSH_NATIVE_UIA_RECIPE_KEEP` 可改），`computer_replay` 按名回放，参数可覆盖。
 
@@ -105,13 +114,13 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 93 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 95 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.6.4.tgz
+npm pack                              # → dsh-native-uia-0.7.0.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -127,6 +136,7 @@ npm pack                              # → dsh-native-uia-0.6.4.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.7.0**　节点树与系统树扩展。`computer_snapshot` 增加 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段；密码框永不回显 value，快照、`find_text`、`describe`、动作前后回读与 `verify` 全部跳过值读取。`computer_find_text` 增加 `controlType` / `regex` / `caseSensitive`，正则上限 256 字符、单次匹配 250 ms 超时。`computer_windows` 回显示器清单与窗口屏索引。空树时按进程识别 Chromium/Electron 并给 `raw` / OCR 兜底诊断。快照新增 `materialize`（auto / walker / bulk）：默认有界 walker，只有显式大请求才自动一次性物化。新增第 23 个工具 `computer_system_tree`：窗口 → 每窗少量直接子节点的有界系统树概览，不铸 ref、不升 revision。工具 22 → 23，闸门 93 → 95。
 - **0.6.9**　授权文案审查补丁。撤掉 0.6.7 关于“超时卡片后续回答会自动覆盖口头授权”的错误承诺：DSH 会把迟到的卡片回答作为新的 `user-question-reply` 消息送入会话，不会回填已经结束的 `ask()`，插件无法自动撤销已启用的口头授权。运行时授权判定与工具数不变；需要撤销时重启宿主。
 - **0.6.8**　口头授权句缩短。固定句从「我允许御屏控制这台电脑」改为「我允许」；只接受精确匹配（忽略空白与标点），不接受其他变体。授权卡返回的任何非空、非「允许」答案都按拒绝处理；`ask()` 同步抛错也归入无卡回退，避免口头通道被绕过或锁死。授权状态机与工具数不变。实时校验中去掉已删除的 `visionRoute` 旧断言，改为检查当前会话计数器。
 - **0.6.7**　超时卡片也能口头授权。0.6.6 只在授权卡完全不可用时开放口头通道；卡片因工具调用超时、仍留在输入框而用户看不到时，现在也能用同一固定句启用。0.6.9 复核确认：宿主不会把迟到回答回填给已结束的 `ask()`，因此之后在卡片上回答「拒绝」不会自动撤销口头授权；需要撤销时重启宿主。工具仍 22。

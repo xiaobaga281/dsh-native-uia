@@ -1,4 +1,4 @@
-# 06-snapshot.ps1 -- snapshot walker and node building
+﻿# 06-snapshot.ps1 -- snapshot walker and node building
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -22,6 +22,12 @@ $script:findReq = $null
 $script:snapProps = @(
   'NameProperty', 'ClassNameProperty', 'ControlTypeProperty', 'AutomationIdProperty',
   'IsEnabledProperty', 'IsOffscreenProperty', 'BoundingRectangleProperty', 'RuntimeIdProperty',
+  # Advisory identity/accessibility fields. They are cached in the same request as the rest of the
+  # node: help text, accelerator/access keys, item status and localized type tell a text model what
+  # a control does, while HasKeyboardFocus/IsPassword prevent two common misreads (where the caret
+  # is, and whether a value is safe to echo).
+  'HelpTextProperty', 'AcceleratorKeyProperty', 'AccessKeyProperty', 'ItemStatusProperty',
+  'LocalizedControlTypeProperty', 'HasKeyboardFocusProperty', 'IsPasswordProperty',
   'IsDockPatternAvailableProperty', 'IsExpandCollapsePatternAvailableProperty', 'IsGridItemPatternAvailableProperty',
   'IsGridPatternAvailableProperty', 'IsInvokePatternAvailableProperty', 'IsItemContainerPatternAvailableProperty',
   'IsMultipleViewPatternAvailableProperty', 'IsRangeValuePatternAvailableProperty', 'IsScrollItemPatternAvailableProperty',
@@ -135,6 +141,18 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
       $aid = [string]$cp.AutomationId
       $enabled = [bool]$cp.IsEnabled
       $rc = RectOf $cp
+      # Advisory accessibility fields are read from the SAME cached blob as the rest of the node.
+      # Each probe is independently guarded: an older provider that omits one property must not
+      # turn the whole node into nodeProviderError.
+      $help = ''; $accel = ''; $accessKey = ''; $itemStatus = ''; $localized = ''
+      $focus = $false; $password = $false
+      try { $help = [string]$cp.HelpText } catch { }
+      try { $accel = [string]$cp.AcceleratorKey } catch { }
+      try { $accessKey = [string]$cp.AccessKey } catch { }
+      try { $itemStatus = [string]$cp.ItemStatus } catch { }
+      try { $localized = [string]$cp.LocalizedControlType } catch { }
+      try { $focus = [bool]$cp.HasKeyboardFocus } catch { }
+      try { $password = [bool]$cp.IsPassword } catch { }
       $node = [ordered]@{
         ref         = ('e' + ($script:W.refSeq + 1))
         controlType = $ctn
@@ -151,7 +169,14 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
       # later (a 160-cut name with '~' can never satisfy a strict match). Short names carry no
       # extra field, so the wire shape stays unchanged for the 99% case.
       if ($nm.Length -gt 160) { $node['fullName'] = $nm }
-      if ($ctx.wantValues -and -not $off) {
+      if ($help -ne '') { $node['help'] = (TruncStr $help 160) }
+      if ($accel -ne '') { $node['accel'] = (TruncStr $accel 80) }
+      if ($accessKey -ne '') { $node['accessKey'] = (TruncStr $accessKey 40) }
+      if ($itemStatus -ne '') { $node['itemStatus'] = (TruncStr $itemStatus 120) }
+      if ($localized -ne '' -and $nm -eq '') { $node['localizedType'] = (TruncStr $localized 40) }
+      if ($focus) { $node['focus'] = $true }
+      if ($password) { $node['password'] = $true }
+      if ($ctx.wantValues -and -not $off -and -not $password) {
         $v = Read-Value $el $patterns $null $true
         if ($v -ne '') {
           $node['value'] = (TruncStr $v 200)
@@ -162,7 +187,7 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
       # is the slider". The cached read is local; providers that hand back an empty cached struct
       # (Explorer's shell items among them) get ONE live read, budgeted for the whole snapshot so a
       # bridged window cannot turn state into hundreds of cross-process calls.
-      if ($ctx.wantState) {
+      if ($ctx.wantState -and -not $password) {
         $st = $null
         try { $st = State-Of $el $patterns $true } catch { $st = $null }
         if ($ctx.stateLiveBudget -gt 0 -and (State-Missing $patterns $st)) {
@@ -189,6 +214,33 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
   }
 }
 
+function Get-EmptyTreeHint($entry, $view) {
+  $proc = ''
+  try { $proc = (ProcNameOf $entry.pid).ToLowerInvariant() } catch { }
+  $web = @(
+    'chrome', 'msedge', 'msedgewebview2', 'electron', 'code', 'slack', 'discord', 'notion',
+    'teams', 'spotify', 'figma', 'obsidian'
+  )
+  $isWeb = $false
+  foreach ($p in $web) { if ($proc -eq $p -or $proc -like ('*' + $p + '*')) { $isWeb = $true; break } }
+  if ($isWeb) {
+    return [ordered]@{
+      kind = 'electron_a11y'
+      hint = ('进程 ' + $proc + ' 是 Chromium/Electron 宿主；空树通常是可访问性未开启或窗口还在加载。先等 1-2 秒重试；仍为空时开该应用的 accessibility/screen-reader 兼容项，或用 view=raw 再看一次。')
+    }
+  }
+  if ($view -eq 'control') {
+    return [ordered]@{
+      kind = 'empty_control_view'
+      hint = 'ControlView 为空不代表窗口没有控件；先试 view=raw（会看到被 ControlView 隐藏的管道节点），再考虑提高 depth 或 maxNodes。'
+    }
+  }
+  return [ordered]@{
+    kind = 'empty_raw_view'
+    hint = 'raw 视图也为空：该窗口可能拒绝 UIA、进程权限高于当前 worker，或窗口已最小化/销毁。先确认窗口仍可见，再试 computer_parse 的 OCR 兜底。'
+  }
+}
+
 function Build-Snapshot($entry, $A) {
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " (hwnd " + $entry.hwnd + ") is gone") }
@@ -205,10 +257,24 @@ function Build-Snapshot($entry, $A) {
   $viewArg = StrArg $A 'view' 'control'
   $view = 'control'
   if ($viewArg -eq 'raw' -or $viewArg -eq 'content') { $view = $viewArg }
+  # Materialisation policy. The one-shot GetUpdatedCache(Subtree) path is fast per node but it
+  # materialises the PROVIDER'S WHOLE SUBTREE before the in-memory maxNodes check runs, so on a
+  # huge Chromium tree the cap protects tokens but not latency/memory. Default 'auto' therefore
+  # uses the walker for the common shallow/small request; 'bulk' is explicit opt-in for a caller
+  # that really needs a deep, large snapshot and accepts that cost. Root subtree passes always use
+  # the walker: their scope is already the drill-down.
+  $matArg = StrArg $A 'materialize' 'auto'
+  $rootRef = StrArg $A 'root' ''
+  if ($matArg -ne 'auto' -and $matArg -ne 'walker' -and $matArg -ne 'bulk') { $matArg = 'auto' }
+  $materialize = 'walker'
+  if ($matArg -eq 'bulk' -and $view -eq 'control' -and $rootRef -eq '') {
+    $materialize = 'bulk'
+  } elseif ($matArg -eq 'auto' -and $view -eq 'control' -and $rootRef -eq '' -and $maxNodes -ge 600 -and $maxDepth -ge 15) {
+    $materialize = 'bulk'
+  }
   # Resolve the subtree root BEFORE the revision bumps: the ref belongs to the CURRENT revision,
   # and a subtree pass deliberately does NOT bump it (see below), so the caller's other refs stay
   # valid while it digs.
-  $rootRef = StrArg $A 'root' ''
   $rootEl = $null
   if ($rootRef -ne '') {
     $reRoot = Resolve-Ref $rootRef $null
@@ -287,10 +353,10 @@ function Build-Snapshot($entry, $A) {
   # GetUpdatedCache materialises the provider's OWN view at the requested scope; it cannot be told
   # to walk RawView. So a non-control view goes through the walker, where the view is explicit.
   # Measured on an Explorer window: control/depth 5 = 79 nodes in 679 ms (the up-front
-  # materialisation of the whole subtree dominates), raw/depth 5 = 89 nodes in 480 ms. The one-shot
-  # path is still the default because it wins per node on big trees, but raw is not a cost penalty
-  # on every window — the budget is what bounds either path.
-  $subReq = if ($view -eq 'control') { Subtree-CacheRequest } else { $null }
+  # materialisation of the whole subtree dominates), raw/depth 5 = 89 nodes in 480 ms. The walker is
+  # now the default; the one-shot path is taken only when this pass explicitly chose bulk, and the
+  # per-node budget bounds either path.
+  $subReq = if ($materialize -eq 'bulk' -and $view -eq 'control') { Subtree-CacheRequest } else { $null }
   if ($null -ne $subReq) {
     try {
       $rootC = $ae.GetUpdatedCache($subReq)
@@ -382,6 +448,8 @@ function Build-Snapshot($entry, $A) {
     revision      = $entry.revision
     windowId      = $entry.id
     view          = $view
+    materialize   = $(if ($null -ne $oneShot) { 'bulk' } else { 'walker' })
+    materializeRequested = $matArg
     nodeCount     = $nodes.Count
     visited       = $ctx.visited
     truncated     = [bool]$ctx.truncated
@@ -393,11 +461,22 @@ function Build-Snapshot($entry, $A) {
     msPerNode     = if ($nodes.Count -gt 0) { [Math]::Round($ms / $nodes.Count, 3) } else { 0 }
     nodes         = $nodes
   }
+  if ($materialize -eq 'bulk' -and $null -eq $oneShot) { $result['materializeFallback'] = $true }
   if ($ctx.partialReasons.Count -gt 0) { $result['partialReason'] = (($ctx.partialReasons.Keys | Sort-Object) -join ',') }
   if ($rootRef -ne '') { $result['rootRef'] = $rootRef; $result['subtree'] = $true }
   if ($ctx.providerErrors -gt 0) { $result['providerErrors'] = $ctx.providerErrors }
   if ($evicted.Count -gt 0) { $result['evicted'] = $evicted }
-  if ($nodes.Count -eq 0) { $result['detail'] = 'no nodes matched; check filter or take an unfiltered snapshot' }
+  if ($nodes.Count -eq 0) {
+    $emptyHint = $null
+    if ($ctx.visited -le 1 -and $null -eq $filter) { try { $emptyHint = Get-EmptyTreeHint $entry $view } catch { $emptyHint = $null } }
+    if ($null -ne $emptyHint) {
+      $result['diagnosis'] = $emptyHint.kind
+      $result['diagnosisHint'] = $emptyHint.hint
+      $result['detail'] = $emptyHint.hint
+    } else {
+      $result['detail'] = 'no nodes matched; check filter or take an unfiltered snapshot'
+    }
+  }
   # Position metadata: what is foreground and where the focus sits right now. Advisory,
   # try/catch-guarded — a probe failure just omits the fields, it never fails the snapshot.
   try {

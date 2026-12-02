@@ -248,4 +248,66 @@ await test('a mixed batch runs pointer steps in lazy mode and refuses to pretend
   } finally { f.dispose(); }
 });
 
+await test('system_tree is a bounded, ref-less map that also carries monitor geometry', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    return {
+      kind: 'desktop',
+      screens: [{ x: 0, y: 0, w: 1920, h: 1080, workX: 0, workY: 0, workW: 1920, workH: 1040, scale: 1, primary: true }],
+      totalWindows: 3, returnedWindows: 1, nodeCount: 2, truncated: true,
+      windows: [{ windowId: 'w1', pid: 4, appName: 'demo', title: 'Demo', rect: { w: 800, h: 600 }, screen: 0, revision: 1, children: [{ controlType: 'Button', name: 'OK', password: true, focus: true }], childrenTruncated: true }],
+    };
+  });
+  try {
+    const out = await f.execute('computer_system_tree', { depth: 2, maxWindows: 1, childrenPerWindow: 1, maxNodes: 2 });
+    assert.deepEqual(calls, [{ cmd: 'system_tree', body: { depth: 2, maxWindows: 1, childrenPerWindow: 1, maxNodes: 2, app: undefined, onlyVisible: true } }]);
+    assert.match(out, /桌面系统树（有界概览）/);
+    assert.match(out, /屏0: 0,0 1920x1080 @1 \[primary\]/);
+    assert.match(out, /w1/);
+    assert.match(out, /password focus/);
+    assert.match(out, /行内没有 ref/);
+    assert.doesNotMatch(out, / ref=/);
+    assert.equal(f.store.windows.length, 1);
+  } finally { f.dispose(); }
+});
+
+await test('snapshot forwards materialize and never renders a password value', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    return {
+      revision: 7, materialize: 'bulk', materializeRequested: 'bulk', nodeCount: 1, visited: 1,
+      nodes: [{ ref: 'e1', controlType: 'Edit', name: '密码', password: true, value: 'TOP-SECRET', help: '输入密码', accel: 'Ctrl+K', focus: true, enabled: true, isOffscreen: false, rect: { x: 1, y: 2, w: 10, h: 10 }, patterns: [] }],
+    };
+  });
+  try {
+    const out = await f.execute('computer_snapshot', { windowId: 'w1', materialize: 'bulk' });
+    assert.equal(calls[0].body.materialize, 'bulk');
+    assert.match(out, /物化=bulk/);
+    assert.match(out, /password/);
+    assert.match(out, /help="输入密码"/);
+    assert.match(out, /accel="Ctrl\+K"/);
+    assert.doesNotMatch(out, /TOP-SECRET/, 'password value leaked into the rendered tree');
+  } finally { f.dispose(); }
+});
+
+await test('find_text forwards the new filters and reports regex results', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    return { revision: 2, scanned: 10, count: 1, matchedTotal: 1, truncated: false, regex: true, caseSensitive: true, controlType: 'Button', matches: [{ ref: 'e2', controlType: 'Button', name: '保存', center: { x: 50, y: 60 }, by: { name: '保存' }, help: '保存文件', accel: 'Ctrl+S', accessKey: 'S', itemStatus: 'ready', localizedType: '按钮' }] };
+  });
+  try {
+    const out = await f.execute('computer_find_text', { windowId: 'w1', text: '^保存$', regex: true, caseSensitive: true, controlType: 'Button' });
+    assert.deepEqual(calls[0].body, { windowId: 'w1', text: '^保存$', exact: false, regex: true, caseSensitive: true, controlType: 'Button', within: undefined, max: undefined });
+    assert.match(out, /（正则）/);
+    assert.match(out, /help="保存文件"/);
+    assert.match(out, /accel="Ctrl\+S"/);
+    assert.match(out, /access="S"/);
+    assert.match(out, /status="ready"/);
+    assert.match(out, /loc="按钮"/);
+  } finally { f.dispose(); }
+});
+
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

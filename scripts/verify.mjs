@@ -1620,7 +1620,7 @@ gate('the tree can be walked in the raw/content views and drilled from a ref sub
   assert(/RawViewWalker/.test(ps) && /ContentViewWalker/.test(ps), 'the raw/content walkers are gone: only the curated tree is reachable');
   assert(/Get-SnapshotWalker \$view/.test(ps), 'Build-Snapshot walks a fixed view again');
   assert(/StrArg \$A 'view'/.test(ps), 'Build-Snapshot no longer reads the view argument');
-  assert(/\$subReq = if \(\$view -eq 'control'\)/.test(ps), 'a non-control view can reach the one-shot cache path, which cannot honour it');
+  assert(/\$matArg -eq 'bulk' -and \$view -eq 'control' -and \$rootRef -eq ''/.test(ps) && /\$materialize -eq 'bulk' -and \$view -eq 'control'/.test(ps), 'a non-control view or a subtree root can reach the one-shot cache path, which cannot honour it');
   assert(/StrArg \$A 'root'/.test(ps) && /Resolve-Ref \$rootRef/.test(ps), 'the subtree root argument is gone: digging into one container means re-snapshotting the window');
   assert(/if \(\$null -eq \$rootEl\) \{ \$entry\.revision \+= 1 \}/.test(ps), 'a subtree pass bumps the revision again, which invalidates the skeleton the caller just read');
   assert(/\$result\['subtree'\] = \$true/.test(ps), 'the reply no longer says it was a subtree pass');
@@ -1860,8 +1860,13 @@ gate('no screen dimension is ever hardcoded', () => {
   // and require every .Bounds occurrence to live inside the Get-VirtScreen block.
   const codeOnly = ps.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   const virtBounds = (virt.match(/\.Bounds/g) ?? []).length;
+  // Get-Screens is the one other legitimate reader: it enumerates monitors for the inventory, not
+  // for pointer/capture normalisation, and falls back to the same measured Screen objects only
+  // when the native per-monitor probe is unavailable. Every other .Bounds is a second measurement.
+  const screensFn = ps.match(/function Get-Screens[\s\S]*?\n\}/)?.[0] ?? '';
+  const screensBounds = (screensFn.match(/\.Bounds/g) ?? []).length;
   const allBounds = (codeOnly.match(/\.Bounds/g) ?? []).length;
-  assert(allBounds > 0 && allBounds === virtBounds, `PrimaryScreen.Bounds call site(s) outside Get-VirtScreen's fallback chain: ${allBounds - virtBounds}`);
+  assert(allBounds > 0 && allBounds === virtBounds + screensBounds, `PrimaryScreen.Bounds call site(s) outside Get-VirtScreen/Get-Screens: ${allBounds - virtBounds - screensBounds}`);
   return 'virtual screen is measured every time; no fallback resolution is assumed';
 });
 

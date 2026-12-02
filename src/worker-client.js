@@ -63,6 +63,8 @@ const OBSERVE_COMMANDS = new Set([
   'list_windows', 'snapshot', 'describe', 'capture', 'ocr', 'wait', 'prepare_batch',
   // A text search is a pure read of the tree — observation, exactly like a snapshot.
   'find_text',
+  // The bounded desktop map only enumerates windows and their first few direct children.
+  'system_tree',
   // Resolving (or waiting for) a window only reads the desktop window list.
   'resolve_window',
   // Resolves what currently sits under a point (used by the destructive-text guard before a

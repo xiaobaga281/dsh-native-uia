@@ -51,7 +51,7 @@ function Window-Entry($windowId) {
   return $e
 }
 
-function WindowInfo($entry, $cp) {
+function WindowInfo($entry, $cp, $screens = $null) {
   $rc = RectOf $cp
   $fg = $false
   try { $fg = ([Native]::GetForegroundWindow() -eq [IntPtr]$entry.hwnd) } catch { }
@@ -59,7 +59,7 @@ function WindowInfo($entry, $cp) {
   # snapshot coordinates point at nothing and pixel actions must not fire before a restore.
   $iconic = $false
   try { $iconic = [Native]::IsIconic([IntPtr]$entry.hwnd) } catch { }
-  return @{
+  $info = @{
     windowId     = $entry.id
     pid          = $entry.pid
     appName      = (ProcNameOf $entry.pid)
@@ -71,6 +71,55 @@ function WindowInfo($entry, $cp) {
     isMinimized  = $iconic
     revision     = $entry.revision
   }
+  if ($null -ne $screens -and $screens.Count -gt 0) {
+    $info['screen'] = (Screen-IndexOfRect $rc $screens)
+  }
+  return $info
+}
+
+# Monitor inventory, with a pure-managed fallback for hosts where the native helper failed to
+# compile. The native path is preferred: it returns physical pixels under PerMonitorV2 and a
+# per-monitor effective DPI. Screen.AllScreens is only a shape-compatible fallback (scale=1).
+function Get-Screens {
+  $out = New-Object System.Collections.Generic.List[object]
+  try {
+    $native = [Native]::Screens()
+    if ($null -ne $native -and $native.Count -gt 0) {
+      foreach ($s in $native) {
+        $out.Add([ordered]@{
+          x = [int]$s.x; y = [int]$s.y; w = [int]$s.w; h = [int]$s.h
+          workX = [int]$s.workX; workY = [int]$s.workY; workW = [int]$s.workW; workH = [int]$s.workH
+          scale = [double]$s.scale; primary = [bool]$s.primary
+        }) | Out-Null
+      }
+    }
+  } catch { $out.Clear() }
+  if ($out.Count -eq 0) {
+    try {
+      foreach ($s in [System.Windows.Forms.Screen]::AllScreens) {
+        $b = $s.Bounds; $wa = $s.WorkingArea
+        $out.Add([ordered]@{
+          x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height
+          workX = [int]$wa.X; workY = [int]$wa.Y; workW = [int]$wa.Width; workH = [int]$wa.Height
+          scale = 1.0; primary = [bool]$s.Primary
+        }) | Out-Null
+      }
+    } catch { }
+  }
+  return ,$out
+}
+
+function Screen-IndexOfRect($rc, $screens) {
+  if ($null -eq $rc -or $null -eq $screens -or $screens.Count -eq 0) { return -1 }
+  $cx = [int]($rc.x + ($rc.w / 2))
+  $cy = [int]($rc.y + ($rc.h / 2))
+  for ($i = 0; $i -lt $screens.Count; $i++) {
+    $s = $screens[$i]
+    if ($cx -ge [int]$s.x -and $cx -lt ([int]$s.x + [int]$s.w) -and $cy -ge [int]$s.y -and $cy -lt ([int]$s.y + [int]$s.h)) {
+      return $i
+    }
+  }
+  return -1
 }
 
 # Read-only position metadata for an observation result (snapshot / find_text): which window is
@@ -140,6 +189,15 @@ function New-Ref($entry, $ae, $cp, $node) {
     isOffscreen  = $node.isOffscreen
     rect         = $node.rect
     depth        = $node.depth
+    # Advisory fields ride the ref record so computer_describe / act can answer them without a
+    # second live read. Missing keys stay absent instead of becoming false/empty on the wire.
+    help         = $node['help']
+    accel        = $node['accel']
+    accessKey    = $node['accessKey']
+    itemStatus   = $node['itemStatus']
+    localizedType = $node['localizedType']
+    focus        = $node['focus']
+    password     = $node['password']
     rebound      = $false
     patCache     = @{}
   }

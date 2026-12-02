@@ -290,6 +290,63 @@ public static class Native {
     try { return Process.GetProcessById(pid).ProcessName; } catch { return ""; }
   }
 
+  // ---- monitor inventory ----------------------------------------------------------------
+  // The worker already reports a window rectangle in physical pixels, but without the monitor
+  // list the model cannot tell which screen that rectangle belongs to or how a screenshot's pixels
+  // map back to DIP. EnumDisplayMonitors is used instead of System.Windows.Forms.Screen because
+  // this file is compiled without a WinForms reference; GetMonitorInfo supplies the work area and
+  // GetDpiForMonitor supplies the effective scale. Both probes are advisory: a missing Shcore (or
+  // an older Windows) leaves scale=1 instead of failing the command.
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MONITORINFO {
+    public int cbSize;
+    public RECT rcMonitor;
+    public RECT rcWork;
+    public uint dwFlags;
+  }
+  public delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+  [DllImport("user32.dll")] public static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+  [DllImport("user32.dll", CharSet = CharSet.Auto)] public static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+  [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+  public class ScreenInfo {
+    public int x;
+    public int y;
+    public int w;
+    public int h;
+    public int workX;
+    public int workY;
+    public int workW;
+    public int workH;
+    public double scale;
+    public bool primary;
+  }
+
+  public static List<ScreenInfo> Screens() {
+    List<ScreenInfo> list = new List<ScreenInfo>();
+    MonitorEnumProc cb = delegate(IntPtr hMonitor, IntPtr hdc, ref RECT r, IntPtr data) {
+      MONITORINFO mi = new MONITORINFO();
+      mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
+      bool got = false;
+      try { got = GetMonitorInfo(hMonitor, ref mi); } catch { got = false; }
+      RECT mon = got ? mi.rcMonitor : r;
+      RECT work = got ? mi.rcWork : r;
+      uint dx = 96, dy = 96;
+      try { GetDpiForMonitor(hMonitor, 0, out dx, out dy); } catch { dx = 96; dy = 96; }
+      ScreenInfo s = new ScreenInfo();
+      s.x = mon.Left; s.y = mon.Top;
+      s.w = mon.Right - mon.Left; s.h = mon.Bottom - mon.Top;
+      s.workX = work.Left; s.workY = work.Top;
+      s.workW = work.Right - work.Left; s.workH = work.Bottom - work.Top;
+      s.scale = Math.Round((dx <= 0 ? 96.0 : (double)dx) / 96.0, 2);
+      s.primary = got && (mi.dwFlags & 1u) != 0;
+      list.Add(s);
+      return true;
+    };
+    try { EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero); } catch { }
+    return list;
+  }
+
   [DllImport("user32.dll")] static extern IntPtr SetProcessDpiAwarenessContext(IntPtr ctx);
   static int g_aware = 0;
   // 0 = not applied, 1 = SetProcessDPIAware (system aware), 2 = per-monitor v2 context

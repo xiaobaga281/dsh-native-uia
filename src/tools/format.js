@@ -1,10 +1,60 @@
 import { str } from './runtime.js';
 
-export function renderWindows(windows) {
-  if (windows.length === 0) return '当前没有可见窗口';
-  return windows
-    .map((w) => `${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 60)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${w.isForeground ? '  [foreground]' : ''}`)
+export function renderWindows(windows, screens = null) {
+  const rows = windows.length === 0 ? '当前没有可见窗口' : windows
+    .map((w) => `${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 60)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${w.screen >= 0 ? `  屏${w.screen}` : ''}${w.isForeground ? '  [foreground]' : ''}`)
     .join('\n');
+  const screenText = renderScreens(screens);
+  return screenText ? `${rows}\n${screenText}` : rows;
+}
+
+// Monitor inventory is one line, not one row per screen: the model needs the coordinate origin,
+// work area and scale to interpret window rects and screenshots, not a table it must re-read.
+function renderScreens(screens) {
+  if (!Array.isArray(screens) || screens.length === 0) return '';
+  const parts = screens.map((s, i) => {
+    const scale = Number(s.scale) > 0 ? Number(s.scale) : 1;
+    return `屏${i}: ${s.x},${s.y} ${s.w}x${s.h} @${scale}${s.primary ? ' [primary]' : ''}${s.workW ? ` 工作区 ${s.workX},${s.workY} ${s.workW}x${s.workH}` : ''}`;
+  });
+  return `屏幕 ${screens.length} 块（坐标=物理像素）：${parts.join('；')}`;
+}
+
+/**
+ * The bounded desktop map. It is deliberately NOT renderTree: these nodes have no refs and only
+ * two levels, and pretending otherwise would let a model try to act on a system-tree row. The
+ * first line names the cap so "only 6 windows" cannot be misread as "only 6 windows exist".
+ */
+export function renderSystemTree(result) {
+  const screens = Array.isArray(result?.screens) ? result.screens : [];
+  const windows = Array.isArray(result?.windows) ? result.windows : [];
+  const total = Number(result?.totalWindows ?? windows.length);
+  const capNote = result?.truncated === true ? '，已截断' : '';
+  const filterNote = result?.app ? `，过滤 app="${str(result.app, 30)}"` : '';
+  const lines = [`桌面系统树（有界概览）：${screens.length} 块屏，${total} 个窗口（返回 ${windows.length}${capNote}${filterNote}）`];
+  const screenText = renderScreens(screens);
+  if (screenText) lines.push(screenText);
+  if (windows.length === 0) {
+    lines.push('没有可见窗口。');
+    return lines.join('\n');
+  }
+  for (const w of windows) {
+    const flags = [
+      w.isForeground ? 'foreground' : '',
+      w.isMinimized ? 'minimized' : '',
+      w.screen >= 0 ? `屏${w.screen}` : '',
+    ].filter(Boolean).join(' ');
+    lines.push(`${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 64)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${flags ? `  ${flags}` : ''}  revision=${w.revision ?? '?'}`);
+    const children = Array.isArray(w.children) ? w.children : [];
+    children.forEach((c, i) => {
+      const last = i === children.length - 1 && w.childrenTruncated !== true;
+      const mark = last ? '└' : '├';
+      const cflags = [c.password === true ? 'password' : '', c.focus === true ? 'focus' : '', c.isOffscreen === true ? 'offscreen' : ''].filter(Boolean).join(' ');
+      lines.push(`  ${mark} ${c.controlType} "${str(c.name, 48)}"${c.className ? ` class=${str(c.className, 20)}` : ''}${cflags ? ` ${cflags}` : ''}`);
+    });
+    if (w.childrenTruncated === true) lines.push('  └ …子节点已截断（用 computer_snapshot 看完整树）');
+  }
+  lines.push('这是系统级地图，不是控件树：行内没有 ref；要对某个窗口操作，先 computer_snapshot windowId=<该窗口>。');
+  return lines.join('\n');
 }
 
 // Only the patterns that change what the model can DO with the node. The full UIA list is noise:
@@ -76,6 +126,22 @@ function stateText(st) {
   return ` {${bits.join(' ')}}`;
 }
 
+// Advisory accessibility text is printed on the node line, never as a separate block: help and
+// accelerator keys are exactly what disambiguates two identically named buttons, and a password
+// flag stops the model from treating an empty value as "nothing to type". Compact mode shortens
+// the strings but keeps the flags.
+function auxText(n, compact) {
+  const bits = [];
+  if (n.password === true) bits.push('password');
+  if (n.focus === true) bits.push('focus');
+  if (n.help) bits.push(`help="${str(n.help, compact ? 40 : 80)}"`);
+  if (n.accel) bits.push(`accel="${str(n.accel, compact ? 24 : 40)}"`);
+  if (n.accessKey) bits.push(`access="${str(n.accessKey, compact ? 16 : 24)}"`);
+  if (n.itemStatus) bits.push(`status="${str(n.itemStatus, compact ? 24 : 48)}"`);
+  if (n.localizedType) bits.push(`loc="${str(n.localizedType, 24)}"`);
+  return bits.join(' ');
+}
+
 export function renderTree(nodes, { compact = false, elide = true } = {}) {
   if (nodes.length === 0) return '快照返回 0 个元素';
   const shown = elide ? elideRedundantContainers(nodes) : nodes;
@@ -89,15 +155,17 @@ export function renderTree(nodes, { compact = false, elide = true } = {}) {
       const flags = [n.enabled === false ? 'disabled' : '', n.isOffscreen === true ? 'offscreen' : ''].filter(Boolean).join(' ');
       const st = stateText(n.state);
       // A toggle/expand node's state already IS its value (the worker reads ToggleState as the
-      // value); printing both would make one fact look like two.
-      const value = n.value === undefined || n.value === '' || (st && (n.state?.toggle === n.value || n.state?.expanded === n.value))
+      // value); printing both would make one fact look like two. A password field must never print
+      // a value even if a provider leaked one into the node shape.
+      const value = n.password === true || n.value === undefined || n.value === '' || (st && (n.state?.toggle === n.value || n.state?.expanded === n.value))
         ? ''
         : ` val="${str(n.value, compact ? 24 : 40)}"`;
       const pat = acts.length === 0 ? '' : ` [${acts.join(',')}]`;
       const name = str(n.name, compact ? 32 : 48);
       // Where the walk stopped, per node: this is the exact element to drill into with root=<ref>.
       const cut = n.cut === true ? ' [cut]' : '';
-      return `${pad}${n.ref} ${n.controlType} "${name}"${value}${st}${pat}${flags ? ` ${flags}` : ''}${cut}`;
+      const aux = auxText(n, compact);
+      return `${pad}${n.ref} ${n.controlType} "${name}"${value}${st}${pat}${flags ? ` ${flags}` : ''}${aux ? ` ${aux}` : ''}${cut}`;
     })
     .join('\n');
 }
@@ -286,6 +354,8 @@ export function snapshotNotes(snap) {
   const notes = [];
   if (snap.truncated) notes.push('元素树已截断，可收紧过滤条件或提高 maxNodes。');
   if (snap.partialReason) notes.push(`元素树仅部分可读：${Array.isArray(snap.partialReason) ? snap.partialReason.join('；') : snap.partialReason}`);
+  if (snap.materializeFallback === true) notes.push('bulk 物化失败，本次已降级为有界 walker。');
+  if (snap.diagnosisHint) notes.push(`空树诊断：${snap.diagnosisHint}`);
   return notes.length ? `\n⚠ ${notes.join(' ')}` : '';
 }
 

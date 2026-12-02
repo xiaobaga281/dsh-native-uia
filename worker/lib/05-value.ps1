@@ -191,6 +191,23 @@ function SupportedActionOf($patterns) {
   return 'focus'
 }
 
+# A password field must never have its ValuePattern read into an observation, a before/after
+# effect line or a verify result. The snapshot records the flag; find_text records it too, so the
+# common path is a cached boolean. The live fallback is only for refs minted before this field
+# existed (and is itself guarded).
+function Is-PasswordRef($re) {
+  if ($null -eq $re) { return $false }
+  # Refs minted by this build always carry the key (true or false). Trust it and avoid an extra
+  # cross-process Current read on every before/after probe; only legacy/hand-built refs fall back.
+  try { if ($re.ContainsKey('password')) { return [bool]$re['password'] } } catch { }
+  try { if ([bool]$re['password']) { return $true } } catch { }
+  try {
+    $cp = $re.ae.Current
+    if ($null -ne $cp -and [bool]$cp.IsPassword) { return $true }
+  } catch { }
+  return $false
+}
+
 function DescriptorOf($re, $live) {
   $cp = $null
   $patterns = $re.patterns
@@ -202,6 +219,13 @@ function DescriptorOf($re, $live) {
   $enabled = $re.enabled
   $off = $re.isOffscreen
   $rect = $re.rect
+  $help = [string]$re['help']
+  $accel = [string]$re['accel']
+  $accessKey = [string]$re['accessKey']
+  $itemStatus = [string]$re['itemStatus']
+  $localizedType = [string]$re['localizedType']
+  $focus = [bool]$re['focus']
+  $password = [bool]$re['password']
   if ($live) {
     try { $cp = $re.ae.Current } catch { $cp = $null }
     if ($null -ne $cp) {
@@ -212,6 +236,13 @@ function DescriptorOf($re, $live) {
       $rect = RectOf $cp
       $p2 = PatternsOf $re.ae
       if ($null -ne $p2 -and $p2.Count -gt 0) { $patterns = $p2 }
+      try { $help = [string]$cp.HelpText } catch { }
+      try { $accel = [string]$cp.AcceleratorKey } catch { }
+      try { $accessKey = [string]$cp.AccessKey } catch { }
+      try { $itemStatus = [string]$cp.ItemStatus } catch { }
+      try { $localizedType = [string]$cp.LocalizedControlType } catch { }
+      try { $focus = [bool]$cp.HasKeyboardFocus } catch { }
+      try { $password = [bool]$cp.IsPassword } catch { }
     }
   }
   $d = [ordered]@{
@@ -233,7 +264,14 @@ function DescriptorOf($re, $live) {
   # Attach only when truncation actually happened: the common short-name descriptor keeps its
   # plain shape, and no caller can mistake fullName for an always-present field.
   if ($full -ne '' -and $full -ne [string]$d['name']) { $d['fullName'] = $full }
-  if ($live -and $null -ne $cp) {
+  if ($help -ne '') { $d['help'] = (TruncStr $help 160) }
+  if ($accel -ne '') { $d['accel'] = (TruncStr $accel 80) }
+  if ($accessKey -ne '') { $d['accessKey'] = (TruncStr $accessKey 40) }
+  if ($itemStatus -ne '') { $d['itemStatus'] = (TruncStr $itemStatus 120) }
+  if ($localizedType -ne '') { $d['localizedType'] = (TruncStr $localizedType 40) }
+  if ($focus) { $d['focus'] = $true }
+  if ($password) { $d['password'] = $true }
+  if ($live -and $null -ne $cp -and -not $password) {
     $v = Read-Value $re.ae $patterns
     if ($v -ne '') {
       $d['value'] = (TruncStr $v 200)

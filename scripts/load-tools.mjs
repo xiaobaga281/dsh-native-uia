@@ -22,7 +22,7 @@ if (typeof entry.apply !== 'function' || entry.name !== 'dsh-native-uia') {
 const { registerTools } = await import(pathToFileURL(join(root, 'src', 'tools', 'index.js')).href);
 
 const EXPECTED = [
-  'computer_windows', 'computer_snapshot', 'computer_find_text', 'computer_parse', 'computer_capture',
+  'computer_windows', 'computer_system_tree', 'computer_snapshot', 'computer_find_text', 'computer_parse', 'computer_capture',
   'computer_act', 'computer_run', 'computer_wait', 'computer_resolve_window', 'computer_replay',
   'computer_click', 'computer_drag', 'computer_scroll', 'computer_type', 'computer_key', 'computer_mouse',
   'computer_launch', 'computer_close', 'computer_window', 'computer_done', 'computer_clipboard',

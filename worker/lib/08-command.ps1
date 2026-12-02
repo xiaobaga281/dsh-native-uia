@@ -1,4 +1,4 @@
-# 08-command.ps1 -- request handlers (snapshot..shutdown)
+﻿# 08-command.ps1 -- request handlers (snapshot..shutdown)
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -94,6 +94,7 @@ function Cmd-ResolveWindow($A) {
 
 function Cmd-ListWindows($A) {
   $onlyVisible = BoolArg $A 'onlyVisible' $true
+  $screens = Get-Screens
   $out = New-Object System.Collections.Generic.List[object]
   foreach ($w in (RootWindows)) {
     $cp = $null
@@ -108,11 +109,140 @@ function Cmd-ListWindows($A) {
     if ($onlyVisible -and (($rc.w -le 0 -or $rc.h -le 0) -or (-not $vis -and -not $iconic))) { continue }
     $e = Ensure-Window $hwnd $w
     if ($null -eq $e) { continue }
-    $info = WindowInfo $e $cp
+    $info = WindowInfo $e $cp $screens
     $info['isMinimized'] = $iconic
     $out.Add($info) | Out-Null
   }
-  return [ordered]@{ windows = $out; count = $out.Count; totalRefs = $script:W.totalRefs }
+  return [ordered]@{ windows = $out; count = $out.Count; totalRefs = $script:W.totalRefs; screens = $screens }
+}
+
+function Cmd-SystemTree($A) {
+  $st = TickNow
+  $onlyVisible = BoolArg $A 'onlyVisible' $true
+  $maxWindows = IntArg $A 'maxWindows' 30
+  if ($maxWindows -lt 1) { $maxWindows = 1 }
+  if ($maxWindows -gt 80) { $maxWindows = 80 }
+  $childrenPerWindow = IntArg $A 'childrenPerWindow' 4
+  if ($childrenPerWindow -lt 0) { $childrenPerWindow = 0 }
+  if ($childrenPerWindow -gt 12) { $childrenPerWindow = 12 }
+  $maxNodes = IntArg $A 'maxNodes' 240
+  if ($maxNodes -lt 1) { $maxNodes = 1 }
+  if ($maxNodes -gt 400) { $maxNodes = 400 }
+  $depth = IntArg $A 'depth' 2
+  if ($depth -lt 1) { $depth = 1 }
+  if ($depth -gt 2) { $depth = 2 }
+  $app = StrArg $A 'app' ''
+  $needle = $app.ToLowerInvariant()
+  $screens = Get-Screens
+
+  # Build the window list first, then apply the display caps. This keeps totalWindows honest even
+  # when maxWindows truncates the rendered set.
+  $entries = New-Object System.Collections.Generic.List[object]
+  foreach ($w in (RootWindows)) {
+    $cp = $null
+    try { $cp = $w.Current } catch { continue }
+    $hwnd = [int]$cp.NativeWindowHandle
+    if ($hwnd -eq 0) { continue }
+    $rc = RectOf $cp
+    $iconic = $false
+    try { $iconic = [Native]::IsIconic([IntPtr]$hwnd) } catch { }
+    $vis = $false
+    try { $vis = [Native]::IsWindowVisible([IntPtr]$hwnd) } catch { }
+    if ($onlyVisible -and (($rc.w -le 0 -or $rc.h -le 0) -or (-not $vis -and -not $iconic))) { continue }
+    $e = Ensure-Window $hwnd $w
+    if ($null -eq $e) { continue }
+    $info = WindowInfo $e $cp $screens
+    $info['isMinimized'] = $iconic
+    # Keep the resolved entry on the record so pass 2 drills into THIS window, not the last $e.
+    $info['_entry'] = $e
+    if ($needle -ne '') {
+      $hay = ([string]$info.appName + ' ' + [string]$info.title).ToLowerInvariant()
+      if ($hay.IndexOf($needle, [StringComparison]::Ordinal) -lt 0) { continue }
+    }
+    $entries.Add($info) | Out-Null
+  }
+
+  $totalWindows = $entries.Count
+  $truncated = ($totalWindows -gt $maxWindows)
+  $windows = New-Object System.Collections.Generic.List[object]
+  $nodeCount = 0
+  foreach ($info in $entries) {
+    Test-Deadline 'system_tree'
+    if ($windows.Count -ge $maxWindows -or $nodeCount -ge $maxNodes) { $truncated = $true; break }
+    $nodeCount += 1
+    $node = [ordered]@{}
+    foreach ($k in @($info.Keys)) { if ($k -ne '_entry') { $node[$k] = $info[$k] } }
+    $node['children'] = @()
+    $node['childrenTruncated'] = $false
+    if ($depth -ge 2 -and $childrenPerWindow -gt 0 -and $nodeCount -lt $maxNodes) {
+      $children = New-Object System.Collections.Generic.List[object]
+      $hasMore = $false
+      $wae = $null
+      try { $wae = Window-Ae $info['_entry'] } catch { $wae = $null }
+      if ($null -ne $wae) {
+        $req = Snapshot-CacheRequest
+        $walker = $null
+        try { $walker = Get-SnapshotWalker 'control' } catch { $walker = $null }
+        $child = $null
+        if ($null -ne $walker) {
+          try {
+            $child = if ($null -ne $req) { $walker.GetFirstChild($wae, $req) } else { $walker.GetFirstChild($wae) }
+          } catch { $child = $null }
+        }
+        $seen = 0
+        while ($null -ne $child) {
+          $seen += 1
+          if ($seen -gt $childrenPerWindow -or $nodeCount -ge $maxNodes) { $hasMore = $true; break }
+          try {
+            $ccp = if ($null -ne $req) { $child.Cached } else { $child.Current }
+            if ($null -ne $ccp) {
+              $cct = ''
+              try { $cct = ControlTypeName $ccp.ControlType } catch { }
+              $cname = [string]$ccp.Name
+              $cpass = $false
+              try { $cpass = [bool]$ccp.IsPassword } catch { }
+              $cfocus = $false
+              try { $cfocus = [bool]$ccp.HasKeyboardFocus } catch { }
+              $ch = [ordered]@{
+                controlType = $cct
+                name = (TruncStr $cname 120)
+                className = [string]$ccp.ClassName
+                automationId = [string]$ccp.AutomationId
+                rect = RectOf $ccp
+                enabled = [bool]$ccp.IsEnabled
+                isOffscreen = [bool]$ccp.IsOffscreen
+              }
+              if ($cpass) { $ch['password'] = $true }
+              if ($cfocus) { $ch['focus'] = $true }
+              $children.Add($ch) | Out-Null
+              $nodeCount += 1
+            }
+          } catch { }
+          try {
+            $child = if ($null -ne $req) { $walker.GetNextSibling($child, $req) } else { $walker.GetNextSibling($child) }
+          } catch { $child = $null }
+        }
+      }
+      $node['children'] = $children
+      $node['childrenTruncated'] = [bool]$hasMore
+      if ($hasMore) { $truncated = $true }
+    }
+    $windows.Add($node) | Out-Null
+  }
+
+  $result = [ordered]@{
+    kind = 'desktop'
+    depth = $depth
+    screens = $screens
+    windows = $windows
+    totalWindows = $totalWindows
+    returnedWindows = $windows.Count
+    nodeCount = $nodeCount
+    truncated = [bool]$truncated
+    ms = (MsFrom $st)
+  }
+  if ($app -ne '') { $result['app'] = $app }
+  return $result
 }
 
 function Cmd-Snapshot($A) {
@@ -273,7 +403,8 @@ function Cmd-Act($A) {
   if (-not (BoolArg $A 'noScrollIntoView' $false)) { $scrolled = Ensure-InView $re }
   # Third arg = the ref record: before/action/after then share ONE cached pattern object each
   # instead of re-running GetCurrentPattern for the same pattern three times.
-  $before = Read-Value $re.ae $re.patterns $re
+  $password = Is-PasswordRef $re
+  $before = if ($password) { '' } else { Read-Value $re.ae $re.patterns $re }
   # scroll_percent_changed 的动作前基线：只有滚动动作或 verify 明确要它才多读一次（否则每个
   # act 都白付一次跨进程 pattern 读）。
   $scrollBefore = $null
@@ -289,7 +420,10 @@ function Cmd-Act($A) {
   $script:W.stats.actionsPerformed += 1
   $ms = MsFrom $st
   $re2 = Resolve-Ref $ref $A
-  $after = Read-Value $re2.ae $re2.patterns $re2
+  # Re-evaluate after the action: a ref may have rebound to a different element, and a password
+  # must not leak through the after-read just because it was not one before the action.
+  $passwordAfter = $password -or (Is-PasswordRef $re2)
+  $after = if ($passwordAfter) { '' } else { Read-Value $re2.ae $re2.patterns $re2 }
   $cur1 = Cursor-Pos
   $fg1 = Foreground-Hwnd
   $r = [ordered]@{
@@ -305,6 +439,7 @@ function Cmd-Act($A) {
     foregroundChanged = ($fg0 -ne $fg1)
     revision          = $re.revision
   }
+  if ($passwordAfter) { $r['passwordRedacted'] = $true }
   $v = Dict (ArgOf $A 'verify')
   if ($null -ne $v) {
     $entry = $script:W.windows.Item($re.windowId)
@@ -513,7 +648,8 @@ function Cmd-CommitBatch($A) {
     $value = $s.Item('value')
     $cur0 = Cursor-Pos
     $fg0 = Foreground-Hwnd
-    $before = Read-Value $re.ae $re.patterns $re
+    $password = Is-PasswordRef $re
+    $before = if ($password) { '' } else { Read-Value $re.ae $re.patterns $re }
     # scroll_percent_changed 的动作前基线：只在"这一步可能用它"时才读——本步是滚动动作，或
     # verify 声明了该类型（含 check-only 步，其条件就是步本身）。无关节点每步多读一次就是
     # 1-3ms × 步数的纯跨进程开销。
@@ -578,9 +714,12 @@ function Cmd-CommitBatch($A) {
       $res['via'] = $via
       $after = ''
       # $re.patterns, not a second PatternsOf scan: the ref already carries the pattern list taken
-      # when this step resolved, and $before above read the same list.
-      try { $after = Read-Value $re.ae $re.patterns $re } catch { }
+      # when this step resolved, and $before above read the same list. Re-check the password flag
+      # after delivery too: an action can rebind the same ref onto a password field.
+      $passwordAfter = $password -or (Is-PasswordRef $re)
+      if (-not $passwordAfter) { try { $after = Read-Value $re.ae $re.patterns $re } catch { } }
       $res['after'] = (TruncStr ([string]$after) 200)
+      if ($passwordAfter) { $res['passwordRedacted'] = $true }
       $c1 = Cursor-Pos
       $res['cursorMoved'] = -not ($cur0.x -eq $c1.x -and $cur0.y -eq $c1.y)
       $res['foregroundChanged'] = ($fg0 -ne (Foreground-Hwnd))
@@ -1031,6 +1170,27 @@ function Cmd-FindText($A) {
   $text = StrArg $A 'text' ''
   if ($text -eq '') { Err 'missing_arg' 'find_text needs text' }
   $exact = BoolArg $A 'exact' $false
+  $regex = BoolArg $A 'regex' $false
+  $caseSensitive = BoolArg $A 'caseSensitive' $false
+  if ($exact -and $regex) { Err 'invalid_arg' 'exact and regex are mutually exclusive' }
+  $ctFilter = StrArg $A 'controlType' ''
+  $ctSet = @{}
+  foreach ($ct in ($ctFilter -split ',')) {
+    $t = $ct.Trim()
+    if ($t -ne '') { $ctSet[$t.ToLowerInvariant()] = $true }
+  }
+  $rx = $null
+  if ($regex) {
+    # A model-supplied regex is evaluated against every element name in the window. Cap its length
+    # and give it a hard match timeout so one pathological pattern cannot pin the worker thread for
+    # the whole request budget. .NET 4.8 has no NonBacktracking option; the timeout is the guard.
+    if ($text.Length -gt 256) { Err 'invalid_arg' 'regex pattern is longer than 256 characters' }
+    $opts = [System.Text.RegularExpressions.RegexOptions]::CultureInvariant
+    if (-not $caseSensitive) { $opts = $opts -bor [System.Text.RegularExpressions.RegexOptions]::IgnoreCase }
+    try { $rx = [System.Text.RegularExpressions.Regex]::new($text, $opts, [TimeSpan]::FromMilliseconds(250)) } catch {
+      Err 'invalid_arg' ('invalid regex: ' + $_.Exception.Message)
+    }
+  }
   $max = IntArg $A 'max' 60
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " is gone") }
@@ -1081,6 +1241,7 @@ function Cmd-FindText($A) {
   $seen = @{}
   $matchedTotal = 0
   $truncated = $false
+  $partialReason = ''
   foreach ($c in $all) {
     # Same per-element guard, but a timeout does not discard the command: every hit already
     # collected is still true, so the partial list returns marked truncated instead of a
@@ -1089,12 +1250,17 @@ function Cmd-FindText($A) {
     try { $cp = if ($usedCached) { $c.Cached } else { $c.Current } } catch { continue }
     $n = [string]$cp.Name
     $ctn = ''
-    if ($n -eq '') {
+    try { $ctn = ControlTypeName $cp.ControlType } catch { $ctn = '' }
+    # The type filter is applied before the value fallback: a caller that asked for Button should
+    # not pay a ValuePattern round-trip for every nameless Edit in the window.
+    if ($ctSet.Count -gt 0 -and -not $ctSet.ContainsKey($ctn.ToLowerInvariant())) { continue }
+    $isPassword = $false
+    try { $isPassword = [bool]$cp.IsPassword } catch { }
+    if ($n -eq '' -and -not $isPassword) {
       # A nameless Edit/Document/Text can still carry the text the caller is after (a label-less
       # input box's content lives in its value, not its name). AutomationElementInformation has no
       # Value property, so read it from ValuePattern — for that narrow type set only, so the extra
       # pattern call stays rare on container-heavy trees.
-      try { $ctn = ControlTypeName $cp.ControlType } catch { $ctn = '' }
       if ($ctn -eq 'Edit' -or $ctn -eq 'Document' -or $ctn -eq 'Text') {
         try {
           $vp = $c.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
@@ -1103,9 +1269,19 @@ function Cmd-FindText($A) {
       }
     }
     if ($n.Length -eq 0) { continue }
-    # Literal, case-insensitive containment. -like treated * ? [ ] in the caller's text as
-    # wildcards, so searching for a name containing brackets matched unrelated controls.
-    $m = if ($exact) { $n.Equals($text, [StringComparison]::OrdinalIgnoreCase) } else { $n.IndexOf($text, [StringComparison]::OrdinalIgnoreCase) -ge 0 }
+    # Literal containment (or a bounded regex). -like treated * ? [ ] in a caller's text as
+    # wildcards, so searching for a name containing brackets matched unrelated controls. Regex is
+    # opt-in and carries a 250 ms per-match timeout; a timeout marks the result partial instead of
+    # failing the whole scan.
+    $cmp = if ($caseSensitive) { [StringComparison]::Ordinal } else { [StringComparison]::OrdinalIgnoreCase }
+    $m = $false
+    try {
+      if ($null -ne $rx) { $m = $rx.IsMatch($n) }
+      elseif ($exact) { $m = $n.Equals($text, $cmp) }
+      else { $m = $n.IndexOf($text, $cmp) -ge 0 }
+    } catch [System.Text.RegularExpressions.RegexMatchTimeoutException] {
+      $truncated = $true; $partialReason = 'regexTimeout'; break
+    } catch { continue }
     if (-not $m) { continue }
     # The honest hit total, INCLUDING everything past max: the scan already walked the tree, so
     # counting the tail costs one Name read per remaining element and turns the silent drop into
@@ -1113,7 +1289,6 @@ function Cmd-FindText($A) {
     $matchedTotal += 1
     if ($out.Count -ge $max) { $truncated = $true; continue }
     $rc = RectOf $cp
-    if ($ctn -eq '') { $ctn = ControlTypeName $cp.ControlType }
     $key = $ctn + '#' + $n
     $nth = 1
     if ($seen.ContainsKey($key)) { $nth = $seen[$key] + 1 }
@@ -1138,6 +1313,20 @@ function Cmd-FindText($A) {
     # Same convention the snapshot uses: when the node's 160-cut display name differs from the
     # real one, carry the untruncated name so a recipe can re-resolve it strictly.
     if ($n.Length -gt 160) { $node['fullName'] = $n }
+    $help = ''; $accel = ''; $accessKey = ''; $itemStatus = ''; $localized = ''; $focus = $false
+    try { $help = [string]$cp.HelpText } catch { }
+    try { $accel = [string]$cp.AcceleratorKey } catch { }
+    try { $accessKey = [string]$cp.AccessKey } catch { }
+    try { $itemStatus = [string]$cp.ItemStatus } catch { }
+    try { $localized = [string]$cp.LocalizedControlType } catch { }
+    try { $focus = [bool]$cp.HasKeyboardFocus } catch { }
+    if ($help -ne '') { $node['help'] = (TruncStr $help 160) }
+    if ($accel -ne '') { $node['accel'] = (TruncStr $accel 80) }
+    if ($accessKey -ne '') { $node['accessKey'] = (TruncStr $accessKey 40) }
+    if ($itemStatus -ne '') { $node['itemStatus'] = (TruncStr $itemStatus 120) }
+    if ($localized -ne '') { $node['localizedType'] = (TruncStr $localized 40) }
+    if ($focus) { $node['focus'] = $true }
+    if ($isPassword) { $node['password'] = $true }
     $byDesc = @{ controlType = $ctn }
     if ($selName.Length -gt 200) {
       $byDesc['name'] = $selName.Substring(0, 200)
@@ -1172,10 +1361,21 @@ function Cmd-FindText($A) {
       nth          = $nth
       by           = $byDesc
     }
+    if ($node.Contains('help')) { $item['help'] = $node['help'] }
+    if ($node.Contains('accel')) { $item['accel'] = $node['accel'] }
+    if ($node.Contains('accessKey')) { $item['accessKey'] = $node['accessKey'] }
+    if ($node.Contains('itemStatus')) { $item['itemStatus'] = $node['itemStatus'] }
+    if ($node.Contains('localizedType')) { $item['localizedType'] = $node['localizedType'] }
+    if ($node.Contains('focus')) { $item['focus'] = $true }
+    if ($node.Contains('password')) { $item['password'] = $true }
     $out.Add($item) | Out-Null
   }
   $r = [ordered]@{ windowId = $entry.id; revision = $entry.revision; text = $text; matches = $out; count = $out.Count; scanned = $all.Count; matchedTotal = $matchedTotal; truncated = [bool]$truncated; ms = (MsFrom $st) }
   if ($within -ne '') { $r['within'] = $within }
+  if ($ctFilter -ne '') { $r['controlType'] = $ctFilter }
+  if ($regex) { $r['regex'] = $true }
+  if ($caseSensitive) { $r['caseSensitive'] = $true }
+  if ($partialReason -ne '') { $r['partialReason'] = $partialReason }
   # Position metadata, same contract as snapshot's: advisory fields, omitted on failure.
   try {
     $obsHeader = Window-ObservationHeader $entry

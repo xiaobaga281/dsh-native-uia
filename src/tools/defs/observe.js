@@ -2,7 +2,7 @@ import { mkdir, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted } from '../runtime.js';
-import { renderWindows, ACT_VERBS, renderActionables, renderTree, observationLine, snapshotNotes, PASS_THROUGH, rankMatch } from '../format.js';
+import { renderWindows, ACT_VERBS, renderActionables, renderTree, renderSystemTree, observationLine, snapshotNotes, PASS_THROUGH, rankMatch } from '../format.js';
 import { ocrTargets } from '../ocr.js';
 import { noteHint } from '../../notes.js';
 
@@ -36,7 +36,45 @@ export function registerObserve(d) {
       // Notes left by earlier runs, one line per app that actually appears in this list. This is
       // the only place a fresh run can learn "that app's tree is empty" before wasting a snapshot.
       const hints = [...new Set(windows.map((w) => w.appName).filter(Boolean))].map((app) => noteHint(dataDir, app)).join('');
-      return renderWindows(windows) + hints;
+      return renderWindows(windows, result.screens) + hints;
+    },
+  })));
+
+
+  d.disposers.push(register(defineTool({
+    name: 'computer_system_tree',
+    description: 'Read a BOUNDED desktop overview: the desktop root, its top-level windows, and optionally a few immediate children per window. This is a system-level map, not a full UIA tree and not a substitute for computer_snapshot. It never materialises the whole desktop subtree: windows are capped, children per window are capped, and total nodes are capped. Use it to see what is open across applications or to pick a window; then call computer_snapshot for that window to get refs and the complete actionable tree.',
+    parameters: {
+      depth: { ...INT, description: '1 = desktop + top-level windows only; 2 = also list a few immediate children per window (default 2). Values are clamped to 1-2.' },
+      maxWindows: { ...INT, description: 'Maximum top-level windows to return (default 30, clamp 1-80)' },
+      childrenPerWindow: { ...INT, description: 'Maximum immediate children per window at depth=2 (default 4, clamp 0-12)' },
+      maxNodes: { ...INT, description: 'Total node budget for windows + children (default 240, clamp 1-400)' },
+      app: { ...STR, description: 'Optional case-insensitive filter on process name or window title' },
+      onlyVisible: { ...BOOL, description: 'Only include visible/top-level windows (default true)' },
+    },
+    output: { schema: STR, render: (_args, value) => text(value) },
+    timeoutMs: 15000,
+    isConcurrencySafe: true,
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      const result = await worker.call('system_tree', {
+        depth: args.depth,
+        maxWindows: args.maxWindows,
+        childrenPerWindow: args.childrenPerWindow,
+        maxNodes: args.maxNodes,
+        app: args.app,
+        onlyVisible: args.onlyVisible !== false,
+      });
+      const windows = result.windows ?? [];
+      if (windows.length > 0) {
+        // A system-tree call is often the first observation, and its list is deliberately capped.
+        // Merge rather than replace: dropping windows outside this page would make a later
+        // computer_snapshot/windowOf lookup lose metadata it already had.
+        const byId = new Map((store.windows ?? []).map((w) => [w.windowId, w]));
+        for (const w of windows) byId.set(w.windowId, w);
+        store.setWindows([...byId.values()]);
+      }
+      return renderSystemTree(result);
     },
   })));
 
@@ -52,6 +90,7 @@ export function registerObserve(d) {
       depth: { ...INT, description: 'Max tree depth to walk. Omit = worker default 30 (near-full depth, not infinite). Recommended rhythm: depth=4-5 for a skeleton pass on a large window, then root=<ref> or find_text within=<ref> to dig into the located container.' },
       maxNodes: { ...INT, description: 'Node budget for one snapshot (default 200). Raise it only when a truncated tree actually hid the control you need.' },
       view: { type: 'string', enum: ['control', 'raw', 'content'], description: 'Which UIA view to walk. control (default) = the curated tree providers publish for assistive tech; raw = every element including the plumbing panes ControlView hides (often 3-10x more nodes, walker-paced, so keep depth/maxNodes tight); content = content elements only.' },
+      materialize: { type: 'string', enum: ['auto', 'walker', 'bulk'], description: 'How the worker reads the tree. auto (default) uses the bounded per-child walker for normal snapshots and only chooses the one-shot bulk cache for explicitly large/deep requests (maxNodes>=600 and depth>=15). bulk is faster per node but materialises the provider\'s whole subtree before maxNodes applies — opt in only for a known-large tree; walker is always bounded by maxNodes/depth.' },
       root: { ...STR, description: 'Optional ref to walk only that element\'s subtree. Refs minted by the pass join the current revision, so a skeleton snapshot stays usable. This is the cheap way to open one container: root=<container ref> instead of raising depth over the whole window.' },
       compact: { ...BOOL, description: 'Tighter rendering: shorter names and values. Use on large trees you are only scanning.' },
     },
@@ -70,6 +109,7 @@ export function registerObserve(d) {
         // its own default (maxDepth=30) — an omitted argument changes nothing downstream.
         maxDepth: args.depth,
         view: args.view,
+        materialize: args.materialize,
         root: args.root,
         filter: {
           controlType: args.controlType,
@@ -86,6 +126,7 @@ export function registerObserve(d) {
       const scopeNote = [
         result.subtree === true ? `子树 root=${result.rootRef ?? args.root}` : '',
         result.view && result.view !== 'control' ? `视图=${result.view}` : '',
+        result.materialize === 'bulk' ? '物化=bulk' : '',
       ].filter(Boolean).join('，');
       const head = `窗口 ${args.windowId} 第 ${result.revision} 版：${nodes.length} 个元素${scopeNote ? `（${scopeNote}）` : ''}${result.truncated === true ? '（已截断——收紧过滤条件、用 find_text 的 within 定位、用 root 深挖子容器、提高 maxNodes/深 depth，或先浅 depth=4-5 看骨架）' : ''}`;
       // 位置元数据（前台/焦点/采集耗时）：动作后下一次观察的焦点变化即零成本「动作生效证据」，
@@ -102,8 +143,11 @@ export function registerObserve(d) {
     description: 'Find elements by visible text in one window (or inside one container) WITHOUT pulling the whole tree: returns each match with its clickable screen center and a `by` descriptor. Use it to locate one control in a big window (a full snapshot would be huge), to get coordinates for computer_click, or to build computer_run steps whose `by` survives layout drift. This is the named command the click guidance refers to ("find_text center"). Pass within=<container ref> to search only that subtree — that is what turns a shallow skeleton pass into a cheap drill-down. Cost note: it enumerates the whole element tree of the scope (about 1-3 ms per element), so on a window with thousands of elements prefer a specific text fragment or a within scope; a budget/max overrun returns the collected hits marked truncated with the total match count.',
     parameters: {
       windowId: { ...STR, required: true, description: 'windowId from computer_windows' },
-      text: { ...STR, required: true, description: 'text to look for in element names/values' },
-      exact: { ...BOOL, description: 'exact match instead of substring (default false)' },
+      text: { ...STR, required: true, description: 'text to look for in element names/values; with regex=true this is the regular expression' },
+      exact: { ...BOOL, description: 'exact match instead of substring (default false); cannot be combined with regex' },
+      regex: { ...BOOL, description: 'treat text as a .NET regular expression (default false). Pattern is capped at 256 chars and each match has a 250 ms timeout; a timeout returns a partial result marked truncated.' },
+      caseSensitive: { ...BOOL, description: 'case-sensitive matching for substring/exact/regex (default false)' },
+      controlType: { ...STR, description: 'Optional comma-separated control types to keep, e.g. "Button,Edit" (case-insensitive)' },
       within: { ...STR, description: 'Optional ref: search only that element\'s subtree (the container a skeleton snapshot located). Cheaper and more precise than scanning the whole window.' },
       max: { ...INT, description: 'max matches to return (default 60)' },
     },
@@ -117,18 +161,27 @@ export function registerObserve(d) {
         windowId: args.windowId,
         text: text0,
         exact: args.exact === true,
+        regex: args.regex === true,
+        caseSensitive: args.caseSensitive === true,
+        controlType: args.controlType,
         within: args.within,
         max: args.max,
       });
       const matches = result.matches ?? [];
+      const filterBits = [
+        args.controlType ? `controlType=${str(args.controlType, 60)}` : '',
+        args.regex === true ? 'regex' : '',
+        args.caseSensitive === true ? '区分大小写' : '',
+      ].filter(Boolean).join('，');
+      const filterText = filterBits ? `（过滤：${filterBits}）` : '';
       // The scope belongs in every reply, including the zero-hit one: "扫描 4 个元素，没有命中" reads
       // as "the text does not exist" unless the line also says the search only covered one container.
       const scopeText = result.within ? `（范围 within=${result.within} 的子树）` : '';
       if (matches.length === 0) {
         const zeroTail = result.truncated === true
-          ? '（注意：搜索在请求预算内没有扫完整棵树，已有命中已随截断丢弃——收紧 text、换更独特的片段，或分窗口再搜）'
+          ? `（注意：搜索在请求预算内没有扫完整棵树${result.partialReason === 'regexTimeout' ? '，正则匹配超时' : '，已有命中已随截断丢弃'}——收紧 text、换更独特的片段，或分窗口再搜）`
           : '';
-        return `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素${scopeText}：没有包含 "${str(text0, 40)}" 的元素${args.exact === true ? '（精确匹配模式）' : ''}${zeroTail}`;
+        return `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素${scopeText}${filterText}：没有包含 "${str(text0, 40)}" 的元素${args.exact === true ? '（精确匹配模式）' : ''}${zeroTail}`;
       }
       // Ranking, not just filtering. Searching "插件" in this very window returns the window's own
       // Pane and Document first — both carry the title, both are 1941x1243, and clicking either just
@@ -156,7 +209,12 @@ export function registerObserve(d) {
         })
         .map((x) => x.m);
       const lines = ranked.map((m, i) => {
-        const flags = [m.enabled === false ? 'disabled' : '', m.isOffscreen === true ? 'offscreen' : ''].filter(Boolean).join(' ');
+        const flags = [
+          m.enabled === false ? 'disabled' : '',
+          m.isOffscreen === true ? 'offscreen' : '',
+          m.password === true ? 'password' : '',
+          m.focus === true ? 'focus' : '',
+        ].filter(Boolean).join(' ');
         // Say out loud when a hit is a container: "这个点了只是聚焦窗口" is exactly the mistake the
         // ranking is trying to prevent, and a label survives whatever order the model reads in.
         const hint = isContainer(m) && !actionable(m) ? ' ←容器，click 只会聚焦窗口' : '';
@@ -169,16 +227,23 @@ export function registerObserve(d) {
         const twinHint = twins > 0
           ? (actionable(m) ? ` (同名 ${twins + 1} 个，这个可操作)` : ` (同名 ${twins + 1} 个，这个不可操作——别选它)`)
           : '';
+        const aux = [
+          m.help ? `help="${str(m.help, 40)}"` : '',
+          m.accel ? `accel="${str(m.accel, 24)}"` : '',
+          m.accessKey ? `access="${str(m.accessKey, 16)}"` : '',
+          m.itemStatus ? `status="${str(m.itemStatus, 24)}"` : '',
+          m.localizedType ? `loc="${str(m.localizedType, 24)}"` : '',
+        ].filter(Boolean).join(' ');
         const refStr = m.ref ? ` ref=${m.ref}` : '';
-        return `${i + 1}. ${m.controlType} "${str(m.name, 48)}" 中心=(${m.center?.x},${m.center?.y})${refStr}${actStr}${m.className ? ` class=${str(m.className, 24)}` : ''}${flags ? ` ${flags}` : ''}${hint}${twinHint} by=${JSON.stringify(m.by)}`;
+        return `${i + 1}. ${m.controlType} "${str(m.name, 48)}" 中心=(${m.center?.x},${m.center?.y})${refStr}${actStr}${m.className ? ` class=${str(m.className, 24)}` : ''}${aux ? ` ${aux}` : ''}${flags ? ` ${flags}` : ''}${hint}${twinHint} by=${JSON.stringify(m.by)}`;
       });
-      const head = `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素${scopeText}，命中 ${matches.length} 个"${str(text0, 40)}"${args.exact === true ? '（精确）' : ''}（可见命令元素在前，容器/侧栏行/屏外元素在后）：`;
+      const head = `窗口 ${args.windowId}（第 ${result.revision ?? '?'} 版）扫描 ${result.scanned ?? '?'} 个元素${scopeText}${filterText}，命中 ${matches.length} 个"${str(text0, 40)}"${args.exact === true ? '（精确）' : ''}${args.regex === true ? '（正则）' : ''}（可见命令元素在前，容器/侧栏行/屏外元素在后）：`;
       // Observation parity with snapshot's truncation report: the worker now counts EVERY match
       // (matchedTotal) and flags max/budget cuts, so silently dropped hits become visible. The
       // ranking happens on the returned subset, so dropped hits cannot be rescued here — the
       // caller must tighten text or raise max.
       const truncNote = result.truncated === true
-        ? `\n⚠ 命中总数 ${result.matchedTotal ?? '?'} 个，只返回了前 ${matches.length} 个（max/请求预算截断）。收紧 text、提高 max，或用更独特的片段缩小范围。`
+        ? `\n⚠ 命中总数 ${result.matchedTotal ?? '?'} 个，只返回了前 ${matches.length} 个（${result.partialReason === 'regexTimeout' ? '正则匹配超时' : 'max/请求预算截断'}）。收紧 text、提高 max，或用更独特的片段缩小范围。`
         : '';
       // 位置元数据，与 snapshot 头部同一条渲染通道（见 observationLine）。
       return `${head}${truncNote}${observationLine(result)}\n${lines.join('\n')}\n带 ref 的项可直接用 computer_act；没有 ref 的用 computer_click 传中心坐标；by 描述符可放进 computer_run/computer_replay 的 steps。`;

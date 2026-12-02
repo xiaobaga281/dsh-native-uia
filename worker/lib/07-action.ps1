@@ -99,6 +99,7 @@ function Invoke-UiaAction($re, $action, $value, $step) {
       $p.SetValue([string]$value); return $via
     }
     'text_append' {
+      if (Is-PasswordRef $re) { Err 'password_redacted' 'text_append cannot read a password field; use set_value or type' }
       $p = Get-RefPattern $re 'Value'
       if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value, cannot append") }
       try { if ($p.Current.IsReadOnly) { Err 'read_only' 'element is read only' } } catch { }
@@ -254,6 +255,14 @@ function Eval-Once($type, $entry, $cond, $before, $refMap, $scrollBefore) {
   $cp = $null
   try { $cp = $t.ae.Current } catch { }
   if ($null -eq $cp) { return @{ matched = $false; observed = 'unreadable'; error = 'element_gone' } }
+  # Verify predicates that compare a value must not turn a password field into an oracle. The
+  # action itself may still target it (set_value / type); only the reading side is refused.
+  $isPassword = $false
+  try { $isPassword = [bool]$t['password'] } catch { }
+  if (-not $isPassword) { try { $isPassword = [bool]$cp.IsPassword } catch { } }
+  if ($isPassword -and ($type -eq 'value_equals' -or $type -eq 'value_changed' -or $type -eq 'no_change')) {
+    return @{ matched = $false; observed = 'password field (redacted)'; error = 'password_redacted' }
+  }
   $pats = $t.patterns
   if ($null -eq $pats -or $pats.Count -eq 0) { $pats = PatternsOf $t.ae }
   switch ($type) {
@@ -316,6 +325,9 @@ function Wait-Condition($entry, $cond, $timeoutMs, $before, $refMap, $scrollBefo
   while ($true) {
     $last = Eval-Once $type $entry $cond $before $refMap $scrollBefore
     if ($last.matched) { break }
+    # A redacted password read will never become a legal observation; waiting for the full timeout
+    # only hides the reason. Element-gone is equally terminal.
+    if ($last.ContainsKey('error') -and ($last.error -eq 'password_redacted' -or $last.error -eq 'element_gone')) { break }
     if ((TickNow) -ge $deadline) { break }
     Start-Sleep -Milliseconds 80
   }
