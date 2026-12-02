@@ -1,5 +1,3 @@
-
-
 export const STR = { type: 'string' };
 export const INT = { type: 'integer' };
 export const BOOL = { type: 'boolean' };
@@ -31,7 +29,11 @@ export async function aborted(signal) {
  * countdown itself, and the config block on the plugin page that reports what is in force.
  */
 export function idleTimeoutMs() {
-  return Math.max(1000, Number(process.env.DSH_NATIVE_UIA_IDLE_MS ?? 20000) || 20000);
+  const raw = Number(process.env.DSH_NATIVE_UIA_IDLE_MS ?? 120000);
+  // setTimeout overflows above 2^31-1 and fires immediately, so a huge env value would tear the
+  // run down at once instead of keeping it alive. Clamp both ends around the documented default.
+  const value = Number.isFinite(raw) && raw !== 0 ? raw : 120000;
+  return Math.min(2_147_483_647, Math.max(1000, value));
 }
 
 /**

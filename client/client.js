@@ -138,9 +138,9 @@ window.__ModuleLoader__.load({
     /**
      * The bundle's config block. Rendered by the plugin page itself (keyed by package name), so it
      * is the one place on the page that writes: element-action delivery, the ambient palette,
-     * capsule shape and mist are the settings that can change at runtime, and all four persist to
-     * settings.json. Everything else here is a fact read back from the process -- printing it as a
-     * disabled control would suggest it can be edited from here.
+     * capsule shape, mist and capture exclusion are the settings that can change at runtime, and all
+     * five persist to settings.json. Everything else here is a fact read back from the process --
+     * printing it as a disabled control would suggest it can be edited from here.
      */
     function ConfigPanel() {
       const { summary, error, apply, refresh } = useSummary(true);
@@ -155,7 +155,7 @@ window.__ModuleLoader__.load({
       // on a 40 ms poll with an edge latch, so it lands even while a long OCR or batch is running.
       // A button that can only work between commands is the weaker of the two.
       /**
-       * One write path for all three settings.
+       * One write path for all five settings.
        *
        * Fire-and-forget would move the control only on the next poll -- up to 1.5 s later, with no
        * feedback in between: the click lands, nothing changes, then the highlight jumps. The field
@@ -192,6 +192,11 @@ window.__ModuleLoader__.load({
       // as a fifth shape.
       const mistOn = summary?.mist !== false;
       const onMist = (next) => void commit('mist', next, { kind: 'mist', mist: next });
+      // Capture exclusion is a privacy guard, not a look: keep it on its own row in 行为. The
+      // optimistic field is published by Store.summary(), so the button moves on the click and
+      // rolls back through the same commit path as the other settings.
+      const captureOn = summary?.captureExclude !== false;
+      const onCapture = (next) => void commit('captureExclude', next, { kind: 'capture', captureExclude: next });
       return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}设置` },
         h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
@@ -254,7 +259,22 @@ window.__ModuleLoader__.load({
               'aria-pressed': mode === m.id ? 'true' : 'false',
               title: m.hint,
               onClick: () => onMode(m.id),
-            }, m.label)))),
+            }, m.label))),
+          h('div', { className: 'dsh-uia-row' },
+            h('span', {
+              className: 'dsh-uia-label',
+              title: '开：胶囊和屏边氛围光仍显示在物理屏幕上，但截屏/录屏拍不到；关：录屏可见，computer_capture 会在截图瞬间临时隐藏它',
+            }, '截屏排除'),
+            h('span', { className: 'dsh-uia-note' }, captureOn ? '录屏不可见' : '录屏可见'),
+            h('button', {
+              type: 'button',
+              className: 'dsh-uia-btn',
+              'data-on': captureOn ? 'true' : undefined,
+              'data-pending': pending === 'captureExclude' ? 'true' : undefined,
+              'aria-pressed': captureOn ? 'true' : 'false',
+              title: captureOn ? '截屏排除已开启，点击关闭' : '截屏排除已关闭，点击开启',
+              onClick: () => onCapture(!captureOn),
+            }, captureOn ? '开' : '关'))),
         cfg === null ? null : h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '启动参数（只读）'),
           h('div', { className: 'dsh-uia-kv' },

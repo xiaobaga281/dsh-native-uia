@@ -14,8 +14,8 @@ import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
  */
 export function registerAct(d) {
   const { worker, store, dataDir, activity, ensureArmed, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
-  // The blocks below keep their original indentation so the gate regexes (which were written
-  // against the single-file source) still match the concatenated view byte for byte.
+  // Keep this indentation: scripts/verify.mjs matches the concatenated source assembled by
+  // scripts/lib/sources.mjs, so changing the block shape can break a gate anchor.
 
   d.disposers.push(register(defineTool({
     name: 'computer_act',
@@ -93,10 +93,9 @@ export function registerAct(d) {
       // (or a fresh snapshot) rather than be told its action was a no-op.
       // Only patterns the managed UIA client can actually obtain (they must exist in the worker's
       // $patternTypes table, which has no LegacyIAccessible entry — there is no managed type for
-      // it, so listing it here made the invoke/set_value checks pass on a name GetPattern could
-      // never resolve; the same logic rules out ScrollItem, which the worker's scroll path does
-      // not fetch either). focus is deliberately absent: it needs no pattern at all (plain
-      // SetFocus), and requiring one made every focus call read as incapable.
+      // it, so listing it here would make checks pass on a name GetPattern could never resolve).
+      // focus is deliberately absent: it needs no pattern at all (plain SetFocus), and requiring
+      // one made every focus call read as incapable.
       const NEEDED = {
         invoke: ['Invoke'],
         set_value: ['Value'],
@@ -592,7 +591,7 @@ export function registerAct(d) {
         by: step.by,
       }));
       const windowId = recipe.window?.windowId ?? null;
-      const prepared = await worker.call('prepare_batch', { steps, windowId, rebindBy: true });
+      const prepared = await worker.call('prepare_batch', { steps, windowId, rebindBy: true }, { timeoutMs: 188000 });
       const prepError = preparationFailure(prepared, steps.length);
       if (prepError) {
         // A failed replay must leave a step in the store: without one the panel showed nothing
@@ -608,7 +607,7 @@ export function registerAct(d) {
         // mode rides on every act/commit_batch (the worker's declared contract): without it a
         // replay after an Esc stop always ran background and UIA-hostile elements lost
         // their pixel fallback.
-        committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 });
+        committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 188000 });
       } catch (error) {
         // 与 computer_run 同一条在飞批次被终止路径（Esc/面板关 worker）：worker_dead 不裸抛，
         // 已送达的步骤不回滚，剩余步骤不再执行。其余 Err（revision/descriptor/unknown_window）

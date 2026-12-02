@@ -87,7 +87,7 @@ test('Esc clears the latch even when no command ever consumes it', () => {
 });
 
 test('Esc is sampled while the run is live, not only while the overlay is painted', () => {
-  // The overlay self-closes after DSH_NATIVE_UIA_IDLE_MS (20 s default) of tool silence, so a
+  // The overlay self-closes after DSH_NATIVE_UIA_IDLE_MS (120 s default) of tool silence, so a
   // model thinking pause set activity.active=false. Gating the watchdog on that made Esc dead
   // exactly when a person watches the agent work — the reported "运行中按 ESC 没反应".
   const esc = source.match(/const escTimer = setInterval\(\(\) => \{([\s\S]*?)\n    \}, (\d+)\)/)?.[1] ?? '';

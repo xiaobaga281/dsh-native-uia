@@ -59,10 +59,19 @@ function Do-Action($re, $action, $value, $step) {
   $mode = [string]$script:W.pointerMode
   $s = Dict $step
   if ($null -ne $s -and (BoolArg $s 'foreground' $false)) { $mode = 'foreground' }
-  if ($mode -eq 'foreground') { return Invoke-PixelAction $re $action $value }
+  # These verbs have no honest pixel equivalent: ctrl-click cannot express RemoveFromSelection /
+  # AddToSelection exactly, a drag cannot express ScrollItem.ScrollIntoView, and a slider drag
+  # cannot express RangeValue.SetValue. Use the provider path even in foreground mode instead of
+  # sending the verb into Invoke-PixelAction, where it can only end as unknown_action.
+  $providerOnly = @('deselect', 'add_to_selection', 'scroll_to', 'set_range')
+  if ($mode -eq 'foreground') {
+    if ($providerOnly -contains $action) { return Invoke-UiaAction $re $action $value $step }
+    return Invoke-PixelAction $re $action $value
+  }
   if ($mode -eq 'auto') {
     try { return Invoke-UiaAction $re $action $value $step }
     catch {
+      if ($providerOnly -contains $action) { throw }
       $msg = $_.Exception.Message
       if ($msg -like 'ERR|pattern_unsupported|*' -or $msg -like 'ERR|read_only|*' -or $msg -like 'ERR|action_failed|*') {
         return Invoke-PixelAction $re $action $value

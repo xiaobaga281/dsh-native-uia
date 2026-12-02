@@ -26,17 +26,14 @@ $script:W = @{
   refOrder      = New-Object System.Collections.Generic.List[string]
   winSeq        = 0
   refSeq        = 0
-  snapSeq       = 0
   totalRefs     = 0
   maxRefs       = 4000
   dl            = [Int64]::MaxValue   # deadline tick for the request in flight
-  lastPrepare   = $null
   # Side channel for descriptor matching: Find-ByDescriptor still returns the element (every caller
   # relies on that), and records here WHY it returned it. descriptor_match reads it back.
   lastMatch     = $null
   stats         = @{ commands = 0; snapshots = 0; actionsPerformed = 0; refused = 0; evictions = 0 }
   procNames     = @{}
-  errors        = New-Object System.Collections.Generic.List[string]
   # How element actions (act / commit_batch) reach the desktop: background = UIA patterns only (safe
   # default, no cursor motion); auto = UIA first, pixel fallback when the element has no usable
   # pattern; foreground = always drive the physical pointer at the element's rect. Explicit
@@ -46,7 +43,8 @@ $script:W = @{
   # this set so a typo is caught in the dry run instead of after a committed batch.
   actionNames   = @{
     invoke = $true; set_value = $true; text_append = $true; toggle = $true; select = $true
-    expand = $true; collapse = $true; scroll_up = $true; scroll_down = $true; focus = $true
+    deselect = $true; add_to_selection = $true; expand = $true; collapse = $true
+    scroll_up = $true; scroll_down = $true; scroll_to = $true; set_range = $true; focus = $true
   }
 }
 

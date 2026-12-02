@@ -29,9 +29,9 @@ export const PALETTE = {
  * carried the app name, so the person at the keyboard could not see how far the batch had gotten.
  * The count must come from the counter, not from `steps.length`: the store trims `steps` (200 cap)
  * and the display would freeze at that cap forever in a long run. Without a target, or before the
- * first step, this degrades to exactly the old shape (bare app name, or '' for no target). The
- * worker renders `subtext` as a free string (truncated at 120 chars), so this needs no renderer
- * change — same deal as the palette above: plugin-owned overlay data, one edit in one place.
+ * first step, this degrades to the bare app name (or '' when there is no target). The worker
+ * renders `subtext` as a free string (truncated at 120 chars), so this needs no renderer change —
+ * same deal as the palette above: plugin-owned overlay data, one edit in one place.
  */
 export function composeSubtext(store) {
   const appName = store?.target?.appName ?? '';
@@ -43,7 +43,7 @@ export function composeSubtext(store) {
 }
 
 export class ActivityWindow {
-  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveMist, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
+  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveMist, resolveCaptureExclude, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
     this.indicator = indicator;
     this.resolveBounds = resolveBounds;
     this.resolveLabel = resolveLabel;
@@ -53,6 +53,7 @@ export class ActivityWindow {
     this.resolvePalette = resolvePalette;
     this.resolveStyle = resolveStyle;
     this.resolveMist = resolveMist;
+    this.resolveCaptureExclude = resolveCaptureExclude;
     this.logger = logger ?? (() => {});
     this.onState = onState ?? (() => {});
     // While one tool command is in flight (busy), lease expiry defers instead of dropping the
@@ -66,13 +67,31 @@ export class ActivityWindow {
     this.phase = 'hidden';
     this.timer = null;
     this.heartbeat = null;
+    this.previewTimer = null;
+    // Generation counter for preview timers: a preview awaits `show` before it arms its fade, and a
+    // run (or a newer preview) can start inside that await. The old timer then painted `stopped`
+    // into a live run. Every clear/new preview bumps this; a stale preview sees the mismatch and
+    // never arms its timer.
+    this.previewSeq = 0;
+    // null = not asked yet, true = renderer confirmed WDA_EXCLUDEFROMCAPTURE, false = legacy
+    // hide-during-capture path. The renderer owns the answer; this is only a cache of its report.
+    this.captureExcluded = null;
     this.failures = 0;
+  }
+
+  #clearPreview() {
+    this.previewSeq += 1;
+    if (this.previewTimer !== null) clearTimeout(this.previewTimer);
+    this.previewTimer = null;
   }
 
   /** A mutating desktop action started (or continued) the current run.
    *  `opts.visible` marks an action that glides the physical cursor (a pixel click/drag/scroll),
    *  so the halo must follow it even when the session's default mode is background. */
   claim(opts) {
+    // A real run supersedes any settings preview: its hide timer must not paint "stopped" into
+    // the middle of the run (or hide a newer preview) a few seconds later.
+    this.#clearPreview();
     const mode = opts?.visible ? 'foreground' : (this.resolveMode?.() ?? 'background');
     if (this.active) {
       this.#renewLease();
@@ -88,6 +107,10 @@ export class ActivityWindow {
     }
     this.active = true;
     this.phase = 'acting';
+    // A new run is a new HWND in the general case (the indicator process may have respawned
+    // since the last run). Never let a previous run's positive answer skip the capture fallback
+    // for a window that has not been confirmed yet; the show result below replaces this cache.
+    this.captureExcluded = null;
     this.onState(true);
     const bounds = this.resolveBounds?.() ?? null;
     void this.#send('show', {
@@ -96,6 +119,10 @@ export class ActivityWindow {
       subtext: this.resolveLabel?.() ?? '',
       mode,
       idleHideMs: this.leaseMs + 30000,
+    }, { withResult: true }).then((info) => {
+      // `show` is the authoritative moment: it is where the renderer creates/uses the HWND and
+      // applies the capture guard. Only a positive report lets us skip the legacy hidden phase.
+      this.captureExcluded = info !== null && typeof info === 'object' && info.captureExcluded === true;
     });
     this.#renewLease();
     this.#startHeartbeat();
@@ -117,14 +144,21 @@ export class ActivityWindow {
   }
 
   /**
-   * Capture the desktop without capturing our own indicator. The indicator is an always-on-top WPF
-   * window, so desktop GDI capture quite correctly includes it; that is wrong for evidence and can
-   * become recursive when the screenshot preview itself is visible. Hide only the pixels for this
-   * read, keep the logical run alive, then restore the same phase immediately afterwards.
+   * Capture the desktop without capturing our own indicator.
+   *
+   * Preferred path: the WPF overlay carries WDA_EXCLUDEFROMCAPTURE, so DWM keeps it on the physical
+   * monitor but omits it from screenshots and recordings. In that case the overlay must stay in its
+   * acting phase — hiding it here would be a visible 50 ms blink for the person at the keyboard and
+   * would undo the whole point of the display-affinity guard.
+   *
+   * Fallback: on Windows before 10 2004, or when SetWindowDisplayAffinity is refused, hide only the
+   * pixels for this read, keep the logical run alive, then restore the same phase immediately.
    */
   async withoutIndicator(fn) {
     const wasActive = this.active;
     if (!wasActive) return fn();
+    if (this.captureExcluded === null) await this.#queryCaptureExclusion();
+    if (this.captureExcluded === true) return fn();
     await this.#send('phase', { phase: 'hidden' });
     // Give WPF one dispatcher turn to commit the hidden HWND before GDI samples the desktop.
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -144,6 +178,7 @@ export class ActivityWindow {
   /** The run ended: flash, then the server collapses it. */
   async end({ reason = 'done' } = {}) {
     if (!this.active) return;
+    this.#clearPreview();
     this.active = false;
     this.#clearLease();
     this.#stopHeartbeat();
@@ -156,6 +191,7 @@ export class ActivityWindow {
   dispose() {
     this.#clearLease();
     this.#stopHeartbeat();
+    this.#clearPreview();
     this.active = false;
     return this.#send('shutdown', {}, { swallow: false });
   }
@@ -232,6 +268,8 @@ export class ActivityWindow {
    */
   async preview({ ms = 2600 } = {}) {
     if (this.active) return false;
+    this.#clearPreview();
+    const seq = this.previewSeq;
     const bounds = this.resolveBounds?.() ?? null;
     const shown = await this.#send('show', {
       ...(bounds !== null ? { bounds } : {}),
@@ -241,17 +279,40 @@ export class ActivityWindow {
       // The renderer's own idle watchdog hides it; this is the same mechanism, just short.
       idleHideMs: ms,
     }, { swallow: false });
-    if (!shown) return false;
+    if (!shown) { this.#clearPreview(); return false; }
+    // A run or a newer preview may have started while `show` was in flight. Do not arm a fade over
+    // it; the claim/new preview already owns the overlay now.
+    if (this.active || seq !== this.previewSeq) {
+      if (seq === this.previewSeq) this.#clearPreview();
+      return false;
+    }
     // The window is shown by the renderer's idle timer; `stopped` is the fade-out the person sees
     // at the end of a run, and it is the honest way to end a preview too (no fake run state).
-    const hideAt = setTimeout(() => {
+    this.previewTimer = setTimeout(() => {
+      if (seq !== this.previewSeq) return;
+      this.previewTimer = null;
       void this.#send('phase', { phase: 'stopped' });
     }, ms);
-    hideAt.unref?.();
+    this.previewTimer.unref?.();
     return true;
   }
 
-  async #send(cmd, args, { swallow = true } = {}) {
+  async #queryCaptureExclusion() {
+    if (this.indicator === null || this.indicator === undefined) {
+      this.captureExcluded = false;
+      return false;
+    }
+    try {
+      const info = await this.indicator.call('ping', {}, { timeoutMs: 2000 });
+      this.captureExcluded = info?.captureExcluded === true;
+    } catch {
+      // An unreachable renderer cannot promise exclusion; the legacy hide is the safe answer.
+      this.captureExcluded = false;
+    }
+    return this.captureExcluded;
+  }
+
+  async #send(cmd, args, { swallow = true, withResult = false } = {}) {
     if (this.indicator === null || this.indicator === undefined) return false;
     const payload = (cmd === 'show' || cmd === 'phase' || cmd === 'beat')
       ? {
@@ -262,11 +323,17 @@ export class ActivityWindow {
         // renderer rebuilds from. Read at send time, so a switch applies to the capsule already on
         // screen without waiting for the next run.
         mist: this.resolveMist?.() !== false,
+        // Display affinity is not a look, but it has the same "apply to the live HWND now" rule.
+        // Every show/phase/beat carries it, including the first show after a renderer respawn.
+        captureExclude: this.resolveCaptureExclude?.() !== false,
       }
       : args;
     try {
-      await this.indicator.call(cmd, payload, { timeoutMs: 4000 });
-      return true;
+      const result = await this.indicator.call(cmd, payload, { timeoutMs: 4000 });
+      // A later success means the channel recovered; keeping the old count would permanently
+      // silence the warnings that tell the person the overlay is degrading.
+      this.failures = 0;
+      return withResult ? (result ?? true) : true;
     } catch (error) {
       this.failures++;
       if (this.failures <= 3 || !swallow) this.logger(`指示器 ${cmd} 失败：${error?.message ?? error}`, 'warn');

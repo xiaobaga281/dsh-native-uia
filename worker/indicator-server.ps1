@@ -37,6 +37,9 @@
 #   * EOF on stdin exits immediately (the Node parent owns the lifetime).
 #   * no command for idleHideMs (default 120000, settable per show) -> auto-hide + stderr log.
 #   * phase stopped -> red flash, then auto-hide after 1200 ms.
+#   * capture exclusion: WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+) keeps the overlay out of DWM
+#     screenshots/recordings while it stays visible on the physical monitor; old Windows and a
+#     refused SetWindowDisplayAffinity report 0 and leave Node on the phase-hidden fallback.
 #   * never activated (ShowActivated=false, WS_EX_NOACTIVATE), never in the taskbar or alt-tab
 #     (ShowInTaskbar=false, WS_EX_TOOLWINDOW), mouse-transparent (WS_EX_TRANSPARENT), and the
 #     visuals are IsHitTestVisible=false as a second line of defence. A watchdog asserts the overlay
@@ -67,6 +70,7 @@ $CFG = [ordered]@{
   pumpMs    = EnvInt 'DSH_INDICATOR_PUMP_MS' 250      # idle input pump; arrivals wake the dispatcher directly
   renderHook= EnvInt 'DSH_INDICATOR_RENDER_HOOK' 0     # 1 = also subscribe CompositionTarget.Rendering (measured: it forces ~55 Hz full-surface compositing)
   stoppedMs = EnvInt 'DSH_INDICATOR_STOPPED_MS' 1200  # phase stopped -> auto hide delay
+  captureExclude = EnvInt 'DSH_INDICATOR_CAPTURE_EXCLUDE' 1  # 1 = WDA_EXCLUDEFROMCAPTURE (Win10 2004+); 0 = legacy hide-during-capture
 }
 
 # ---------------------------------------------------------------- stderr log
@@ -192,6 +196,10 @@ public static class IndNative {
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  // Keep the overlay visible to the person while keeping it out of every DWM capture surface.
+  // WDA_EXCLUDEFROMCAPTURE is Windows 10 2004+; older systems fall back to the phase-hidden path.
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
+  [DllImport("user32.dll", SetLastError = true)] public static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
   [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLongW(IntPtr h, int idx);
   [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] static extern int SetWindowLongW(IntPtr h, int idx, int val);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
@@ -573,6 +581,8 @@ $script:S = [ordered]@{
   dpi             = 96
   phase           = 'hidden'
   mode            = 'background'
+  # 0 = not excluded, 0x11 = WDA_EXCLUDEFROMCAPTURE confirmed by GetWindowDisplayAffinity.
+  captureAffinity = [uint32]0
   textOverride    = ''
   subtext         = ''
   framesRendered  = [Int64]0
@@ -2091,6 +2101,70 @@ function Sync-Hwnd {
   }
 }
 
+function Set-CaptureExclusion([Int64]$hwnd) {
+  if ([int]$CFG.captureExclude -ne 1) { return [uint32]0 }
+  if ($hwnd -eq 0 -or -not $script:nativeLoaded) { return [uint32]0 }
+  # WDA_EXCLUDEFROMCAPTURE only exists from Windows 10 2004 (build 19041); on an older build the
+  # same value would behave as WDA_MONITOR and leave a black hole in the screenshot. Refuse it,
+  # report 0, and let ActivityWindow fall back to its phase-hidden capture path.
+  if ([Environment]::OSVersion.Version.Build -lt 19041) {
+    Log ('capture exclusion unavailable: Windows build ' + [Environment]::OSVersion.Version.Build + ' < 19041')
+    $script:S.captureAffinity = [uint32]0
+    return [uint32]0
+  }
+  try {
+    $current = [uint32]0
+    if ([IndNative]::GetWindowDisplayAffinity([IntPtr]$hwnd, [ref]$current) -and $current -eq [uint32]0x11) {
+      $script:S.captureAffinity = [uint32]0x11
+      return [uint32]0x11
+    }
+    $ok = [IndNative]::SetWindowDisplayAffinity([IntPtr]$hwnd, [uint32]0x11)
+    $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    if (-not $ok) {
+      Log ('capture exclusion failed hwnd=' + $hwnd + ' win32=' + $err + '; capture will hide the overlay')
+      $script:S.captureAffinity = [uint32]0
+      return [uint32]0
+    }
+    $script:S.captureAffinity = [uint32]0x11
+    Log ('capture exclusion on hwnd=' + $hwnd + ' (WDA_EXCLUDEFROMCAPTURE)')
+    return [uint32]0x11
+  } catch {
+    Log ('capture exclusion threw: ' + $_.Exception.Message)
+    $script:S.captureAffinity = [uint32]0
+    return [uint32]0
+  }
+}
+
+function Clear-CaptureExclusion([Int64]$hwnd) {
+  $script:S.captureAffinity = [uint32]0
+  if ($hwnd -eq 0 -or -not $script:nativeLoaded) { return [uint32]0 }
+  try {
+    $ok = [IndNative]::SetWindowDisplayAffinity([IntPtr]$hwnd, [uint32]0)
+    if ($ok) {
+      Log ('capture exclusion cleared hwnd=' + $hwnd)
+      return [uint32]0
+    }
+    # The clear failed: report what the window is still carrying instead of claiming "off" while
+    # the compositor keeps omitting it.
+    $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
+    $current = [uint32]0
+    [void][IndNative]::GetWindowDisplayAffinity([IntPtr]$hwnd, [ref]$current)
+    $script:S.captureAffinity = $current
+    Log ('capture exclusion clear failed hwnd=' + $hwnd + ' win32=' + $err + ' affinity=' + $current)
+  } catch {
+    Log ('capture exclusion clear threw: ' + $_.Exception.Message)
+  }
+  return [uint32]$script:S.captureAffinity
+}
+
+function Apply-CaptureExclusion([bool]$enabled) {
+  # The requested value has to outlive the HWND: a later rebuild/re-show starts from this CFG, not
+  # from the env default that the process was spawned with.
+  $CFG.captureExclude = if ($enabled) { 1 } else { 0 }
+  if ($enabled) { return Set-CaptureExclusion ([Int64]$script:S.hwnd) }
+  return Clear-CaptureExclusion ([Int64]$script:S.hwnd)
+}
+
 function Ensure-Window {
   if ($null -ne $script:S.win) { return $script:S.win }
   if ($script:S.chosenFont -eq '') { Choose-Font | Out-Null }
@@ -2125,6 +2199,9 @@ function Ensure-Window {
         $script:S.hwnd = [Int64]$h
         $script:S.hwndCreateCount += 1
         Apply-ExStyles $h | Out-Null
+        # Set the capture guard as soon as the top-level HWND exists, before the first paint is
+        # captured. If this call is refused, the plugin keeps the old hide-during-capture fallback.
+        Set-CaptureExclusion ([Int64]$h) | Out-Null
         Log ('hwnd ' + [Int64]$script:S.hwnd + ' created, exStyles ' + (ExHex $script:S.exStyles))
       }
     } catch { Log ('SourceInitialized failed: ' + $_.Exception.Message) }
@@ -2197,6 +2274,11 @@ function Show-Overlay($m) {
   if (-not $script:S.visible) {
     $win.Show()      # ShowActivated=false, so this never takes the foreground
     $script:S.visible = $true
+    # SourceInitialized normally set this before the first paint; re-check after Show for a window
+    # that was created before the taskbar/DWM was ready, or a recreated HWND.
+    if ($script:S.hwnd -ne 0 -and $script:S.captureAffinity -ne [uint32]0x11) {
+      Set-CaptureExclusion $script:S.hwnd | Out-Null
+    }
   }
   Sync-Hwnd | Out-Null
   Fit-To-Monitor $m 3
@@ -2404,6 +2486,8 @@ function Cmd-Ping($A) {
     loadMs        = [double]$script:loadMs
     nativeLoaded  = [bool]$script:nativeLoaded
     wpfHelper     = [bool]$script:renderLoaded
+    captureExcluded = [bool]($script:S.captureAffinity -eq [uint32]0x11)
+    captureAffinity = [uint32]$script:S.captureAffinity
     chosenFont    = [string]$script:S.chosenFont
     phases        = @('acting', 'stopped', 'hidden')
   }
@@ -2444,6 +2528,9 @@ function Cmd-Show($A) {
   if ($null -eq $m) { Err 'no_screen' 'monitor pick returned nothing' }
   $script:S.textOverride = (StrArg $A 'text' '')
   $script:S.subtext = (StrArg $A 'subtext' '')
+  # The panel's persisted choice arrives on every show, so a renderer respawn (which starts from
+  # the env default) is brought back to it before the first frame is captured.
+  $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
   # The delivery mode decides whether the cursor halo may be drawn: only when 御屏 actually drives
   # the physical pointer (foreground, or auto which may fall back to it). In background the pointer
   # stays the user's own, so a halo there would follow their hand and misreport the action.
@@ -2460,6 +2547,7 @@ function Cmd-Show($A) {
   if ($phase -eq 'hidden') { Hide-Overlay 'show asked for phase hidden' }
   Start-RenderLoop
   Sync-Hwnd | Out-Null
+  Apply-CaptureExclusion $wantCapture | Out-Null
   $fgAfter = (Get-Fg)
   return [ordered]@{
     visible           = [bool]$script:S.visible
@@ -2491,6 +2579,8 @@ function Cmd-Show($A) {
     hwndChanges       = [Int64]$script:S.hwndChanges
     pillRect          = (Get-PillRect)
     idleHideMs        = [int]$script:S.idleHideMs
+    captureExcluded   = [bool]($script:S.captureAffinity -eq [uint32]0x11)
+    captureAffinity   = [uint32]$script:S.captureAffinity
     hwndCreateCount   = [Int64]$script:S.hwndCreateCount
     # Same counter beat/phase report: without it here, "did this show rebuild the tree?" is
     # unanswerable and a flash regression on the first command would be invisible.
@@ -2499,9 +2589,24 @@ function Cmd-Show($A) {
   }
 }
 
+function Cmd-CaptureExclude($A) {
+  $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
+  Sync-Hwnd | Out-Null
+  $enabled = BoolArg $A 'enabled' ([int]$CFG.captureExclude -eq 1)
+  $affinity = Apply-CaptureExclusion $enabled
+  return [ordered]@{
+    enabled         = [bool]$enabled
+    hwnd            = [Int64]$script:S.hwnd
+    captureExcluded = [bool]($affinity -eq [uint32]0x11)
+    captureAffinity = [uint32]$affinity
+    ms              = (Elapsed $t0)
+  }
+}
+
 function Cmd-Beat($A) {
   $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
   Sync-Hwnd | Out-Null
+  $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
   $hwndBefore = [Int64]$script:S.hwnd
   if (-not $script:S.built -or $null -eq $script:S.monitorBounds) {
     # nothing to re-assert yet: paint on the primary so a heartbeat can always be seen
@@ -2539,6 +2644,7 @@ function Cmd-Beat($A) {
     Update-PillText
   }
   $script:S.stats.beats += 1
+  Apply-CaptureExclusion $wantCapture | Out-Null
   return [ordered]@{
     visible         = [bool]$script:S.visible
     hwnd            = [Int64]$script:S.hwnd
@@ -2550,6 +2656,8 @@ function Cmd-Beat($A) {
     framesRendered  = [Int64]$script:S.framesRendered
     # The intro replay is a rebuild, so this is the number that answers "does it flash per action".
     layoutBuilds    = [Int64]$script:S.layoutBuilds
+    captureExcluded = [bool]($script:S.captureAffinity -eq [uint32]0x11)
+    captureAffinity = [uint32]$script:S.captureAffinity
     ms              = (Elapsed $t0)
   }
 }
@@ -2560,6 +2668,7 @@ function Cmd-Phase($A) {
   $phase = (StrArg $A 'phase' '')
   if ([string]::IsNullOrEmpty($phase)) { Err 'bad_args' 'phase requires a phase name' }
   if (-not $script:PH.ContainsKey($phase)) { Err 'bad_phase' ('unknown phase ' + (OneLine $phase)) }
+  $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
   if ($null -ne (ArgOf $A 'text')) { $script:S.textOverride = [string](ArgOf $A 'text') }
   else { $script:S.textOverride = '' }   # a phase change shows the phase's own wording
   $sb = ArgOf $A 'subtext'
@@ -2585,6 +2694,7 @@ function Cmd-Phase($A) {
     if ($phase -eq 'stopped') { Schedule-StoppedHide }
     Start-RenderLoop
   }
+  Apply-CaptureExclusion $wantCapture | Out-Null
   return [ordered]@{
     visible         = [bool]$script:S.visible
     hwnd            = [Int64]$script:S.hwnd
@@ -2594,6 +2704,8 @@ function Cmd-Phase($A) {
     text            = (CurrentPillText)
     periodMs        = [int]$script:PH[$script:S.phase].periodMs
     autoHideAfterMs = $autoHide
+    captureExcluded = [bool]($script:S.captureAffinity -eq [uint32]0x11)
+    captureAffinity = [uint32]$script:S.captureAffinity
     ms              = (Elapsed $t0)
   }
 }
@@ -2666,6 +2778,7 @@ $handlers = @{
   show     = 'Cmd-Show'
   beat     = 'Cmd-Beat'
   phase    = 'Cmd-Phase'
+  capture_exclude = 'Cmd-CaptureExclude'
   shutdown = 'Cmd-Shutdown'
   escape_pressed = 'Cmd-EscapePressed'
 }

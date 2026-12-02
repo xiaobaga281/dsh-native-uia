@@ -27,7 +27,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
    * Deliberately NOT a heartbeat: it never renews anything. It is armed by work and disarmed by
    * finishing, so an idle session cannot keep the overlay alive.
    */
-  // `|| 20000` keeps a malformed env value (NaN) from making setTimeout fire immediately and tear
+  // `|| 120000` keeps a malformed env value (NaN) from making setTimeout fire immediately and tear
   // down a run the moment it starts; the floor keeps negative values from doing the same.
   const idleMs = idleTimeoutMs();
   let idleTimer = null;
@@ -56,7 +56,9 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
       return;
     }
     store.line(`工具调用已静默 ${Math.round(idleMs / 1000)} 秒，自动收尾本轮`, 'info');
-    void finishRun({ summary: '', reason: 'idle' });
+    void finishRun({ summary: '', reason: 'idle' }).catch((error) => {
+      store.line(`自动收尾失败：${error?.message ?? error}`, 'warn');
+    });
   };
 
   const refuse = (outcome, extra) => {
@@ -116,7 +118,9 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
   registerPermission(d);
 
   return () => {
-    void releaseHeldButtons();
+    void releaseHeldButtons().catch((error) => {
+      store.line(`释放鼠标按键失败：${error?.message ?? error}`, 'warn');
+    });
     for (const dispose of disposers) dispose();
     disposers.length = 0;
   };

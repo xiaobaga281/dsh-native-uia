@@ -54,8 +54,10 @@ export function apply(ctx, config = {}) {
 
   const store = new Store();
   // One definition per tunable: the activity window, the worker and the config block on the
-  // plugin page all have to report the same number that is actually in force.
-  const leaseMs = Number(config.leaseMs ?? process.env.DSH_NATIVE_UIA_LEASE_MS ?? 300000) || 300000;
+  // plugin page all have to report the same number that is actually in force. Clamp like the idle
+  // timer: a negative or >2^31-1 value would make setTimeout fire immediately, not "keep alive".
+  const leaseRaw = Number(config.leaseMs ?? process.env.DSH_NATIVE_UIA_LEASE_MS ?? 300000);
+  const leaseMs = Math.min(2_147_483_647, Math.max(1000, Number.isFinite(leaseRaw) && leaseRaw !== 0 ? leaseRaw : 300000));
   // The chosen action-delivery mode must survive an app restart; without this the store resets to
   // its hardcoded default ('background') every launch, so the panel's toggle looked like it
   // forgot the user's pick.
@@ -67,6 +69,7 @@ export function apply(ctx, config = {}) {
         theme: store.themeId,
         style: store.styleId,
         mist: store.mistOn === true,
+        captureExclude: store.captureExclude === true,
       }));
     } catch { /* best-effort */ }
   };
@@ -81,6 +84,9 @@ export function apply(ctx, config = {}) {
     // Strict boolean: an older settings file has no `mist`, which must keep the default (on) rather
     // than be read as "off". A string "false" is not a boolean and is ignored for the same reason.
     if (saved && typeof saved.mist === 'boolean') store.mistOn = saved.mist;
+    // The panel's persisted capture choice wins over the launch default. Missing in an older file
+    // keeps the WDA default (on); a string "false" must not turn the privacy guard off.
+    if (saved && typeof saved.captureExclude === 'boolean') store.captureExclude = saved.captureExclude;
   } catch { /* no settings file yet */ }
   const owned = new Map();
   // Optional services: the desktop profile mounts neither `computerUse` nor
@@ -124,6 +130,10 @@ export function apply(ctx, config = {}) {
     resolveStyle: () => store.styleId,
     // The smoke is decoration: the person can switch it off, and the choice persists.
     resolveMist: () => store.mistOn !== false,
+    // Every show/phase/beat carries this so a panel change reaches the live HWND, and a fresh
+    // indicator process (which starts from the env default) is brought back to the persisted choice
+    // on its first show after a crash.
+    resolveCaptureExclude: () => store.captureExclude !== false,
     // The lease IS the auto-stop backstop, and it renews only on real tool traffic (actions claim,
     // observations observe) — the plugin's own heartbeat feeds the renderer but cannot extend it.
     // A think gap under leaseMs keeps the capsule lit; a run the model forgot to close with
@@ -133,7 +143,10 @@ export function apply(ctx, config = {}) {
     canEnd: () => store.busy !== true,
     onState: (running) => {
       store.running = running;
-      store.emit('state', { reason: 'running', running: running === true });
+      // Clipboard read is scoped to the run that performed the copy. Without clearing this on the
+      // run's end, a ctrl+c from an earlier run would leave the gate open for every later run in
+      // the same process — the tool promises "this run copied it itself", not "the session once did".
+      if (running === false) store.ctrlCAt = 0;
     },
   });
 
@@ -171,7 +184,6 @@ export function apply(ctx, config = {}) {
     },
     busy: (value) => {
       store.busy = value;
-      store.emit('state', { reason: 'busy', busy: value === true });
     },
     // Single owner of the overlay: input claims it, observation (already-lit runs only) renews
     // its lease. Both fire from the worker client's one choke point, so no tool drives it.
@@ -241,6 +253,24 @@ export function apply(ctx, config = {}) {
         logger(`薄云${store.mistOn ? '已开启' : '已关闭'}`);
         return { ok: true, mist: store.mistOn };
       }
+      if (kind === 'capture') {
+        // Privacy, not decoration: a string "false" must be refused just like a missing value. The
+        // panel's optimistic write already moved the switch; a refused write rolls it back.
+        if (typeof body?.captureExclude !== 'boolean') return { ok: false, error: 'captureExclude 需要一个布尔值' };
+        if (!store.setCaptureExclude(body.captureExclude)) return { ok: false, error: 'captureExclude 设置失败' };
+        saveSettings();
+        // A live renderer must drop or re-apply the affinity now, not on the next 30 s beat. If it
+        // is not running, there is nothing to update: the next show carries the persisted choice.
+        if (indicator.running) {
+          try { await indicator.call('capture_exclude', { enabled: store.captureExclude }, { timeoutMs: 5000 }); }
+          catch { /* next show carries it */ }
+        }
+        // The old ping result described the old affinity; make the next capture ask again.
+        activity.captureExcluded = null;
+        await activity.refresh();
+        logger(`截屏排除已${store.captureExclude ? '开启' : '关闭'}`);
+        return { ok: true, captureExclude: store.captureExclude };
+      }
       if (kind === 'kill') {
         store.setKilled(true);
         await activity.end({ reason: '已从插件面板终止' });
@@ -248,7 +278,7 @@ export function apply(ctx, config = {}) {
         logger('已从插件面板终止：worker 停止，在飞动作中断', 'error');
         return { ok: true };
       }
-      return { ok: false, error: `未知操作 "${kind}"（mode|theme|style|mist|kill）` };
+      return { ok: false, error: `未知操作 "${kind}"（mode|theme|style|mist|capture|kill）` };
     },
   };
 
@@ -259,8 +289,8 @@ export function apply(ctx, config = {}) {
     policy: POLICY,
     commands,
     // What the plugin page reports but cannot change from there: the bind address, the read-only
-    // switch (activation env), and the two timeouts. pointerMode/theme/style/mist are the four
-    // writable settings, and they go through the same action the panel uses.
+    // switch (activation env), and the two timeouts. pointerMode/theme/style/mist/captureExclude are
+    // the five writable settings, and they go through the same action the panel uses.
     config: () => ({
       host, port, readOnly: store.readOnly === true, leaseMs, idleMs: idleTimeoutMs(),
       // Catalogs, not free text: the panel renders exactly what the worker can build, and a name
@@ -446,8 +476,15 @@ export function apply(ctx, config = {}) {
   });
 
   return ctx.effect(async () => {
-    await dashboard.listen();
-    logger(`本机状态接口：${dashboard.url}（插件详情页的面板从这里取状态）`);
+    // A port conflict must not take the whole plugin down: the desktop tools are the product, the
+    // panel is a convenience. Keep activation alive, say why the panel will stay offline, and let
+    // the next launch (or a freed port) start it. The panel's own error already names the port.
+    try {
+      await dashboard.listen();
+      logger(`本机状态接口：${dashboard.url}（插件详情页的面板从这里取状态）`);
+    } catch (error) {
+      logger(`本机状态接口未启动（${host}:${port} 可能已被占用，面板将显示未响应；桌面工具照常）：${error?.message ?? error}`, 'error');
+    }
     // Code-generation banner: every contract fix lives in the plugin process, and the running
     // host only carries it after a restart. Logging it at activation makes "did the loaded
     // build really change?" answerable from /api/state instead of from memory (verify-live
@@ -470,22 +507,18 @@ export function apply(ctx, config = {}) {
       text: GUIDANCE,
     });
 
-    // Cold-start handshake must NOT gate activation: it pays a full powershell spawn + Add-Type
-    // compile (~0.9 s measured on the review machine) before the effect could return, and a
-    // port/environment failure used to fail the whole plugin activation. worker-client already
-    // starts lazily and self-heals, so the first real desktop command waits for the same worker
-    // anyway. The handshake now warms the worker in the background; a failure is only logged
-    // (warn) and the next command retries the spawn.
+    // Cold-start handshakes must NOT gate activation: each pays a full powershell spawn (the UIA
+    // worker also compiles Add-Type) before the effect could return, and an indicator timeout used
+    // to hold activation for up to 20 s. worker-client and the indicator both start lazily and
+    // self-heal, so the first real command waits for the same process anyway. Both pings warm in
+    // the background; a failure is only logged and the next command retries the spawn.
     void worker.call('ping', {}, { timeoutMs: 20000 })
       .then(() => logger('worker 握手成功'))
       .catch((error) => logger(`worker 握手失败（激活不受影响，下一次桌面命令会自动重试派生）：${error?.message ?? error}`, 'warn'));
 
-    try {
-      const screens = await indicator.call('ping', {}, { timeoutMs: 20000 });
-      logger(`屏幕指示层就绪（${(screens.screens ?? []).length} 块屏）`);
-    } catch (error) {
-      logger(`屏幕指示层不可用，桌面动作照常执行：${error?.message ?? error}`, 'warn');
-    }
+    void indicator.call('ping', {}, { timeoutMs: 20000 })
+      .then((screens) => logger(`屏幕指示层就绪（${(screens.screens ?? []).length} 块屏）`))
+      .catch((error) => logger(`屏幕指示层不可用，桌面动作照常执行：${error?.message ?? error}`, 'warn'));
 
     // Global Esc-to-stop: the indicator overlay cannot take keyboard focus (it is a click-through
     // window), so while the overlay is up the host polls for a physically-held VK_ESCAPE and ends
@@ -507,11 +540,12 @@ export function apply(ctx, config = {}) {
       // number: verify.mjs pins the interval digits directly.
       //
       // Probe while the RUN is live, not while the overlay happens to be lit. Measured failure
-      // (2026-11-21): the overlay self-closes after 20 s without a tool call, so any model thinking
-      // pause set activity.active=false and this gate skipped every tick — a person watching the
-      // agent work and pressing Esc got no response at all, even though the run was still open and
-      // the next tool call would have landed on their screen. activity.active is a RENDERING fact;
-      // store.running is the run. Gate on the run, and also while a command is in flight.
+      // (2026-11-21): the overlay self-closes after a long tool-call silence (120 s default), so any
+      // model thinking pause could set activity.active=false and this gate skipped every tick — a
+      // person watching the agent work and pressing Esc got no response at all, even though the run
+      // was still open and the next tool call would have landed on their screen. activity.active is
+      // a RENDERING fact; store.running is the run. Gate on the run, and also while a command is in
+      // flight.
       if (escBusy) return;
       if (store.running !== true && store.busy !== true) return;
       // Never queue a probe behind real work on both channels: a probe stuck behind an OCR on the
@@ -527,14 +561,18 @@ export function apply(ctx, config = {}) {
         .then((r) => {
           if (r && r.pressed === true) {
             store.setKilled(true);
-            void activity.end({ reason: '用户按下 Esc' });
+            void activity.end({ reason: '用户按下 Esc' }).catch((error) => {
+              logger(`指示器收尾失败：${error?.message ?? error}`, 'warn');
+            });
             // Same closing sequence as the panel's stop above: a batch already mid-flight
             // cannot see a tap (its per-step check needs the key held across a boundary), so
             // without the shutdown it runs to completion and saves a recipe. Killing the worker
             // surfaces the pending commit as WorkerDeadError. The latch is armed WITH a timestamp
             // and expires (see HALT_LATCH_MS), so it refuses only that in-flight command and the
             // person's next instruction still reaches the desktop.
-            void worker.shutdown();
+            void worker.shutdown().catch((error) => {
+              logger(`worker 收尾失败：${error?.message ?? error}`, 'warn');
+            });
             logger('检测到 Esc：已停止本轮并收起指示层', 'warn');
             // The overlay is gone, so nothing else will ever clear a latch nobody consumed: if the
             // stopped command never came back (the common case — the model just stops), the panel

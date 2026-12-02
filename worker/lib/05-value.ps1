@@ -184,6 +184,10 @@ function SupportedActionOf($patterns) {
   if ($patterns -contains 'SelectionItem') { return 'select' }
   if ($patterns -contains 'ExpandCollapse') { return 'expand' }
   if ($patterns -contains 'Value') { return 'set_value' }
+  # The verbs added with the provider-only action surface: a range control's primary action is
+  # set_range, and a list item with ScrollItem can be brought into view directly.
+  if ($patterns -contains 'RangeValue') { return 'set_range' }
+  if ($patterns -contains 'ScrollItem') { return 'scroll_to' }
   if ($patterns -contains 'Scroll') { return 'scroll_down' }
   # LegacyIAccessible is NOT actionable from the managed UIA client (there is no
   # System.Windows.Automation.LegacyIAccessiblePattern type in UIAutomationClient), so it is

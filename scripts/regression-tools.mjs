@@ -11,7 +11,7 @@ const dataDir = join(root, '.test-output', 'tools');
 await fs.mkdir(dataDir, { recursive: true });
 function fixture(call, activity, { armed = true, authorizeManual } = {}) {
   const tools = new Map();
-  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes, meta) { this.tree = { nodes, ...meta }; }, setTarget(target) { this.target = target; } };
+  const store = { running: false, windows: [], pointerMode: 'background', counters: { refused: 0 }, heldButtons: new Set(), attempts: new Map(), ctrlCAt: 0, block() { return { id: 1 }; }, line() {}, step() {}, actionDone() {}, setWindows(w) { this.windows = w; }, holdButton(b) { this.heldButtons.add(b); }, releaseButton(b) { return this.heldButtons.delete(b); }, noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); }, setTree(nodes) { this.tree = { nodes }; }, setTarget(target) { this.target = target; } };
   const dispose = registerTools({ tools: { register(def) { tools.set(def.name, def); return () => {}; } } }, {
     worker: { call, epoch: 1 },
     store,
@@ -41,7 +41,7 @@ await test('replay stops on failed preflight', async () => {
 });
 await test('OCR failure preserves current UIA refs and panel tree', async () => {
   const f = fixture(async (cmd) => { if (cmd === 'snapshot') return { nodes: [{ ref: 'e9', controlType: 'Button', name: 'Submit', patterns: ['Invoke'] }], revision: 9, partialReason: ['provider unavailable'] }; throw Object.assign(new Error('no OCR engine'), { code: 'ocr_unavailable' }); });
-  try { const result = await f.execute('computer_parse', { windowId: 'w1' }); assert.match(result, /ocr_unavailable/); assert.match(result, /e9 Button/); assert.match(result, /provider unavailable/); assert.equal(f.store.tree.revision, 9); assert.equal(f.store.tree.nodes[0].ref, 'e9'); } finally { f.dispose(); }
+  try { const result = await f.execute('computer_parse', { windowId: 'w1' }); assert.match(result, /ocr_unavailable/); assert.match(result, /e9 Button/); assert.match(result, /provider unavailable/); assert.equal(f.store.tree.nodes[0].ref, 'e9'); } finally { f.dispose(); }
 });
 await test('recipe retains substring, duplicate index and proximity selector', async () => {
   const by = { controlType: 'Button', name: 'stable', nameExact: false, nth: 2, nearPoint: { x: 40, y: 70 } };

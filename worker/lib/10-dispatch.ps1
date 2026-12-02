@@ -109,7 +109,6 @@ function Invoke-Request($line) {
     Set-Deadline 0
     $code, $msg = Split-Err $_
     $log = $cmd + ' -> ' + $code + ': ' + (OneLine $msg)
-    if ($script:W.errors.Count -lt 200) { $script:W.errors.Add($log) | Out-Null }
     Log $log
     Send-Err $id $code $msg
   }

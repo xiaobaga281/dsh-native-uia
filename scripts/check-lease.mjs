@@ -305,10 +305,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   console.log('✅ 只读观察模式：投递类动作在咽喉点拒绝（read_only_mode）且不点亮指示层，观察命令照常');
 }
 
-// --- 12: all four plugin-page settings are read at send time, so a live repaint applies all of them
-// The page can change pointerMode, theme, style and mist while a run is on screen. Each resolver is
-// read inside #send, not captured at claim; a refresh therefore has to carry every new value, not
-// just the two look settings that happen to be easiest to spot.
+// --- 12: all five plugin-page settings are read at send time, so a live repaint applies all of them
+// The page can change pointerMode, theme, style, mist and captureExclude while a run is on screen.
+// Each resolver is read inside #send, not captured at claim; a refresh therefore has to carry every
+// new value, not just the look settings that happen to be easiest to spot.
 {
   const indicator = fakeIndicator();
   const palette = {
@@ -318,6 +318,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   let mode = 'background';
   let style = 'orb';
   let mist = true;
+  let capture = true;
   const activity = new ActivityWindow({
     indicator,
     leaseMs: 600,
@@ -326,26 +327,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     resolvePalette: () => palette,
     resolveStyle: () => style,
     resolveMist: () => mist,
+    resolveCaptureExclude: () => capture,
   });
   activity.claim();
   const show = indicator.calls.find((c) => c.cmd === 'show');
   assert.deepEqual(show.args.palette, palette, 'show did not carry the selected palette');
   assert.equal(show.args.style, 'orb', 'show did not carry the selected capsule style');
   assert.equal(show.args.mist, true, 'show did not carry the selected mist flag');
+  assert.equal(show.args.captureExclude, true, 'show did not carry the selected capture guard');
   assert.equal(show.args.mode, 'background', 'show did not carry the selected pointer mode');
 
-  // Move all four controls while the run stays live, then repaint exactly like the page does.
+  // Move all five controls while the run stays live, then repaint exactly like the page does.
   mode = 'foreground';
   style = 'wave';
   mist = false;
+  capture = false;
   assert.equal(await activity.refresh(), true, 'refresh did not repaint a live capsule');
   const repaint = indicator.calls.filter((c) => c.cmd === 'phase').at(-1);
   assert.deepEqual(repaint.args.palette, palette, 'refresh dropped the selected palette');
   assert.equal(repaint.args.style, 'wave', 'refresh dropped the newly selected capsule style');
   assert.equal(repaint.args.mist, false, 'refresh dropped the newly selected mist flag');
+  assert.equal(repaint.args.captureExclude, false, 'refresh dropped the newly selected capture guard');
   assert.equal(repaint.args.mode, 'foreground', 'refresh dropped the newly selected pointer mode');
   activity.dispose();
-  console.log('✅ 详情页四项配置（投递/氛围光/胶囊/薄云）都在发送时读取，运行中刷新一次全部生效');
+  console.log('✅ 详情页五项配置（投递/氛围光/胶囊/薄云/截屏排除）都在发送时读取，运行中刷新一次全部生效');
 }
 
-console.log('\n全部通过：租约/心跳/观察续租/终止与重启/探针静默/静默自熄/进度 subtext/只读咽喉点/四项配置透传行为符合预期（两态）');
+console.log('\n全部通过：租约/心跳/观察续租/终止与重启/探针静默/静默自熄/进度 subtext/只读咽喉点/五项配置透传行为符合预期（两态）');

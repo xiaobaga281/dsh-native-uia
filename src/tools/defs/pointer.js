@@ -24,8 +24,8 @@ export function registerPointer(d) {
     const list = Array.isArray(value) ? value : String(value).split('+');
     return list.map((m) => String(m).trim().toLowerCase()).filter(Boolean);
   };
-  // The blocks below keep their original indentation so the gate regexes (which were written
-  // against the single-file source) still match the concatenated view byte for byte.
+  // Keep this indentation: scripts/verify.mjs matches the concatenated source assembled by
+  // scripts/lib/sources.mjs, so changing the block shape can break a gate anchor.
 
 
   // ---- physical (foreground) action tools: the human-action set -------------------------------

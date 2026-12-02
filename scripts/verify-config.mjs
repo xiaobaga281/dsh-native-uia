@@ -1,5 +1,5 @@
 /**
- * Live check for the four settings the plugin detail page exposes.
+ * Live check for the five settings the plugin detail page exposes.
  *
  * The static gates prove the code paths exist; this script proves the running service actually
  * accepts each value, publishes it back in /api/summary, and writes it to settings.json. Each
@@ -59,11 +59,14 @@ const before = await summary();
 const nextTheme = before.theme === 'brand' ? 'graphite' : 'brand';
 const nextStyle = before.style === 'orb' ? 'wave' : 'orb';
 const nextMode = before.pointerMode === 'auto' ? 'foreground' : 'auto';
+const beforeCapture = before.captureExclude !== false;
+const nextCapture = !beforeCapture;
 const tests = [
   { field: 'pointerMode', value: nextMode, body: { kind: 'mode', mode: nextMode } },
   { field: 'theme', value: nextTheme, body: { kind: 'theme', theme: nextTheme } },
   { field: 'style', value: nextStyle, body: { kind: 'style', style: nextStyle } },
   { field: 'mist', value: !before.mist, body: { kind: 'mist', mist: !before.mist } },
+  { field: 'captureExclude', value: nextCapture, body: { kind: 'capture', captureExclude: nextCapture } },
 ];
 
 try {
@@ -87,7 +90,7 @@ try {
   assert.equal(refusal.ok, false, 'an unknown style was accepted');
   console.log(`PASS invalid style is refused (${refusal.error})`);
 
-  console.log('\nall four plugin-page settings are live and persisted; values restored below');
+  console.log('\nall five plugin-page settings are live and persisted; values restored below');
 } finally {
   // Restore every field even when one assertion failed, so a failed audit does not leave the
   // person's plugin on a test value.
@@ -96,10 +99,14 @@ try {
     ['theme', before.theme],
     ['style', before.style],
     ['mist', before.mist],
+    ['captureExclude', beforeCapture],
   ]) {
-    const kind = field === 'pointerMode' ? 'mode' : field;
+    const kind = field === 'pointerMode' ? 'mode' : field === 'captureExclude' ? 'capture' : field;
+    const body = field === 'captureExclude'
+      ? { kind, captureExclude: value }
+      : { kind, [kind === 'mode' ? 'mode' : field]: value };
     try {
-      await write({ kind, [kind === 'mode' ? 'mode' : field]: value });
+      await write(body);
       await waitFor(field, value);
     } catch (cause) {
       console.error(`WARN could not restore ${field}=${JSON.stringify(value)}: ${cause.message}`);

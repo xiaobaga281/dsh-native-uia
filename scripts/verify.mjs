@@ -131,7 +131,7 @@ gate('client bundle parses and speaks the module-loader protocol', () => {
 gate('the config panel keeps appearance → behavior → read-only facts', () => {
   const raw = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
   const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  const order = ['外观', '氛围光', '胶囊', '薄云', '行为', '元素动作投递', '启动参数（只读）'];
+  const order = ['外观', '氛围光', '胶囊', '薄云', '行为', '元素动作投递', '截屏排除', '启动参数（只读）'];
   const positions = order.map((label) => code.indexOf(`'${label}'`));
   const missing = order.filter((label, i) => positions[i] < 0);
   assert(missing.length === 0, `the config panel lost ${missing.join(', ')}`);
@@ -352,41 +352,39 @@ gate('the loopback service answers JSON and serves no files', () => {
   assert(!/event-stream|res\.write\(frame\)/.test(dash), 'an SSE stream came back: the panel polls a summary instead');
   assert(/url\.pathname === '\/api\/action' && req\.method === 'POST'/.test(dash), 'the action endpoint no longer requires POST');
   assert(/unknown endpoint/.test(dash), 'unknown paths no longer answer with a JSON 404');
-  return 'three JSON endpoints, no static file serving, no stream';
+  // A loopback service with `*` CORS lets any website read window titles and logs. The panel is
+  // a known app origin, so only that origin may receive the reply; Host is checked against the
+  // bound address for the same reason (DNS rebinding).
+  assert(/panelOrigin/.test(dash) && /#hostAllowed/.test(dash), 'the loopback service lost its origin/host allowlist');
+  assert(!/access-control-allow-origin['"]?\s*:\s*['"]\*['"]/.test(dash), 'CORS is wildcarded again: any website can read the loopback state');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(/本机状态接口未启动/.test(index), 'a dashboard port conflict fails activation again instead of degrading to tools-only');
+  return 'three JSON endpoints, no static files, no stream, origin/host allowlist';
 });
 
-gate('state-class frames carry the data they announce, and the panel reads the summary it needs', () => {
-  // The F-03 regression: every state-class emit carried {reason} only. The live stream kept
-  // refreshing lastEventAt with frames the panel could not render anything from — the window list,
-  // tree, target chip, killed/busy/pointerMode all froze during live mode — while those same empty
-  // frames suppressed the 12 s idle polling fallback. Frames must carry real data (snapshot-shaped
-  // for arrays); the panel draws the summary, which must publish the same run facts.
+gate('state is pull-only: snapshot and summary carry what the panel reads', () => {
+  // There is one publisher: the pull API. snapshot()/summary() are the only state shape; the panel
+  // polls them, and no event bus exists to drift into a second dialect.
   const store = new Store();
-  const frames = [];
-  store.on('state', (p) => frames.push(p));
   store.setWindows([{ windowId: 'w1', appName: 'App', title: 'Title', pid: 42, rect: { x: 1, y: 2, w: 3, h: 4 }, isForeground: true }]);
-  store.setTree([{ ref: 'r1', controlType: 'Button', name: 'N', className: 'C', depth: 2, patterns: ['Invoke'], enabled: false, isOffscreen: true, rect: { x: 0, y: 0, w: 9, h: 9 } }], { windowId: 'w1', revision: 7 });
+  store.setTree([{ ref: 'r1', controlType: 'Button', name: 'N', className: 'C', depth: 2, patterns: ['Invoke'], enabled: false, isOffscreen: true, rect: { x: 0, y: 0, w: 9, h: 9 } }]);
   store.setTarget({ windowId: 'w1', appName: 'App', title: 'Title' });
   store.setKilled(true);
   store.setPointerMode('auto');
-  const byReason = Object.fromEntries(frames.map((f) => [f.reason, f]));
-  assert(byReason.windows?.windows?.[0]?.windowId === 'w1', 'setWindows emits no windows array: the live panel never refreshes the window list');
-  assert(byReason.tree?.tree?.[0]?.ref === 'r1', 'setTree emits no tree array: the live panel never refreshes the element tree');
-  assert(byReason.target?.target?.windowId === 'w1', 'setTarget emits no target payload: the live panel never moves the target chip');
-  assert(byReason.killed?.killed === true, 'setKilled emits no killed value');
-  assert(byReason.pointerMode?.pointerMode === 'auto', 'setPointerMode emits no pointerMode value');
-  // Frame shapes must equal the snapshot shapes — the panel renders frames and /api/state
-  // through one code path, so a divergent frame shape would render as a second dialect.
   const snap = store.snapshot({});
-  assert(JSON.stringify(byReason.windows.windows) === JSON.stringify(snap.windows), 'the windows frame shape diverged from the snapshot shape');
-  assert(JSON.stringify(byReason.tree.tree) === JSON.stringify(snap.tree), 'the tree frame shape diverged from the snapshot shape');
-  assert(JSON.stringify(byReason.target.target) === JSON.stringify(snap.session.target), 'the target frame shape diverged from the snapshot shape');
+  assert(snap.windows[0]?.windowId === 'w1', 'snapshot carries no windows array: the panel cannot refresh the window list');
+  assert(snap.tree[0]?.ref === 'r1', 'snapshot carries no tree array: the panel cannot refresh the element tree');
+  assert(snap.session.target?.windowId === 'w1', 'snapshot carries no target payload: the panel cannot move the target chip');
+  assert(snap.session.killed === true && snap.session.pointerMode === 'auto', 'snapshot lost the run state');
   store.setTarget(null);
-  assert(frames[frames.length - 1].target === null, 'clearing the target no longer reaches the panel: computer_done would leave a stale target chip');
-  // The busy/running transitions are emitted from index.js, not Store.
+  assert(store.snapshot({}).session.target === null, 'clearing the target no longer reaches the pull API: computer_done would leave a stale target chip');
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  assert(!/EventEmitter|\.emit\(/.test(state), 'state.js still publishes events nobody subscribes to');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
-  assert(/reason: 'busy', busy: value === true/.test(index), 'the busy frame carries no busy value');
-  assert(/reason: 'running', running: running === true/.test(index), 'the running frame carries no running value');
+  assert(!/store\.emit\(/.test(index), 'index.js still publishes state events');
+  const dash = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
+  assert(/\/api\/state/.test(dash) && /\/api\/summary/.test(dash), 'the pull API lost a read the panel depends on');
+  assert(!/event-stream|res\.write\(frame\)/.test(dash), 'an SSE stream came back: the panel polls a summary instead');
   // And the panel reads the run facts it needs. The status card that drew lastStep/steps/log is
   // gone on purpose (the plugin page keeps only the settings block), so the summary still has to
   // PUBLISH those fields for the tools and the loopback API, but the panel no longer has to draw
@@ -398,7 +396,7 @@ gate('state-class frames carry the data they announce, and the panel reads the s
   const consumed = ['/api/summary', 'pointerMode', 'api/action', 'killed'].filter((k) => !client.includes(k));
   assert(consumed.length === 0, `the panel no longer reads ${consumed.join(', ')}`);
   assert(!/applyPartial/.test(client), 'the panel renders partial state frames again: it draws one summary per poll');
-  return 'frames carry snapshot-shaped data; summary publishes killed/mode/steps/lastStep/log; panel reads what its controls act on';
+  return 'pull-only snapshot/summary; no event bus; panel reads what its controls act on';
 });
 
 gate('the action surface offers no way to approve a policy refusal', () => {
@@ -746,7 +744,7 @@ gate('an idle run closes itself instead of waiting out the whole lease', () => {
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/reason: 'idle'/.test(tools), 'the idle teardown does not pass reason:"idle"');
   assert(/reason === 'idle'/.test(index), 'index.js finishRun ignores the reason: an idle teardown still logs as 模型宣告完成');
-  assert(/Number\(process\.env\.DSH_NATIVE_UIA_IDLE_MS \?\? 20000\) \|\| 20000/.test(tools), 'idleMs lost its NaN guard: a malformed env value fires the timer immediately and kills a fresh run');
+  assert(/Number\(process\.env\.DSH_NATIVE_UIA_IDLE_MS \?\? 120000\)/.test(tools) && /Number\.isFinite\(raw\)/.test(tools) && /Math\.min\(2_147_483_647/.test(tools), 'idleMs lost its finite/overflow guard: a malformed or huge env value fires the timer immediately and kills a fresh run');
   // Every tool must pass through the one wrapper, or an untouched tool could be the last call of
   // a run and the countdown would never start.
   const raw = (tools.match(/ctx\.tools\.register\(defineTool\(\{/g) ?? []).length;
@@ -797,7 +795,7 @@ gate('Esc is watched on the always-idle overlay channel, so a long worker comman
   assert(/indicator\.pending\.size === 0\s*\n?\s*\?\s*indicator/.test(block), 'the Esc watchdog no longer prefers the indicator channel: a tapped Esc during a long worker command goes unseen');
   assert(/worker\.pending\.size === 0 \? worker : null/.test(block), 'the worker fallback lost its queue-empty gate: probes would pile up behind real work');
   // The watchdog must gate on the RUN, not on whether the overlay happens to be painted: the
-  // overlay self-closes after 20 s of tool silence, and gating on it made Esc dead exactly while a
+  // overlay self-closes after 120 s of tool silence, and gating on it made Esc dead exactly while a
   // person watches the model think (measured 2026-11-21: no response at all, run still open).
   assert(!/escBusy \|\| !activity\.active/.test(block), 'the Esc watchdog gates on activity.active again: a thinking pause makes Esc unresponsive');
   assert(/store\.running !== true && store\.busy !== true/.test(block), 'the Esc watchdog no longer gates on the live run plus in-flight commands');
@@ -868,10 +866,11 @@ gate('a broken overlay can never fail a desktop action', () => {
   assert(/catch[^{]*\{[\s\S]{0,200}?this\.failures\+\+/.test(activity), 'the indicator send path does not swallow failures');
   assert(!/throw /.test(activity), 'activity-window rethrows: an overlay outage would surface as a desktop-action failure');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
-  const probe = index.match(/try \{\s*const screens = await indicator\.call\([\s\S]*?\n    \}/)?.[0];
-  assert(probe !== undefined, 'the startup overlay probe is missing');
+  const probe = index.match(/void indicator\.call\('ping'[\s\S]*?\.catch\(/)?.[0];
+  assert(probe !== undefined, 'the startup overlay probe is missing (or it blocks activation again)');
+  assert(!/await indicator\.call\('ping'/.test(index), 'the overlay probe is awaited, which can hold activation for its timeout');
   assert(!/throw/.test(probe), 'the overlay probe throws on failure, which would block activation for a cosmetic feature');
-  return 'overlay outage degrades to a log line';
+  return 'overlay outage degrades to a log line without gating activation';
 });
 
 gate('the stop latch expires instead of blocking the next instruction', () => {
@@ -991,13 +990,15 @@ gate('the config block is keyed to this package and only writes what it can pers
   assert(posts.length > 0, 'the config block posts no action at all');
   assert(posts.some((p) => /kind: 'mode'/.test(p)), 'the config block no longer writes pointerMode');
   assert(posts.some((p) => /kind: 'theme'/.test(p)), 'the config block cannot change the ambient theme');
-  assert(posts.every((p) => /kind: '(mode|kill|theme|style|mist)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
+  assert(posts.every((p) => /kind: '(mode|kill|theme|style|mist|capture)'/.test(p)), `the config block sends an action the service does not accept: ${posts.join(' ')}`);
   // The shape is the fourth writable setting. It was already implemented end to end (worker builder,
   // `kind:'style'` action, store, persistence) but the panel's catalog listed only `orb`, so the
   // person could not reach the other three -- the whole "why can't I change the capsule" complaint.
   assert(posts.some((p) => /kind: 'style'/.test(p)), 'the config block cannot change the capsule shape');
   // The smoke is decoration, so it has its own switch rather than being welded to a shape.
   assert(posts.some((p) => /kind: 'mist'/.test(p)), 'the config block cannot turn the smoke off');
+  // Capture exclusion is a privacy setting, not a look; it needs its own persisted action.
+  assert(posts.some((p) => /kind: 'capture'/.test(p) && /captureExclude: next/.test(p)), 'the config block cannot change capture exclusion');
   const dash = readFileSync(join(ROOT, 'src', 'dashboard.js'), 'utf8');
   assert(/config: this\.config\?\.\(\)/.test(dash), 'the summary no longer carries the config facts the block prints');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
@@ -1010,7 +1011,8 @@ gate('the config block is keyed to this package and only writes what it can pers
   const tools = toolsSource();
   assert(/idleMs: idleTimeoutMs\(\)/.test(index), 'index.js re-derives the idle window instead of reading idleTimeoutMs()');
   assert(/const idleMs = idleTimeoutMs\(\);/.test(tools), 'the countdown no longer reads idleTimeoutMs(): the number printed would drift from the one enforced');
-  return 'keyed by package name; all four settings persist, reach their runtime consumer and repaint live';
+  assert(/const leaseRaw = Number\(/.test(index) && /Math\.min\(2_147_483_647/.test(index), 'the lease lost its finite/overflow clamp: a huge env value would expire the run immediately');
+  return 'keyed by package name; all five settings persist, reach their runtime consumer and repaint live';
 });
 
 gate('the icon cannot blob at the size the card renders it', () => {
@@ -1155,6 +1157,30 @@ gate('the thin smoke can be switched off, and the choice persists', () => {
   return 'mist defaults on, persists, reaches the renderer, skips the layer when off, rebuilds on toggle';
 });
 
+gate('the capture-exclusion switch persists and reaches the live renderer', () => {
+  const state = readFileSync(join(ROOT, 'src', 'state.js'), 'utf8');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+
+  assert(/captureExclude = process\.env\.DSH_INDICATOR_CAPTURE_EXCLUDE !== '0'/.test(state), 'capture exclusion has no default state (it should default on)');
+  assert(/setCaptureExclude\(value\) \{[\s\S]{0,160}?typeof value !== 'boolean'/.test(state), 'setCaptureExclude accepts a non-boolean: a settings string could disable the guard');
+  assert(/captureExclude: this\.captureExclude === true/.test(state), 'the capture choice is not published to the panel');
+  assert(/captureExclude: store\.captureExclude === true/.test(index), 'the capture choice is not written to settings.json');
+  assert(/typeof saved\.captureExclude === 'boolean'/.test(index), 'an older settings file would be read as "capture exclusion off"');
+  assert(/kind === 'capture'/.test(index), 'there is no capture action');
+  assert(/typeof body\?\.captureExclude !== 'boolean'/.test(index), 'the capture action accepts a non-boolean');
+  assert(/store\.setCaptureExclude\(body\.captureExclude\)/.test(index), 'the capture action does not reach the store');
+  assert(/indicator\.call\('capture_exclude'/.test(index), 'the capture action never reaches a live renderer');
+  assert(/resolveCaptureExclude: \(\) => store\.captureExclude !== false/.test(index), 'the activity window is not told the capture choice');
+  assert(/captureExclude: this\.resolveCaptureExclude\?\.\(\) !== false/.test(activity), 'the capture choice is not sent with show/phase/beat');
+  assert(/capture_exclude\s*=\s*'Cmd-CaptureExclude'/.test(server), 'the renderer has no capture_exclude handler');
+  assert(/function Apply-CaptureExclusion/.test(server), 'the renderer never applies or clears the display affinity');
+  assert(/kind: 'capture'/.test(client) && /captureExclude: next/.test(client), 'the panel has no capture-exclusion switch');
+  return 'capture exclusion defaults on, persists, reaches the live HWND, and reports back';
+});
+
 gate('a repeated action does not rebuild the capsule, so the intro does not replay', () => {
   // Every Clear-Canvas throws the visual tree away, and the rebuild replays Start-PillIntro's 340 ms
   // scale-and-fade. The plugin sends the palette on EVERY show/phase/beat, so the old rule
@@ -1257,6 +1283,7 @@ gate('a look change is visible on an idle session, not only during a run', () =>
   assert(!/this\.active\s*=\s*true/.test(body), 'the preview marks the session as running');
   assert(/idleHideMs:\s*ms/.test(body), 'the preview no longer sets its own short idle window');
   assert(/phase: 'stopped'/.test(body), 'the preview never fades out: the capsule would sit on screen until the next command');
+  assert(/previewTimer/.test(activity) && /#clearPreview/.test(activity), 'a previous preview timer is not cleared: it can hide a newer preview or stop a live run');
   // Both look settings have to use it when refresh declined, or the fix covers only half the page.
   const themeBranch = index.slice(index.indexOf("if (kind === 'theme')"), index.indexOf("if (kind === 'style')"));
   const styleBranch = index.slice(index.indexOf("if (kind === 'style')"), index.indexOf("if (kind === 'kill')"));
@@ -1276,7 +1303,7 @@ gate('a settings click moves the control on the click, not on the next poll', ()
   assert(/const apply = \(patch\) =>/.test(client), 'the summary hook no longer exposes a local write: the control can only move on the next poll');
   assert(/setSummary\(\(prev\) => \(prev === null \? prev : \{ \.\.\.prev, \.\.\.patch \}\)\)/.test(client),
     'the local write no longer merges into the summary');
-  assert(/const commit = async \(field, value, body\) =>/.test(client), 'the three writes no longer share one commit path');
+  assert(/const commit = async \(field, value, body\) =>/.test(client), 'the five writes no longer share one commit path');
   // Order matters: the optimistic write must come before the await, or nothing moves until the
   // round trip finishes.
   const body = client.slice(client.indexOf('const commit = async'), client.indexOf('const onMode'));
@@ -1681,6 +1708,12 @@ gate('the action surface covers range/selection/scroll-item, not only the origin
   assert(/ScrollIntoView\(\)/.test(ps), 'scroll_to lost ScrollIntoView');
   assert(/SetValue\(\$num\)/.test(ps), 'set_range never calls RangeValue.SetValue');
   assert(/ScrollItem\s*=\s*\[System\.Windows\.Automation\.ScrollItemPattern\]/.test(ps), 'ScrollItem is not in the pattern table, so scroll_to can never obtain an object');
+  // prepare_batch validates every batch step against this table; a verb present in Do-Action but
+  // missing here is advertised by computer_act and rejected by computer_run before it can run.
+  for (const verb of ['deselect', 'add_to_selection', 'scroll_to', 'set_range']) {
+    assert(ps.includes(`${verb} = $true`), `actionNames does not admit ${verb}: a batch step would fail prepare`);
+  }
+  assert(/providerOnly = @\('deselect', 'add_to_selection', 'scroll_to', 'set_range'\)/.test(ps), 'Do-Action still sends provider-only verbs into the pixel path');
   const act = tools.match(/name: 'computer_act'([\s\S]*?)\n  \}\)\)\);/)?.[1] ?? '';
   for (const verb of ["'deselect'", "'add_to_selection'", "'scroll_to'", "'set_range'"]) {
     assert(act.includes(verb), `computer_act does not declare ${verb}`);
@@ -2010,19 +2043,24 @@ gate('a native-scale capture says its coordinates are usable', () => {
   return 'the mapping note matches the actual scale';
 });
 
-gate('desktop capture hides the indicator while sampling', () => {
+gate('desktop capture excludes the indicator while sampling', () => {
   const activity = readFileSync(join(ROOT, 'src', 'activity-window.js'), 'utf8');
+  const indicator = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
   const tools = toolsSource();
   assert(/async withoutIndicator\(fn\)/.test(activity), 'ActivityWindow has no capture suspension');
   assert(/phase: 'hidden'/.test(activity), 'capture suspension does not hide the indicator');
   assert(/phase: this\.phase === 'stopped' \? 'stopped' : 'acting'/.test(activity), 'capture suspension does not restore the run phase');
+  assert(/captureExcluded/.test(activity) && /if \(this\.captureExcluded === true\) return fn\(\)/.test(activity),
+    'capture confirmation never bypasses the legacy hidden phase');
+  assert(/WDA_EXCLUDEFROMCAPTURE|0x11/.test(indicator), 'the indicator has no display-affinity capture guard');
+  assert(/captureExcluded/.test(indicator), 'the indicator never reports its capture guard to ActivityWindow');
   assert(/scope === 'screen' && activity\?\.withoutIndicator/.test(tools),
     'computer_capture does not suspend the indicator for desktop captures');
   // A window capture is PrintWindow(hwnd) and never contains the overlay; suspending there would
   // only add a flicker the person can see.
   assert(!/const result = activity\?\.withoutIndicator \? await activity\.withoutIndicator/.test(tools),
     'the suspension is applied to window captures too, which just flickers the overlay for nothing');
-  return 'indicator hidden for desktop sampling only, then restored';
+  return 'indicator stays visible but is excluded from capture when WDA is available; legacy hide remains as fallback';
 });
 
 gate('screen capture never hardcodes display geometry', () => {
@@ -2257,6 +2295,8 @@ gate('notes persist across runs, and the clipboard read stays gated on the run o
   assert(/name: 'computer_clipboard'/.test(tools), 'computer_clipboard is gone');
   assert(/本轮还没有自己按过 ctrl\+c/.test(tools), 'the clipboard read gate no longer names why it refused');
   assert(/ctrlCAt = Date\.now\(\)/.test(tools), 'nothing opens the clipboard gate after ctrl+c');
+  const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
+  assert(/if \(running === false\) store\.ctrlCAt = 0/.test(index), 'the clipboard gate survives the run that opened it');
   assert(/cmd === 'clipboard_read'|'clipboard_read'/.test(tools), 'the tool never sends clipboard_read');
   for (const fn of ['Cmd-ClipboardRead', 'Cmd-ClipboardWrite', 'Cmd-ClipboardClear']) {
     assert(ps.includes(`function ${fn}`), `the worker has no ${fn}`);

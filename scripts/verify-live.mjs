@@ -76,7 +76,9 @@ const unheadered = await httpJson('/api/action', {
 });
 check('POST without the plugin header is refused (MUST FIRE)', unheadered.status === 403, `${unheadered.status} ${unheadered.body.slice(0, 90)}`);
 
-check('CORS is open to the app renderer, which is a different origin than the loopback port', headers?.['access-control-allow-origin'] === '*', `access-control-allow-origin=${headers?.['access-control-allow-origin'] ?? 'none'}`);
+check('CORS does not hand loopback state to an arbitrary website', headers?.['access-control-allow-origin'] !== '*', `access-control-allow-origin=${headers?.['access-control-allow-origin'] ?? 'none'}`);
+const hostile = await httpJson('/api/state', { headers: { origin: 'https://evil.example' } });
+check('a foreign browser origin is refused (MUST FIRE)', hostile.status === 403, `${hostile.status} ${hostile.body.slice(0, 90)}`);
 check('the removed control page is not served any more (MUST FIRE)', (await httpJson('/control.html')).status === 404, 'GET /control.html');
 
 const liveState = JSON.parse((await httpJson('/api/state')).body);

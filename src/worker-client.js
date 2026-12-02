@@ -106,6 +106,11 @@ export class CuaWorker {
 
   start() {
     if (this.running) return;
+    this.stderrTail = '';
+    // A previous process may have died mid-line; keeping that fragment would prepend it to the
+    // new process's first JSON frame, turn it into noise, and lose the response that unblocks the
+    // first call (which then sits until its timeout).
+    this.buffer = '';
     const proc = spawn(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -119,17 +124,22 @@ export class CuaWorker {
     proc.stderr.on('data', (chunk) => {
       this.stderrTail = (this.stderrTail + chunk).slice(-8000);
     });
-    proc.on('exit', (code, signal) => this.#onExit(`exit ${code ?? signal}`));
-    proc.on('error', (error) => this.#onExit(`spawn error ${error.message}`));
+    proc.on('exit', (code, signal) => this.#onExit(proc, `exit ${code ?? signal}`));
+    proc.on('error', (error) => this.#onExit(proc, `spawn error ${error.message}`));
     this.log(`worker 已派生（powershell，第 ${this.epoch} 代）`);
     this.onEvent('worker', { epoch: this.epoch, started: true });
   }
 
-  #onExit(reason) {
+  #onExit(proc, reason) {
+    // A late exit event from a previous generation must not tear down the worker that replaced it:
+    // start() can run after the old exitCode is set but before its event is delivered.
+    if (this.proc !== proc) return;
     this.proc = null;
-    for (const [, entry] of this.pending) entry.reject(new WorkerDeadError(reason));
+    const stderr = this.stderrTail.trim();
+    const detail = stderr === '' ? reason : `${reason}; stderr: ${stderr.slice(-600)}`;
+    for (const [, entry] of this.pending) entry.reject(new WorkerDeadError(detail));
     this.pending.clear();
-    this.onEvent('worker', { epoch: this.epoch, started: false, reason });
+    this.onEvent('worker', { epoch: this.epoch, started: false, reason: detail });
   }
 
   #onStdout(chunk) {
@@ -215,13 +225,28 @@ export class CuaWorker {
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer, cmd });
-      this.proc.stdin.write(`${line}\n`, (error) => {
-        if (error !== null && error !== undefined) {
-          clearTimeout(timer);
-          this.pending.delete(id);
-          reject(new WorkerDeadError(`stdin write failed: ${error.message}`));
-        }
-      });
+      const proc = this.proc;
+      if (proc === null || proc.stdin === null || proc.stdin.destroyed) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new WorkerDeadError('worker stdin is closed'));
+        return;
+      }
+      try {
+        proc.stdin.write(`${line}\n`, (error) => {
+          if (error !== null && error !== undefined) {
+            clearTimeout(timer);
+            this.pending.delete(id);
+            reject(new WorkerDeadError(`stdin write failed: ${error.message}`));
+          }
+        });
+      } catch (error) {
+        // A process that exited between the running check and the write throws here instead of
+        // invoking the callback; without this branch the pending entry would wait for its timeout.
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new WorkerDeadError(`stdin write failed: ${error?.message ?? error}`));
+      }
     });
     if (!isAction) return promise;
     try {
@@ -250,10 +275,6 @@ export class CuaWorker {
         done();
       });
     });
-  }
-
-  get lastError() {
-    return this.stderrTail.slice(-2000);
   }
 }
 

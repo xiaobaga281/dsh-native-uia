@@ -35,7 +35,7 @@ let done = false;
 const watchdog = setTimeout(() => {
   if (done) return;
   log(`超过 ${WATCHDOG_MS} ms 未完成，强制退出`);
-  void worker.shutdown({ killMs: 2000 }).finally(() => process.exit(3));
+  void worker.shutdown({ killMs: 2000 }).catch(() => {}).finally(() => process.exit(3));
 }, WATCHDOG_MS);
 
 async function main() {
@@ -63,7 +63,7 @@ async function main() {
     : `${picked.appName ?? ''}:${windowId}`;
 
   // 取针词：窗口标题里的一个常见字（有 CJK 取第一个汉字，否则取第一个字母/数字；
-  // find_text 是大小写不敏感的字面包含匹配，uia-worker.ps1:2723）。标题为空则从
+  // find_text 是大小写不敏感的字面包含匹配，见 worker/lib/08-command.ps1）。标题为空则从
   // 第一次 snapshot 的节点名里取，再取不到就失败退出——不造数字。
   let needle = '';
   const title = String(picked.title ?? '');

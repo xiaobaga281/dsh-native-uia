@@ -10,8 +10,8 @@ import { STR, INT, JSON_ARR, text, str, windowOf, aborted, DISARMED_MSG } from '
  */
 export function registerLifecycle(d) {
   const { worker, store, dataDir, owned, finishRun, register, refuse, disarmIdle, ensureArmed } = d;
-  // The blocks below keep their original indentation so the gate regexes (which were written
-  // against the single-file source) still match the concatenated view byte for byte.
+  // Keep this indentation: scripts/verify.mjs matches the concatenated source assembled by
+  // scripts/lib/sources.mjs, so changing the block shape can break a gate anchor.
 
   d.disposers.push(register(defineTool({
     name: 'computer_launch',
@@ -79,7 +79,13 @@ export function registerLifecycle(d) {
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 30000,
-    async execute(args) {
+    async execute(args, exec) {
+      await aborted(exec.signal);
+      // Closing is a delivery like launch/window_action: the first one asks for permission, and a
+      // disarmed or read-only session gets the same honest refusal instead of a raw worker error.
+      if (!(await ensureArmed(exec?.agent, exec.signal))) {
+        return DISARMED_MSG;
+      }
       const win = windowOf(store, args.windowId);
       // A mistyped/stale windowId is a parameter error, not a policy refusal: windowOf returning
       // null made ownedNow false and classifyClose wrapped "no such window" as 退出应用程序 — the
@@ -118,6 +124,7 @@ export function registerLifecycle(d) {
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 20000,
     async execute(args, exec) {
+      await aborted(exec.signal);
       // Window state changes rearrange the person's desktop (activate steals focus by design), so
       // this is a delivery: it passes the permission gate like everything else.
       if (!(await ensureArmed(exec?.agent, exec.signal))) {

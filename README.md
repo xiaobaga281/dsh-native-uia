@@ -77,7 +77,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 **应用笔记。** `computer_done` 的 `note` 写进 `~/.dsh/native-uia/notes/<app>.json`，下次对该应用的观察回话里注入（上限、去重、清洗）。
 
-**租约与收尾。** 每次工具调用续租约（默认 300 s，`DSH_NATIVE_UIA_LEASE_MS`）；工具调用静默 20 s 自动收尾（`DSH_NATIVE_UIA_IDLE_MS`）；Esc 随时停止本轮，停止后 1.5 s 内拒绝继续投递。
+**租约与收尾。** 每次工具调用续租约（默认 300 s，`DSH_NATIVE_UIA_LEASE_MS`）；工具调用静默 120 s 自动收尾（`DSH_NATIVE_UIA_IDLE_MS`）；Esc 随时停止本轮，停止后 1.5 s 内拒绝继续投递。120 s 是给模型思考/读结果留出的宽限，避免胶囊在连续操作中闪灭。
 
 ## 3. 策略边界
 
@@ -96,9 +96,11 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式）。可见状态两种：`acting`（银白呼吸）常驻，`stopped`（暖红）短暂显示（默认 1.2 s）后自动收起；`hidden` 整层收起。壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
 
+**截屏排除。** Windows 10 2004+ 上，指示层 HWND 默认设置 `WDA_EXCLUDEFROMCAPTURE`：胶囊和屏边氛围光仍然显示在物理屏幕上，但主流 DWM 截屏/录屏（Snipping Tool、OBS、GDI BitBlt、Windows Graphics Capture 等）不会拍到它们。`computer_capture` 会先向指示层确认这一点；确认成功就保持 `acting` 不隐藏，截图里自然没有胶囊；旧系统、RDP 或设置失败才回退到原来的"截图瞬间 `hidden`"路径。详情页的「截屏排除」开关会持久化到 `settings.json`，`DSH_INDICATOR_CAPTURE_EXCLUDE=0` 只改启动默认值。它挡不住用相机拍屏幕，也不是 DRM；开启后手动截屏和录屏同样看不到胶囊。
+
 指示层是独立进程，坏掉只降级为日志，不影响桌面动作。呼吸由 **33 ms 的 `DispatcherTimer`** 驱动，且 `Tick-Pulse` 对不足 33 ms 的重复 tick 直接丢弃——所以**视觉更新上限约 30 Hz**（这是代码里唯一的确定数）。真实合成帧率由分层透明窗和 GPU 决定，代码不承诺、也不统计；诊断时开 `DSH_INDICATOR_RENDER_HOOK=1` 会把 WPF 的 `CompositionTarget.Rendering` 一并接上（实测能把 2560×1600 分层表面顶到 ~55 Hz 合成），`framesRendered` 仍然只数"推过更新的 tick"。
 
-调参（环境变量，物理像素）：`DSH_INDICATOR_RENDER_MS`（33）、`DSH_INDICATOR_PULSE_MS`（2400）、`DSH_INDICATOR_RING_PX`（26）、`DSH_INDICATOR_HALO_PX`（16）、`DSH_INDICATOR_HALO_ON`（1）、`DSH_INDICATOR_PILL_TOP_PX`（24）、`DSH_INDICATOR_IDLE_MS`（120000）、`DSH_INDICATOR_STOPPED_MS`（1200）、`DSH_INDICATOR_PUMP_MS`（250）、`DSH_INDICATOR_RENDER_HOOK`（0）、`DSH_INDICATOR_DPI_AWARE`（1）。
+调参（环境变量，物理像素）：`DSH_INDICATOR_RENDER_MS`（33）、`DSH_INDICATOR_PULSE_MS`（2400）、`DSH_INDICATOR_RING_PX`（26）、`DSH_INDICATOR_HALO_PX`（16）、`DSH_INDICATOR_HALO_ON`（1）、`DSH_INDICATOR_PILL_TOP_PX`（24）、`DSH_INDICATOR_IDLE_MS`（120000）、`DSH_INDICATOR_STOPPED_MS`（1200）、`DSH_INDICATOR_PUMP_MS`（250）、`DSH_INDICATOR_RENDER_HOOK`（0）、`DSH_INDICATOR_DPI_AWARE`（1）、`DSH_INDICATOR_CAPTURE_EXCLUDE`（1）。
 
 ## 5. 安装与配置
 
@@ -109,17 +111,17 @@ npm run status           # 查看 bundle / dep / panel 状态
 npm run uninstall-plugin
 ```
 
-运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）。插件详情页的「御屏」配置块按 **外观 → 行为 → 启动参数（只读）** 排列：外观可切氛围光、胶囊样式、薄云；行为只有「元素动作投递」，只作用于 `computer_act` 与批次里的元素动作，`computer_click` / `computer_type` 的 ref 路径仍按各自默认。监听 / 只读 / 租约 / 空转只读展示；改完立即生效并持久化。
+运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）、`captureExclude`（true / false）。插件详情页的「御屏」配置块按 **外观 → 行为 → 启动参数（只读）** 排列：外观可切氛围光、胶囊样式、薄云；行为有「元素动作投递」和「截屏排除」，前者只作用于 `computer_act` 与批次里的元素动作，`computer_click` / `computer_type` 的 ref 路径仍按各自默认；后者控制 WDA 截屏排除。监听 / 只读 / 租约 / 空转只读展示；改完立即生效并持久化。
 
-本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 worker / mode / theme / style / mist / kill），只答 JSON。
+本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 mode / theme / style / mist / capture / kill），只答 JSON。服务只绑定回环地址，并校验 Host/Origin：外部网页读不到窗口标题与日志，端口被占用时插件仍正常激活，只记一条错误日志。
 
 **DSH 插件市场。** 本包内含一份格式 1 的插件索引（`market/index.json` + `market/icon.svg`），发布后即可作为 DSH 的索引源：插件 → 实验性插件 → 打开「自定义插件索引」→ 发现 → 添加索引源，填 `https://cdn.jsdelivr.net/npm/dsh-native-uia@latest/market/index.json`。索引列出 0.6.0 起的版本，安装走 npm。
 
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 97 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
-npm run verify:config                 # 真机审计详情页四项配置：改值→summary→settings.json，结束自动恢复
+npm run check                         # 静态闸门 99 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
+npm run verify:config                 # 真机审计详情页五项配置：改值→summary→settings.json，结束自动恢复
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
@@ -141,7 +143,7 @@ npm pack                              # → dsh-native-uia-0.7.4.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
-- **0.7.4**　诊断收口。系统树补 `partialReason`（`maxWindows` / `maxNodes` / `childrenPerWindow`），`computer_windows` 明确为扁平窗口清单、`computer_system_tree` 为桌面→窗口→子节点地图；节点树补 `stateBudgetExhausted` 与逐节点 `state-missing`，`materialize` 补 `materializeReason`（显式 bulk、auto 大请求、auto 未达阈值、子树/非 control 固定 walker、bulk 失败回退）。静态闸门 97→98。
+- **0.7.4**　诊断与发布收口。系统树补 `partialReason`（`maxWindows` / `maxNodes` / `childrenPerWindow`），`computer_windows` 明确为扁平窗口清单、`computer_system_tree` 为桌面→窗口→子节点地图；节点树补 `stateBudgetExhausted` 与逐节点 `state-missing`，`materialize` 补 `materializeReason`（显式 bulk、auto 大请求、auto 未达阈值、子树/非 control 固定 walker、bulk 失败回退）。同版收口：截屏排除开关（WDA_EXCLUDEFROMCAPTURE，失败回退隐藏）、静默收尾 20 s→120 s、状态改为纯拉取、本机服务 Origin/Host 校验、面板端口占用不再拖垮激活。静态闸门 97→99。
 - **0.7.3**　配置页收口。运行中切换投递时先持久化再刷新胶囊，光晕立即按新模式重绘；详情页按 **外观 → 行为 → 启动参数（只读）** 分组，去掉配置块内重复的「御屏」行；「投递」改名「元素动作投递」，并标注只作用于 `computer_act` 与批次，`computer_click` / `computer_type` 的 ref 默认不变。新增 `verify:config` 实机审计与配置分组闸门，静态闸门 96→97。
 - **0.7.2**　恢复桌面→顶层窗口的有界系统树，但作为纯后台只读地图：不抬窗、不抢焦点、不动鼠标、不铸 ref；默认 320 节点 / 上限 600、每窗 5 个子节点；工具 22→23。
 - **0.7.1**　后台输入与节点预算：`computer_type` 新增 `ref` 后台 UIA ValuePattern 写入，`computer_click` 的 ref 左键默认走 UIA 后台动作；`computer_snapshot` 默认节点预算 200→600、上限 2000，ref 预留 900→2000。

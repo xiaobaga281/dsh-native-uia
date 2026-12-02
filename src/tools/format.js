@@ -273,9 +273,9 @@ export function stoppedNote(committed) {
  * free proof of whether the action took effect: the focus moved into (or out of) the window. Every
  * field is advisory — the worker omits any of them when its probe fails, and this renders only
  * what arrived. A focus outside the target window gets the one-line fix. Everything goes through
- * str() so a long window title cannot blow the line. Deliberately NOT exported: the
- * regression harness (scripts/lib/load-tools-source.mjs) strips only known exports, so an export
- * here would break every loader consumer — it picks these up through its return expression.
+ * str() so a long window title cannot blow the line. Exported because the split tool modules and
+ * the regression harness consume the same source; the harness strips known exports, so keep this
+ * list in sync with its return expression.
  */
 export function observationLine(result) {
   const fg = result?.foreground;
@@ -301,7 +301,8 @@ export function observationLine(result) {
  * worker that never learned the pid can still report our own capsule (it lights asynchronously at
  * activity.claim), and a self-report of the overlay would be exactly the noise this warning exists
  * to prevent; the fixed overlay window title is excluded too. Empty input renders '' — no diff,
- * no line. Not exported (see observationLine): the harness takes it via its return expression.
+ * no line. Exported because the split tool modules and the regression harness consume the same
+ * source; the harness strips known exports, so keep this list in sync with its return expression.
  */
 export function newWindowNote(newWindows, indicatorPid) {
   const rows = (Array.isArray(newWindows) ? newWindows : [])
@@ -321,16 +322,6 @@ export function preparationFailure(prepared, stepCount) {
 }
 
 /**
- * A descriptor that only resolved by relaxing the match is not a failure — it is a warning that
- * the UI text moved. Saying so turns a silent drift (the classic "回放点错还报成功") into an
- * explicit instruction to re-check with find_text before trusting the batch.
- *
- * Two stages report drift: prepare_batch resolves once (its descriptors), and commit_batch
- * re-resolves every by-step right before acting (its per-step locator fields). The commit verdict
- * is the one closest to the moment of the action, so it wins; prepare-only drift is still reported
- * with its stage named, instead of the caller reading a stale prepare judgement after commit.
- */
-/**
  * The repetition watchdog's voice. Repeating one action is sometimes right (a retry after a lag),
  * so the first two are silent; past that the honest reading is "this approach is not working", and
  * the model is told to change method or declare the run blocked instead of burning the session.
@@ -345,6 +336,16 @@ export function stuckNote(kind, count) {
   return '';
 }
 
+/**
+ * A descriptor that only resolved by relaxing the match is not a failure — it is a warning that
+ * the UI text moved. Saying so turns a silent drift (the classic "回放点错还报成功") into an
+ * explicit instruction to re-check with find_text before trusting the batch.
+ *
+ * Two stages report drift: prepare_batch resolves once (its descriptors), and commit_batch
+ * re-resolves every by-step right before acting (its per-step locator fields). The commit verdict
+ * is the one closest to the moment of the action, so it wins; prepare-only drift is still reported
+ * with its stage named, instead of the caller reading a stale prepare judgement after commit.
+ */
 export function locatorNotes(descriptors, results = []) {
   const fmt = (d) => `第 ${d.index} 步 ${d.matchedBy ?? '降级'}(${Math.round((Number(d.score) || 0) * 100)}%)`;
   const drift = (rows) => (rows ?? []).filter((d) => d && d.degraded === true);

@@ -1,12 +1,10 @@
-import { EventEmitter } from 'node:events';
-
 const LIMITS = { steps: 200, log: 300, blocked: 120, windows: 80, tree: 900 };
 
 function trim(list, max) {
   while (list.length > max) list.shift();
 }
 
-export class Store extends EventEmitter {
+export class Store {
   windows = [];
   tree = [];
   steps = [];
@@ -32,6 +30,11 @@ export class Store extends EventEmitter {
   // other look settings. Default on -- it is the intended look, and a default-off decoration is a
   // feature nobody finds.
   mistOn = true;
+  // Keep the overlay visible on the physical monitor while omitting it from DWM capture surfaces
+  // (WDA_EXCLUDEFROMCAPTURE). On by default; the launch env can turn it off for old Windows or a
+  // capture tool that needs to see the capsule, and the panel's persisted choice wins over that
+  // default on the next load.
+  captureExclude = process.env.DSH_INDICATOR_CAPTURE_EXCLUDE !== '0';
   // Whether the activation permission request was granted. False = every delivery command is
   // refused at the worker choke point, exactly like read-only mode; observation stays available so
   // the person can see what the plugin WOULD control before deciding. Read at the choke point, not
@@ -64,11 +67,9 @@ export class Store extends EventEmitter {
     this.attempts.clear();
   }
 
-  /* Views shared by snapshot() and the state-class SSE frames: a partial frame must carry
-     the same mapped shape a full snapshot delivers, or the panel would render two dialects.
-     The emits used to carry {reason} only — the live stream kept the panel "fresh"
-     (refreshing lastEventAt and suppressing the polling fallback) while delivering nothing
-     the page could render, so windows/tree/target/killed/busy/pointerMode froze during live. */
+  /* Views shared by snapshot() and summary(): /api/state and /api/summary must expose the same
+     mapped shape, because they are the same pull API read at two sizes. There is no event stream
+     and no second state dialect. */
   #targetView() {
     return this.target === null ? null : {
       windowId: this.target.windowId,
@@ -104,18 +105,14 @@ export class Store extends EventEmitter {
 
   setTarget(window) {
     this.target = window ?? null;
-    this.emit('state', { reason: 'target', target: this.#targetView() });
   }
 
   setWindows(windows) {
     this.windows = windows.slice(0, LIMITS.windows);
-    this.emit('state', { reason: 'windows', windows: this.#windowsView() });
   }
 
-  setTree(nodes, meta) {
+  setTree(nodes) {
     this.tree = nodes.slice(0, LIMITS.tree);
-    this.treeMeta = meta ?? null;
-    this.emit('state', { reason: 'tree', tree: this.#treeView() });
   }
 
   step(step) {
@@ -126,7 +123,6 @@ export class Store extends EventEmitter {
       this.counters.stepMsTotal += step.ms;
       this.counters.stepSamples++;
     }
-    this.emit('step', this.steps[this.steps.length - 1]);
     return this.steps[this.steps.length - 1];
   }
 
@@ -147,14 +143,12 @@ export class Store extends EventEmitter {
     this.blocked.push({ id: `b${this.blocked.length + 1}`, at: Date.now(), ...entry });
     trim(this.blocked, LIMITS.blocked);
     this.counters.blocked++;
-    this.emit('blocked', this.blocked[this.blocked.length - 1]);
     return this.blocked[this.blocked.length - 1];
   }
 
   line(text, level = 'info') {
     this.log.push({ at: Date.now(), level, text });
     trim(this.log, LIMITS.log);
-    this.emit('log', this.log[this.log.length - 1]);
   }
 
   setKilled(value) {
@@ -163,27 +157,23 @@ export class Store extends EventEmitter {
     // stop instant; index.js reads this age to tell "the stopped command" from "the person's next
     // instruction". Without the timestamp every arm looked infinitely old or brand new.
     if (value === true) this.killedAt = Date.now();
-    this.emit('state', { reason: 'killed', killed: this.killed });
   }
 
   setPointerMode(value) {
     if (value !== 'background' && value !== 'auto' && value !== 'foreground') return false;
     this.pointerMode = value;
-    this.emit('state', { reason: 'pointerMode', pointerMode: value });
     return true;
   }
 
   setTheme(value) {
     if (typeof value !== 'string' || value === '') return false;
     this.themeId = value;
-    this.emit('state', { reason: 'theme', theme: value });
     return true;
   }
 
   setStyle(value) {
     if (typeof value !== 'string' || value === '') return false;
     this.styleId = value;
-    this.emit('state', { reason: 'style', style: value });
     return true;
   }
 
@@ -191,7 +181,13 @@ export class Store extends EventEmitter {
     // Strict on purpose: a settings file holding "false" as a string must not turn the smoke back on.
     if (typeof value !== 'boolean') return false;
     this.mistOn = value;
-    this.emit('state', { reason: 'mist', mist: value });
+    return true;
+  }
+
+  setCaptureExclude(value) {
+    // Same strictness as mist: "false" as a string must not silently disable a privacy guard.
+    if (typeof value !== 'boolean') return false;
+    this.captureExclude = value;
     return true;
   }
 
@@ -206,6 +202,7 @@ export class Store extends EventEmitter {
         theme: this.themeId,
         style: this.styleId,
         mist: this.mistOn === true,
+        captureExclude: this.captureExclude === true,
         armed: this.armed === true,
         target: this.#targetView(),
         policy,
@@ -253,6 +250,7 @@ export class Store extends EventEmitter {
       theme: this.themeId,
       style: this.styleId,
       mist: this.mistOn === true,
+      captureExclude: this.captureExclude === true,
       armed: this.armed === true,
       target: this.#targetView(),
       steps: this.counters.stepsRun,
