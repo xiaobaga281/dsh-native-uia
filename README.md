@@ -107,7 +107,7 @@ npm run status           # 查看 bundle / dep / panel 状态
 npm run uninstall-plugin
 ```
 
-运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）。面板（插件详情页的「御屏」配置块）可切换投递方式、氛围光、胶囊样式、薄云，并显示监听 / 只读 / 租约 / 空转四行事实；改完立即生效并持久化。
+运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）。插件详情页的「御屏」配置块按 **外观 → 行为 → 启动参数（只读）** 排列：外观可切氛围光、胶囊样式、薄云；行为只有「元素动作投递」，只作用于 `computer_act` 与批次里的元素动作，`computer_click` / `computer_type` 的 ref 路径仍按各自默认。监听 / 只读 / 租约 / 空转只读展示；改完立即生效并持久化。
 
 本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 worker / mode / theme / style / mist / kill），只答 JSON。
 
@@ -116,7 +116,7 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 96 项：解析、策略、契约、外观不变量、工具与 worker 能力对齐
+npm run check                         # 静态闸门 97 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
 npm run verify:config                 # 真机审计详情页四项配置：改值→summary→settings.json，结束自动恢复
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping

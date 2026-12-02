@@ -10,14 +10,21 @@ window.__ModuleLoader__.load({
     const react = require('react');
 
     const PKG = 'dsh-native-uia';
+    /** The page header carries this title; the settings region names itself from the same word. */
+    const PANEL_TITLE = '御屏';
     const SERVICE = 'http://127.0.0.1:3099';
     /** Writes must carry this; the server refuses anything else. It is a CSRF marker, not a secret. */
     const API_HEADER = 'x-dsh-cua';
     const POLL_MS = 1500;
 
     const css = '.dsh-uia-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
-      + '.dsh-uia-name{font-weight:600;margin-right:4px}'
       + '.dsh-uia-label{color:var(--dsw-alias-label-tertiary);font-size:12px}'
+      + '.dsh-uia-note{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}'
+      + '.dsh-uia-group{display:flex;flex-direction:column;gap:8px}'
+      // Section rules turn the page into three readable bands instead of one undifferentiated
+      // stack: appearance first, then the one behavioural switch, then facts that cannot be edited.
+      + '.dsh-uia-section{display:flex;align-items:center;gap:8px;margin-top:2px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:600;letter-spacing:.08em;line-height:16px}'
+      + '.dsh-uia-section::after{content:"";flex:1;height:1px;background:var(--dsw-alias-border-l2);opacity:.6}'
       // Transitions on the control itself: a border and a colour change with no transition read as
       // a jump, and a jump on every click is what "not smooth" meant. 120 ms is under the threshold
       // where a control feels laggy but long enough to be perceived as movement.
@@ -32,7 +39,7 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-sw[data-on=true]{box-shadow:inset 0 0 0 1px #ffffff2e,0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px var(--dsw-alias-label-primary)}'
       + '.dsh-uia-sw[data-pending=true]{opacity:.65;cursor:progress}'
       + '.dsh-uia-warn{color:var(--dsw-alias-state-warn-primary);font-size:12px}'
-      + '.dsh-uia-cfg{display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}'
+      + '.dsh-uia-cfg{display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}'
       + '.dsh-uia-kv{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:12px;line-height:18px}'
       + '.dsh-uia-k{color:var(--dsw-alias-label-tertiary)}'
       + '.dsh-uia-v{color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
@@ -130,11 +137,10 @@ window.__ModuleLoader__.load({
 
     /**
      * The bundle's config block. Rendered by the plugin page itself (keyed by package name), so it
-     * is the one place on the page that writes: pointerMode, the ambient palette and the capsule
-     * shape are the settings that can change at runtime, and all three persist to settings.json.
-     * Everything else here is a fact read back from the process -- printing it as a disabled control
-     * would suggest it can be edited from here. Deliberately no prose: the labels carry the meaning,
-     * and a hint paragraph under every row turns a settings block into documentation.
+     * is the one place on the page that writes: element-action delivery, the ambient palette,
+     * capsule shape and mist are the settings that can change at runtime, and all four persist to
+     * settings.json. Everything else here is a fact read back from the process -- printing it as a
+     * disabled control would suggest it can be edited from here.
      */
     function ConfigPanel() {
       const { summary, error, apply, refresh } = useSummary(true);
@@ -186,64 +192,76 @@ window.__ModuleLoader__.load({
       // as a fifth shape.
       const mistOn = summary?.mist !== false;
       const onMist = (next) => void commit('mist', next, { kind: 'mist', mist: next });
-      return h('section', { className: 'dsh-uia-cfg' },
-        // The panel's own name leads the first row: the settings block is the whole page now, so it
-        // has to say whose settings these are. Same string the plugin card and locale carry.
-        themes.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
-          h('span', { className: 'dsh-uia-name' }, '御屏'),
-          h('span', { className: 'dsh-uia-label' }, '氛围光'),
-          themes.map((t) => h('button', {
-            key: t.id,
-            type: 'button',
-            className: 'dsh-uia-sw',
-            'data-on': themeId === t.id ? 'true' : undefined,
-            'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
-            title: t.name,
-            style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
-            onClick: () => onTheme(t.id),
-          }))),
-        activeTheme === null ? null : h('div', {
-          className: 'dsh-uia-atmo',
-          title: activeTheme.name,
-          style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
-        }),
-        styles.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
-          h('span', { className: 'dsh-uia-label' }, '胶囊'),
-          styles.map((s) => h('button', {
-            key: s.id,
-            type: 'button',
-            className: 'dsh-uia-btn',
-            'data-on': styleId === s.id ? 'true' : undefined,
-            'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
-            title: s.hint,
-            onClick: () => onStyle(s.id),
-          }, s.name))),
-        h('div', { className: 'dsh-uia-row' },
-          h('span', { className: 'dsh-uia-label' }, '投递'),
-          MODES.map((m) => h('button', {
-            key: m.id,
-            type: 'button',
-            className: 'dsh-uia-btn',
-            'data-on': mode === m.id ? 'true' : undefined,
-            'data-pending': pending === 'pointerMode' && mode === m.id ? 'true' : undefined,
-            title: m.hint,
-            onClick: () => onMode(m.id),
-          }, m.label))),
-        h('div', { className: 'dsh-uia-row' },
-          h('span', { className: 'dsh-uia-label' }, '薄云'),
-          h('button', {
-            type: 'button',
-            className: 'dsh-uia-btn',
-            'data-on': mistOn ? 'true' : undefined,
-            'data-pending': pending === 'mist' ? 'true' : undefined,
-            title: mistOn ? '底缘薄云正在显示，点击关闭' : '底缘薄云已关闭，点击开启',
-            onClick: () => onMist(!mistOn),
-          }, mistOn ? '开' : '关')),
-        cfg === null ? null : h('div', { className: 'dsh-uia-kv' },
-          h('span', { className: 'dsh-uia-k' }, '监听'), h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`),
-          h('span', { className: 'dsh-uia-k' }, '只读'), h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开' : '关'),
-          h('span', { className: 'dsh-uia-k' }, '租约'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.leaseMs)),
-          h('span', { className: 'dsh-uia-k' }, '空转'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs))),
+      return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}设置` },
+        h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
+          themes.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
+            h('span', { className: 'dsh-uia-label' }, '氛围光'),
+            themes.map((t) => h('button', {
+              key: t.id,
+              type: 'button',
+              className: 'dsh-uia-sw',
+              'data-on': themeId === t.id ? 'true' : undefined,
+              'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
+              'aria-label': `氛围光：${t.name}`,
+              'aria-pressed': themeId === t.id ? 'true' : 'false',
+              title: t.name,
+              style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
+              onClick: () => onTheme(t.id),
+            }))),
+          activeTheme === null ? null : h('div', {
+            className: 'dsh-uia-atmo',
+            title: activeTheme.name,
+            style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
+          }),
+          styles.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
+            h('span', { className: 'dsh-uia-label' }, '胶囊'),
+            styles.map((s) => h('button', {
+              key: s.id,
+              type: 'button',
+              className: 'dsh-uia-btn',
+              'data-on': styleId === s.id ? 'true' : undefined,
+              'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
+              'aria-pressed': styleId === s.id ? 'true' : 'false',
+              title: s.hint,
+              onClick: () => onStyle(s.id),
+            }, s.name))),
+          h('div', { className: 'dsh-uia-row' },
+            h('span', { className: 'dsh-uia-label' }, '薄云'),
+            h('button', {
+              type: 'button',
+              className: 'dsh-uia-btn',
+              'data-on': mistOn ? 'true' : undefined,
+              'data-pending': pending === 'mist' ? 'true' : undefined,
+              'aria-pressed': mistOn ? 'true' : 'false',
+              title: mistOn ? '底缘薄云正在显示，点击关闭' : '底缘薄云已关闭，点击开启',
+              onClick: () => onMist(!mistOn),
+            }, mistOn ? '开' : '关'))),
+        h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '行为'),
+          h('div', { className: 'dsh-uia-row' },
+            h('span', {
+              className: 'dsh-uia-label',
+              title: '只影响 computer_act 与批次的元素动作；computer_click / computer_type 的 ref 路径仍按各自默认',
+            }, '元素动作投递'),
+            h('span', { className: 'dsh-uia-note' }, '仅元素动作与批次'),
+            MODES.map((m) => h('button', {
+              key: m.id,
+              type: 'button',
+              className: 'dsh-uia-btn',
+              'data-on': mode === m.id ? 'true' : undefined,
+              'data-pending': pending === 'pointerMode' && mode === m.id ? 'true' : undefined,
+              'aria-pressed': mode === m.id ? 'true' : 'false',
+              title: m.hint,
+              onClick: () => onMode(m.id),
+            }, m.label)))),
+        cfg === null ? null : h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '启动参数（只读）'),
+          h('div', { className: 'dsh-uia-kv' },
+            h('span', { className: 'dsh-uia-k' }, '监听'), h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`),
+            h('span', { className: 'dsh-uia-k' }, '只读'), h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开' : '关'),
+            h('span', { className: 'dsh-uia-k' }, '租约'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.leaseMs)),
+            h('span', { className: 'dsh-uia-k' }, '空转'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs)))),
         error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
         // A refused write has to say so: the control already snapped back, and without a reason the
         // person would read that snap-back as another glitch.

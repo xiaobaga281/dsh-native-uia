@@ -128,6 +128,21 @@ gate('client bundle parses and speaks the module-loader protocol', () => {
   return 'parses; exports apply+inject';
 });
 
+gate('the config panel keeps appearance → behavior → read-only facts', () => {
+  const raw = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
+  const code = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  const order = ['外观', '氛围光', '胶囊', '薄云', '行为', '元素动作投递', '启动参数（只读）'];
+  const positions = order.map((label) => code.indexOf(`'${label}'`));
+  const missing = order.filter((label, i) => positions[i] < 0);
+  assert(missing.length === 0, `the config panel lost ${missing.join(', ')}`);
+  for (let i = 1; i < positions.length; i += 1) {
+    assert(positions[i] > positions[i - 1], `the config panel order drifted at "${order[i]}": expected ${order.join(' → ')}`);
+  }
+  assert(code.includes("'仅元素动作与批次'"), 'the element-action scope note is missing');
+  assert(!/className:\s*'dsh-uia-name'/.test(code), 'the duplicate 御屏 row came back: the page already carries the title');
+  return order.join(' → ');
+});
+
 gate('the client bundle requires only declared modules and matches the server port', () => {
   const client = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
@@ -494,7 +509,7 @@ gate('display name and icon are real files the card can read without activating'
   assert(/<svg[\s>]/i.test(iconText), 'the declared icon is not an SVG document');
   const client = readFileSync(join(UI_ROOT, 'client', 'client.js'), 'utf8');
   const panelTitle = JSON.parse(readFileSync(join(UI_ROOT, 'locale', 'zh.json'), 'utf8')).meta.title;
-  assert(client.includes(panelTitle.split(' ')[0]), `the conversation tab label does not use the panel title (${panelTitle})`);
+  assert(client.includes(panelTitle.split(' ')[0]), `the settings region is not named after the panel title (${panelTitle})`);
   return `title="${zh}", icon=${iconRel} (${bytes.length} B)`;
 });
 
