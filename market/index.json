@@ -66,91 +66,84 @@
       "versions": [
         {
           "version": "0.8.0",
-          "publishTimestamp": 1796549085,
+          "publishTimestamp": 1796549454,
           "source": {
             "type": "npm"
           }
         },
         {
-          "version": "0.7.3",
-          "publishTimestamp": 1796178136,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.7.2",
-          "publishTimestamp": 1796169854,
+          "version": "0.7.4",
+          "publishTimestamp": 1796186676,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.9",
-          "publishTimestamp": 1796166524,
+          "publishTimestamp": 1796166696,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.8",
-          "publishTimestamp": 1796166013,
+          "publishTimestamp": 1796166158,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.7",
-          "publishTimestamp": 1796164966,
+          "publishTimestamp": 1796165124,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.6",
-          "publishTimestamp": 1796164500,
+          "publishTimestamp": 1796164709,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.5",
-          "publishTimestamp": 1796162766,
+          "publishTimestamp": 1796163154,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.4",
-          "publishTimestamp": 1796123856,
+          "publishTimestamp": 1796123972,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.3",
-          "publishTimestamp": 1796094873,
+          "publishTimestamp": 1796123673,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.2",
-          "publishTimestamp": 1796093517,
+          "publishTimestamp": 1796122317,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.1",
-          "publishTimestamp": 1796093133,
+          "publishTimestamp": 1796121933,
           "source": {
             "type": "npm"
           }
         },
         {
           "version": "0.6.0",
-          "publishTimestamp": 1796076962,
+          "publishTimestamp": 1796105762,
           "source": {
             "type": "npm"
           }
