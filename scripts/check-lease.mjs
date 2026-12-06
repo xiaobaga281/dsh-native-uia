@@ -25,7 +25,7 @@ function fakeIndicator() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// --- 1 + 2: observation-only run survives a gap far longer than the old 90 s lease -------------
+// --- 1 + 2: observation-only run survives a gap far longer than the lease window -------------
 {
   const indicator = fakeIndicator();
   // Tiny timings so the test runs in milliseconds: lease 300 ms, beat 60 ms — the same ratios as

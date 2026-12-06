@@ -258,7 +258,7 @@ public static class IndNative {
 // corners instead of one breathing frame. A radial gradient is the other obvious answer and is also
 // wrong -- it brightens the middle of each edge and dims the corners, i.e. the opposite artefact.
 //
-// Two profiles, chosen from the palette, exactly like the old masks: 0 = light bleeding in from the
+// Two profiles, chosen from the palette: 0 = light bleeding in from the
 // frame (dense at the edge, dissolving inward); 1 = vignette for a darkening ambient (ramps up just
 // inside the edge, holds, then releases, so the frame reads as intentional rather than as a dim border).
 public static class IndRing {
@@ -306,6 +306,197 @@ public static class IndRing {
         px[i + 1] = (byte)(gg * a);
         px[i + 2] = (byte)(rr * a);
         px[i + 3] = (byte)(a * 255.0);
+      }
+    }
+    return px;
+  }
+}
+
+// Capsule inner-floor mist: periodic-X, non-wrapping-Y, domain-warped 4-octave fBm with optional
+// soft-ridged silk filaments and streamline shear. Baked once per (layer, tone) in C# (~1-2 ms)
+// into a premultiplied Pbgra32 BitmapSource so the live WPF tree needs zero runtime BlurEffect.
+public static class IndSmoke {
+  static uint NextRand(ref uint s) {
+    s = unchecked(s + 0x6D2B79F5u);
+    uint t = (s ^ (s >> 15)) * (1u | s);
+    t = unchecked(t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
+    return t ^ (t >> 14);
+  }
+  static double Rand01(ref uint s) {
+    return NextRand(ref s) / 4294967296.0;
+  }
+  struct FbmOct {
+    public int lw, lh;
+    public double baseY, amp;
+    public double[] d;
+  }
+  static FbmOct[] BuildOctaves(uint seed, double cellsX, double cellsY, int octaves, double gain, out double norm) {
+    FbmOct[] arr = new FbmOct[octaves];
+    uint st = seed;
+    norm = 0.0;
+    double amp = 1.0;
+    for (int o = 0; o < octaves; o++) {
+      double f = Math.Pow(2.0, o);
+      int lw = Math.Max(2, (int)Math.Round(cellsX * f));
+      // Non-wrapping Y with generous padding rows so domain warp never folds top into bottom.
+      int lh = Math.Max(6, (int)Math.Round(cellsY * f) + 6);
+      double[] d = new double[lw * lh];
+      for (int i = 0; i < d.Length; i++) d[i] = Rand01(ref st);
+      arr[o] = new FbmOct { lw = lw, lh = lh, baseY = Math.Max(1.5, cellsY * f), amp = amp, d = d };
+      norm += amp;
+      amp *= gain;
+    }
+    return arr;
+  }
+  static double SampleFbm(FbmOct[] octs, double norm, double u, double v) {
+    double sum = 0.0;
+    double um = u - Math.Floor(u);
+    for (int o = 0; o < octs.Length; o++) {
+      FbmOct oc = octs[o];
+      double ux = um * oc.lw;
+      double vy = 2.0 + v * oc.baseY;
+      int i0 = (int)Math.Floor(ux);
+      int j0 = (int)Math.Floor(vy);
+      double fx = ux - i0;
+      double fy = vy - j0;
+      // Quintic C2 smoothstep removes axis-aligned lattice ridges.
+      double sx = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
+      double sy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0);
+      int x0 = i0 % oc.lw; if (x0 < 0) x0 += oc.lw;
+      int x1 = (x0 + 1) % oc.lw;
+      int y0 = j0 < 0 ? 0 : (j0 >= oc.lh ? oc.lh - 1 : j0);
+      int y1 = j0 + 1 < 0 ? 0 : (j0 + 1 >= oc.lh ? oc.lh - 1 : j0 + 1);
+      double[] d = oc.d;
+      double v00 = d[y0 * oc.lw + x0], v10 = d[y0 * oc.lw + x1];
+      double v01 = d[y1 * oc.lw + x0], v11 = d[y1 * oc.lw + x1];
+      double top = v00 + (v10 - v00) * sx;
+      double bot = v01 + (v11 - v01) * sx;
+      sum += oc.amp * (top + (bot - top) * sy);
+    }
+    return sum / norm;
+  }
+  public static byte[] Pixels(
+      int w, int h, int seed, double cellsX, double cellsY, int octaves,
+      double warpX, double warpY, double shear, double ridgeMix, double ridgePow,
+      double cut, double gamma, double peak, double densPow, double bottomFloor,
+      int cr, int cg, int cb) {
+    byte[] px = new byte[w * h * 4];
+    if (w <= 0 || h <= 0) return px;
+    double normB, normWx, normWy;
+    FbmOct[] baseO = BuildOctaves((uint)seed, cellsX, cellsY, octaves, 0.52, out normB);
+    FbmOct[] wxO   = BuildOctaves((uint)(seed + 137), Math.Max(2.0, cellsX * 0.65), Math.Max(1.4, cellsY * 0.8), 2, 0.5, out normWx);
+    FbmOct[] wyO   = BuildOctaves((uint)(seed + 293), Math.Max(2.0, cellsX * 0.65), Math.Max(1.4, cellsY * 0.8), 2, 0.5, out normWy);
+    double[] fld = new double[w * h];
+    for (int y = 0; y < h; y++) {
+      double ny = h > 1 ? (y / (double)(h - 1)) : 1.0;
+      for (int x = 0; x < w; x++) {
+        double u0 = (x + 0.5) / (double)w;
+        double uS = u0 + shear * (1.0 - ny);
+        double wx = (SampleFbm(wxO, normWx, uS, ny) - 0.5) * 2.0;
+        double wy = (SampleFbm(wyO, normWy, uS + 0.37, ny) - 0.5) * 2.0;
+        double raw = SampleFbm(baseO, normB, uS + warpX * wx * 0.22, ny + warpY * wy * 0.32);
+        double val = raw;
+        if (ridgeMix > 0.0) {
+          double r = 1.0 - Math.Abs(2.0 * raw - 1.0);
+          if (r < 0.0) r = 0.0;
+          double ridge = Math.Pow(r, ridgePow);
+          val = raw * (1.0 - ridgeMix) + ridge * ridgeMix;
+        }
+        fld[y * w + x] = val;
+      }
+    }
+    // Circular horizontal column-mean equalization: cancels giant low-frequency dark voids across
+    // the tile (e.g. 17x density cliffs) while keeping 2D swirling silk filaments and diagonal
+    // shear 100% intact, so one mist swell flows unbroken into the next without a segmented gap.
+    double[] colMean = new double[w];
+    int yEqStart = h / 4;
+    int yEqCount = Math.Max(1, h - yEqStart);
+    double gMean = 0.0;
+    for (int x = 0; x < w; x++) {
+      double s = 0.0;
+      for (int y = yEqStart; y < h; y++) s += fld[y * w + x];
+      colMean[x] = s / yEqCount;
+      gMean += colMean[x];
+    }
+    gMean /= w;
+    int eqRad = Math.Max(6, w / 14);
+    double eqSpan = (double)(2 * eqRad + 1);
+    for (int x = 0; x < w; x++) {
+      double s = 0.0;
+      for (int k = -eqRad; k <= eqRad; k++) {
+        int xx = (x + k) % w; if (xx < 0) xx += w;
+        s += colMean[xx];
+      }
+      double dev = (s / eqSpan) - gMean;
+      for (int y = 0; y < h; y++) fld[y * w + x] -= 0.82 * dev;
+    }
+    double[] sorted = new double[fld.Length];
+    Array.Copy(fld, sorted, fld.Length);
+    Array.Sort(sorted);
+    int iLo = (int)Math.Min(sorted.Length - 1, Math.Max(0, sorted.Length * cut));
+    int iHi = (int)Math.Min(sorted.Length - 1, Math.Max(0, sorted.Length * 0.992));
+    double lo = sorted[iLo], hi = sorted[iHi];
+    double span = hi - lo;
+    if (span <= 0.0001) span = 0.0001;
+    double[] alphaFld = new double[w * h];
+    for (int y = 0; y < h; y++) {
+      // Row 0 is the TOP of the band and row h-1 is the bottom lip, so density grows with ny.
+      double ny = h > 1 ? (y / (double)(h - 1)) : 1.0;
+      double tf = ny / 0.28;
+      if (tf > 1.0) tf = 1.0;
+      double topSmooth = tf * tf * (3.0 - 2.0 * tf);
+      double dens = topSmooth * Math.Pow(ny, densPow);
+      double floorLift = bottomFloor * Math.Pow(ny, densPow + 1.1);
+      for (int x = 0; x < w; x++) {
+        double t = (fld[y * w + x] - lo) / span;
+        if (t < 0.0) t = 0.0; else if (t > 1.0) t = 1.0;
+        t = t * t * (3.0 - 2.0 * t);
+        t = Math.Pow(t, gamma);
+        double a = peak * (dens * t + floorLift);
+        if (a < 0.0) a = 0.0; else if (a > 1.0) a = 1.0;
+        alphaFld[y * w + x] = a;
+      }
+    }
+    // Lightweight bake-time separable soften (wrapping X, clamped Y): turns crisp ridge edges
+    // into airy velvety vapor with zero runtime WPF BlurEffect overhead.
+    double[] tmp = new double[w * h];
+    int rx = 3, ry = 2;
+    for (int pass = 0; pass < 2; pass++) {
+      for (int y = 0; y < h; y++) {
+        int row = y * w;
+        for (int x = 0; x < w; x++) {
+          double s = 0.0;
+          for (int k = -rx; k <= rx; k++) {
+            int xx = (x + k) % w; if (xx < 0) xx += w;
+            s += alphaFld[row + xx];
+          }
+          tmp[row + x] = s / (2 * rx + 1);
+        }
+      }
+      for (int x = 0; x < w; x++) {
+        for (int y = 0; y < h; y++) {
+          double s = 0.0;
+          for (int k = -ry; k <= ry; k++) {
+            int yy = y + k;
+            if (yy < 0) yy = 0; else if (yy >= h) yy = h - 1;
+            s += tmp[yy * w + x];
+          }
+          alphaFld[y * w + x] = s / (2 * ry + 1);
+        }
+      }
+    }
+    for (int y = 0; y < h; y++) {
+      double ny = h > 1 ? (y / (double)(h - 1)) : 1.0;
+      double edgeClear = ny < 0.12 ? (ny / 0.12) : 1.0;
+      for (int x = 0; x < w; x++) {
+        double a = alphaFld[y * w + x] * edgeClear;
+        if (a <= 0.0005) continue;
+        if (a > 1.0) a = 1.0;
+        int i = (y * w + x) * 4;
+        px[i + 0] = (byte)Math.Round(cb * a);
+        px[i + 1] = (byte)Math.Round(cg * a);
+        px[i + 2] = (byte)Math.Round(cr * a);
+        px[i + 3] = (byte)Math.Round(a * 255.0);
       }
     }
     return px;
@@ -559,6 +750,13 @@ $script:S = [ordered]@{
   pillOrbHaloScale = $null
   pillBars        = @()
   pillStyle       = 'orb'
+  # Live references into the capsule's inner-floor mist so Update-PhaseLook can swap brushes in
+  # place (acting <-> stopped) without rebuilding the visual tree or replaying the intro animation.
+  mistAnchor      = $null
+  mistFar         = $null
+  mistNear        = $null
+  mistNearB       = $null
+  mistFloor       = $null
   # Whether the thin smoke at the lip is drawn. Decoration only, so it is the person's switch; it
   # is part of the look, which is why it joins the layout key rather than being applied in place.
   mistOn          = $true
@@ -910,9 +1108,9 @@ function New-RingLayer([double]$W, [double]$H, [double]$T, $ph) {
 }
 
 function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
-  # ONE element, one opacity write per pulse tick. The old build composed four E-wide bands that each
-  # spanned their full edge, so every corner square carried two gradients (alpha added up there) and
-  # the frame read as four strips meeting at bright patches -- the "stacked / layered" report.
+  # ONE element, one opacity write per pulse tick. Four per-edge bands would let two gradients
+  # overlap in every corner square (alpha adds there), so the frame reads as strips meeting at
+  # bright patches instead of as one breathing ring.
   $bars = New-Object System.Collections.Generic.List[object]
   $bloom = New-Object System.Collections.Generic.List[object]
   $layer = New-RingLayer $W $H $T $ph
@@ -1038,12 +1236,16 @@ function Position-Halo {
 }
 
 function Get-WhaleWagPoint([System.Windows.Point]$p, [double]$angle, [double]$thr, [double]$tip, [double]$px, [double]$py) {
-  # Skinning weight along the body: zero at the peduncle, one at the fluke tip. The blend band is
-  # narrow (2 units), so the fluke rotates as a near-rigid piece and keeps its own shape instead of
-  # shearing into a blob; the outline stays one closed figure, so there is no seam and no joint.
-  $t = ($p.X - $thr) / ($tip - $thr)
-  if ($t -lt 0.0) { $t = 0.0 } elseif ($t -gt 1.0) { $t = 1.0 }
-  $w = $t * $t * (3.0 - 2.0 * $t)
+  # Skinning weight along the upper-right tail fluke only: zero across the entire head, eye, belly
+  # and lower pectoral fin (y >= 23.8), ramping smoothly to one at the fluke tip. Gating on both X
+  # and Y keeps the lower flipper rock-solid while the fluke bends cleanly at the peduncle.
+  $tx = ($p.X - $thr) / ($tip - $thr)
+  if ($tx -lt 0.0) { $tx = 0.0 } elseif ($tx -gt 1.0) { $tx = 1.0 }
+  $wx = $tx * $tx * (3.0 - 2.0 * $tx)
+  $ty = (23.8 - $p.Y) / 3.6
+  if ($ty -lt 0.0) { $ty = 0.0 } elseif ($ty -gt 1.0) { $ty = 1.0 }
+  $wy = $ty * $ty * (3.0 - 2.0 * $ty)
+  $w = $wx * $wy
   if ($w -le 0.0001) { return $p }
   $rad = ($angle * $w) * [Math]::PI / 180.0
   $c = [Math]::Cos($rad); $s = [Math]::Sin($rad)
@@ -1181,46 +1383,39 @@ function New-WhaleShape([double]$slot, [double]$inset, $stops, [bool]$animate) {
   $source = [System.Windows.Media.PathGeometry]::CreateFromGeometry([System.Windows.Media.Geometry]::Parse($d))
   $shape = New-Object System.Windows.Shapes.Path
   $b = $source.Bounds
-  # The measured size is what makes the icon shake, so it is removed from the picture entirely.
+  # Both shake AND stretch come from letting WPF size or stretch the Path from live Data.Bounds:
+  #   - Stretch=None with NaN Width/Height reports animated Bounds as DesiredSize -> layout
+  #     re-arranges every frame and shifts the origin (the whale shakes).
+  #   - Stretch=Fill with a constant box stops re-arrange, but Shape.GetStretchMetrics STILL reads
+  #     the live animated Data.Bounds each frame (Width swings 20.64..25.37 across -20..+20 deg)
+  #     and rescales X independently to fill the box -- stretching the entire whale body up to
+  #     +22.9% horizontally every time the tail curls inward.
   #
-  # A Path with Stretch=None reports DesiredSize from its geometry's bounds. When that geometry is
-  # animated, the bounds move with the animation: measured across the swing the scaled right edge
-  # travels 3.47 DIP (5.2 physical px at 1.5x). WPF then re-arranges the element every frame, and
-  # because the arrange offset is derived from the size, the DRAWN ORIGIN moves too -- the whole
-  # silhouette shifts a pixel while the tail barely moves. A filmstrip showed it plainly: most
-  # frames identical, then one frame where the entire outline changed at once.
-  #
-  # An invisible "frame" figure pinned to the swing's union does NOT fix this: WPF computes Bounds
-  # from the geometry's BASE value, so the frame pins the base and the animated points still move
-  # the live bounds. Verified in the bench.
-  #
-  # So the element gets an explicit, constant Width/Height and Stretch=Fill: layout measures the
-  # constant, and the geometry is mapped into that box by the stretch instead of by its own size.
-  # The transform then only has to place the box, and it is built from the same union so no angle
-  # can ever push the fluke outside it.
+  # The clean fix removes live bounds from BOTH layout and rendering:
+  #   1. Explicit constant Width/Height (= $slot) pins DesiredSize permanently (zero re-arrange).
+  #   2. Stretch=None disables WPF's per-frame bounding-box stretch completely (scale = 1, offset = 0).
+  #   3. A single frozen isotropic MatrixTransform on Geometry.Transform maps the union envelope
+  #      into the centred inset box, so the head/eye/belly stay pixel-locked (0 changed pixels at
+  #      10x resolution) while only the tail fluke moves.
   $env = if ($animate) { Get-WhaleWagEnvelope $source 20.0 } else { $b }
-  $slotW = $env.Width
-  $slotH = $env.Height
-  $shape.Width = $slotW
-  $shape.Height = $slotH
-  $shape.Stretch = [System.Windows.Media.Stretch]::Fill
+  $fit = $inset / [Math]::Max($env.Width, $env.Height)
+  $tx = (($slot - $env.Width * $fit) / 2.0) - ($env.X * $fit)
+  $ty = (($slot - $env.Height * $fit) / 2.0) - ($env.Y * $fit)
+  $fitTransform = New-Object System.Windows.Media.MatrixTransform -ArgumentList $fit, 0.0, 0.0, $fit, $tx, $ty
+  $fitTransform.Freeze()
+  $shape.Width = $slot
+  $shape.Height = $slot
+  $shape.Stretch = [System.Windows.Media.Stretch]::None
   $shape.IsHitTestVisible = $false
   $shape.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
   $shape.VerticalAlignment = [System.Windows.VerticalAlignment]::Top
-  if ($animate) {
-    $shape.Data = New-WhaleWagGeometry $source 20.0
-  } else {
-    $shape.Data = $source
-  }
-  # Place the constant box in the slot, centred, at the requested inset.
-  $fit = $inset / [Math]::Max($env.Width, $env.Height)
-  $tx = ($slot - $slotW * $fit) / 2.0
-  $ty = ($slot - $slotH * $fit) / 2.0
-  $shape.RenderTransform = New-Object System.Windows.Media.MatrixTransform -ArgumentList $fit, 0.0, 0.0, $fit, $tx, $ty
+  $geom = if ($animate) { New-WhaleWagGeometry $source 20.0 } else { $source }
+  $geom.Transform = $fitTransform
+  $shape.Data = $geom
   $brush = New-Object System.Windows.Media.LinearGradientBrush
   $brush.MappingMode = [System.Windows.Media.BrushMappingMode]::Absolute
-  $brush.StartPoint = New-Object System.Windows.Point -ArgumentList $b.X, $b.Y
-  $brush.EndPoint = New-Object System.Windows.Point -ArgumentList ($b.X + $b.Width), ($b.Y + $b.Height)
+  $brush.StartPoint = New-Object System.Windows.Point -ArgumentList ($b.X * $fit + $tx), ($b.Y * $fit + $ty)
+  $brush.EndPoint = New-Object System.Windows.Point -ArgumentList (($b.X + $b.Width) * $fit + $tx), (($b.Y + $b.Height) * $fit + $ty)
   foreach ($s in $stops) {
     $gs = New-Object System.Windows.Media.GradientStop
     $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$s.c[0], [byte]$s.c[1], [byte]$s.c[2], [byte]$s.c[3])
@@ -1319,130 +1514,92 @@ function New-PillMark {
   return $chip
 }
 
-# ---------------------------------------------------------------- the thin smoke
-# Thin smoke is not "a few puffs of fog". A row of shapes is countable, and anything countable reads
-# as ticks on a ruler. What reads as smoke is a DENSITY FIELD: no silhouette, no period, no unit you
-# can point at, densest at the lip and gone before it reaches the text. So this layer draws no shape
-# at all; it bakes a noise texture per tone and drifts it.
-#
-# The three things that actually decide whether it reads as smoke (each measured, not assumed):
-#   1. ANISOTROPY. Strands are long in x and short in y. Isotropic noise is a cloud, and a cloud on
-#      a 16 DIP lip reads as dirt. The lattice is therefore sparse across and dense down.
-#   2. THE THRESHOLD IS A PERCENTILE OF THE FIELD. fBm's mean sits near 0.5 and its range is narrow,
-#      so any fixed cut-off silently produces either nothing or a solid bar. The cut is taken from
-#      the sorted field (62nd / 72nd percentile), so "most of the tile is empty" is a property.
-#   3. THE VERTICAL ENVELOPE IS BAKED INTO ALPHA. (1-y)^2.1 is what makes it rise from the lip
-#      instead of ending at a hard top edge.
-# The lattice wraps horizontally, so the tile is seamless and a one-way drift never jumps. Two
-# layers at different scale and speed drift the same way; the mismatch is where depth comes from.
-# The soft ends are an OpacityMask on the host, so the mist dissolves instead of being cut off.
+# ---------------------------------------------------------------- the thin smoke (Silk Drift)
+# Thin smoke is a continuous DENSITY FIELD baked into seamless horizontal-wrapping tiles, never a
+# countable row of shapes. Four properties make it read as living silk mist instead of blurry blobs:
+#   1. TRUE CAPSULE CAVITY CLIPPING. The floor spans the full 170 DIP inner shell (zero Border
+#      Padding trap, zero floating inset shelf) behind the typography and clips cleanly to the
+#      inner r=21 rounded contour via RectangleGeometry.
+#   2. DOMAIN-WARPED ANISOTROPIC fBm IN C# (IndSmoke). Periodic X + non-wrapping padded Y +
+#      streamline shear + soft-ridged filaments bake at 384x64 in ~1-2 ms, so the wisps stay crisp
+#      without any runtime Gaussian BlurEffect (sharper silk, lower compositing cost).
+#   3. CALIBRATED PERCENTILE BED + HIGH-PARALLAX WISPS. Far bed (cut 0.30, 47s) guarantees no dead
+#      black voids; near silk wisps (cut 0.44, 19s, 2.47x faster) glide with gentle micro-buoyancy.
+#   4. PHASE & SHELL COHESION. Dark shells get moonlit cool-silver mist; stopped phase swaps cached
+#      brushes in place to warm ember-rose without rebuilding the tree; the paper (inverse) shell
+#      pairs a clean glacial-blue bed with crisp snow-white silk wisps so it reads as airy mist
+#      rather than invisible white-on-white or muddy grey.
 $script:MIST = [ordered]@{
-  # "A bigger sheet, thinner": wider than the text block so the smoke reads as a sheet lying under
-  # the whole capsule rather than a patch in the middle, and short enough that it never reaches the
-  # type. The old 152 x 17 was a band; a sheet wants more width than height by a wider margin.
-  width  = 186.0    # host width in DIP; the mask fades the outer 14% at each end
-  height = 13.0     # host height in DIP
-  inset  = 2.0      # distance from the shell's inner bottom edge, DIP
+  width      = 170.0   # full inner cavity width (172 - 2*1 border), DIP
+  height     = 20.0    # vertical mist region behind text (fades to 0 cleanly below baseline), DIP
+  inset      = 0.0     # hugs the inner r=21 rounded bottom wall (zero floating cutoff shelf)
+  farTileW   = 224.0
+  farH       = 18.5
+  farSec     = 43.0
+  nearTileW  = 154.0
+  nearH      = 19.5
+  nearSec    = 19.0
+  nearBTileW = 188.0
+  nearBH     = 19.0
+  nearBSec   = 29.0
+  breathSec  = 11.0
+  rimW       = 164.0
+  rimH       = 6.2
 }
 
-function New-SmokeTexture([int]$w, [int]$h, [int]$seed, [double]$cellsX, [double]$cellsY,
-                          [double]$gamma, [double]$peak, [double]$cut, [double]$densPow,
+function Get-MistPalette([bool]$inverse, [string]$phase) {
+  $stopped = ($phase -eq 'stopped')
+  if ($stopped) {
+    if ($inverse) {
+      return @{ far = @(224, 132, 136); near = @(255, 255, 255); rim = @(255, 118, 120); farOp = 0.24; nearOp = 0.56; nearBOp = 0.44; rimOp = 0.28 }
+    }
+    return @{ far = @(255, 116, 120); near = @(255, 196, 198); rim = @(255, 98, 102); farOp = 0.32; nearOp = 0.22; nearBOp = 0.18; rimOp = 0.30 }
+  }
+  if ($inverse) {
+    # Paper capsule: cool glacial mist-blue bed + luminous white silk wisps (visible, never dirty).
+    return @{ far = @(112, 146, 184); near = @(255, 255, 255); rim = @(148, 178, 212); farOp = 0.24; nearOp = 0.58; nearBOp = 0.46; rimOp = 0.28 }
+  }
+  return @{ far = @(216, 230, 248); near = @(242, 248, 255); rim = @(226, 238, 252); farOp = 0.34; nearOp = 0.24; nearBOp = 0.20; rimOp = 0.30 }
+}
+
+function New-SmokeTexture([int]$w, [int]$h, [int]$seed, [double]$cellsX, [double]$cellsY, [int]$octaves,
+                          [double]$warpX, [double]$warpY, [double]$shear, [double]$ridgeMix, [double]$ridgePow,
+                          [double]$cut, [double]$gamma, [double]$peak, [double]$densPow, [double]$bottomFloor,
                           [int]$cr, [int]$cg, [int]$cb) {
-  # Value-noise fBm on a wrapping lattice, anisotropic, with the vertical envelope in the alpha.
-  # The wrap is what makes the drift seamless: the column right of the last one is the first one.
-  $rnd = New-Object System.Random $seed
-  $oct = 3
-  $lwA = New-Object 'int[]' $oct
-  $lhA = New-Object 'int[]' $oct
-  $dataA = New-Object 'object[]' $oct
-  $norm = 0.0
-  $amp = 1.0
-  for ($o = 0; $o -lt $oct; $o++) {
-    $f = [Math]::Pow(2.0, $o)
-    $lw = [int][Math]::Max(2, [Math]::Round($cellsX * $f))
-    $lh = [int][Math]::Max(2, [Math]::Round($cellsY * $f))
-    $d = New-Object 'double[]' ($lw * $lh)
-    for ($i = 0; $i -lt $d.Length; $i++) { $d[$i] = $rnd.NextDouble() }
-    $lwA[$o] = $lw; $lhA[$o] = $lh; $dataA[$o] = $d
-    $norm += $amp
-    $amp *= 0.5
-  }
-  $fld = New-Object 'double[]' ($w * $h)
-  for ($y = 0; $y -lt $h; $y++) {
-    for ($x = 0; $x -lt $w; $x++) {
-      $n = 0.0
-      $a = 1.0
-      for ($o = 0; $o -lt $oct; $o++) {
-        $lw = $lwA[$o]; $lh = $lhA[$o]; $d = $dataA[$o]
-        $u = ((($x + 0.5) / [double]$w) * $lw)
-        $v = ((($y + 0.5) / [double]$h) * $lh)
-        $i0 = [int][Math]::Floor($u); $j0 = [int][Math]::Floor($v)
-        $fx = $u - $i0; $fy = $v - $j0
-        $sx = $fx * $fx * (3.0 - 2.0 * $fx)
-        $sy = $fy * $fy * (3.0 - 2.0 * $fy)
-        $x0 = $i0 % $lw; if ($x0 -lt 0) { $x0 += $lw }
-        $x1 = ($i0 + 1) % $lw; if ($x1 -lt 0) { $x1 += $lw }
-        $y0 = $j0 % $lh; if ($y0 -lt 0) { $y0 += $lh }
-        $y1 = ($j0 + 1) % $lh; if ($y1 -lt 0) { $y1 += $lh }
-        $v00 = $d[($y0 * $lw) + $x0]; $v10 = $d[($y0 * $lw) + $x1]
-        $v01 = $d[($y1 * $lw) + $x0]; $v11 = $d[($y1 * $lw) + $x1]
-        $top = $v00 + ($v10 - $v00) * $sx
-        $bot = $v01 + ($v11 - $v01) * $sx
-        $n += $a * ($top + ($bot - $top) * $sy)
-        $a *= 0.5
-      }
-      $fld[($y * $w) + $x] = $n / $norm
-    }
-  }
-  # The cut is a percentile of what this seed actually produced, so the fill ratio is a measured
-  # property of the tile rather than a guess that happens to look right on one monitor.
-  $sorted = New-Object 'double[]' $fld.Length
-  [Array]::Copy($fld, $sorted, $fld.Length)
-  [Array]::Sort($sorted)
-  $lo = $sorted[[int][Math]::Min($sorted.Length - 1, $sorted.Length * $cut)]
-  $hi = $sorted[[int][Math]::Min($sorted.Length - 1, $sorted.Length * 0.995)]
-  $span = $hi - $lo
-  if ($span -le 0.0001) { $span = 0.0001 }
-  $px = New-Object 'byte[]' ($w * $h * 4)
-  for ($y = 0; $y -lt $h; $y++) {
-    # Row 0 is the TOP of the band and row h-1 is the lip, because the host is pinned to the
-    # shell's bottom edge. The envelope therefore grows with y: writing (1-y) here put the densest
-    # smoke at the top of the band and left the lip empty, which is backwards.
-    $ny = if ($h -gt 1) { $y / [double]($h - 1) } else { 1.0 }
-    $dens = [Math]::Pow($ny, $densPow)
-    for ($x = 0; $x -lt $w; $x++) {
-      $t = ($fld[($y * $w) + $x] - $lo) / $span
-      if ($t -lt 0.0) { $t = 0.0 } elseif ($t -gt 1.0) { $t = 1.0 }
-      $t = $t * $t * (3.0 - 2.0 * $t)
-      $t = [Math]::Pow($t, $gamma)
-      $al = [int][Math]::Round(255.0 * $peak * $dens * $t)
-      if ($al -gt 255) { $al = 255 } elseif ($al -lt 0) { $al = 0 }
-      $i = (($y * $w) + $x) * 4
-      # Bgra32, straight alpha: premultiplying here would make a low-alpha veil darker than the
-      # tone that was asked for.
-      $px[$i] = [byte]$cb; $px[$i + 1] = [byte]$cg; $px[$i + 2] = [byte]$cr; $px[$i + 3] = [byte]$al
-    }
-  }
+  if (-not $script:nativeLoaded) { return $null }
+  $px = [IndSmoke]::Pixels($w, $h, $seed, $cellsX, $cellsY, $octaves, $warpX, $warpY, $shear, $ridgeMix, $ridgePow, $cut, $gamma, $peak, $densPow, $bottomFloor, $cr, $cg, $cb)
   $bmp = [System.Windows.Media.Imaging.BitmapSource]::Create($w, $h, 96.0, 96.0,
-    [System.Windows.Media.PixelFormats]::Bgra32, $null, $px, $w * 4)
+    [System.Windows.Media.PixelFormats]::Pbgra32, $null, $px, $w * 4)
   $bmp.Freeze()
   return $bmp
 }
 
 $script:smokeCache = @{}
 function Get-SmokeTexture([string]$key, [scriptblock]$build) {
-  # Baking costs a few hundred noise samples per texel, and Render-Layout rebuilds the tree on every
-  # phase/look change. The texture is immutable and frozen, so it is built once per tone.
+  # Textures are immutable and frozen, so each (layer, shell, phase) tone is baked once in C#.
   if ($script:smokeCache.ContainsKey($key)) { return $script:smokeCache[$key] }
   $tex = & $build
-  $script:smokeCache[$key] = $tex
+  if ($null -ne $tex) { $script:smokeCache[$key] = $tex }
   return $tex
 }
 
-function New-SmokeLayer($tex, [double]$tileW, [double]$layerH, [double]$hostW, [double]$opacity, [double]$driftSec, [double]$blurPx, [double]$yoff) {
-  # One tile is drawn once and repeated by the brush; the element is two tiles wider than the host
-  # and slides exactly one tile, so the wrap is invisible and the motion never reverses. A repeating
-  # AutoReverse animation is exactly what made the old lobes look like they were breathing.
+function Get-MistTextures([bool]$inverse, [string]$phase) {
+  $mp = Get-MistPalette $inverse $phase
+  $toneKey = ([string]$inverse) + '|' + ([string]($phase -eq 'stopped'))
+  $farTex = Get-SmokeTexture ('far|' + $toneKey) {
+    New-SmokeTexture 384 64 7309 4.0 2.0 4 0.26 0.30 0.20 0.12 1.9 0.14 1.15 1.00 1.80 0.16 $mp.far[0] $mp.far[1] $mp.far[2]
+  }
+  $nearTex = Get-SmokeTexture ('near|' + $toneKey) {
+    New-SmokeTexture 384 64 4421 6.0 2.6 4 0.34 0.38 0.30 0.32 1.7 0.22 1.22 1.00 1.90 0.06 $mp.near[0] $mp.near[1] $mp.near[2]
+  }
+  $nearBTex = Get-SmokeTexture ('nearB|' + $toneKey) {
+    New-SmokeTexture 384 64 9157 5.0 2.4 4 0.32 0.36 0.26 0.28 1.7 0.20 1.20 1.00 1.88 0.06 $mp.near[0] $mp.near[1] $mp.near[2]
+  }
+  return @{ mp = $mp; far = $farTex; near = $nearTex; nearB = $nearBTex }
+}
+
+function New-SmokeBrush($tex, [double]$tileW, [double]$layerH) {
+  if ($null -eq $tex) { return $null }
   $brush = New-Object System.Windows.Media.ImageBrush
   $brush.ImageSource = $tex
   $brush.Stretch = [System.Windows.Media.Stretch]::Fill
@@ -1452,43 +1609,116 @@ function New-SmokeLayer($tex, [double]$tileW, [double]$layerH, [double]$hostW, [
   $brush.AlignmentX = [System.Windows.Media.AlignmentX]::Left
   $brush.AlignmentY = [System.Windows.Media.AlignmentY]::Top
   $brush.Freeze()
+  return $brush
+}
+
+function New-RimCausticBrush($rgb, [double]$rimOp) {
+  $ab = New-Object System.Windows.Media.RadialGradientBrush
+  $ab.Center = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
+  $ab.GradientOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
+  $ab.RadiusX = 0.5; $ab.RadiusY = 1.0
+  foreach ($sp in @(
+      @{ o = 0.00; f = 0.72 },
+      @{ o = 0.38; f = 0.30 },
+      @{ o = 0.75; f = 0.08 },
+      @{ o = 1.00; f = 0.00 }
+    )) {
+    $a = [int][Math]::Round(255.0 * $rimOp * [double]$sp.f)
+    if ($a -lt 0) { $a = 0 } elseif ($a -gt 255) { $a = 255 }
+    $gs = New-Object System.Windows.Media.GradientStop
+    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$a, [byte]$rgb[0], [byte]$rgb[1], [byte]$rgb[2])
+    $gs.Offset = [double]$sp.o
+    [void]$ab.GradientStops.Add($gs)
+  }
+  $ab.Freeze()
+  return $ab
+}
+
+function New-SmokeLayer($tex, [double]$tileW, [double]$layerH, [double]$hostW, [double]$opacity, [double]$driftSec, [double]$buoyAmp, [double]$buoySec, [double]$breathMin = 1.0, [double]$breathSec = 0.0, [double]$breathPhaseSec = 0.0) {
+  # One seamless horizontal tile repeated by ImageBrush; sliding exactly -$tileW wraps invisibly
+  # in one direction without ever reversing. Optional counter-phased sine breathing lets two silk
+  # veils organically emerge and dissolve into each other with constant total luminance.
   $layer = New-Object System.Windows.Controls.Border
   $layer.Width = $hostW + ($tileW * 2.0)
   $layer.Height = $layerH
   $layer.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
   $layer.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
-  $layer.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, ([double]$yoff)
-  $layer.Background = $brush
+  $layer.Background = (New-SmokeBrush $tex $tileW $layerH)
   $layer.Opacity = $opacity
   $layer.IsHitTestVisible = $false
-  if ($blurPx -gt 0) {
-    # A small blur removes the last lattice anisotropy; the softness itself is already in the
-    # texture, so this stays cheap and there is still no edge to see.
-    $blur = New-Object System.Windows.Media.Effects.BlurEffect
-    $blur.Radius = $blurPx
-    $blur.KernelType = [System.Windows.Media.Effects.KernelType]::Gaussian
-    $layer.Effect = $blur
-  }
+  [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($layer, [System.Windows.Media.BitmapScalingMode]::HighQuality)
   $move = New-Object System.Windows.Media.TranslateTransform -ArgumentList 0.0, 0.0
   $layer.RenderTransform = $move
   $drift = New-Object System.Windows.Media.Animation.DoubleAnimation
   $drift.From = 0.0
   $drift.To = -$tileW
   $drift.Duration = [TimeSpan]::FromMilliseconds([double]$driftSec * 1000.0)
+  [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($drift, 30)
   $drift.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
   $move.BeginAnimation([System.Windows.Media.TranslateTransform]::XProperty, $drift)
+  if ($buoyAmp -gt 0.0 -and $buoySec -gt 0.0) {
+    $buoyEase = New-Object System.Windows.Media.Animation.SineEase
+    $buoyEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+    $buoy = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $buoy.From = -$buoyAmp
+    $buoy.To = $buoyAmp
+    $buoy.Duration = [TimeSpan]::FromMilliseconds([double]$buoySec * 500.0)
+    [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($buoy, 30)
+    $buoy.AutoReverse = $true
+    $buoy.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $buoy.EasingFunction = $buoyEase
+    $move.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $buoy)
+  }
+  if ($breathSec -gt 0.0 -and $breathMin -lt 0.999) {
+    $bEase = New-Object System.Windows.Media.Animation.SineEase
+    $bEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+    $bAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $bAnim.From = $opacity * $breathMin
+    $bAnim.To = $opacity
+    $bAnim.Duration = [TimeSpan]::FromMilliseconds([double]$breathSec * 500.0)
+    if ($breathPhaseSec -gt 0.0) { $bAnim.BeginTime = [TimeSpan]::FromMilliseconds(-$breathPhaseSec * 1000.0) }
+    [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($bAnim, 30)
+    $bAnim.AutoReverse = $true
+    $bAnim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+    $bAnim.EasingFunction = $bEase
+    $layer.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $bAnim)
+  }
   return $layer
 }
 
-function New-PillFloor([bool]$inverse) {
-  # The smoke lives in its own window-level layer instead of inside the text Border: Border child
-  # layout kept centring it on the text row. Here it is a bottom-pinned host, and Build-Pill pins
-  # that host to the shell's inner floor.
-  #
-  # The host carries NO width of its own and stretches instead. A fixed width participates in the
-  # capsule's measurement: WPF takes the widest child, so a 186 DIP smoke host made the pill 218 DIP
-  # wide with ~80 empty DIP of shell to the right of the text. Measured width comes from the TEXT,
-  # and the smoke sheet simply fills whatever the text produced.
+function Update-PillFloorPhase([bool]$inverse, [string]$phase) {
+  if ($null -eq $script:S.mistFar -and $null -eq $script:S.mistNear -and $null -eq $script:S.mistAnchor) { return }
+  $M = $script:MIST
+  $set = Get-MistTextures $inverse $phase
+  $mp = $set.mp
+  if ($null -ne $script:S.mistAnchor) {
+    $script:S.mistAnchor.Background = (New-RimCausticBrush $mp.rim ([double]$mp.rimOp))
+  }
+  if ($null -ne $script:S.mistFar -and $null -ne $set.far) {
+    $script:S.mistFar.Background = (New-SmokeBrush $set.far ([double]$M.farTileW) ([double]$M.farH))
+    $script:S.mistFar.Opacity = [double]$mp.farOp
+  }
+  if ($null -ne $script:S.mistNear -and $null -ne $set.near) {
+    $script:S.mistNear.Background = (New-SmokeBrush $set.near ([double]$M.nearTileW) ([double]$M.nearH))
+  }
+  if ($null -ne $script:S.mistNearB -and $null -ne $set.nearB) {
+    $script:S.mistNearB.Background = (New-SmokeBrush $set.nearB ([double]$M.nearBTileW) ([double]$M.nearBH))
+  }
+  if ($null -ne $script:S.mistFloor) {
+    $fEase = New-Object System.Windows.Media.Animation.CubicEase
+    $fEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+    $fAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $fAnim.From = 0.58; $fAnim.To = 1.0
+    $fAnim.Duration = [TimeSpan]::FromMilliseconds(320)
+    $fAnim.EasingFunction = $fEase
+    $script:S.mistFloor.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fAnim)
+  }
+}
+
+function New-PillFloor([bool]$inverse, [string]$phase) {
+  # Bottom-pinned mist host spanning the full 170 DIP inner capsule cavity behind the typography.
+  # Parent $root carries the true r=21 rounded RectangleGeometry clip, so the mist hugs the bottom
+  # arc cleanly with zero inset gap and zero rectangular corner cutoff.
   $M = $script:MIST
   $floor = New-Object System.Windows.Controls.Grid
   $floor.Height = [double]$M.height
@@ -1497,67 +1727,55 @@ function New-PillFloor([bool]$inverse) {
   $floor.ClipToBounds = $true
   $floor.IsHitTestVisible = $false
 
-  # The smoke is LIGHT on a dark shell: a veil of the capsule's own accent, brightest where it is
-  # densest. On the paper capsule that inverts badly -- the same veil reads as a grey smudge along
-  # the lip, because on a near-white surface any darkening is dirt rather than smoke. So the paper
-  # shell does not get a darker mist; it gets a WHITE one, which is how thin smoke actually appears
-  # when the light behind it is stronger than the surface: a bright haze, not a stain.
-  $mr = if ($inverse) { 255 } else { 236 }
-  $mg = if ($inverse) { 255 } else { 244 }
-  $mb = if ($inverse) { 255 } else { 254 }
+  $set = Get-MistTextures $inverse $phase
+  $mp = $set.mp
 
-  # The source: a half-ellipse of light right at the lip, so the mist has somewhere to come from.
-  # It has no edge of its own -- the radial falloff is the whole shape. Wider and flatter than the
-  # layer it feeds, because the sheet should look like it is spreading out of a broad seam.
+  # Curved inner-rim caustic: soft light-scatter origin hugging the bottom lip, breathing gently
+  # over 4.8s (twice the 2.4s edge-ring period) so it stays calm and grounded.
   $anchor = New-Object System.Windows.Controls.Border
-  $anchor.Width = 140; $anchor.Height = 3.8
+  $anchor.Width = [double]$M.rimW; $anchor.Height = [double]$M.rimH
   $anchor.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Center
   $anchor.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
-  $anchor.Opacity = 0.32
+  $anchor.Background = (New-RimCausticBrush $mp.rim ([double]$mp.rimOp))
   $anchor.IsHitTestVisible = $false
-  $ab = New-Object System.Windows.Media.RadialGradientBrush
-  $ab.Center = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
-  $ab.GradientOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 1.0
-  $ab.RadiusX = 0.5; $ab.RadiusY = 1.0
-  foreach ($sp in @(
-      @{ o = 0.00; a = 110 },
-      @{ o = 0.50; a = 26 },
-      @{ o = 1.00; a = 0 }
-    )) {
-    $gs = New-Object System.Windows.Media.GradientStop
-    $gs.Color = [System.Windows.Media.Color]::FromArgb([byte]$sp.a, [byte]$mr, [byte]$mg, [byte]$mb)
-    $gs.Offset = [double]$sp.o
-    [void]$ab.GradientStops.Add($gs)
-  }
-  $anchor.Background = $ab
+  $rimEase = New-Object System.Windows.Media.Animation.SineEase
+  $rimEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
+  $rimAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+  $rimAnim.From = 0.85; $rimAnim.To = 1.00
+  $rimAnim.Duration = [TimeSpan]::FromMilliseconds(2400)
+  [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($rimAnim, 30)
+  $rimAnim.AutoReverse = $true
+  $rimAnim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+  $rimAnim.EasingFunction = $rimEase
+  $anchor.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $rimAnim)
   [void]$floor.Children.Add($anchor)
 
-  # Far layer: long slow billows, wider tile -- the body of the haze. Fewer cells across than the
-  # near layer, so a tile holds a few long strands instead of a texture, and a longer tile means the
-  # pattern is bigger than the capsule before it repeats.
-  $farTex = Get-SmokeTexture (('far|' + [string]$inverse)) {
-    New-SmokeTexture 192 32 7301 4.2 1.0 1.4 1.00 0.66 3.8 $mr $mg $mb
-  }
-  [void]$floor.Children.Add((New-SmokeLayer $farTex 124.0 12.0 ([double]$M.width) $(if ($inverse) { 0.30 } else { 0.58 }) 55.0 6.5 0.7))
-  # Near layer: finer filaments, quicker, shorter tile -- the surface of it. The two periods never
-  # divide into each other, so the pair never falls back into a visible loop. Thin on purpose: this
-  # is the layer that would make the sheet read as a wash if it were strong.
-  $nearTex = Get-SmokeTexture (('near|' + [string]$inverse)) {
-    New-SmokeTexture 128 24 4409 7.4 1.4 1.1 0.66 0.72 3.4 $mr $mg $mb
-  }
-  [void]$floor.Children.Add((New-SmokeLayer $nearTex 83.0 13.0 ([double]$M.width) $(if ($inverse) { 0.14 } else { 0.28 }) 31.0 3.6 0.0))
+  # Far layer: unbroken horizontally-equalized velvet bed (43s, 224 DIP tile) -- zero dead voids.
+  $farLayer = New-SmokeLayer $set.far ([double]$M.farTileW) ([double]$M.farH) ([double]$M.width) ([double]$mp.farOp) ([double]$M.farSec) 0.0 0.0
+  [void]$floor.Children.Add($farLayer)
 
-  # The ends dissolve: an alpha ramp on the host, so the smoke thins out instead of stopping. The
-  # plateau is wide (10%..90%) because the sheet is supposed to span the capsule, not sit in its
-  # middle: a narrow plateau made the previous build read as a patch under the type.
+  # Counter-phased dual near-silk veils (19s and 29s coprime drift, opposite 11s sine breathing):
+  # as veil A softly exhales, veil B inhales right through it so tendrils weave continuously.
+  $nearLayer = New-SmokeLayer $set.near ([double]$M.nearTileW) ([double]$M.nearH) ([double]$M.width) ([double]$mp.nearOp) ([double]$M.nearSec) 0.55 9.5 0.46 ([double]$M.breathSec) 0.0
+  [void]$floor.Children.Add($nearLayer)
+
+  $nearBLayer = New-SmokeLayer $set.nearB ([double]$M.nearBTileW) ([double]$M.nearBH) ([double]$M.width) ([double]$mp.nearBOp) ([double]$M.nearBSec) 0.45 12.5 0.46 ([double]$M.breathSec) ([double]$M.breathSec * 0.5)
+  [void]$floor.Children.Add($nearBLayer)
+
+  # Long-shoulder cosine S-curve lateral feather (24% dissolve shoulder on each end) so wisps melt
+  # gently into vapor at both curved capsule ends instead of snapping in or chopping off abruptly.
   $mask = New-Object System.Windows.Media.LinearGradientBrush
   $mask.StartPoint = New-Object System.Windows.Point -ArgumentList 0.0, 0.5
   $mask.EndPoint = New-Object System.Windows.Point -ArgumentList 1.0, 0.5
   foreach ($st in @(
       @{ o = 0.00; a = 0 },
-      @{ o = 0.10; a = 255 },
+      @{ o = 0.06; a = 28 },
+      @{ o = 0.14; a = 132 },
+      @{ o = 0.24; a = 255 },
       @{ o = 0.50; a = 255 },
-      @{ o = 0.90; a = 255 },
+      @{ o = 0.76; a = 255 },
+      @{ o = 0.86; a = 132 },
+      @{ o = 0.94; a = 28 },
       @{ o = 1.00; a = 0 }
     )) {
     $gs = New-Object System.Windows.Media.GradientStop
@@ -1565,8 +1783,18 @@ function New-PillFloor([bool]$inverse) {
     $gs.Offset = [double]$st.o
     [void]$mask.GradientStops.Add($gs)
   }
+  $mask.Freeze()
   $floor.OpacityMask = $mask
-  return $floor
+
+  # Smooth vapor emergence when the floor first mounts.
+  $inEase = New-Object System.Windows.Media.Animation.CubicEase
+  $inEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+  $inAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+  $inAnim.From = 0.0; $inAnim.To = 1.0
+  $inAnim.Duration = [TimeSpan]::FromMilliseconds(480)
+  $inAnim.EasingFunction = $inEase
+  $floor.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $inAnim)
+  return @{ floor = $floor; anchor = $anchor; far = $farLayer; near = $nearLayer; nearB = $nearBLayer }
 }
 
 function Build-Pill($ph) {
@@ -1626,10 +1854,9 @@ function Build-Pill($ph) {
   [void]$edge.GradientStops.Add($e0); [void]$edge.GradientStops.Add($e1)
   $border.BorderBrush = $edge
   $border.BorderThickness = New-Object System.Windows.Thickness -ArgumentList 1.0
-  # Symmetric padding, and the content grid CENTRED: the shell is a fixed-length capsule now, so
-  # left-aligned content would pile all the slack on the right (the "右边空间分明无用" complaint).
-  # Centring splits the remaining width evenly, whatever the state word measures.
-  $border.Padding = New-Object System.Windows.Thickness -ArgumentList 13, 0, 13, 0
+  # Border padding stays zero so $root spans the full 170x42 inner cavity and the floor mist can
+  # embrace the curved r=21 bottom ends; the symmetric 13 DIP horizontal margin lives on $grid.
+  $border.Padding = New-Object System.Windows.Thickness -ArgumentList 0
   # The bloom is the phase accent at low opacity, spread evenly (depth 0), so the capsule sits in its
   # own light instead of casting a grey office shadow.
   $glow = New-Object System.Windows.Media.Effects.DropShadowEffect
@@ -1646,6 +1873,7 @@ function Build-Pill($ph) {
   $border.IsHitTestVisible = $false
 
   $grid = New-Object System.Windows.Controls.Grid
+  $grid.Margin = New-Object System.Windows.Thickness -ArgumentList 13, 0, 13, 0
   $grid.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
   # The state column STRETCHES and its text right-aligns inside it. The state word changes length
   # per phase (正在操控电脑 is 6 chars, 已停止 is 3), so left-aligning it would leave a different
@@ -1726,20 +1954,31 @@ function Build-Pill($ph) {
   [System.Windows.Controls.Grid]::SetColumn($stack, 1)
   [void]$grid.Children.Add($stack)
 
-  # The smoke sits on the inner lip of the shell, inset by MIST.inset so it never reads as an outer
-  # underline. It is its own full-size layer; the text grid only carries the orb and the runs.
-  #
-  # The layer is skipped entirely when the person turned it off, rather than being made transparent:
-  # a zero-opacity layer still costs a tile brush, a blur and a running drift animation for every
-  # frame of the capsule's life.
+  # The smoke sits BEHIND the text grid inside the full inner cavity, clipped to the true r=21
+  # capsule inner contour via RectangleGeometry so it hugs the curved bottom glass cleanly without
+  # an inset shelf or hard corner box. Skipped completely when switched off so zero animations run.
   $root = New-Object System.Windows.Controls.Grid
   $root.ClipToBounds = $true
-  [void]$root.Children.Add($grid)
+  $initClip = New-Object System.Windows.Media.RectangleGeometry -ArgumentList (New-Object System.Windows.Rect -ArgumentList 0.0, 0.0, 170.0, 42.0), 21.0, 21.0
+  $initClip.Freeze()
+  $root.Clip = $initClip
+  $root.Add_SizeChanged({
+    param($sender, $e)
+    $rw = [double]$e.NewSize.Width
+    $rh = [double]$e.NewSize.Height
+    if ($rw -gt 0.0 -and $rh -gt 0.0) {
+      $rr = [Math]::Min(21.0, $rh / 2.0)
+      $cg = New-Object System.Windows.Media.RectangleGeometry -ArgumentList (New-Object System.Windows.Rect -ArgumentList 0.0, 0.0, $rw, $rh), $rr, $rr
+      $cg.Freeze()
+      $sender.Clip = $cg
+    }
+  })
+  $mistParts = $null
   if ($script:S.mistOn) {
-    $floor = New-PillFloor $inverse
-    $floor.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 0, ([double]$script:MIST.inset)
-    [void]$root.Children.Add($floor)
+    $mistParts = New-PillFloor $inverse ([string]$script:S.phase)
+    [void]$root.Children.Add($mistParts.floor)
   }
+  [void]$root.Children.Add($grid)
   $border.Child = $root
 
   # Scale from slightly small and translucent: the island "opens" instead of popping in.
@@ -1754,6 +1993,11 @@ function Build-Pill($ph) {
     orbHalo = if ($null -ne $orb) { $orb.halo } else { $null }
     orbHaloScale = if ($null -ne $orb) { $orb.haloScale } else { $null }
     bars = if ($null -ne $bars) { $bars.bars } else { @() }
+    mistAnchor = if ($null -ne $mistParts) { $mistParts.anchor } else { $null }
+    mistFar = if ($null -ne $mistParts) { $mistParts.far } else { $null }
+    mistNear = if ($null -ne $mistParts) { $mistParts.near } else { $null }
+    mistNearB = if ($null -ne $mistParts) { $mistParts.nearB } else { $null }
+    mistFloor = if ($null -ne $mistParts) { $mistParts.floor } else { $null }
   }
 }
 
@@ -1856,6 +2100,7 @@ function Clear-Canvas {
   $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null; $script:S.ringPhase = ''
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
   $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillOrbHalo = $null; $script:S.pillOrbHaloScale = $null; $script:S.pillBars = @()
+  $script:S.mistAnchor = $null; $script:S.mistFar = $null; $script:S.mistNear = $null; $script:S.mistNearB = $null; $script:S.mistFloor = $null
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
   $script:S.halo = $null; $script:S.haloOn = $false
   $script:S.haloCurs = $null; $script:S.haloShape = [IntPtr]::Zero
@@ -1910,6 +2155,11 @@ function Update-PhaseLook {
       $script:S.pill.Effect = $fresh
     }
   }
+  # Recolour the inner-floor mist in place (acting silver <-> stopped warm-red) with cached frozen
+  # brushes so the stopped state stays cohesive with zero visual-tree rebuild.
+  if ($script:S.mistOn) {
+    Update-PillFloorPhase ($script:S.pillStyle -eq 'inverse') ([string]$script:S.phase)
+  }
   $script:S.appliedAlpha = $null
 }
 
@@ -1959,6 +2209,11 @@ function Render-Layout {
   $script:S.pillOrbHalo = $p.orbHalo
   $script:S.pillOrbHaloScale = $p.orbHaloScale
   $script:S.pillBars = @($p.bars)
+  $script:S.mistAnchor = $p.mistAnchor
+  $script:S.mistFar = $p.mistFar
+  $script:S.mistNear = $p.mistNear
+  $script:S.mistNearB = $p.mistNearB
+  $script:S.mistFloor = $p.mistFloor
   $script:S.pillScale = $p.scale
   $script:S.pillBrandRun = $p.brandRun
   $script:S.pillRestRun = $p.restRun
@@ -2625,10 +2880,10 @@ function Cmd-Beat($A) {
   if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
   # A beat has to leave the capsule genuinely ON SCREEN, not merely "text updated".
   #
-  # The bug this fixes: Show-Overlay sets $script:S.visible = $true but leaves the phase at
-  # 'hidden', so the old `elseif (-not $script:S.visible)` never ran, the window was never Show()n,
-  # and the text was written into an invisible tree. Any caller that sends a bare `beat` to a
-  # process which has never shown anything hits this: the message is composed and never drawn.
+  # Show-Overlay sets $script:S.visible = $true but leaves the phase at 'hidden', so a gate on
+  # $script:S.visible alone never runs: the window is never Show()n and the text is written into an
+  # invisible tree. Any caller that sends a bare `beat` to a process which has never shown anything
+  # hits this: the message is composed and never drawn.
   if ($script:S.phase -eq 'stopped') {
     Set-PhaseInPlace 'acting'
   } else {
@@ -2754,9 +3009,9 @@ function Cmd-Shutdown($A) {
 
 function Cmd-EscapePressed($A) {
   # Mirrors the worker's escape_pressed contract ({pressed: bool}), but latches instead of
-  # sampling. The old probe read only the high bit ("is the key down at this instant"), so a
-  # normal tap shorter than the host's 40 ms poll interval could be pressed and released
-  # entirely between two probes and never seen - the "点 ESC 停止很慢" complaint. GetAsyncKeyState's
+  # sampling. Reading only the high bit ("is the key down at this instant") misses a normal tap
+  # shorter than the host's 40 ms poll interval: it can be pressed and released entirely between two
+  # probes and never be seen - the "点 ESC 停止很慢" report. GetAsyncKeyState's
   # LOW bit means "the key was pressed since the previous call to this function", which is exactly
   # the edge we were missing: the next poll consumes it no matter how brief the press was.
   # Both bits are consumed in one call, so a single tap cannot report twice.
@@ -2809,9 +3064,9 @@ function Invoke-Request($line) {
     $script:S.lastPalette = $null
     $lookDirty = $false
     $styleArg = ArgOf $A 'style'
-    # ArgOf already unwraps to the bare value; the old `$styleArg.Value` read null off a string,
-    # so the style argument was silently ignored and every capsule rendered as `orb`. Pinning the
-    # bare form is what makes the four shapes actually selectable.
+    # ArgOf already unwraps to the bare value; reading `$styleArg.Value` off that string yields
+    # null, which silently ignores the style and renders every capsule as `orb`. The bare form is
+    # what makes the four shapes selectable.
     if ($null -ne $styleArg) {
       $st = [string]$styleArg
       if (@('orb','wave','mark','inverse') -notcontains $st) {

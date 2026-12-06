@@ -2,7 +2,7 @@ import { str } from './runtime.js';
 
 export function renderWindows(windows, screens = null) {
   const rows = windows.length === 0 ? '当前没有可见窗口' : windows
-    .map((w) => `${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 60)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${w.screen >= 0 ? `  屏${w.screen}` : ''}${w.isForeground ? '  [foreground]' : ''}`)
+    .map((w) => `${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 60)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${w.screen >= 0 ? `  屏${w.screen}` : ''}${w.isForeground ? '  [foreground]' : ''}${w.elevated === true ? '  [elevated/管理员]' : ''}`)
     .join('\n');
   const screenText = renderScreens(screens);
   return screenText ? `${rows}\n${screenText}` : rows;
@@ -49,6 +49,7 @@ export function renderSystemTree(result) {
     const flags = [
       w.isForeground ? 'foreground' : '',
       w.isMinimized ? 'minimized' : '',
+      w.elevated === true ? 'elevated/管理员' : '',
       w.screen >= 0 ? `屏${w.screen}` : '',
     ].filter(Boolean).join(' ');
     lines.push(`${w.windowId}  pid=${w.pid}  ${str(w.appName, 20)}  "${str(w.title, 64)}"  ${Math.round(w.rect?.w ?? 0)}x${Math.round(w.rect?.h ?? 0)}${flags ? `  ${flags}` : ''}  revision=${w.revision ?? '?'}`);
@@ -139,6 +140,7 @@ function stateText(st) {
 // the strings but keeps the flags.
 function auxText(n, compact) {
   const bits = [];
+  if (n.popup === true) bits.push('popup');
   if (n.password === true) bits.push('password');
   if (n.focus === true) bits.push('focus');
   if (n.stateMissing === true) bits.push('state-missing');
@@ -361,6 +363,8 @@ export function locatorNotes(descriptors, results = []) {
 
 export function snapshotNotes(snap) {
   const notes = [];
+  if (snap.elevated === true) notes.push('目标进程为管理员/高权限（UIPI 隔离）：普通权限 worker 的输入与部分 UIA 调用会被系统拦截。');
+  if (snap.popupCount > 0) notes.push(`已自动附带 ${snap.popupCount} 个附属弹窗/菜单（标记 popup，ref 可直接操作）。`);
   if (snap.truncated) notes.push('元素树已截断，可收紧过滤条件或提高 maxNodes。');
   if (snap.partialReason) notes.push(`元素树仅部分可读：${Array.isArray(snap.partialReason) ? snap.partialReason.join('；') : snap.partialReason}`);
   if (snap.materializeFallback === true) notes.push('bulk 物化失败，本次已降级为有界 walker。');

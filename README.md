@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.7.4**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.8.0**。
 
 ![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
 
@@ -25,12 +25,12 @@
 
 | 域 | 工具 | 做什么 |
 |---|---|---|
-| 观察 | `computer_windows` | 列出顶层窗口的**扁平清单**（windowId、标题、矩形、屏索引、前台标记），并附显示器清单（物理坐标、工作区、DPI 缩放、主屏） |
+| 观察 | `computer_windows` | 列出顶层窗口的**扁平清单**（windowId、标题、矩形、屏索引、前台标记、提权标记），并附显示器清单（物理坐标、工作区、DPI 缩放、主屏） |
 | | `computer_system_tree` | **有界桌面系统树（后台只读）**：桌面 → 顶层窗口 → 每窗少量直接子节点；窗口数 / 每窗子节点 / 总节点三重封顶，不铸 ref、不抬窗、不抢焦点、不动鼠标；先看全景，再 `computer_snapshot windowId=…` 下钻。截断时回 `partialReason`（`maxWindows` / `maxNodes` / `childrenPerWindow`） |
-| | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；新增 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段。`depth` 浅扫、`maxNodes`（默认 600，可到 2000）、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树）、`materialize`（auto / walker / bulk）。回 `materializeReason`；状态补读预算耗尽时回 `stateBudgetExhausted`，逐节点标 `state-missing` |
-| | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串、精确、**正则**或 **controlType** 找元素，回 ref 与中心坐标；`caseSensitive` 可控 |
-| | `computer_parse` | 控件树 + OCR 合并成带坐标的文字描述（Canvas/游戏兜底） |
-| | `computer_capture` | 窗口/屏幕截图（PNG，可裁 `region`） |
+| | `computer_snapshot` | 读窗口的 UIA 树，回可操作元素、短 ref（e1、e2…）与**节点状态**（toggle / selected / expanded / range / scroll）；新增 `help` / `accel` / `accessKey` / `itemStatus` / `localizedType` / `focus` / `password` 辅助字段。`depth` 浅扫、`maxNodes`（默认 600，可到 2000）、`compact`、`view`（control / raw / content）、`root`（只扫某个 ref 的子树）、`materialize`（auto / walker / bulk）、`includePopups`（默认开，同窗附属弹窗 / 右键菜单 / 下拉框一并入树，节点标 `popup`）。回 `materializeReason`；状态补读预算耗尽时回 `stateBudgetExhausted`，逐节点标 `state-missing`；目标进程提权时回 `elevated` |
+| | `computer_find_text` | 在窗口（或 `within` 指定的子树）里按子串、精确、**正则**或 **controlType** 找元素，回 ref 与中心坐标；`caseSensitive` 可控，`includePopups` 默认并入同窗弹窗 |
+| | `computer_parse` | 控件树 + OCR 合并成带坐标的文字描述（Canvas/游戏兜底）；`lang` 可指定 OCR 语种（如 `zh-Hans-CN` / `en-US` / `ja`），省缺按系统自动选 |
+| | `computer_capture` | 窗口/屏幕截图（PNG，可裁 `region`）；`annotate:true` 在窗口截图上叠 **Set-of-Mark** 编号框并回图例，视觉模型可直接挑 ref |
 | 动作 | `computer_act` | 对一个 ref 做一个 UIA 动作：invoke / set_value / toggle / select / **deselect / add_to_selection** / expand / collapse / scroll_up / scroll_down / **scroll_to** / **set_range** / focus / text_append；可选 `verify` 校验 |
 | | `computer_run` | 批次：先 `prepare_batch` 逐段校验（ref 是否仍有效、元素是否可用），再 `commit_batch`；`lazy` 逐段解析；重复看门狗（3 次落空 / 4 次重复即停）；`lazy:true` 时同批可混指针与键盘步 |
 | | `computer_wait` | 等元素出现/消失、名称/值变化、静止（`no_change`）、启用状态、窗口出现/消失/标题变化 |
@@ -59,6 +59,10 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 **空树先诊断，不要瞎猜。** `nodeCount=0` 且几乎没访问到节点时，快照会带 `diagnosis` / `diagnosisHint`：Chromium/Electron 宿主（chrome、msedge、Code、Slack、Discord、Notion、Teams、Spotify、Figma、Obsidian 等）提示等加载、开 accessibility 或试 `view:"raw"`；ControlView 空树先试 raw；raw 也空则提示 UIA 拒绝、权限或窗口失效，并给 `computer_parse` OCR 兜底。过滤条件导致零命中时不会误报成空树。
 
+**弹窗跟着窗口一起读。** 同进程的附属弹窗、右键菜单（`#32768`）和下拉框是独立顶层窗口，单看主窗会漏掉“刚点开的那一层”。`includePopups`（默认开）在同一份快照里把它们接进来，节点标 `popup` 并带 `popupHwnd`，`popupCount` 汇总数量；`root=<ref>` 指定子树时不再附带。`computer_find_text` 同样默认搜进来，命中行也标 `popup`。
+
+**提权窗口先说清楚。** 目标进程以管理员/更高完整性级别运行时，UIPI 会拦住普通权限 worker 的读树与输入。快照和窗口清单回 `elevated:true`（行内标 `[elevated/管理员]`），快照说明里直接写“请让用户自己操作，或以同等管理员权限启动宿主”，而不是让模型反复重试后误判成“元素不存在”。
+
 **节点预算。** 单次快照默认 **600** 节点（0.7.0 的 200 已提高），上限 2000；ref 预留同步提高到 2000，避免大快照刚拿到 ref 就被旧快照淘汰。超过 600 时优先 `compact`、`root=<ref>` 下钻或 `maxNodes` 显式提高，不要无脑拉全树。
 
 **系统树是后台地图，不是控件树。** `computer_system_tree` 只回桌面 → 顶层窗口 → 每窗最多几个直接子节点：默认 320 个总节点（上限 600）、每窗 5 个直接子节点（上限 16）、最多 30 个窗口。它不铸 ref、不升 revision、不做全桌面 Subtree；`isForeground` 只读，不调用 `SetForegroundWindow` / `SetFocus` / `SendInput` / 指针 API，所以不会抢焦点或鼠标。被窗口数、每窗子节点数或总节点预算截断时，结果带 `partialReason`，直接说明是哪一道闸生效。要对某个窗口操作，先 `computer_snapshot windowId=<该窗口>`；`computer_windows` 只给扁平窗口清单，需要桌面→窗口→子节点地图时用系统树。
@@ -66,6 +70,12 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 **物化有上限，默认走 walker。** `materialize:"auto"`（默认）对普通快照逐子节点走有界 walker；只有 `maxNodes>=1200` 且 `depth>=15` 的显式大请求才自动用一次性 `GetUpdatedCache(Subtree)`。`bulk` 可手动 opt-in，但它会先把 provider 的整棵子树物化再套 `maxNodes`，超大 Chromium 树会慢且吃内存；`root=<ref>` 子树永远走 walker。结果里的 `materialize` / `materializeRequested` / `materializeFallback` 会说明实际路径，`materializeReason` 给出选择原因（显式 bulk、auto 大请求、auto 未达阈值、子树/非 control 固定 walker、bulk 失败回退）。
 
 **状态补读有预算，耗尽会明说。** 节点状态先读缓存；缓存缺键且节点确实声明了 Toggle / SelectionItem / ExpandCollapse / RangeValue 时，才花一次实时补读，整次快照最多 30 次。预算用完后不再补读，结果带 `stateBudgetExhausted:true`，受影响的节点行标 `state-missing`——这与“控件本来没有状态”是两件事。
+
+**OCR 常驻，高清优先。** `ocr.exe` 以 `--daemon` 常驻，图片走内存 base64 直传（不落临时文件），热调用约 15 ms；小字先按比例放大再识别。守护进程随 worker 收尾一起关掉；自定义 `DSH_OCR_EXE` 的测试替身不实现 `--daemon` 时自动退回一次性调用。
+
+**看图也给 ref。** `computer_capture annotate:true` 把可操作元素的包围盒和编号（e1、e2…）叠到 PNG 上，并在文本里回同一份图例，视觉模型照着编号就能直接调 `computer_act` / `computer_click`，不必自己把像素换算成 ref。
+
+**旧式控件走 LegacyIAccessible。** UIA 模式拿不到时（部分 Win32 / MSAA 桥接控件），worker 用 COM UIA 3.0 的 `LegacyIAccessible` 补一次 DoDefaultAction / Select / SetValue，成功时动作回执标 `uia3-legacy`，说明这次动作走的是兼容通道而不是 UIA 模式。
 
 **显示器清单一并给。** `computer_windows` 和 `computer_system_tree` 回 `screens`：每块屏的物理坐标、工作区、DPI 缩放和主屏标记；窗口带 `screen` 索引，多屏/缩放下不用再猜坐标原点。`computer_capture` 的屏幕范围仍走实测虚拟屏，不硬编码分辨率。
 
@@ -111,7 +121,7 @@ npm run status           # 查看 bundle / dep / panel 状态
 npm run uninstall-plugin
 ```
 
-运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）、`captureExclude`（true / false）。插件详情页的「御屏」配置块按 **外观 → 行为 → 启动参数（只读）** 排列：外观可切氛围光、胶囊样式、薄云；行为有「元素动作投递」和「截屏排除」，前者只作用于 `computer_act` 与批次里的元素动作，`computer_click` / `computer_type` 的 ref 路径仍按各自默认；后者控制 WDA 截屏排除。监听 / 只读 / 租约 / 空转只读展示；改完立即生效并持久化。
+运行时选项写在 `~/.dsh/native-uia/settings.json`：`pointerMode`（auto / foreground / background）、`theme`（brand / graphite）、`style`（orb / wave / mark / inverse）、`mist`（true / false）、`captureExclude`（true / false）。插件详情页的「御屏」配置块按 **外观 → 行为 → 启动参数（只读）** 排列：外观顶部是一颗 **1:1 桌面胶囊预览**（同一份鲸鱼矢量、同一套摆尾数学、同一份雾场烘焙，切氛围光/样式/薄云立刻看到效果），下面依次是氛围光、胶囊样式、薄云三个分段开关；行为有「元素动作投递」和「截屏排除」，前者只作用于 `computer_act` 与批次里的元素动作，`computer_click` / `computer_type` 的 ref 路径仍按各自默认；后者控制 WDA 截屏排除。点下去先本地生效（乐观写入）再落盘，服务端拒绝就带着原因回滚；监听 / 只读 / 租约 / 空转只读展示。
 
 本机服务：`http://127.0.0.1:3099`（`/api/state` 全量状态、`/api/summary` 摘要轮询、POST `/api/action` 的 mode / theme / style / mist / capture / kill），只答 JSON。服务只绑定回环地址，并校验 Host/Origin：外部网页读不到窗口标题与日志，端口被占用时插件仍正常激活，只记一条错误日志。
 
@@ -120,14 +130,15 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 99 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
+npm run check                         # 静态闸门 102 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
 npm run verify:config                 # 真机审计详情页五项配置：改值→summary→settings.json，结束自动恢复
+npm run test:latch                    # Esc 终止闩锁：只拦停止瞬间那一单，下一条指令照常
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
 node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.7.4.tgz
+npm pack                              # → dsh-native-uia-0.8.0.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -143,6 +154,7 @@ npm pack                              # → dsh-native-uia-0.7.4.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.8.0**　观测面与设置页的大版本。观测：`computer_snapshot` / `computer_find_text` 默认把同窗附属弹窗、右键菜单与下拉框一起读进来（节点标 `popup`，`popupCount` 汇总，`includePopups` 可关）；提权进程回 `elevated` 并给出“请用户自行操作或提权启动”的说明，不再把 UIPI 拦截误判成元素缺失；`computer_capture` 新增 `annotate`（Set-of-Mark 编号框 + 图例），`computer_parse` 新增 `lang` 指定 OCR 语种。动作：后台 ref 点击补上策略判定，`invoke` 关闭类控件不再绕过 guard；UIA 模式缺位时用 COM UIA 3.0 `LegacyIAccessible` 补 DoDefaultAction / Select / SetValue（回执标 `uia3-legacy`）。性能：`ocr.exe --daemon` 常驻、内存 base64 直传、小字自动放大，worker 收尾一并停止。设置页重做：顶部 1:1 胶囊预览（同一份鲸鱼矢量与摆尾数学、同一套雾场烘焙），氛围光 / 胶囊 / 薄云改为分段开关，写入走乐观更新并在拒绝时回滚；边缘光、鲸鱼摆尾与底缘雾场随之重做（距离场单环、冻结包络避免拉伸、C# 烘焙的丝状雾）。整理：删掉一次性测量脚本，Esc 闩锁回归并入 `npm run test:latch`，源码注释只描述当前约束。静态闸门 99→102。
 - **0.7.4**　诊断与发布收口。系统树补 `partialReason`（`maxWindows` / `maxNodes` / `childrenPerWindow`），`computer_windows` 明确为扁平窗口清单、`computer_system_tree` 为桌面→窗口→子节点地图；节点树补 `stateBudgetExhausted` 与逐节点 `state-missing`，`materialize` 补 `materializeReason`（显式 bulk、auto 大请求、auto 未达阈值、子树/非 control 固定 walker、bulk 失败回退）。同版收口：截屏排除开关（WDA_EXCLUDEFROMCAPTURE，失败回退隐藏）、静默收尾 20 s→120 s、状态改为纯拉取、本机服务 Origin/Host 校验、面板端口占用不再拖垮激活。静态闸门 97→99。
 - **0.7.3**　配置页收口。运行中切换投递时先持久化再刷新胶囊，光晕立即按新模式重绘；详情页按 **外观 → 行为 → 启动参数（只读）** 分组，去掉配置块内重复的「御屏」行；「投递」改名「元素动作投递」，并标注只作用于 `computer_act` 与批次，`computer_click` / `computer_type` 的 ref 默认不变。新增 `verify:config` 实机审计与配置分组闸门，静态闸门 96→97。
 - **0.7.2**　恢复桌面→顶层窗口的有界系统树，但作为纯后台只读地图：不抬窗、不抢焦点、不动鼠标、不铸 ref；默认 320 节点 / 上限 600、每窗 5 个子节点；工具 22→23。

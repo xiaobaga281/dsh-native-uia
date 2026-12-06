@@ -1,4 +1,4 @@
-# 02-uia.ps1 -- UIA plumbing: patterns, rects, process names
+﻿# 02-uia.ps1 -- UIA plumbing: patterns, rects, process names
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -166,11 +166,43 @@ function Get-RefPattern($re, $name) {
   return $p
 }
 
+function Uia3-TargetOf($re) {
+  if ($null -eq $re -or $null -eq ('Uia3' -as [type])) { return $null }
+  $rid = ''
+  try { $rid = [string]$re.runtimeId } catch { $rid = '' }
+  if ($rid -eq '' -and $null -ne $re.ae) { $rid = RuntimeIdKey $re.ae }
+  if ($rid -eq '') { return $null }
+  $winHwnd = [int64]0
+  try { $winHwnd = [int64]$re.hwnd } catch { $winHwnd = [int64]0 }
+  $elHwnd = [int64]0
+  try { if ($null -ne $re.ae) { $elHwnd = [int64]$re.ae.Current.NativeWindowHandle } } catch { $elHwnd = [int64]0 }
+  $cx = 0; $cy = 0
+  try {
+    if ($null -ne $re.rect -and [int]$re.rect.w -gt 0 -and [int]$re.rect.h -gt 0) {
+      $cx = [int]($re.rect.x + [Math]::Round($re.rect.w / 2))
+      $cy = [int]($re.rect.y + [Math]::Round($re.rect.h / 2))
+    }
+  } catch { }
+  $nm = ''
+  try {
+    if ($re.ContainsKey('fullName') -and [string]$re.fullName -ne '') { $nm = [string]$re.fullName }
+    else { $nm = [string]$re.name }
+  } catch { $nm = '' }
+  return @{ winHwnd = $winHwnd; elHwnd = $elHwnd; cx = $cx; cy = $cy; name = $nm; rid = $rid }
+}
+
 function Set-UiaValue($re, $text) {
   # One guarded write path for set_value, text_append and the ref channel of type_text.
   # Read-only is a refusal, not a caught-and-swallowed exception: Err throws by design.
+  # When the managed ValuePattern is absent, fall back to native COM UIA 3.0 LegacyIAccessible.
   $p = Get-RefPattern $re 'Value'
   if ($null -eq $p) {
+    $t = Uia3-TargetOf $re
+    if ($null -ne $t) {
+      $res = [Uia3]::TrySetValue($t.winHwnd, $t.elHwnd, $t.cx, $t.cy, $t.name, $t.rid, [string]$text)
+      if ($res -eq 1) { return 'uia3-legacy' }
+      if ($res -eq -1) { Err 'read_only' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' is read only") }
+    }
     Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Value")
   }
   $ro = $false

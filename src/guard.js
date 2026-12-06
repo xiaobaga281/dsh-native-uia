@@ -7,9 +7,9 @@
 const RISKY_ACTIONS = new Set(['invoke', 'toggle', 'select']);
 
 const SHUTDOWN = /(?:\b(?:shut\s*down|shutdown|power\s*off|restart|reboot|sign\s*out|log\s*off|logoff|log\s*out|hibernate)\b|关机|注销|重启|休眠|退出登录)/i;
-// A window's close affordance is called 关闭 / Close / ✕ in real UIA trees, not "关闭程序". Without
-// this family an `invoke` on it sailed through the old pattern and closed whole applications - the
-// name table looked like a boundary while the most obvious bypass sat inside it (2026-10-17).
+// A window's close affordance is called 关闭 / Close / ✕ in real UIA trees, not "关闭程序", so this
+// family has to match the bare affordance itself: without it an `invoke` on the title-bar X closes
+// the whole application while every other rule is satisfied.
 // Deliberately NOT matched: 取消/cancel (dismisses a dialog without ending the app) and any name
 // carrying 对话框/提示 (closing a message box is normal work).
 const EXIT = /(?:^(?:exit|quit|close\s*(?:app|application|program))\b|^(?:close|关闭|✕|✖|×)$|退出(?:程序|应用)|关闭(?:程序|应用|窗口))/i;
@@ -205,8 +205,8 @@ export const POLICY = {
   // that does not exist.
   deniedCategories: ['shutdown', 'exit', 'delete', 'loop', 'shell'],
   // Every refusal is final: nothing here can be turned into a button, and there is no interactive
-  // verdict at all. The former "hold for a person at the keyboard" family is gone -- it drew a
-  // permission prompt on the capsule, which is not a channel this plugin owns.
+  // verdict at all. A prompt drawn on the capsule would be a permission channel this plugin does
+  // not own, so the policy only ever answers allow or refuse.
   approvable: false,
   // The note names the CURRENT mode, so it is written from the activation env — the same switch
   // the store sets and the worker choke point enforces. A static string would go stale the moment

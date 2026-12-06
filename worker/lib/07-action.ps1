@@ -91,16 +91,22 @@ function Invoke-UiaAction($re, $action, $value, $step) {
   $via = 'uia'
   switch ($action) {
     'invoke' {
-      # No LegacyIAccessible fallback: the managed client has no LegacyIAccessiblePattern type, so
-      # GetPattern($el, 'LegacyIAccessible') returns $null. Patterns come from the ref's cache
-      # (Get-RefPattern): a set_value/focus reuses ONE pattern object for before→action→after
-      # instead of three GetCurrentPattern round-trips.
+      # Patterns come from the ref's cache (Get-RefPattern). When managed InvokePattern is absent,
+      # fall back to native COM UIA 3.0 LegacyIAccessible.DoDefaultAction() (verified by RuntimeId)
+      # so legacy Win32/MSAA/Electron/Qt controls can still be invoked in the background.
       $p = Get-RefPattern $re 'Invoke'
-      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Invoke") }
+      if ($null -eq $p) {
+        $t = Uia3-TargetOf $re
+        if ($null -ne $t -and [Uia3]::TryDoDefaultAction($t.winHwnd, $t.elHwnd, $t.cx, $t.cy, $t.name, $t.rid)) {
+          return 'uia3-legacy'
+        }
+        Err 'pattern_unsupported' ("element " + $re.controlType + " '" + (TruncStr $re.name 40) + "' does not support Invoke")
+      }
       $p.Invoke(); return $via
     }
     'set_value' {
-      Set-UiaValue $re ([string]$value) | Out-Null
+      $wr = Set-UiaValue $re ([string]$value)
+      if ($wr -eq 'uia3-legacy') { return 'uia3-legacy' }
       return $via
     }
     'text_append' {
@@ -119,17 +125,29 @@ function Invoke-UiaAction($re, $action, $value, $step) {
     }
     'select' {
       $p = Get-RefPattern $re 'SelectionItem'
-      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
+      if ($null -eq $p) {
+        $t = Uia3-TargetOf $re
+        if ($null -ne $t -and [Uia3]::TrySelect($t.winHwnd, $t.elHwnd, $t.cx, $t.cy, $t.name, $t.rid, 2)) { return 'uia3-legacy' }
+        Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem")
+      }
       $p.Select(); return $via
     }
     'deselect' {
       $p = Get-RefPattern $re 'SelectionItem'
-      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
+      if ($null -eq $p) {
+        $t = Uia3-TargetOf $re
+        if ($null -ne $t -and [Uia3]::TrySelect($t.winHwnd, $t.elHwnd, $t.cx, $t.cy, $t.name, $t.rid, 16)) { return 'uia3-legacy' }
+        Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem")
+      }
       $p.RemoveFromSelection(); return $via
     }
     'add_to_selection' {
       $p = Get-RefPattern $re 'SelectionItem'
-      if ($null -eq $p) { Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem") }
+      if ($null -eq $p) {
+        $t = Uia3-TargetOf $re
+        if ($null -ne $t -and [Uia3]::TrySelect($t.winHwnd, $t.elHwnd, $t.cx, $t.cy, $t.name, $t.rid, 8)) { return 'uia3-legacy' }
+        Err 'pattern_unsupported' ("element " + $re.controlType + " does not support SelectionItem")
+      }
       $p.AddToSelection(); return $via
     }
     'scroll_to' {

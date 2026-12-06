@@ -36,14 +36,26 @@ const store = {
   noteAttempt(sig, ok) { const cur = this.attempts.get(sig) ?? { total: 0, misses: 0 }; cur.total += 1; cur.misses = ok ? 0 : cur.misses + 1; this.attempts.set(sig, cur); return cur; }, clearAttempts() { this.attempts.clear(); },
 };
 let disposed = false;
+const calls = [];
 const dispose = registerTools(
   { tools: { register: (d) => { registered.push(d); return () => {}; } }, systemPrompt: { add: () => () => {} } },
   {
-    worker: { call: async () => ({}) },
+    worker: {
+      call: async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === 'pointer_target') return { under: { title: 'Notepad', class: 'Notepad', app: 'notepad' } };
+        if (cmd === 'describe') {
+          if (args?.ref === 'e_danger') return { ref: 'e_danger', windowId: 'w1', name: 'Shut down', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 10, y: 10, w: 40, h: 20 } };
+          return { ref: args?.ref ?? 'e1', windowId: 'w1', name: 'OK', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 10, y: 10, w: 40, h: 20 } };
+        }
+        return { ms: 1, clicks: 3, atCursor: { x: 20, y: 20 }, under: { title: 'Notepad' }, hover: { title: 'Notepad' } };
+      },
+    },
     store,
     dataDir: join(process.env.TEMP ?? '.', 'dsh-native-uia-loadtest'),
     owned: { windows: new Set() },
     finishRun: async () => {},
+    ensureArmed: async () => true,
     activity: { withoutIndicator: async (f) => f(), beat() {}, show() {}, hide() {} },
   },
 );
@@ -72,4 +84,20 @@ if (broken.length) {
   console.error(`handlers reference names their module does not define:\n${broken.join('\n')}`);
   process.exit(1);
 }
-console.log(`${names.length}/${EXPECTED.length} tools registered, module graph loads, dispose=${disposed}`);
+
+// Armed real-ESM execution checks for pointer tools (P0-1 / P0-2): empty-arg probes above stop at
+// argument guards before reaching classifyPoint() or the background ref guard, which masked a
+// missing `classify` import in pointer.js. Execute every pointer entry point with real args here.
+const byName = new Map(registered.map((d) => [d.name, d]));
+await byName.get('computer_click').execute({ windowId: 'w1', x: 50, y: 50 }, { signal: undefined });
+await byName.get('computer_drag').execute({ windowId: 'w1', fromX: 10, fromY: 10, toX: 40, toY: 40 }, { signal: undefined });
+await byName.get('computer_scroll').execute({ windowId: 'w1', x: 50, y: 50, direction: 'down', clicks: 2 }, { signal: undefined });
+await byName.get('computer_mouse').execute({ windowId: 'w1', action: 'move', x: 50, y: 50 }, { signal: undefined });
+const actsBefore = calls.filter((c) => c.cmd === 'act').length;
+const refused = await byName.get('computer_click').execute({ windowId: 'w1', ref: 'e_danger' }, { signal: undefined });
+const actsAfter = calls.filter((c) => c.cmd === 'act').length;
+if (actsAfter !== actsBefore || !/已拦截|策略禁止/.test(String(refused))) {
+  console.error(`background ref click bypassed policy guard: acts=${actsBefore}->${actsAfter} reply=${refused}`);
+  process.exit(1);
+}
+console.log(`${names.length}/${EXPECTED.length} tools registered, module graph loads, pointer ESM+policy verified, dispose=${disposed}`);

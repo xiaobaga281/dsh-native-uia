@@ -69,9 +69,9 @@ export class ActivityWindow {
     this.heartbeat = null;
     this.previewTimer = null;
     // Generation counter for preview timers: a preview awaits `show` before it arms its fade, and a
-    // run (or a newer preview) can start inside that await. The old timer then painted `stopped`
-    // into a live run. Every clear/new preview bumps this; a stale preview sees the mismatch and
-    // never arms its timer.
+    // run (or a newer preview) can start inside that await — a timer armed without this check would
+    // paint `stopped` into a live run. Every clear/new preview bumps it; a stale preview sees the
+    // mismatch and never arms its timer.
     this.previewSeq = 0;
     // null = not asked yet, true = renderer confirmed WDA_EXCLUDEFROMCAPTURE, false = legacy
     // hide-during-capture path. The renderer owns the answer; this is only a cache of its report.

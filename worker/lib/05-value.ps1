@@ -1,4 +1,4 @@
-# 05-value.ps1 -- value/state reads and descriptor projection
+﻿# 05-value.ps1 -- value/state reads and descriptor projection
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -68,6 +68,15 @@ function Read-Value($el, $patterns, $refRec, $useCached) {
   if ($null -ne $patterns -and $patterns -contains 'Text') {
     $tx = GetPattern $el 'Text'
     if ($null -ne $tx) { try { return [string]$tx.DocumentRange.GetText(200) } catch { } }
+  }
+  # Native COM UIA 3.0 LegacyIAccessible.CurrentValue fallback for live reads on legacy Win32/MSAA
+  # controls where managed UIAutomationClient exposes no ValuePattern (password-guarded).
+  if (-not $useCached -and $null -ne $refRec -and -not (Is-PasswordRef $refRec)) {
+    $t = Uia3-TargetOf $refRec
+    if ($null -ne $t) {
+      $lv = [Uia3]::TryGetValue($t.winHwnd, $t.elHwnd, $t.cx, $t.cy, $t.name, $t.rid)
+      if (-not [string]::IsNullOrEmpty($lv)) { return $lv }
+    }
   }
   return ''
 }

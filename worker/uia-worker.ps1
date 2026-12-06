@@ -1,4 +1,4 @@
-# uia-worker.ps1 -- resident UI Automation RPC server for the DSH native-uia plugin.
+﻿# uia-worker.ps1 -- resident UI Automation RPC server for the DSH native-uia plugin.
 #
 # Transport: stdio, one JSON object per request line, one JSON object per response line.
 # All responses are escaped to pure ASCII (\uXXXX for anything > 0x7E) because the pipe
@@ -34,6 +34,7 @@ $script:W = @{
   lastMatch     = $null
   stats         = @{ commands = 0; snapshots = 0; actionsPerformed = 0; refused = 0; evictions = 0 }
   procNames     = @{}
+  elevatedPids  = @{}
   # How element actions (act / commit_batch) reach the desktop: background = UIA patterns only (safe
   # default, no cursor motion); auto = UIA first, pixel fallback when the element has no usable
   # pattern; foreground = always drive the physical pointer at the element's rect. Explicit
@@ -88,6 +89,11 @@ public static class Native {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int index);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
+  [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+  [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
@@ -100,6 +106,13 @@ public static class Native {
   [DllImport("user32.dll")] public static extern IntPtr PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowLongW(IntPtr h, int nIndex);
+  public delegate bool EnumWindowsProc(IntPtr h, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr hObject);
+  [DllImport("advapi32.dll", SetLastError = true)] public static extern bool OpenProcessToken(IntPtr ProcessHandle, uint DesiredAccess, out IntPtr TokenHandle);
+  [DllImport("advapi32.dll", SetLastError = true)] public static extern bool GetTokenInformation(IntPtr TokenHandle, int TokenInformationClass, out uint TokenInformation, uint TokenInformationLength, out uint ReturnLength);
   [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
   [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
   [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int w, int h, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
@@ -284,8 +297,220 @@ public static class Native {
     }
   }
 
+  // Set-of-Mark (SoM) overlay: draws crisp color-coded bounding boxes and non-overlapping
+  // numbered ref badges (e1, e2, ...) onto a captured PNG so vision models can cite refs visually.
+  public static byte[] AnnotatePng(byte[] pngBytes, int[] boxes, string[] labels) {
+    if (pngBytes == null || pngBytes.Length == 0 || boxes == null || labels == null || labels.Length == 0) return pngBytes;
+    int count = Math.Min(labels.Length, boxes.Length / 4);
+    if (count <= 0) return pngBytes;
+    Color[] palette = new Color[] {
+      Color.FromArgb(229, 57, 53),
+      Color.FromArgb(30, 136, 229),
+      Color.FromArgb(0, 137, 123),
+      Color.FromArgb(239, 108, 0),
+      Color.FromArgb(142, 36, 170),
+      Color.FromArgb(216, 27, 96)
+    };
+    using (MemoryStream msIn = new MemoryStream(pngBytes))
+    using (Image src = Image.FromStream(msIn))
+    using (Bitmap bmp = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb)) {
+      using (Graphics g = Graphics.FromImage(bmp)) {
+        g.DrawImage(src, 0, 0, src.Width, src.Height);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        int imgW = bmp.Width, imgH = bmp.Height;
+        // Pass 1: bounding boxes + subtle translucent wash
+        for (int i = 0; i < count; i++) {
+          int x = Math.Max(0, Math.Min(imgW - 2, boxes[i * 4]));
+          int y = Math.Max(0, Math.Min(imgH - 2, boxes[i * 4 + 1]));
+          int w = Math.Max(2, Math.Min(imgW - x - 1, boxes[i * 4 + 2]));
+          int h = Math.Max(2, Math.Min(imgH - y - 1, boxes[i * 4 + 3]));
+          Color c = palette[i % palette.Length];
+          using (SolidBrush wash = new SolidBrush(Color.FromArgb(16, c))) {
+            g.FillRectangle(wash, x, y, w, h);
+          }
+          using (Pen pen = new Pen(Color.FromArgb(224, c), 2f)) {
+            g.DrawRectangle(pen, x, y, w, h);
+          }
+        }
+        // Pass 2: crisp ref pill badges on top with collision nudging
+        List<Rectangle> placed = new List<Rectangle>(count);
+        using (Font font = new Font("Consolas", 8.5f, FontStyle.Bold, GraphicsUnit.Point))
+        using (Pen rimPen = new Pen(Color.FromArgb(220, 255, 255, 255), 1f)) {
+          for (int i = 0; i < count; i++) {
+            string lbl = labels[i] ?? "";
+            if (lbl.Length == 0) continue;
+            int x = Math.Max(0, Math.Min(imgW - 2, boxes[i * 4]));
+            int y = Math.Max(0, Math.Min(imgH - 2, boxes[i * 4 + 1]));
+            SizeF sz = g.MeasureString(lbl, font);
+            int bw = Math.Max(20, (int)Math.Ceiling(sz.Width) + 6);
+            int bh = Math.Max(14, (int)Math.Ceiling(sz.Height) + 2);
+            int bx = Math.Max(1, Math.Min(imgW - bw - 1, x));
+            int by = (y >= bh + 1) ? (y - bh + 1) : Math.Min(imgH - bh - 1, y + 1);
+            Rectangle badge = new Rectangle(bx, by, bw, bh);
+            for (int tries = 0; tries < 4; tries++) {
+              bool hit = false;
+              for (int k = 0; k < placed.Count; k++) {
+                if (placed[k].IntersectsWith(badge)) { hit = true; break; }
+              }
+              if (!hit) break;
+              int nx = Math.Min(imgW - bw - 1, badge.X + bw + 2);
+              int ny = (nx == badge.X) ? Math.Min(imgH - bh - 1, badge.Y + bh + 2) : badge.Y;
+              badge = new Rectangle(nx, ny, bw, bh);
+            }
+            placed.Add(badge);
+            Color c = palette[i % palette.Length];
+            using (System.Drawing.Drawing2D.GraphicsPath gp = new System.Drawing.Drawing2D.GraphicsPath()) {
+              int r = 4; int d = r * 2;
+              gp.AddArc(badge.X, badge.Y, d, d, 180, 90);
+              gp.AddArc(badge.Right - d, badge.Y, d, d, 270, 90);
+              gp.AddArc(badge.Right - d, badge.Bottom - d, d, d, 0, 90);
+              gp.AddArc(badge.X, badge.Bottom - d, d, d, 90, 90);
+              gp.CloseFigure();
+              using (SolidBrush fill = new SolidBrush(Color.FromArgb(240, c))) {
+                g.FillPath(fill, gp);
+              }
+              g.DrawPath(rimPen, gp);
+            }
+            g.DrawString(lbl, font, Brushes.White, badge.X + 3f, badge.Y + 1f);
+          }
+        }
+      }
+      return ToPng(bmp);
+    }
+  }
+
   public static string ProcName(int pid) {
     try { return Process.GetProcessById(pid).ProcessName; } catch { return ""; }
+  }
+
+  // ---- UIPI elevation probe -------------------------------------------------------------
+  // A medium-integrity worker cannot send SendInput or inspect certain UIA providers owned by
+  // high-integrity (Administrator) processes. Detecting elevation upfront turns silent empty trees
+  // and input_blocked failures into an honest, immediate diagnosis.
+  static int g_selfElevated = -1;
+  public static bool IsSelfElevated() {
+    if (g_selfElevated >= 0) return g_selfElevated == 1;
+    IntPtr tok = IntPtr.Zero;
+    try {
+      using (Process cur = Process.GetCurrentProcess()) {
+        if (OpenProcessToken(cur.Handle, 0x0008u, out tok)) {
+          uint elev = 0u, ret = 0u;
+          if (GetTokenInformation(tok, 20, out elev, 4u, out ret)) {
+            g_selfElevated = (elev != 0u) ? 1 : 0;
+            return g_selfElevated == 1;
+          }
+        }
+      }
+    } catch { }
+    finally { if (tok != IntPtr.Zero) CloseHandle(tok); }
+    g_selfElevated = 0;
+    return false;
+  }
+
+  // Returns: 0 = standard, 1 = confirmed elevated, 2 = access denied (higher IL than standard self), -1 = unknown
+  public static int GetElevationState(int pid) {
+    if (pid <= 0) return -1;
+    bool selfElev = IsSelfElevated();
+    IntPtr hProc = IntPtr.Zero;
+    IntPtr hTok = IntPtr.Zero;
+    try {
+      hProc = OpenProcess(0x1000u, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+      if (hProc == IntPtr.Zero) {
+        int err = Marshal.GetLastWin32Error();
+        return (!selfElev && err == 5) ? 2 : -1;
+      }
+      if (!OpenProcessToken(hProc, 0x0008u, out hTok)) { // TOKEN_QUERY
+        int err = Marshal.GetLastWin32Error();
+        return (!selfElev && err == 5) ? 2 : -1;
+      }
+      uint elev = 0u, ret = 0u;
+      if (GetTokenInformation(hTok, 20, out elev, 4u, out ret)) { // TokenElevation
+        return (elev != 0u) ? 1 : 0;
+      }
+      return -1;
+    } catch {
+      return -1;
+    } finally {
+      if (hTok != IntPtr.Zero) CloseHandle(hTok);
+      if (hProc != IntPtr.Zero) CloseHandle(hProc);
+    }
+  }
+
+  public static bool IsHigherPrivilegeThanSelf(int pid) {
+    if (IsSelfElevated()) return false;
+    return GetElevationState(pid) >= 1;
+  }
+
+  // ---- owned popups / context menus / dropdown discovery --------------------------------
+  static bool IsExcludedPopupClass(string cls) {
+    if (string.IsNullOrEmpty(cls)) return false;
+    if (cls == "SysShadow" || cls == "tooltips_class32" || cls == "MSCTFIME UI"
+        || cls == "Default IME" || cls == "IME" || cls == "EdgeUiInputTopWndClass") return true;
+    return false;
+  }
+
+  static bool IsKnownPopupClass(string cls) {
+    if (string.IsNullOrEmpty(cls)) return false;
+    if (cls == "#32768" || cls == "ComboLBox" || cls == "DropDown"
+        || cls == "Xaml_WindowedPopupClass" || cls == "Popup"
+        || cls == "Chrome_WidgetWin_2") return true;
+    string low = cls.ToLowerInvariant();
+    return low.Contains("popup") || low.Contains("dropdown") || low.Contains("contextmenu");
+  }
+
+  public static bool IsOwnerChain(IntPtr child, IntPtr owner) {
+    if (child == IntPtr.Zero || owner == IntPtr.Zero || child == owner) return false;
+    IntPtr cur = child;
+    for (int i = 0; i < 8; i++) {
+      IntPtr ow = IntPtr.Zero;
+      try { ow = GetWindow(cur, 4u); } catch { break; } // GW_OWNER = 4
+      if (ow == IntPtr.Zero || ow == cur) break;
+      if (ow == owner) return true;
+      cur = ow;
+    }
+    return false;
+  }
+
+  public static bool IsOwnedOrPopupOf(IntPtr candidate, IntPtr owner) {
+    if (candidate == IntPtr.Zero || owner == IntPtr.Zero || candidate == owner) return false;
+    if (!IsWindowVisible(candidate)) return false;
+    string cls = ClassOf(candidate);
+    if (IsExcludedPopupClass(cls)) return false;
+    if (TitleOf(candidate) == "dsh-yuping-indicator") return false;
+    if (IsOwnerChain(candidate, owner)) return true;
+    uint cpid = 0u, opid = 0u;
+    try { GetWindowThreadProcessId(candidate, out cpid); } catch { }
+    try { GetWindowThreadProcessId(owner, out opid); } catch { }
+    if (cpid == 0u || opid == 0u || cpid != opid) return false;
+    if (IsKnownPopupClass(cls)) return true;
+    uint style = (uint)GetWindowLongW(candidate, -16);
+    bool isPopup = (style & 0x80000000u) != 0u;    // WS_POPUP
+    bool hasThick = (style & 0x00040000u) != 0u;   // WS_THICKFRAME
+    bool hasMax = (style & 0x00010000u) != 0u;     // WS_MAXIMIZEBOX
+    if (isPopup && !hasThick && !hasMax) return true;
+    return false;
+  }
+
+  public static List<long> OwnedPopups(IntPtr ownerHwnd, int ownerPid, int excludePid) {
+    List<long> list = new List<long>();
+    if (ownerHwnd == IntPtr.Zero) return list;
+    EnumWindowsProc cb = delegate(IntPtr h, IntPtr lParam) {
+      if (list.Count >= 6) return false;
+      if (h == ownerHwnd) return true;
+      if (!IsWindowVisible(h)) return true;
+      uint pid = 0u;
+      try { GetWindowThreadProcessId(h, out pid); } catch { return true; }
+      if (excludePid > 0 && (int)pid == excludePid) return true;
+      if (!IsOwnedOrPopupOf(h, ownerHwnd)) return true;
+      RECT rc;
+      if (!GetWindowRect(h, out rc)) return true;
+      if ((rc.Right - rc.Left) < 12 || (rc.Bottom - rc.Top) < 12) return true;
+      list.Add(h.ToInt64());
+      return true;
+    };
+    try { EnumWindows(cb, IntPtr.Zero); } catch { }
+    return list;
   }
 
   // ---- monitor inventory ----------------------------------------------------------------
@@ -399,7 +624,43 @@ public static class Native {
   const uint MF_MDOWN = 0x0020u, MF_MUP = 0x0040u;
   const uint MF_ABSOLUTE = 0x8000u;
   const uint MF_VIRTUALDESK = 0x4000u;
-  const uint KF_UNICODE = 0x0004u, KF_KEYUP = 0x0002u;
+  const uint KF_EXTENDED = 0x0001u, KF_KEYUP = 0x0002u, KF_UNICODE = 0x0004u;
+
+  static bool IsExtendedVk(int vk) {
+    if (vk >= 0x21 && vk <= 0x28) return true; // PgUp/PgDn/End/Home/Arrows
+    return vk == 0x2C || vk == 0x2D || vk == 0x2E || vk == 0x5B || vk == 0x5C || vk == 0x5D
+        || vk == 0x6F || vk == 0x90 || vk == 0xA3 || vk == 0xA5;
+  }
+
+  public static bool ForceForeground(IntPtr h) {
+    if (h == IntPtr.Zero) return false;
+    try {
+      if (SetForegroundWindow(h) && GetForegroundWindow() == h) return true;
+    } catch { }
+    IntPtr fg = GetForegroundWindow();
+    if (fg == h) return true;
+    uint dummy;
+    uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out dummy) : 0u;
+    uint targetTid = GetWindowThreadProcessId(h, out dummy);
+    uint myTid = GetCurrentThreadId();
+    bool attFg = false, attTarget = false;
+    try {
+      try { AllowSetForegroundWindow(-1); } catch { }
+      if (fgTid != 0u && fgTid != myTid) attFg = AttachThreadInput(myTid, fgTid, true);
+      if (targetTid != 0u && targetTid != myTid && targetTid != fgTid) attTarget = AttachThreadInput(myTid, targetTid, true);
+      BringWindowToTop(h);
+      if (SetForegroundWindow(h) && GetForegroundWindow() == h) return true;
+      ShowWindow(h, IsIconic(h) ? 9 : 5);
+      BringWindowToTop(h);
+      SetForegroundWindow(h);
+      return GetForegroundWindow() == h;
+    } catch {
+      return GetForegroundWindow() == h;
+    } finally {
+      if (attTarget) try { AttachThreadInput(myTid, targetTid, false); } catch { }
+      if (attFg) try { AttachThreadInput(myTid, fgTid, false); } catch { }
+    }
+  }
 
   public static int InputByteSize { get { return Marshal.SizeOf(typeof(INPUT)); } }
 
@@ -420,18 +681,45 @@ public static class Native {
     return i;
   }
 
-  // Type a string into the focused control via KEYEVENTF_UNICODE: each UTF-16 code unit is sent as a
-  // down+up pair. This is the only SendInput path that types CJK reliably (VK/SendKeys cannot), which
-  // is what "type 你好 into WeChat's box" needs. Returns the number of INPUT events the OS accepted.
+  // Type a string into the focused control via KEYEVENTF_UNICODE in bounded chunks so long text
+  // never overflows the 10,000-event OS input queue. Newlines and tabs translate into real
+  // VK_RETURN / VK_TAB key events so editors, browsers and terminals handle them faithfully.
   public static int SendUnicode(string s) {
     if (string.IsNullOrEmpty(s)) return 0;
-    System.Collections.Generic.List<INPUT> list = new System.Collections.Generic.List<INPUT>();
-    foreach (char c in s) {
-      list.Add(MkKey(0, c, KF_UNICODE));
-      list.Add(MkKey(0, c, KF_UNICODE | KF_KEYUP));
+    int total = 0;
+    int cb = Marshal.SizeOf(typeof(INPUT));
+    List<INPUT> chunk = new List<INPUT>(128);
+    for (int idx = 0; idx < s.Length; idx++) {
+      char c = s[idx];
+      if (c == '\r') {
+        if (idx + 1 < s.Length && s[idx + 1] == '\n') idx++;
+        ushort sc = (ushort)MapVirtualKeyW(0x0Du, 0u);
+        chunk.Add(MkKey((ushort)0x0D, sc, 0u));
+        chunk.Add(MkKey((ushort)0x0D, sc, KF_KEYUP));
+      } else if (c == '\n') {
+        ushort sc = (ushort)MapVirtualKeyW(0x0Du, 0u);
+        chunk.Add(MkKey((ushort)0x0D, sc, 0u));
+        chunk.Add(MkKey((ushort)0x0D, sc, KF_KEYUP));
+      } else if (c == '\t') {
+        ushort sc = (ushort)MapVirtualKeyW(0x09u, 0u);
+        chunk.Add(MkKey((ushort)0x09, sc, 0u));
+        chunk.Add(MkKey((ushort)0x09, sc, KF_KEYUP));
+      } else {
+        chunk.Add(MkKey(0, c, KF_UNICODE));
+        chunk.Add(MkKey(0, c, KF_UNICODE | KF_KEYUP));
+      }
+      if (chunk.Count >= 128) {
+        INPUT[] arr = chunk.ToArray();
+        total += (int)SendInput((uint)arr.Length, arr, cb);
+        chunk.Clear();
+        System.Threading.Thread.Sleep(2);
+      }
     }
-    INPUT[] arr = list.ToArray();
-    return (int)SendInput((uint)arr.Length, arr, Marshal.SizeOf(typeof(INPUT)));
+    if (chunk.Count > 0) {
+      INPUT[] arr = chunk.ToArray();
+      total += (int)SendInput((uint)arr.Length, arr, cb);
+    }
+    return total;
   }
 
   // Every event on this path carries ABSOLUTE|VIRTUALDESK|MOVE plus the button bit, so the
@@ -468,9 +756,21 @@ public static class Native {
     INPUT[] a = new INPUT[] { MkMouse(nx, ny, MF_ABSOLUTE | MF_VIRTUALDESK | MF_MOVE | MF_HWHEEL, (uint)delta) };
     return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
   }
-  // VK key down/up for control keys and hotkeys (Enter/Tab/arrows/Ctrl+C...). KEYEVENTF_KEYUP = 0x2.
-  public static uint KeyDownVk(int vk) { INPUT[] a = new INPUT[] { MkKey((ushort)vk, 0, 0u) }; return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
-  public static uint KeyUpVk(int vk) { INPUT[] a = new INPUT[] { MkKey((ushort)vk, 0, KF_KEYUP) }; return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT))); }
+  // VK key down/up for control keys and hotkeys (Enter/Tab/arrows/Ctrl+C...). Populates hardware
+  // scan code via MapVirtualKeyW and sets KEYEVENTF_EXTENDEDKEY for navigation/system keys so
+  // terminals, Electron apps, and NumLock-on arrows work reliably.
+  public static uint KeyDownVk(int vk) {
+    ushort scan = (ushort)MapVirtualKeyW((uint)vk, 0u);
+    uint flags = IsExtendedVk(vk) ? KF_EXTENDED : 0u;
+    INPUT[] a = new INPUT[] { MkKey((ushort)vk, scan, flags) };
+    return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
+  }
+  public static uint KeyUpVk(int vk) {
+    ushort scan = (ushort)MapVirtualKeyW((uint)vk, 0u);
+    uint flags = KF_KEYUP | (IsExtendedVk(vk) ? KF_EXTENDED : 0u);
+    INPUT[] a = new INPUT[] { MkKey((ushort)vk, scan, flags) };
+    return SendInput((uint)a.Length, a, Marshal.SizeOf(typeof(INPUT)));
+  }
 
   // one GetCursorPos call, both axes: [0]=x [1]=y, physical pixels for a DPI-aware worker
   public static int[] CursorXY() {
@@ -587,6 +887,214 @@ public static class Native {
       }
     } catch { }
     return r;
+  }
+}
+
+// Native COM UIA 3.0 bridge (UIAutomationCore.dll, zero external dependencies).
+// The managed .NET 4.x UIAutomationClient lacks LegacyIAccessiblePattern entirely; this class
+// binds directly to CUIAutomation / IUIAutomationElement / IUIAutomationLegacyIAccessiblePattern
+// (PatternId 10018) with strict RuntimeId verification so legacy Win32/MSAA/Electron/Qt controls
+// gain DoDefaultAction, SetValue, Select and CurrentValue in the background.
+public static class Uia3 {
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x; public int y; }
+
+  [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IUIAutomationElement {
+    [PreserveSig] int SetFocus();
+    [PreserveSig] int GetRuntimeId([MarshalAs(UnmanagedType.SafeArray, SafeArraySubType = VarEnum.VT_I4)] out int[] rid);
+    [PreserveSig] int FindFirst(int scope, IntPtr condition, out IUIAutomationElement found);
+    [PreserveSig] int FindAll(int scope, IntPtr condition, out IUIAutomationElementArray found);
+    void _s7(); void _s8(); void _s9(); void _s10(); void _s11(); void _s12(); void _s13();
+    void _s14(); void _s15();
+    [PreserveSig] int GetCurrentPattern(int patternId, [MarshalAs(UnmanagedType.IUnknown)] out object patternObject);
+  }
+
+  [ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IUIAutomationElementArray {
+    [PreserveSig] int get_Length(out int length);
+    [PreserveSig] int GetElement(int index, out IUIAutomationElement element);
+  }
+
+  [ComImport, Guid("828055ad-355b-4435-86d5-3b51c14a9b1b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IUIAutomationLegacyIAccessiblePattern {
+    [PreserveSig] int Select(int flagsSelect);
+    [PreserveSig] int DoDefaultAction();
+    [PreserveSig] int SetValue([MarshalAs(UnmanagedType.BStr)] string szValue);
+    [PreserveSig] int get_CurrentChildId(out int ret);
+    [PreserveSig] int get_CurrentName([MarshalAs(UnmanagedType.BStr)] out string ret);
+    [PreserveSig] int get_CurrentValue([MarshalAs(UnmanagedType.BStr)] out string ret);
+    [PreserveSig] int get_CurrentDescription([MarshalAs(UnmanagedType.BStr)] out string ret);
+    [PreserveSig] int get_CurrentRole(out uint ret);
+    [PreserveSig] int get_CurrentState(out uint ret);
+    [PreserveSig] int get_CurrentHelp([MarshalAs(UnmanagedType.BStr)] out string ret);
+    [PreserveSig] int get_CurrentKeyboardShortcut([MarshalAs(UnmanagedType.BStr)] out string ret);
+    void _s14();
+    [PreserveSig] int get_CurrentDefaultAction([MarshalAs(UnmanagedType.BStr)] out string ret);
+  }
+
+  [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IUIAutomation {
+    void _s3(); void _s4();
+    [PreserveSig] int GetRootElement(out IUIAutomationElement root);
+    [PreserveSig] int ElementFromHandle(IntPtr hwnd, out IUIAutomationElement el);
+    [PreserveSig] int ElementFromPoint(POINT pt, out IUIAutomationElement el);
+    void _s8(); void _s9(); void _s10(); void _s11(); void _s12(); void _s13();
+    void _s14(); void _s15(); void _s16(); void _s17(); void _s18(); void _s19();
+    void _s20();
+    [PreserveSig] int CreateTrueCondition(out IntPtr condition);
+    void _s22();
+    [PreserveSig] int CreatePropertyCondition(int propertyId, [MarshalAs(UnmanagedType.Struct)] object value, out IntPtr condition);
+  }
+
+  static IUIAutomation g_uia = null;
+  static bool g_initFailed = false;
+
+  static IUIAutomation Instance() {
+    if (g_uia != null) return g_uia;
+    if (g_initFailed) return null;
+    try {
+      Type t = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+      g_uia = (IUIAutomation)Activator.CreateInstance(t);
+      return g_uia;
+    } catch {
+      g_initFailed = true;
+      return null;
+    }
+  }
+
+  public static bool Available { get { return Instance() != null; } }
+
+  static int[] ParseRid(string csv) {
+    if (string.IsNullOrEmpty(csv)) return null;
+    string[] parts = csv.Split(',');
+    int[] arr = new int[parts.Length];
+    for (int i = 0; i < parts.Length; i++) {
+      int v;
+      if (!int.TryParse(parts[i].Trim(), out v)) return null;
+      arr[i] = v;
+    }
+    return arr.Length > 0 ? arr : null;
+  }
+
+  static bool SameRid(int[] a, int[] b) {
+    if (a == null || b == null || a.Length != b.Length) return false;
+    for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+    return true;
+  }
+
+  static IUIAutomationElement ResolveElement(long winHwnd, long elHwnd, int cx, int cy, string name, string ridCsv) {
+    IUIAutomation uia = Instance();
+    if (uia == null) return null;
+    int[] targetRid = ParseRid(ridCsv);
+    if (targetRid == null) return null;
+    // 1. Direct element HWND (O(1))
+    if (elHwnd != 0) {
+      try {
+        IUIAutomationElement cand = null;
+        if (uia.ElementFromHandle(new IntPtr(elHwnd), out cand) == 0 && cand != null) {
+          int[] rid;
+          if (cand.GetRuntimeId(out rid) == 0 && SameRid(rid, targetRid)) return cand;
+        }
+      } catch { }
+    }
+    // 2. Hit-test at element center (O(1) when visible)
+    if (cx != 0 || cy != 0) {
+      try {
+        IUIAutomationElement cand = null;
+        POINT pt; pt.x = cx; pt.y = cy;
+        if (uia.ElementFromPoint(pt, out cand) == 0 && cand != null) {
+          int[] rid;
+          if (cand.GetRuntimeId(out rid) == 0 && SameRid(rid, targetRid)) return cand;
+        }
+      } catch { }
+    }
+    // 3. Background subtree search inside owning window (works even when occluded)
+    if (winHwnd != 0) {
+      IntPtr cond = IntPtr.Zero;
+      try {
+        IUIAutomationElement win = null;
+        if (uia.ElementFromHandle(new IntPtr(winHwnd), out win) == 0 && win != null) {
+          int hr = !string.IsNullOrEmpty(name)
+            ? uia.CreatePropertyCondition(30005, name, out cond)
+            : uia.CreateTrueCondition(out cond);
+          if (hr == 0 && cond != IntPtr.Zero) {
+            IUIAutomationElementArray arr = null;
+            if (win.FindAll(7, cond, out arr) == 0 && arr != null) {
+              int len = 0; arr.get_Length(out len);
+              int cap = Math.Min(len, 1500);
+              for (int i = 0; i < cap; i++) {
+                IUIAutomationElement cand = null;
+                if (arr.GetElement(i, out cand) == 0 && cand != null) {
+                  int[] rid;
+                  if (cand.GetRuntimeId(out rid) == 0 && SameRid(rid, targetRid)) return cand;
+                }
+              }
+            }
+          }
+        }
+      } catch { }
+      finally { if (cond != IntPtr.Zero) try { Marshal.Release(cond); } catch { } }
+    }
+    return null;
+  }
+
+  static IUIAutomationLegacyIAccessiblePattern GetLegacy(long winHwnd, long elHwnd, int cx, int cy, string name, string ridCsv) {
+    IUIAutomationElement el = ResolveElement(winHwnd, elHwnd, cx, cy, name, ridCsv);
+    if (el == null) return null;
+    try {
+      object pat = null;
+      if (el.GetCurrentPattern(10018, out pat) == 0 && pat != null) {
+        return (IUIAutomationLegacyIAccessiblePattern)pat;
+      }
+    } catch { }
+    return null;
+  }
+
+  public static bool TryDoDefaultAction(long winHwnd, long elHwnd, int cx, int cy, string name, string ridCsv) {
+    IUIAutomationLegacyIAccessiblePattern leg = GetLegacy(winHwnd, elHwnd, cx, cy, name, ridCsv);
+    if (leg == null) return false;
+    try {
+      uint st = 0u;
+      leg.get_CurrentState(out st);
+      if ((st & 0x00000001u) != 0u) return false; // STATE_SYSTEM_UNAVAILABLE
+      string da = null;
+      leg.get_CurrentDefaultAction(out da);
+      if (string.IsNullOrEmpty(da)) return false;
+      return leg.DoDefaultAction() == 0;
+    } catch { return false; }
+  }
+
+  // Returns: 1 = success, 0 = unavailable/failed, -1 = read-only
+  public static int TrySetValue(long winHwnd, long elHwnd, int cx, int cy, string name, string ridCsv, string value) {
+    IUIAutomationLegacyIAccessiblePattern leg = GetLegacy(winHwnd, elHwnd, cx, cy, name, ridCsv);
+    if (leg == null) return 0;
+    try {
+      uint st = 0u;
+      leg.get_CurrentState(out st);
+      if ((st & 0x00000040u) != 0u) return -1; // STATE_SYSTEM_READONLY
+      return leg.SetValue(value ?? "") == 0 ? 1 : 0;
+    } catch { return 0; }
+  }
+
+  public static string TryGetValue(long winHwnd, long elHwnd, int cx, int cy, string name, string ridCsv) {
+    IUIAutomationLegacyIAccessiblePattern leg = GetLegacy(winHwnd, elHwnd, cx, cy, name, ridCsv);
+    if (leg == null) return "";
+    try {
+      uint st = 0u;
+      leg.get_CurrentState(out st);
+      if ((st & 0x20000000u) != 0u) return ""; // STATE_SYSTEM_PROTECTED (password)
+      string val = null;
+      if (leg.get_CurrentValue(out val) == 0 && !string.IsNullOrEmpty(val)) return val;
+    } catch { }
+    return "";
+  }
+
+  public static bool TrySelect(long winHwnd, long elHwnd, int cx, int cy, string name, string ridCsv, int flags) {
+    IUIAutomationLegacyIAccessiblePattern leg = GetLegacy(winHwnd, elHwnd, cx, cy, name, ridCsv);
+    if (leg == null) return false;
+    try {
+      return leg.Select(flags) == 0;
+    } catch { return false; }
   }
 }
 '@

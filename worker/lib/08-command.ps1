@@ -887,6 +887,7 @@ function Wait-Window($entry, $cond, $timeoutMs) {
   if (@('window_appears', 'window_gone', 'window_title_contains') -notcontains $type) {
     Err 'unknown_condition' ("Wait-Window does not handle '" + (OneLine $type) + "'")
   }
+  $needle = [string]$c.Item('titleContains')
   if ($needle -eq '') { $needle = [string]$c.Item('title') }
   $wantClass = [string]$c.Item('class')
   $wantPid = 0
@@ -1053,13 +1054,9 @@ function Cmd-Capture($A) {
     pngBytes    = 0
     ms          = (MsFrom $st)
   }
-  if ($null -ne $cap.png) {
-    $r['pngBytes'] = $cap.png.Length
-    if (BoolArg $A 'inline' $true) { $r['pngBase64'] = [Convert]::ToBase64String($cap.png) }
-  }
   # region crops the capture to a window-space box (zoom for small text). The crop happens in image
-  # pixels, but the reported rect stays in the caller's coordinate space, so coordinateMap keeps
-  # producing click/tree coordinates without the model doing region arithmetic.
+  # pixels, BEFORE encoding pngBase64/width/height so the returned image bytes always match the
+  # reported dimensions and coordinateMap.
   $wr = RectOf (Window-Ae $entry).Current
   $reg = Parse-Region $A $wr
   if ($null -ne $reg -and $null -ne $cap.png -and [int]$cap.width -gt 0 -and [int]$cap.height -gt 0 -and $wr.w -gt 0 -and $wr.h -gt 0) {
@@ -1075,6 +1072,78 @@ function Cmd-Capture($A) {
     $r['regionRect'] = $reg
   }
   $eff = if ($null -ne $reg) { $reg } else { $wr }
+  # Optional Set-of-Mark (SoM) overlay: draw numbered bounding boxes and ref pill badges (e1, e2, ...)
+  # onto the captured PNG BEFORE encoding pngBase64, and return a matching marks legend.
+  $annotate = BoolArg $A 'annotate' $false
+  if ($annotate -and $null -ne $cap.png -and -not $cap.blank -and [int]$cap.width -gt 0 -and [int]$cap.height -gt 0 -and $eff.w -gt 0 -and $eff.h -gt 0) {
+    if ($null -eq $entry.snapshots -or $entry.snapshots.Count -eq 0) {
+      try { [void](Build-Snapshot $entry @{ maxNodes = 250; maxDepth = 12; values = $false; state = $false }) } catch { }
+    }
+    if ($null -ne $entry.snapshots -and $entry.snapshots.Count -gt 0) {
+      $maxMarks = IntArg $A 'maxMarks' 80
+      if ($maxMarks -lt 1) { $maxMarks = 1 }; if ($maxMarks -gt 120) { $maxMarks = 120 }
+      $sxA = [double]$eff.w / [double]$cap.width
+      $syA = [double]$eff.h / [double]$cap.height
+      $actPats = @('Invoke', 'Value', 'Toggle', 'SelectionItem', 'ExpandCollapse', 'RangeValue', 'Scroll', 'ScrollItem')
+      $actCts = @('Button', 'Edit', 'MenuItem', 'TabItem', 'CheckBox', 'RadioButton', 'ComboBox', 'Hyperlink', 'Slider', 'ListItem', 'TreeItem', 'SplitButton')
+      $boxList = New-Object System.Collections.Generic.List[int]
+      $lblList = New-Object System.Collections.Generic.List[string]
+      $marks = New-Object System.Collections.Generic.List[object]
+      $latestSnap = $entry.snapshots[$entry.snapshots.Count - 1]
+      foreach ($rk in $latestSnap.refs) {
+        if ($marks.Count -ge $maxMarks) { break }
+        if ([string]::IsNullOrEmpty([string]$rk) -or -not $script:W.refs.ContainsKey($rk)) { continue }
+        $re = $script:W.refs[$rk]
+        if ($null -eq $re -or [bool]$re.isOffscreen) { continue }
+        $rc = $re.rect
+        if ($null -eq $rc -or [int]$rc.w -lt 6 -or [int]$rc.h -lt 6) { continue }
+        # Skip whole-window containers that would outline the entire capture
+        if ([int]$rc.w -ge ([int]$eff.w - 8) -and [int]$rc.h -ge ([int]$eff.h - 8)) { continue }
+        $isAct = $false
+        if ($null -ne $re.patterns) {
+          foreach ($p in $re.patterns) { if ($actPats -contains $p) { $isAct = $true; break } }
+        }
+        if (-not $isAct -and ($actCts -contains [string]$re.controlType)) { $isAct = $true }
+        if (-not $isAct) { continue }
+        # Intersect with effective capture rect ($eff)
+        $x0 = [Math]::Max([int]$eff.x, [int]$rc.x)
+        $y0 = [Math]::Max([int]$eff.y, [int]$rc.y)
+        $x1 = [Math]::Min(([int]$eff.x + [int]$eff.w), ([int]$rc.x + [int]$rc.w))
+        $y1 = [Math]::Min(([int]$eff.y + [int]$eff.h), ([int]$rc.y + [int]$rc.h))
+        if (($x1 - $x0) -lt 4 -or ($y1 - $y0) -lt 4) { continue }
+        $bx = [int][Math]::Round(([double]($x0 - [int]$eff.x)) / $sxA)
+        $by = [int][Math]::Round(([double]($y0 - [int]$eff.y)) / $syA)
+        $bw = [int][Math]::Max(2, [Math]::Round(([double]($x1 - $x0)) / $sxA))
+        $bh = [int][Math]::Max(2, [Math]::Round(([double]($y1 - $y0)) / $syA))
+        $boxList.Add($bx) | Out-Null; $boxList.Add($by) | Out-Null
+        $boxList.Add($bw) | Out-Null; $boxList.Add($bh) | Out-Null
+        $lblList.Add([string]$re.ref) | Out-Null
+        $marks.Add([ordered]@{
+          ref         = [string]$re.ref
+          controlType = [string]$re.controlType
+          name        = (TruncStr ([string]$re.name) 48)
+          cx          = [int]([int]$rc.x + [Math]::Round([int]$rc.w / 2))
+          cy          = [int]([int]$rc.y + [Math]::Round([int]$rc.h / 2))
+        }) | Out-Null
+      }
+      if ($lblList.Count -gt 0) {
+        try {
+          $cap.png = [Native]::AnnotatePng($cap.png, $boxList.ToArray(), $lblList.ToArray())
+          $r['annotated'] = $true
+          $r['marks'] = $marks
+          $r['revision'] = $entry.revision
+        } catch {
+          Log ('AnnotatePng failed: ' + $_.Exception.Message)
+        }
+      }
+    }
+  }
+  $r['width'] = [int]$cap.width
+  $r['height'] = [int]$cap.height
+  if ($null -ne $cap.png) {
+    $r['pngBytes'] = $cap.png.Length
+    if (BoolArg $A 'inline' $true) { $r['pngBase64'] = [Convert]::ToBase64String($cap.png) }
+  }
   if ($cap.width -gt 0 -and $cap.height -gt 0 -and $eff.w -gt 0 -and $eff.h -gt 0) {
     $r['windowRect'] = $eff
     $r['imageWidth'] = [int]$cap.width
@@ -1100,10 +1169,72 @@ function Resolve-OcrExe {
   return (Resolve-Path -LiteralPath $p).Path
 }
 
-function Invoke-OcrExe($exe, $pngPath) {
+$script:ocrDaemon = $null
+$script:ocrDaemonExe = ''
+$script:ocrDaemonDisabled = $false
+
+function Stop-OcrDaemon {
+  if ($null -ne $script:ocrDaemon) {
+    try {
+      if (-not $script:ocrDaemon.HasExited) {
+        try { $script:ocrDaemon.StandardInput.WriteLine('QUIT'); $script:ocrDaemon.StandardInput.Flush() } catch { }
+        if (-not $script:ocrDaemon.WaitForExit(400)) { try { $script:ocrDaemon.Kill() } catch { } }
+      }
+    } catch { }
+    try { $script:ocrDaemon.Dispose() } catch { }
+    $script:ocrDaemon = $null
+    $script:ocrDaemonExe = ''
+  }
+}
+
+function Invoke-OcrDaemon($exe, $pngBytes, $lang, $upscale) {
+  if ($script:ocrDaemonDisabled) { return $null }
+  if ($script:ocrDaemonExe -ne '' -and $script:ocrDaemonExe -ne $exe) { Stop-OcrDaemon }
+  for ($attempt = 0; $attempt -lt 2; $attempt++) {
+    if ($null -eq $script:ocrDaemon -or $script:ocrDaemon.HasExited) {
+      Stop-OcrDaemon
+      $psi = New-Object System.Diagnostics.ProcessStartInfo
+      $psi.FileName = $exe
+      $psi.Arguments = '--daemon'
+      $psi.UseShellExecute = $false
+      $psi.RedirectStandardInput = $true
+      $psi.RedirectStandardOutput = $true
+      $psi.RedirectStandardError = $true
+      $psi.CreateNoWindow = $true
+      $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+      $p = $null
+      try { $p = [System.Diagnostics.Process]::Start($psi) } catch { return $null }
+      $readyLine = ''
+      try { $readyLine = $p.StandardOutput.ReadLine() } catch { $readyLine = '' }
+      if ([string]::IsNullOrEmpty($readyLine) -or $readyLine -notmatch '"ready"\s*:\s*true') {
+        try { if (-not $p.HasExited) { $p.Kill() }; $p.Dispose() } catch { }
+        # Custom test shim (DSH_OCR_EXE) does not implement --daemon: disable daemon and fall back cleanly.
+        $script:ocrDaemonDisabled = $true
+        return $null
+      }
+      $script:ocrDaemon = $p
+      $script:ocrDaemonExe = $exe
+    }
+    try {
+      $b64 = [Convert]::ToBase64String($pngBytes)
+      $safeLang = if ([string]::IsNullOrEmpty($lang)) { 'auto' } else { ($lang -replace '[\r\n|]', '') }
+      $script:ocrDaemon.StandardInput.WriteLine(('B64|' + $safeLang + '|' + [int]$upscale + '|' + $b64))
+      $script:ocrDaemon.StandardInput.Flush()
+      $respLine = $script:ocrDaemon.StandardOutput.ReadLine()
+      if (-not [string]::IsNullOrEmpty($respLine)) {
+        return @{ code = 0; out = $respLine; err = ''; mode = 'daemon' }
+      }
+    } catch { }
+    Stop-OcrDaemon
+  }
+  return $null
+}
+
+function Invoke-OcrExe($exe, $pngPath, $lang = 'auto', $upscale = 1) {
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $exe
-  $psi.Arguments = '"' + $pngPath + '"'
+  $safeLang = if ([string]::IsNullOrEmpty($lang)) { 'auto' } else { ($lang -replace '["\r\n]', '') }
+  $psi.Arguments = '"' + $pngPath + '" "' + $safeLang + '" ' + [int]$upscale
   $psi.UseShellExecute = $false
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
@@ -1113,25 +1244,44 @@ function Invoke-OcrExe($exe, $pngPath) {
   $stdout = $proc.StandardOutput.ReadToEnd()
   $stderr = $proc.StandardError.ReadToEnd()
   $proc.WaitForExit()
-  return @{ code = $proc.ExitCode; out = $stdout; err = $stderr }
+  return @{ code = $proc.ExitCode; out = $stdout; err = $stderr; mode = 'oneshot' }
 }
 
 function Cmd-Ocr($A) {
   $st = TickNow
-  $entry = Window-Entry (StrArg $A 'windowId' '')
+  $scope = (StrArg $A 'scope' 'window').ToLowerInvariant()
+  $lang = StrArg $A 'lang' 'auto'
   $maxDim = IntArg $A 'maxDim' 1400
   $exe = Resolve-OcrExe
   if ($null -eq $exe) { Err 'ocr_unavailable' 'ocr.exe not found (place it in worker\bin or set DSH_OCR_EXE)' }
-  $ae = Window-Ae $entry
-  $wr = RectOf $ae.Current
-  if ($wr.w -le 0 -or $wr.h -le 0) { Err 'no_rect' 'window has no usable rect (minimized?); activate/restore it first' }
-  $cap = [Native]::Capture([IntPtr]$entry.hwnd, $maxDim)
-  if ($null -eq $cap.png -or [bool]$cap.blank) {
-    Err 'capture_blank' ('window did not render into the capture (method=' + [string]$cap.method + ' distinct=' + [int]$cap.distinct + ')')
+
+  $entry = $null
+  $wr = $null
+  $cap = $null
+  $reg = $null
+  if ($scope -eq 'screen') {
+    $v = Get-VirtScreen
+    $wr = [ordered]@{ x = [int]$v.x; y = [int]$v.y; w = [int]$v.w; h = [int]$v.h }
+    $reg = Parse-Region $A $wr
+    $capMaxDim = if ($null -ne $reg -and $null -eq (ArgOf $A 'maxDim')) { 0 } else { $maxDim }
+    $cap = [Native]::CaptureScreen($capMaxDim)
+    if ($null -eq $cap.png -or [bool]$cap.blank) {
+      Err 'capture_blank' ('desktop capture came back blank (distinct=' + [int]$cap.distinct + ')')
+    }
+  } else {
+    $entry = Window-Entry (StrArg $A 'windowId' '')
+    $ae = Window-Ae $entry
+    $wr = RectOf $ae.Current
+    if ($wr.w -le 0 -or $wr.h -le 0) { Err 'no_rect' 'window has no usable rect (minimized?); activate/restore it first' }
+    # Parse region BEFORE capture so regional OCR captures at native 1:1 instead of pre-shrinking to
+    # 1400 px first, then crops and updates width/height so word coordinates stay exact.
+    $reg = Parse-Region $A $wr
+    $capMaxDim = if ($null -ne $reg -and $null -eq (ArgOf $A 'maxDim')) { 0 } else { $maxDim }
+    $cap = [Native]::Capture([IntPtr]$entry.hwnd, $capMaxDim)
+    if ($null -eq $cap.png -or [bool]$cap.blank) {
+      Err 'capture_blank' ('window did not render into the capture (method=' + [string]$cap.method + ' distinct=' + [int]$cap.distinct + ')')
+    }
   }
-  # OCR a region when asked: cropping first is what makes small text readable, because the OCR engine
-  # sees the pixels at full size instead of inside a 1400-px-wide window shot.
-  $reg = Parse-Region $A $wr
   if ($null -ne $reg -and [int]$cap.width -gt 0 -and [int]$cap.height -gt 0) {
     $sx0 = [double]$wr.w / [double]$cap.width
     $sy0 = [double]$wr.h / [double]$cap.height
@@ -1140,19 +1290,29 @@ function Cmd-Ocr($A) {
     $iw = [int][Math]::Max(1, [Math]::Min([int]$cap.width - $ix, [Math]::Round([double]$reg.w / $sx0)))
     $ih = [int][Math]::Max(1, [Math]::Min([int]$cap.height - $iy, [Math]::Round([double]$reg.h / $sy0)))
     $cap.png = Crop-PngBox $cap.png $ix $iy $iw $ih
+    $cap.width = $iw; $cap.height = $ih
     $wr = $reg
   }
-  $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('yuping-ocr-' + $PID + '-' + (Get-Random) + '.png')
-  [System.IO.File]::WriteAllBytes($tmp, $cap.png)
   $imgW = [int]$cap.width; $imgH = [int]$cap.height
-  $r = Invoke-OcrExe $exe $tmp
-  try { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue } catch { }
+  # Auto 2x bicubic upscale on small regions/windows so 9-11pt UI text reads crisply in WinRT OCR.
+  $upscaleArg = ArgOf $A 'upscale'
+  $upscale = if ($null -ne $upscaleArg) { [Math]::Max(1, [Math]::Min(3, [int]$upscaleArg)) }
+             elseif (($null -ne $reg -or [Math]::Max($imgW, $imgH) -le 900) -and [Math]::Max($imgW, $imgH) -le 1200) { 2 }
+             else { 1 }
+  # Fast path: resident ocr.exe --daemon via in-memory base64 (zero disk temp file, ~15ms warm).
+  $r = Invoke-OcrDaemon $exe $cap.png $lang $upscale
+  if ($null -eq $r) {
+    $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('yuping-ocr-' + $PID + '-' + (Get-Random) + '.png')
+    [System.IO.File]::WriteAllBytes($tmp, $cap.png)
+    $r = Invoke-OcrExe $exe $tmp $lang $upscale
+    try { Remove-Item -LiteralPath $tmp -ErrorAction SilentlyContinue } catch { }
+  }
   if ($r.code -ne 0) { Err 'ocr_failed' ('ocr.exe exit ' + [string]$r.code + ': ' + (TruncStr ([string]($r.err + $r.out)) 200)) }
   $parsed = $null
   try { $parsed = $r.out | ConvertFrom-Json } catch { Err 'ocr_parse' ('bad ocr json: ' + (TruncStr ([string]$r.out) 200)) }
   if ($null -eq $parsed -or -not [bool]$parsed.ok) { Err 'ocr_error' (TruncStr ([string]$parsed.error) 200) }
-  # The capture is the whole window at its physical size (possibly downscaled to maxDim), so image
-  # pixels map onto the window rect by a per-axis scale; word centers become clickable screen points.
+  # The capture is the whole window/screen or cropped region, so image pixels map onto $wr by a
+  # per-axis scale; word centers become clickable screen points.
   $sx = [double]$wr.w / [double]$imgW
   $sy = [double]$wr.h / [double]$imgH
   $words = @()
@@ -1169,13 +1329,15 @@ function Cmd-Ocr($A) {
       }
     }
   }
-  return [ordered]@{
-    windowId    = $entry.id
+  $res = [ordered]@{
+    scope       = $scope
     engine      = 'windows-media-ocr'
+    ocrMode     = [string]$r.mode
     imageWidth  = $imgW
     imageHeight = $imgH
     windowRect  = $wr
     cropped     = [bool]($null -ne $reg)
+    upscale     = [int]$upscale
     scaleX      = [Math]::Round($sx, 4)
     scaleY      = [Math]::Round($sy, 4)
     text        = [string]$parsed.text
@@ -1183,6 +1345,9 @@ function Cmd-Ocr($A) {
     words       = $words
     ms          = (MsFrom $st)
   }
+  if ($null -ne $entry) { $res['windowId'] = $entry.id }
+  if ($null -ne $parsed.PSObject.Properties['lang'] -and [string]$parsed.lang -ne '') { $res['lang'] = [string]$parsed.lang }
+  return $res
 }
 
 function Cmd-FindText($A) {
@@ -1213,6 +1378,7 @@ function Cmd-FindText($A) {
     }
   }
   $max = IntArg $A 'max' 60
+  $includePopups = BoolArg $A 'includePopups' $true
   $ae = Window-Ae $entry
   if ($null -eq $ae) { Err 'window_not_found' ("window " + $entry.id + " is gone") }
   # Scoped search: the documented rhythm "find_text INTO the container you located" had no way to
@@ -1253,6 +1419,31 @@ function Cmd-FindText($A) {
   if (-not $usedCached) {
     try { $all = @($ae.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) } catch { Err 'uia_error' ('FindAll threw: ' + $_.Exception.Message) }
   }
+  # Also scan active attached popups/context menus/dropdowns belonging to this window so find_text
+  # sees menu items opened by a right-click or dropdown without a separate window lookup.
+  $popupEls = New-Object System.Collections.Generic.List[object]
+  $popupCount = 0
+  if ($includePopups -and $within -eq '' -and $null -ne ('Native' -as [type])) {
+    $indPid = 0
+    try { if ($script:W.ContainsKey('indicatorPid')) { $indPid = [int]$script:W['indicatorPid'] } } catch { $indPid = 0 }
+    $popHwnds = $null
+    try { $popHwnds = [Native]::OwnedPopups([IntPtr]$entry.hwnd, [int]$entry.pid, $indPid) } catch { $popHwnds = $null }
+    if ($null -ne $popHwnds) {
+      foreach ($ph in $popHwnds) {
+        $pae = $null
+        try { $pae = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64]$ph) } catch { $pae = $null }
+        if ($null -eq $pae) { continue }
+        $popupCount += 1
+        try {
+          $pdesc = @($pae.FindAll([System.Windows.Automation.TreeScope]::Subtree, [System.Windows.Automation.Condition]::TrueCondition))
+          foreach ($pe in $pdesc) { $popupEls.Add(@($pe, [int64]$ph)) | Out-Null }
+        } catch { }
+      }
+    }
+  }
+  $scanItems = New-Object System.Collections.Generic.List[object]
+  foreach ($c in $all) { $scanItems.Add(@($c, $usedCached, $false, [int64]0)) | Out-Null }
+  foreach ($pp in $popupEls) { $scanItems.Add(@($pp[0], $false, $true, [int64]$pp[1])) | Out-Null }
   $out = New-Object System.Collections.Generic.List[object]
   # How many times each (name, controlType) pair has been emitted so far. A `by` descriptor is
   # resolved later by FindFirst, which always returns the first match — so without this, a window
@@ -1263,12 +1454,13 @@ function Cmd-FindText($A) {
   $matchedTotal = 0
   $truncated = $false
   $partialReason = ''
-  foreach ($c in $all) {
+  foreach ($scanEntry in $scanItems) {
+    $c = $scanEntry[0]; $itemCached = [bool]$scanEntry[1]; $isPopupItem = [bool]$scanEntry[2]; $popHwndItem = [int64]$scanEntry[3]
     # Same per-element guard, but a timeout does not discard the command: every hit already
     # collected is still true, so the partial list returns marked truncated instead of a
     # deadline_exceeded error that throws away a full scan.
     if ($script:W.dl -ne [Int64]::MaxValue -and (TickNow) -gt $script:W.dl) { $truncated = $true; break }
-    try { $cp = if ($usedCached) { $c.Cached } else { $c.Current } } catch { continue }
+    try { $cp = if ($itemCached) { $c.Cached } else { $c.Current } } catch { continue }
     $n = [string]$cp.Name
     $ctn = ''
     try { $ctn = ControlTypeName $cp.ControlType } catch { $ctn = '' }
@@ -1348,6 +1540,10 @@ function Cmd-FindText($A) {
     if ($localized -ne '') { $node['localizedType'] = (TruncStr $localized 40) }
     if ($focus) { $node['focus'] = $true }
     if ($isPassword) { $node['password'] = $true }
+    if ($isPopupItem) {
+      $node['popup'] = $true
+      if ($popHwndItem -ne 0) { $node['popupHwnd'] = $popHwndItem }
+    }
     $byDesc = @{ controlType = $ctn }
     if ($selName.Length -gt 200) {
       $byDesc['name'] = $selName.Substring(0, 200)
@@ -1389,9 +1585,11 @@ function Cmd-FindText($A) {
     if ($node.Contains('localizedType')) { $item['localizedType'] = $node['localizedType'] }
     if ($node.Contains('focus')) { $item['focus'] = $true }
     if ($node.Contains('password')) { $item['password'] = $true }
+    if ($node.Contains('popup')) { $item['popup'] = $true }
     $out.Add($item) | Out-Null
   }
-  $r = [ordered]@{ windowId = $entry.id; revision = $entry.revision; text = $text; matches = $out; count = $out.Count; scanned = $all.Count; matchedTotal = $matchedTotal; truncated = [bool]$truncated; ms = (MsFrom $st) }
+  $r = [ordered]@{ windowId = $entry.id; revision = $entry.revision; text = $text; matches = $out; count = $out.Count; scanned = $scanItems.Count; matchedTotal = $matchedTotal; truncated = [bool]$truncated; ms = (MsFrom $st) }
+  if ($popupCount -gt 0) { $r['popupCount'] = $popupCount }
   if ($within -ne '') { $r['within'] = $within }
   if ($ctFilter -ne '') { $r['controlType'] = $ctFilter }
   if ($regex) { $r['regex'] = $true }

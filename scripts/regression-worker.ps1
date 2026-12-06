@@ -380,6 +380,7 @@ function Reset-WorkerState {
   $script:W.refSeq = 0
   $script:W.totalRefs = 0
   $script:W.procNames = @{}
+  $script:W.elevatedPids = @{}
   $script:nativeLoaded = $true
   $script:stdErr = [Console]::Error
   $script:escCache = @{}
@@ -397,7 +398,7 @@ function Reset-WorkerState {
 # type_text 用例的 [Native] 桩：worker 源码按类名引用 [Native]，测试环境不编译原生助手，给一个
 # 纯内存实现（键盘路径返回固定计数），这样 via 缺省=keyboard 的正测也不会真发 SendInput。
 if (-not ('Native' -as [type])) {
-  Add-Type -TypeDefinition 'public static class Native { public static int SendUnicode(string s) { return s.Length * 2; } public static uint KeyDownVk(int vk) { return 1u; } public static uint KeyUpVk(int vk) { return 1u; } public static System.IntPtr GetForegroundWindow() { return System.IntPtr.Zero; } public static bool IsWindowVisible(System.IntPtr h) { return true; } }'
+  Add-Type -TypeDefinition 'public static class Native { public static int SendUnicode(string s) { return s.Length * 2; } public static uint KeyDownVk(int vk) { return 1u; } public static uint KeyUpVk(int vk) { return 1u; } public static System.IntPtr GetForegroundWindow() { return System.IntPtr.Zero; } public static bool IsWindowVisible(System.IntPtr h) { return true; } public static bool IsHigherPrivilegeThanSelf(int pid) { return false; } public static System.Collections.Generic.List<long> OwnedPopups(System.IntPtr h, int pid, int ex) { return new System.Collections.Generic.List<long>(); } }'
 }
 
 # 真实 worker 函数（不含任何桌面调用）
@@ -416,7 +417,7 @@ $workerDeps = @(
   'Dict', 'ArgOf', 'Err', 'TruncStr', 'TickNow', 'Test-Deadline', 'RectOf', 'ControlTypeName',
   'Cmd-DescriptorMatch', 'Window-Entry', 'StrArg', 'JsonOf', 'Esc', 'OneLine', 'ProcNameOf', 'Cmd-SystemTree', 'WindowInfo', 'Get-Screens', 'Screen-IndexOfRect',
   'Cmd-PrepareBatch', 'Cmd-CommitBatch', 'ListOf', 'IntArg', 'BoolArg', 'Split-Err', 'MsFrom',
-  'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg', 'Set-UiaValue',
+  'DescriptorOf', 'Read-Value', 'SupportedActionOf', 'Resolve-Ref', 'New-Ref', 'RuntimeIdKey', 'Apply-ModeArg', 'Set-UiaValue', 'Uia3-TargetOf', 'Is-PidHigherPrivilege',
   # GetPattern 缓存层：Read-Value 第三参路由到这里，不加载就会在 commit 用例里 CommandNotFound。
   'Get-RefPattern',
   # 屏外元素先滚动到可见：Cmd-CommitBatch 每步动作前都会调用它，缺了就在 15.x 里整批失败。

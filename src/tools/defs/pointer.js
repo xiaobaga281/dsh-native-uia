@@ -1,4 +1,4 @@
-import { classifyKeys } from '../../guard.js';
+import { classify, classifyKeys } from '../../guard.js';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, text, str, aborted, DISARMED_MSG } from '../runtime.js';
 import { stuckNote } from '../format.js';
@@ -91,6 +91,8 @@ export function registerPointer(d) {
         const pair = [['Invoke', 'invoke'], ['Toggle', 'toggle'], ['SelectionItem', 'select'], ['ExpandCollapse', 'expand']].find(([p]) => pats.includes(p));
         if (pair) {
           const [pat, action] = pair;
+          const outcome = classify({ action, descriptor: desc });
+          if (outcome.verdict === 'deny') return refuse(outcome, { tool: 'computer_click', ...args });
           const r = await worker.call('act', { ref: String(args.ref), action, noScrollIntoView: true });
           store.actionDone(1);
           store.step({ label: `后台${action} ${args.ref}`, kind: 'uia', status: 'passed', ms: r.ms, detail: `${pat} on ${str(desc.controlType, 24)}` });

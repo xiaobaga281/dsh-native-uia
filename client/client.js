@@ -17,59 +17,368 @@ window.__ModuleLoader__.load({
     const API_HEADER = 'x-dsh-cua';
     const POLL_MS = 1500;
 
-    const css = '.dsh-uia-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
-      + '.dsh-uia-label{color:var(--dsw-alias-label-tertiary);font-size:12px}'
-      + '.dsh-uia-note{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}'
+    // Exact DSH whale vector path from worker/assets/dsh-whale.path (zero approximation).
+    const WHALE_RAW = 'M168.384 12.9517C168.138 12.8317 168.033 13.0607 167.889 13.1767C167.84 13.2142 167.799 13.2632 167.757 13.3082C167.399 13.6912 166.98 13.9427 166.433 13.9127C165.632 13.8677 164.949 14.1192 164.345 14.7312C164.217 13.9767 163.79 13.5262 163.141 13.2372C162.802 13.0872 162.458 12.9367 162.22 12.6102C162.054 12.3776 162.009 12.1186 161.926 11.8631C161.873 11.7091 161.82 11.5516 161.643 11.5251C161.45 11.4951 161.375 11.6566 161.299 11.7916C160.997 12.3436 160.88 12.9517 160.892 13.5677C160.918 14.9532 161.503 16.0568 162.666 16.8418C162.798 16.9318 162.832 17.0218 162.79 17.1533C162.711 17.4238 162.617 17.6863 162.534 17.9568C162.481 18.1293 162.402 18.1673 162.217 18.0918C161.579 17.8253 161.028 17.4308 160.541 16.9543C159.714 16.1548 158.967 15.2722 158.035 14.5812C157.816 14.4197 157.597 14.2697 157.37 14.1267C156.419 13.2032 157.495 12.4446 157.744 12.3546C158.004 12.2606 157.834 11.9376 156.993 11.9416C156.151 11.9451 155.381 12.2271 154.4 12.6027C154.256 12.6592 154.105 12.7002 153.951 12.7342C153.06 12.5652 152.135 12.5277 151.169 12.6367C149.35 12.8392 147.897 13.6992 146.829 15.1672C145.546 16.9318 145.244 18.9368 145.613 21.0279C146.002 23.232 147.127 25.0565 148.855 26.4831C150.648 27.9621 152.713 28.6871 155.068 28.5481C156.499 28.4656 158.091 28.2741 159.888 26.7536C160.341 26.9791 160.816 27.0691 161.605 27.1366C162.212 27.1931 162.797 27.1066 163.25 27.0126C163.96 26.8626 163.911 26.2056 163.654 26.0851C161.575 25.1165 162.031 25.5105 161.616 25.1915C162.673 23.9415 164.287 21.7194 164.785 18.6938C164.834 18.3598 164.896 17.8893 164.889 17.6188C164.885 17.4538 164.923 17.3898 165.111 17.3708C165.632 17.3108 166.138 17.1683 166.603 16.9128C167.95 16.1768 168.494 14.9677 168.622 13.5187C168.641 13.2972 168.618 13.0682 168.384 12.9517ZM156.642 25.9951C154.626 24.4105 153.649 23.889 153.245 23.9115C152.868 23.934 152.936 24.366 153.019 24.6475C153.106 24.9255 153.219 25.117 153.377 25.361C153.487 25.5225 153.562 25.7625 153.268 25.9431C152.619 26.3446 151.49 25.808 151.437 25.7815C150.124 25.008 149.025 23.987 148.251 22.5905C147.504 21.2464 147.07 19.8044 146.998 18.2653C146.979 17.8938 147.089 17.7623 147.459 17.6948C147.946 17.6048 148.448 17.5858 148.934 17.6573C150.992 17.9578 152.743 18.8773 154.211 20.3344C155.049 21.1639 155.683 22.1554 156.336 23.124C157.03 24.1525 157.777 25.1325 158.729 25.9361C159.065 26.2176 159.333 26.4316 159.589 26.5896C158.816 26.6761 157.525 26.6946 156.642 25.9961V25.9951ZM157.608 19.7814C157.608 19.6164 157.74 19.4849 157.906 19.4849C157.943 19.4849 157.977 19.4924 158.008 19.5034C158.049 19.5184 158.087 19.5409 158.117 19.5749C158.17 19.6274 158.2 19.7024 158.2 19.7814C158.2 19.9464 158.068 20.0779 157.902 20.0779C157.736 20.0779 157.608 19.9464 157.608 19.7814ZM160.608 21.3204C160.416 21.3994 160.223 21.4669 160.038 21.4744C159.751 21.4894 159.438 21.3729 159.268 21.2304C159.004 21.0089 158.815 20.8849 158.736 20.4984C158.702 20.3334 158.721 20.0779 158.751 19.9314C158.819 19.6159 158.744 19.4134 158.521 19.2294C158.34 19.0793 158.11 19.0378 157.857 19.0378C157.762 19.0378 157.676 18.9963 157.611 18.9628C157.506 18.9103 157.419 18.7788 157.502 18.6173C157.528 18.5648 157.657 18.4373 157.687 18.4148C158.03 18.2193 158.426 18.2833 158.793 18.4298C159.132 18.5688 159.389 18.8238 159.759 19.1844C160.136 19.6199 160.204 19.7399 160.419 20.0669C160.589 20.3224 160.744 20.5849 160.85 20.8854C160.914 21.0729 160.831 21.2264 160.608 21.3204Z';
+
+    // Parse WHALE_RAW once into command records so we can deform ONLY the upper-right tail fluke
+    // using the exact same Get-WhaleWagPoint math as indicator-server.ps1 (zero body stretch).
+    function parseWhaleCmds(d) {
+      const cmds = [];
+      const re = /([MCVZ])([^MCVZ]*)/g;
+      let m;
+      while ((m = re.exec(d)) !== null) {
+        const nums = m[2].trim() === '' ? [] : m[2].trim().split(/[\s,]+/).map(Number);
+        cmds.push({ op: m[1], nums });
+      }
+      return cmds;
+    }
+    const WHALE_CMDS = parseWhaleCmds(WHALE_RAW);
+
+    function wagPt(x, y, angleDeg) {
+      let tx = (x - 161.0) / 4.0;
+      if (tx <= 0) return [x, y];
+      if (tx > 1) tx = 1;
+      const wx = tx * tx * (3 - 2 * tx);
+      let ty = (23.8 - y) / 3.6;
+      if (ty <= 0) return [x, y];
+      if (ty > 1) ty = 1;
+      const wy = ty * ty * (3 - 2 * ty);
+      const w = wx * wy;
+      if (w <= 0.0001) return [x, y];
+      const rad = (angleDeg * w) * Math.PI / 180;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const dx = x - 163.8;
+      const dy = y - 20.6;
+      return [163.8 + dx * c - dy * s, 20.6 + dx * s + dy * c];
+    }
+
+    function buildWhalePath(angleDeg) {
+      if (Math.abs(angleDeg) < 0.001) return WHALE_RAW;
+      let out = '';
+      let lastX = 0;
+      for (let i = 0; i < WHALE_CMDS.length; i += 1) {
+        const c = WHALE_CMDS[i];
+        if (c.op === 'Z') { out += 'Z'; continue; }
+        if (c.op === 'M') {
+          const p = wagPt(c.nums[0], c.nums[1], angleDeg);
+          lastX = c.nums[0];
+          out += `M${p[0].toFixed(3)} ${p[1].toFixed(3)}`;
+        } else if (c.op === 'V') {
+          const p = wagPt(lastX, c.nums[0], angleDeg);
+          out += `L${p[0].toFixed(3)} ${p[1].toFixed(3)}`;
+        } else if (c.op === 'C') {
+          out += 'C';
+          for (let j = 0; j + 5 < c.nums.length; j += 6) {
+            const p1 = wagPt(c.nums[j], c.nums[j + 1], angleDeg);
+            const p2 = wagPt(c.nums[j + 2], c.nums[j + 3], angleDeg);
+            const p3 = wagPt(c.nums[j + 4], c.nums[j + 5], angleDeg);
+            lastX = c.nums[j + 4];
+            if (j > 0) out += ' ';
+            out += `${p1[0].toFixed(3)} ${p1[1].toFixed(3)} ${p2[0].toFixed(3)} ${p2[1].toFixed(3)} ${p3[0].toFixed(3)} ${p3[1].toFixed(3)}`;
+          }
+        }
+      }
+      return out;
+    }
+
+    // Direct 1:1 port of IndSmoke.Pixels from worker/indicator-server.ps1 so the preview capsule's
+    // bottom mist has the exact same 4-octave domain-warped anisotropic fBm + soft-ridged silk
+    // filaments as the live desktop WPF capsule (baked once per tone in ~2 ms, cached as data URL).
+    const smokeUrlCache = {};
+    function bakeSilkMist(w, h, seed, cellsX, cellsY, octaves, warpX, warpY, shear, ridgeMix, ridgePow, cut, gamma, peak, densPow, bottomFloor, rgb) {
+      if (typeof document === 'undefined') return '';
+      const key = `${w}x${h}|${seed}|${rgb.join(',')}`;
+      if (smokeUrlCache[key]) return smokeUrlCache[key];
+      const nextRand = (st) => {
+        st.v = (st.v + 0x6D2B79F5) >>> 0;
+        let t = Math.imul(st.v ^ (st.v >>> 15), 1 | st.v) >>> 0;
+        t = ((t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t) >>> 0;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+      const buildOcts = (sd, cx, cy, octs, gain) => {
+        const arr = [];
+        const st = { v: sd >>> 0 };
+        let norm = 0;
+        let amp = 1;
+        for (let o = 0; o < octs; o += 1) {
+          const f = Math.pow(2, o);
+          const lw = Math.max(2, Math.round(cx * f));
+          const lh = Math.max(6, Math.round(cy * f) + 6);
+          const d = new Float32Array(lw * lh);
+          for (let i = 0; i < d.length; i += 1) d[i] = nextRand(st);
+          arr.push({ lw, lh, baseY: Math.max(1.5, cy * f), amp, d });
+          norm += amp;
+          amp *= gain;
+        }
+        return { arr, norm };
+      };
+      const sample = (oct, u, v) => {
+        let sum = 0;
+        const um = u - Math.floor(u);
+        for (let o = 0; o < oct.arr.length; o += 1) {
+          const oc = oct.arr[o];
+          const ux = um * oc.lw;
+          const vy = 2 + v * oc.baseY;
+          const i0 = Math.floor(ux);
+          const j0 = Math.floor(vy);
+          const fx = ux - i0;
+          const fy = vy - j0;
+          const sx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+          const sy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+          let x0 = i0 % oc.lw;
+          if (x0 < 0) x0 += oc.lw;
+          const x1 = (x0 + 1) % oc.lw;
+          const y0 = j0 < 0 ? 0 : (j0 >= oc.lh ? oc.lh - 1 : j0);
+          const y1 = j0 + 1 < 0 ? 0 : (j0 + 1 >= oc.lh ? oc.lh - 1 : j0 + 1);
+          const d = oc.d;
+          const v00 = d[y0 * oc.lw + x0];
+          const v10 = d[y0 * oc.lw + x1];
+          const v01 = d[y1 * oc.lw + x0];
+          const v11 = d[y1 * oc.lw + x1];
+          const top = v00 + (v10 - v00) * sx;
+          const bot = v01 + (v11 - v01) * sx;
+          sum += oc.amp * (top + (bot - top) * sy);
+        }
+        return sum / oct.norm;
+      };
+      const baseO = buildOcts(seed, cellsX, cellsY, octaves, 0.52);
+      const wxO = buildOcts(seed + 137, Math.max(2, cellsX * 0.65), Math.max(1.4, cellsY * 0.8), 2, 0.5);
+      const wyO = buildOcts(seed + 293, Math.max(2, cellsX * 0.65), Math.max(1.4, cellsY * 0.8), 2, 0.5);
+      const fld = new Float32Array(w * h);
+      for (let y = 0; y < h; y += 1) {
+        const ny = h > 1 ? y / (h - 1) : 1;
+        for (let x = 0; x < w; x += 1) {
+          const u0 = (x + 0.5) / w;
+          const uS = u0 + shear * (1 - ny);
+          const wx = (sample(wxO, uS, ny) - 0.5) * 2;
+          const wy = (sample(wyO, uS + 0.37, ny) - 0.5) * 2;
+          const raw = sample(baseO, uS + warpX * wx * 0.22, ny + warpY * wy * 0.32);
+          let val = raw;
+          if (ridgeMix > 0) {
+            const r = Math.max(0, 1 - Math.abs(2 * raw - 1));
+            val = raw * (1 - ridgeMix) + Math.pow(r, ridgePow) * ridgeMix;
+          }
+          fld[y * w + x] = val;
+        }
+      }
+      // Circular horizontal column-mean equalization: eliminates giant low-frequency dark voids
+      // while preserving 2D swirling silk filaments, so mist flows continuously with zero gaps.
+      const colMean = new Float32Array(w);
+      const yEqStart = Math.floor(h / 4);
+      const yEqCount = Math.max(1, h - yEqStart);
+      let gMean = 0;
+      for (let x = 0; x < w; x += 1) {
+        let s = 0;
+        for (let y = yEqStart; y < h; y += 1) s += fld[y * w + x];
+        colMean[x] = s / yEqCount;
+        gMean += colMean[x];
+      }
+      gMean /= w;
+      const eqRad = Math.max(6, Math.floor(w / 14));
+      const eqSpan = 2 * eqRad + 1;
+      for (let x = 0; x < w; x += 1) {
+        let s = 0;
+        for (let k = -eqRad; k <= eqRad; k += 1) s += colMean[(x + k + w) % w];
+        const dev = (s / eqSpan) - gMean;
+        for (let y = 0; y < h; y += 1) fld[y * w + x] -= 0.82 * dev;
+      }
+      const sorted = Float32Array.from(fld).sort();
+      const lo = sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * cut)))];
+      const hi = sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor(sorted.length * 0.992)))];
+      const span = Math.max(0.0001, hi - lo);
+      const af = new Float32Array(w * h);
+      for (let y = 0; y < h; y += 1) {
+        const ny = h > 1 ? y / (h - 1) : 1;
+        const tf = Math.min(1, ny / 0.28);
+        const topSmooth = tf * tf * (3 - 2 * tf);
+        const dens = topSmooth * Math.pow(ny, densPow);
+        const floorLift = bottomFloor * Math.pow(ny, densPow + 1.1);
+        for (let x = 0; x < w; x += 1) {
+          let t = (fld[y * w + x] - lo) / span;
+          if (t < 0) t = 0; else if (t > 1) t = 1;
+          t = t * t * (3 - 2 * t);
+          t = Math.pow(t, gamma);
+          af[y * w + x] = Math.min(1, Math.max(0, peak * (dens * t + floorLift)));
+        }
+      }
+      const tmp = new Float32Array(w * h);
+      for (let pass = 0; pass < 2; pass += 1) {
+        for (let y = 0; y < h; y += 1) {
+          const row = y * w;
+          for (let x = 0; x < w; x += 1) {
+            let s = 0;
+            for (let k = -2; k <= 2; k += 1) s += af[row + ((x + k + w) % w)];
+            tmp[row + x] = s / 5;
+          }
+        }
+        for (let x = 0; x < w; x += 1) {
+          for (let y = 0; y < h; y += 1) {
+            let s = 0;
+            for (let k = -1; k <= 1; k += 1) {
+              const yy = y + k < 0 ? 0 : (y + k >= h ? h - 1 : y + k);
+              s += tmp[yy * w + x];
+            }
+            af[y * w + x] = s / 3;
+          }
+        }
+      }
+      const cv = document.createElement('canvas');
+      cv.width = w;
+      cv.height = h;
+      const ctx = cv.getContext('2d');
+      if (!ctx) return '';
+      const img = ctx.createImageData(w, h);
+      const data = img.data;
+      const [cr, cg, cb] = rgb;
+      for (let i = 0; i < w * h; i += 1) {
+        const a = Math.min(255, Math.max(0, Math.round(af[i] * 255)));
+        data[i * 4] = cr;
+        data[i * 4 + 1] = cg;
+        data[i * 4 + 2] = cb;
+        data[i * 4 + 3] = a;
+      }
+      ctx.putImageData(img, 0, 0);
+      const url = cv.toDataURL('image/png');
+      smokeUrlCache[key] = url;
+      return url;
+    }
+
+    function mistToneOf(inverse, ended) {
+      if (ended) {
+        return inverse
+          ? { far: [224, 132, 136], near: [255, 255, 255], rim: [255, 118, 120], farOp: 0.24, nearOp: 0.56, nearBOp: 0.44, rimOp: 0.28 }
+          : { far: [255, 116, 120], near: [255, 196, 198], rim: [255, 98, 102], farOp: 0.32, nearOp: 0.22, nearBOp: 0.18, rimOp: 0.30 };
+      }
+      return inverse
+        ? { far: [112, 146, 184], near: [255, 255, 255], rim: [148, 178, 212], farOp: 0.24, nearOp: 0.58, nearBOp: 0.46, rimOp: 0.28 }
+        : { far: [216, 230, 248], near: [242, 248, 255], rim: [226, 238, 252], farOp: 0.34, nearOp: 0.24, nearBOp: 0.20, rimOp: 0.30 };
+    }
+
+    const css = '@keyframes dsh-uia-mist-far{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-224px,0,0)}}'
+      + '@keyframes dsh-uia-mist-near{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-154px,0,0)}}'
+      + '@keyframes dsh-uia-mist-nearb{0%{transform:translate3d(0,0,0)}100%{transform:translate3d(-188px,0,0)}}'
+      + '@keyframes dsh-uia-mist-buoy{0%,100%{transform:translateY(.55px)}50%{transform:translateY(-.55px)}}'
+      + '@keyframes dsh-uia-mist-buoyb{0%,100%{transform:translateY(-.45px)}50%{transform:translateY(.45px)}}'
+      + '@keyframes dsh-uia-veil-breath{0%,100%{opacity:.46}50%{opacity:1}}'
+      + '@keyframes dsh-uia-rim-breath{0%,100%{opacity:.85}50%{opacity:1}}'
+      + '@keyframes dsh-uia-bar{0%,100%{height:4.6px}50%{height:13.2px}}'
+      + '.dsh-uia-cfg{display:flex;flex-direction:column;gap:14px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}'
       + '.dsh-uia-group{display:flex;flex-direction:column;gap:8px}'
-      // Section rules turn the page into three readable bands instead of one undifferentiated
-      // stack: appearance first, then the one behavioural switch, then facts that cannot be edited.
-      + '.dsh-uia-section{display:flex;align-items:center;gap:8px;margin-top:2px;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:600;letter-spacing:.08em;line-height:16px}'
-      + '.dsh-uia-section::after{content:"";flex:1;height:1px;background:var(--dsw-alias-border-l2);opacity:.6}'
-      // Transitions on the control itself: a border and a colour change with no transition read as
-      // a jump, and a jump on every click is what "not smooth" meant. 120 ms is under the threshold
-      // where a control feels laggy but long enough to be perceived as movement.
-      + '.dsh-uia-btn{font:inherit;font-size:12px;line-height:18px;padding:2px 10px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:border-color 120ms ease,color 120ms ease,background-color 120ms ease}'
-      + '.dsh-uia-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}'
-      + '.dsh-uia-btn[data-on=true]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary)}'
-      // The pressed state is shown the moment the click lands, before the server answers: without
-      // it the control is inert for a whole poll interval and reads as "the click did nothing".
+      + '.dsh-uia-head{display:flex;align-items:center;justify-content:space-between;gap:8px}'
+      + '.dsh-uia-section{display:flex;align-items:center;gap:8px;flex:1;color:var(--dsw-alias-label-tertiary);font-size:11px;font-weight:600;letter-spacing:.06em;line-height:16px}'
+      + '.dsh-uia-section::after{content:"";flex:1;height:1px;background:var(--dsw-alias-border-l2);opacity:.55}'
+      + '.dsh-uia-meta{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px;white-space:nowrap}'
+      // Grouped surface card
+      + '.dsh-uia-card{display:flex;flex-direction:column;border-radius:10px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);overflow:hidden}'
+      + '.dsh-uia-item{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:11px 14px;flex-wrap:wrap}'
+      + '.dsh-uia-item+.dsh-uia-item{border-top:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 65%,transparent)}'
+      + '.dsh-uia-item-col{flex-direction:column;align-items:stretch;gap:8px}'
+      + '.dsh-uia-item-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}'
+      + '.dsh-uia-copy{display:flex;flex-direction:column;gap:2px;min-width:140px;flex:1}'
+      + '.dsh-uia-title-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap}'
+      + '.dsh-uia-label{color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;line-height:18px}'
+      + '.dsh-uia-tag{display:inline-flex;align-items:center;padding:1px 6px;border-radius:4px;font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary);background:var(--dsw-alias-interactive-bg-hover);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 70%,transparent)}'
+      + '.dsh-uia-note{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:16px}'
+      // Mini desktop-top preview stage showing the real 172x44 capsule + 4-edge ambient glow
+      + '.dsh-uia-stage{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:106px;padding-top:20px;border-radius:11px;border:1px solid var(--dsw-alias-border-l2);overflow:hidden;transition:background 220ms ease}'
+      + '.dsh-uia-stage[data-surface=dark]{background:radial-gradient(90% 130% at 50% 0%,rgba(28,36,50,.72),rgba(11,13,18,.96) 72%)}'
+      + '.dsh-uia-stage[data-surface=paper]{background:radial-gradient(90% 130% at 50% 0%,rgba(246,248,252,.98),rgba(229,235,244,.96) 74%)}'
+      + '.dsh-uia-stage-ring{position:absolute;inset:0;border-radius:11px;pointer-events:none;transition:box-shadow 200ms ease,opacity 200ms ease}'
+      + '.dsh-uia-stage-bar{position:absolute;left:10px;right:10px;bottom:7px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:2}'
+      + '.dsh-uia-stage-hint{font-size:10px;line-height:14px;opacity:.62;user-select:none}'
+      + '.dsh-uia-stage[data-surface=dark] .dsh-uia-stage-hint{color:rgb(214,221,230)}'
+      + '.dsh-uia-stage[data-surface=paper] .dsh-uia-stage-hint{color:rgb(56,64,76)}'
+      + '.dsh-uia-phase-sw{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:999px;corner-shape:round !important;backdrop-filter:blur(6px)}'
+      + '.dsh-uia-stage[data-surface=dark] .dsh-uia-phase-sw{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.10)}'
+      + '.dsh-uia-stage[data-surface=paper] .dsh-uia-phase-sw{background:rgba(15,23,36,.06);border:1px solid rgba(15,23,36,.10)}'
+      + '.dsh-uia-phase-btn{font:inherit;font-size:10px;line-height:14px;padding:1px 7px;border-radius:999px;corner-shape:round !important;border:none;background:transparent;cursor:pointer;transition:background-color 140ms ease,color 140ms ease}'
+      + '.dsh-uia-stage[data-surface=dark] .dsh-uia-phase-btn{color:rgba(226,232,240,.66)}'
+      + '.dsh-uia-stage[data-surface=dark] .dsh-uia-phase-btn[data-on=true]{background:rgba(255,255,255,.16);color:rgb(248,250,252)}'
+      + '.dsh-uia-stage[data-surface=paper] .dsh-uia-phase-btn{color:rgba(30,41,59,.62)}'
+      + '.dsh-uia-stage[data-surface=paper] .dsh-uia-phase-btn[data-on=true]{background:rgba(255,255,255,.92);color:rgb(15,23,36);box-shadow:0 1px 2px rgba(0,0,0,.08)}'
+      // 1:1 desktop capsule geometry: 172x44 true semicircular pill (explicit corner-shape:round
+      // overrides any host/theme squircle rule that would otherwise square off the capsule ends).
+      + '.dsh-uia-pill{position:relative;z-index:1;box-sizing:border-box;width:172px;height:44px;border-radius:9999px !important;corner-shape:round !important;padding:1px;transition:box-shadow 220ms ease,background 220ms ease}'
+      + '.dsh-uia-pill-inner{position:relative;width:170px;height:42px;border-radius:9999px !important;corner-shape:round !important;overflow:hidden;display:grid;grid-template-columns:auto auto 1fr;align-items:center;box-sizing:border-box;padding:0 13px;font-family:"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;transition:background 200ms ease}'
+      + '.dsh-uia-pill-floor{position:absolute;left:0;right:0;bottom:0;height:20px;pointer-events:none;overflow:hidden;opacity:0;transform:translateY(2px);transition:opacity 460ms cubic-bezier(.4,0,.2,1),transform 460ms cubic-bezier(.4,0,.2,1);-webkit-mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.11) 6%,rgba(0,0,0,.52) 14%,rgb(0,0,0) 24%,rgb(0,0,0) 76%,rgba(0,0,0,.52) 86%,rgba(0,0,0,.11) 94%,transparent 100%);mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.11) 6%,rgba(0,0,0,.52) 14%,rgb(0,0,0) 24%,rgb(0,0,0) 76%,rgba(0,0,0,.52) 86%,rgba(0,0,0,.11) 94%,transparent 100%)}'
+      + '.dsh-uia-pill-floor[data-on=true]{opacity:1;transform:translateY(0)}'
+      + '.dsh-uia-pill-tone{position:absolute;inset:0;opacity:0;transition:opacity 420ms ease}'
+      + '.dsh-uia-pill-tone[data-active=true]{opacity:1}'
+      + '.dsh-uia-pill-caustic{position:absolute;left:3px;right:3px;bottom:0;height:6.2px;animation:dsh-uia-rim-breath 4.8s ease-in-out infinite}'
+      + '.dsh-uia-pill-far{position:absolute;left:0;bottom:0;width:448px;height:18.5px;background-repeat:repeat-x;background-size:224px 18.5px;animation:dsh-uia-mist-far 43s linear infinite;will-change:transform}'
+      + '.dsh-uia-pill-near-wrap{position:absolute;left:0;right:0;bottom:0;height:19.5px;animation:dsh-uia-mist-buoy 9.5s ease-in-out infinite}'
+      + '.dsh-uia-pill-near-breath{position:absolute;inset:0;animation:dsh-uia-veil-breath 11s ease-in-out infinite}'
+      + '.dsh-uia-pill-near{position:absolute;left:0;bottom:0;width:462px;height:19.5px;background-repeat:repeat-x;background-size:154px 19.5px;animation:dsh-uia-mist-near 19s linear infinite;will-change:transform}'
+      + '.dsh-uia-pill-nearb-wrap{position:absolute;left:0;right:0;bottom:0;height:19px;animation:dsh-uia-mist-buoyb 12.5s ease-in-out infinite}'
+      + '.dsh-uia-pill-nearb-breath{position:absolute;inset:0;animation:dsh-uia-veil-breath 11s ease-in-out -5.5s infinite}'
+      + '.dsh-uia-pill-nearb{position:absolute;left:0;bottom:0;width:376px;height:19px;background-repeat:repeat-x;background-size:188px 19px;animation:dsh-uia-mist-nearb 29s linear infinite;will-change:transform}'
+      + '.dsh-uia-pill-mark-slot{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-right:9px;flex-shrink:0}'
+      + '.dsh-uia-pill-chip{position:relative;z-index:1;display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:6px;margin-right:9px;flex-shrink:0;background:rgb(242,245,250)}'
+      + '.dsh-uia-pill-bars{position:relative;z-index:1;display:inline-flex;align-items:center;gap:2.6px;height:18px;margin-right:10px;flex-shrink:0}'
+      + '.dsh-uia-pill-bar{width:2.4px;height:5px;border-radius:1.2px;animation:dsh-uia-bar 1.05s ease-in-out infinite}'
+      + '.dsh-uia-pill-bar:nth-child(2){animation-delay:.22s}'
+      + '.dsh-uia-pill-bar:nth-child(3){animation-delay:.44s}'
+      + '.dsh-uia-pill-brand{position:relative;z-index:1;font-size:13px;font-weight:700;line-height:18px;letter-spacing:.01em;white-space:nowrap}'
+      + '.dsh-uia-pill-state{position:relative;z-index:1;justify-self:end;font-size:13px;font-weight:400;line-height:18px;opacity:.74;white-space:nowrap}'
+      // Theme swatch pills
+      + '.dsh-uia-sw-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+      + '.dsh-uia-sw-btn{display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 6px;border-radius:999px;corner-shape:round !important;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:border-color 140ms ease,color 140ms ease,background-color 140ms ease,opacity 140ms ease}'
+      + '.dsh-uia-sw-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}'
+      + '.dsh-uia-sw-btn[data-on=true]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}'
+      + '.dsh-uia-sw-btn[data-pending=true]{opacity:.65;cursor:progress}'
+      + '.dsh-uia-sw{display:inline-block;width:16px;height:16px;border-radius:50%;corner-shape:round !important;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 85%,transparent);flex-shrink:0;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18);transition:transform 140ms ease}'
+      + '.dsh-uia-sw-btn[data-on=true] .dsh-uia-sw{transform:scale(1.06)}'
+      + '.dsh-uia-atmo{height:3px;border-radius:999px;corner-shape:round !important;opacity:.88;transition:background 180ms ease}'
+      // Segmented control for capsule styles and action delivery mode
+      + '.dsh-uia-seg{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 55%,transparent)}'
+      + '.dsh-uia-btn{font:inherit;font-size:12px;line-height:18px;padding:3px 10px;border-radius:6px;border:1px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:border-color 120ms ease,color 120ms ease,background-color 120ms ease,box-shadow 120ms ease,opacity 120ms ease}'
+      + '.dsh-uia-btn:hover{color:var(--dsw-alias-label-primary);background:var(--dsw-alias-interactive-bg-hover)}'
+      + '.dsh-uia-btn[data-on=true]{background:var(--dsw-alias-bg-layer-1);border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,var(--dsw-alias-border-l2));color:var(--dsw-alias-brand-primary);font-weight:500;box-shadow:0 1px 2px rgba(0,0,0,.08)}'
       + '.dsh-uia-btn[data-pending=true]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);opacity:.65;cursor:progress}'
       + '.dsh-uia-btn:disabled{opacity:.5;cursor:default}'
-      + '.dsh-uia-sw{width:22px;height:22px;padding:0;border-radius:50%;border:1px solid var(--dsw-alias-border-l2);cursor:pointer;box-shadow:inset 0 0 0 1px #ffffff2e;transition:box-shadow 120ms ease,opacity 120ms ease}'
-      + '.dsh-uia-sw[data-on=true]{box-shadow:inset 0 0 0 1px #ffffff2e,0 0 0 2px var(--dsw-alias-bg-layer-1),0 0 0 3px var(--dsw-alias-label-primary)}'
-      + '.dsh-uia-sw[data-pending=true]{opacity:.65;cursor:progress}'
-      + '.dsh-uia-warn{color:var(--dsw-alias-state-warn-primary);font-size:12px}'
-      + '.dsh-uia-cfg{display:flex;flex-direction:column;gap:10px;font-size:13px;line-height:20px;color:var(--dsw-alias-label-primary)}'
-      + '.dsh-uia-kv{display:grid;grid-template-columns:auto 1fr;gap:2px 14px;font-size:12px;line-height:18px}'
-      + '.dsh-uia-k{color:var(--dsw-alias-label-tertiary)}'
-      + '.dsh-uia-v{color:var(--dsw-alias-label-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '.dsh-uia-atmo{height:3px;border-radius:2px;margin-top:2px;opacity:.85;transition:background 160ms ease}';
+      // Tactile pill switch for boolean settings
+      + '.dsh-uia-toggle{display:inline-flex;align-items:center;gap:7px;padding:2px 8px 2px 3px;border-radius:999px;corner-shape:round !important;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;transition:border-color 140ms ease,color 140ms ease,background-color 140ms ease,opacity 140ms ease}'
+      + '.dsh-uia-toggle:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}'
+      + '.dsh-uia-toggle[data-on=true]{border-color:color-mix(in srgb,var(--dsw-alias-brand-primary) 55%,var(--dsw-alias-border-l2));color:var(--dsw-alias-brand-primary)}'
+      + '.dsh-uia-toggle[data-pending=true]{opacity:.65;cursor:progress}'
+      + '.dsh-uia-track{position:relative;display:inline-block;width:28px;height:16px;border-radius:999px;corner-shape:round !important;background:color-mix(in srgb,var(--dsw-alias-label-tertiary) 32%,transparent);transition:background-color 150ms ease}'
+      + '.dsh-uia-toggle[data-on=true] .dsh-uia-track{background:var(--dsw-alias-brand-primary)}'
+      + '.dsh-uia-thumb{position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;corner-shape:round !important;background:var(--dsw-alias-bg-layer-1);box-shadow:0 1px 2px rgba(0,0,0,.22);transition:transform 150ms cubic-bezier(.22,1,.36,1)}'
+      + '.dsh-uia-toggle[data-on=true] .dsh-uia-thumb{transform:translateX(12px)}'
+      // Read-only telemetry grid
+      + '.dsh-uia-kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}'
+      + '.dsh-uia-stat{display:flex;flex-direction:column;gap:2px;padding:8px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 38%,var(--dsw-alias-bg-layer-1))}'
+      + '.dsh-uia-k{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:15px}'
+      + '.dsh-uia-v{color:var(--dsw-alias-label-primary);font-size:12px;line-height:17px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '.dsh-uia-warn{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:18px}';
+
     const tagId = 'dsh-native-uia-ui/detail.css';
-    if (typeof document !== 'undefined' && document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`) === null) {
-      const tag = document.createElement('style');
-      tag.dataset.plugin = 'dsh-native-uia-ui';
-      tag.dataset.pluginCss = tagId;
-      tag.textContent = css;
-      document.head.appendChild(tag);
+    if (typeof document !== 'undefined') {
+      const existing = document.querySelector(`style[data-plugin-css=${JSON.stringify(tagId)}]`);
+      if (existing === null) {
+        const tag = document.createElement('style');
+        tag.dataset.plugin = 'dsh-native-uia-ui';
+        tag.dataset.pluginCss = tagId;
+        tag.textContent = css;
+        document.head.appendChild(tag);
+      } else if (existing.textContent !== css) {
+        existing.textContent = css;
+      }
     }
 
     const h = react.createElement;
 
     const MODES = [
-      { id: 'background', label: '后台', hint: '不动鼠标、不抢焦点' },
-      { id: 'auto', label: '自动', hint: '按目标控件择路' },
-      { id: 'foreground', label: '前台', hint: '移动真实鼠标' },
+      { id: 'background', label: '后台', hint: '不动鼠标、不抢焦点，通过原生 UIA 模式投递' },
+      { id: 'auto', label: '自动', hint: '优先 UIA 后台投递，控件不支持时自动择路' },
+      { id: 'foreground', label: '前台', hint: '移动真实鼠标点击目标，可见每一步轨迹' },
     ];
 
     /**
      * Poll the loopback service while the panel is on screen. The service answers a 400-byte
      * summary; there is no stream because the panel does not need one, and an EventSource would
      * keep a socket open for a page nobody is looking at once they leave it.
-     *
-     * `apply` writes one field into the local summary immediately. The panel needs it because the
-     * poll is 1.5 s: a click that only took effect on the next poll left the control unchanged for
-     * a whole interval, which reads as a dead button. The write is optimistic -- the caller rolls it
-     * back if the action fails, and the next poll replaces the whole object anyway.
      */
     function useSummary(enabled) {
       const [summary, setSummary] = react.useState(null);
@@ -111,7 +420,6 @@ window.__ModuleLoader__.load({
       const apply = (patch) => {
         setSummary((prev) => (prev === null ? prev : { ...prev, ...patch }));
       };
-      /** Ask for a fresh summary now instead of waiting for the next tick. */
       const refresh = () => {
         const pull = pullRef.current;
         if (pull !== null) void pull();
@@ -128,11 +436,197 @@ window.__ModuleLoader__.load({
       return res.json();
     }
 
-    /** Milliseconds as the person reads them: 20 s, 5 分钟. */
     function humanMs(ms) {
       if (typeof ms !== 'number' || Number.isFinite(ms) !== true) return '—';
       if (ms < 60000) return `${Math.round(ms / 1000)} 秒`;
       return `${Math.round(ms / 60000)} 分钟`;
+    }
+
+    /**
+     * Exact DSH whale vector with 5-stop metallic gradient and tail-only peduncle skinning
+     * matching worker/indicator-server.ps1 (New-WhaleShape / Get-WhaleWagPoint).
+     */
+    function WhaleMark(props) {
+      const pathRef = react.useRef(null);
+      const animate = props.animate === true;
+      const tone = props.tone; // 'silver' | 'paper' | 'chip'
+      const size = props.size ?? 18;
+      const gradId = `dsh-uia-wg-${tone}`;
+
+      react.useEffect(() => {
+        if (!animate || typeof requestAnimationFrame !== 'function') {
+          if (pathRef.current) pathRef.current.setAttribute('d', WHALE_RAW);
+          return undefined;
+        }
+        let raf = 0;
+        const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const step = (now) => {
+          const el = pathRef.current;
+          if (el) {
+            // 2.4s full cycle (-20..+20 deg, matching 1200ms AutoReverse SineEase in WPF)
+            const phase = ((now - t0) % 2400) / 2400;
+            const angle = Math.sin(phase * Math.PI * 2) * 20;
+            el.setAttribute('d', buildWhalePath(angle));
+          }
+          raf = requestAnimationFrame(step);
+        };
+        raf = requestAnimationFrame(step);
+        return () => { if (raf) cancelAnimationFrame(raf); };
+      }, [animate]);
+
+      const stops = tone === 'chip'
+        ? [
+          ['0%', 'rgb(30,33,39)'],
+          ['60%', 'rgb(12,14,18)'],
+          ['100%', 'rgb(4,5,7)'],
+        ]
+        : tone === 'paper'
+          ? [
+            ['0%', 'rgb(26,29,34)'],
+            ['26%', 'rgb(44,49,57)'],
+            ['52%', 'rgb(74,82,93)'],
+            ['76%', 'rgb(116,125,137)'],
+            ['100%', 'rgb(158,166,176)'],
+          ]
+          : [
+            ['0%', 'rgb(252,253,255)'],
+            ['26%', 'rgb(226,232,240)'],
+            ['52%', 'rgb(190,201,214)'],
+            ['76%', 'rgb(146,158,173)'],
+            ['100%', 'rgb(104,116,130)'],
+          ];
+
+      // ViewBox includes the full tail-wag union envelope so nothing clips or stretches.
+      return h('svg', {
+        width: size,
+        height: size,
+        viewBox: '144.6 9.6 25.4 20.6',
+        preserveAspectRatio: 'xMidYMid meet',
+        fill: 'none',
+        'aria-hidden': 'true',
+        style: { display: 'block', overflow: 'visible' },
+      },
+        h('defs', null,
+          h('linearGradient', { id: gradId, x1: '0%', y1: '0%', x2: '100%', y2: '100%' },
+            stops.map(([offset, color]) => h('stop', { key: offset, offset, stopColor: color })))),
+        h('path', { ref: pathRef, d: WHALE_RAW, fill: `url(#${gradId})`, fillRule: 'evenodd' }));
+    }
+
+    /**
+     * 1:1 desktop capsule preview rendered with the exact 172x44 geometry, vertical top-bright
+     * hairline border, 3-column DSH typography, procedural IndSmoke silk mist tiles, and
+     * 4-edge ambient glow driven by the chosen palette.
+     */
+    function CapsulePreview(props) {
+      const theme = props.theme;
+      const styleId = props.styleId;
+      const mistOn = props.mistOn;
+      const [phase, setPhase] = react.useState('acting');
+      const ended = phase === 'ended';
+      const inverse = styleId === 'inverse';
+
+      const renderToneSheet = (isEnded, active) => {
+        const mp = mistToneOf(inverse, isEnded);
+        const farUrl = bakeSilkMist(256, 44, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 1.00, 1.80, 0.16, mp.far);
+        const nearUrl = bakeSilkMist(256, 44, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 1.00, 1.90, 0.06, mp.near);
+        const nearBUrl = bakeSilkMist(256, 44, 9157, 5.0, 2.4, 4, 0.32, 0.36, 0.26, 0.28, 1.7, 0.20, 1.20, 1.00, 1.88, 0.06, mp.near);
+        const [rr, rg, rb] = mp.rim;
+        const causticBg = `radial-gradient(50% 100% at 50% 100%, rgba(${rr},${rg},${rb},${(mp.rimOp * 0.72).toFixed(3)}) 0%, rgba(${rr},${rg},${rb},${(mp.rimOp * 0.30).toFixed(3)}) 38%, rgba(${rr},${rg},${rb},${(mp.rimOp * 0.08).toFixed(3)}) 75%, rgba(${rr},${rg},${rb},0) 100%)`;
+        return h('div', { className: 'dsh-uia-pill-tone', 'data-active': active ? 'true' : undefined },
+          h('div', { className: 'dsh-uia-pill-caustic', style: { background: causticBg } }),
+          farUrl === '' ? null : h('div', {
+            className: 'dsh-uia-pill-far',
+            style: { opacity: mp.farOp, backgroundImage: `url(${farUrl})` },
+          }),
+          nearUrl === '' ? null : h('div', { className: 'dsh-uia-pill-near-wrap' },
+            h('div', { className: 'dsh-uia-pill-near-breath' },
+              h('div', {
+                className: 'dsh-uia-pill-near',
+                style: { opacity: mp.nearOp, backgroundImage: `url(${nearUrl})` },
+              }))),
+          nearBUrl === '' ? null : h('div', { className: 'dsh-uia-pill-nearb-wrap' },
+            h('div', { className: 'dsh-uia-pill-nearb-breath' },
+              h('div', {
+                className: 'dsh-uia-pill-nearb',
+                style: { opacity: mp.nearBOp, backgroundImage: `url(${nearBUrl})` },
+              }))));
+      };
+
+      const hairline = inverse
+        ? 'linear-gradient(180deg, rgba(0,0,0,.17), rgba(0,0,0,.04))'
+        : 'linear-gradient(180deg, rgba(255,255,255,.22), rgba(255,255,255,.04))';
+      const shellBg = inverse
+        ? 'linear-gradient(180deg, rgba(255,255,255,.99), rgba(233,237,242,.96))'
+        : 'linear-gradient(180deg, rgba(11,13,16,.975), rgba(11,13,16,.925))';
+      const fg = inverse ? 'rgb(8,9,11)' : 'rgb(242,245,250)';
+      const pillBloom = ended
+        ? (inverse ? '0 0 22px rgba(235,96,100,.24)' : '0 0 24px rgba(255,95,99,.40)')
+        : (inverse ? '0 4px 20px rgba(15,23,36,.10), 0 0 22px rgba(214,220,228,.45)' : '0 4px 22px rgba(0,0,0,.45), 0 0 24px rgba(169,180,196,.22)');
+
+      // Screen-edge ambient aura matching activeTheme.ringFrom / ringTo (or ember in ended preview).
+      const auraFrom = ended ? 'rgb(255,95,99)' : (theme?.ringFrom ?? 'var(--dsw-alias-brand-primary)');
+      const auraTo = ended ? 'rgb(196,42,48)' : (theme?.ringTo ?? 'var(--dsw-alias-border-l2)');
+      const stageRingShadow = ended
+        ? 'inset 0 0 0 1.5px rgba(255,95,99,.48), inset 0 0 22px rgba(255,88,92,.28)'
+        : `inset 0 0 0 1.5px color-mix(in srgb, ${auraFrom} 58%, transparent), inset 0 0 24px color-mix(in srgb, ${auraTo} 46%, transparent)`;
+
+      let markNode = h('span', { className: 'dsh-uia-pill-mark-slot' },
+        h(WhaleMark, { tone: inverse ? 'paper' : 'silver', size: 18, animate: !ended }));
+      if (styleId === 'wave') {
+        const barCol = ended ? 'rgba(255,112,116,.92)' : 'rgba(176,188,204,.92)';
+        markNode = h('span', { className: 'dsh-uia-pill-bars' },
+          h('span', { className: 'dsh-uia-pill-bar', style: { background: barCol } }),
+          h('span', { className: 'dsh-uia-pill-bar', style: { background: barCol } }),
+          h('span', { className: 'dsh-uia-pill-bar', style: { background: barCol } }));
+      } else if (styleId === 'mark') {
+        markNode = h('span', { className: 'dsh-uia-pill-chip' },
+          h(WhaleMark, { tone: 'chip', size: 13, animate: false }));
+      }
+
+      return h('div', { className: 'dsh-uia-stage', 'data-surface': inverse ? 'paper' : 'dark' },
+        h('div', { className: 'dsh-uia-stage-ring', style: { boxShadow: stageRingShadow } }),
+        h('div', {
+          className: 'dsh-uia-pill',
+          'aria-hidden': 'true',
+          style: { background: hairline, boxShadow: pillBloom },
+        },
+          h('div', { className: 'dsh-uia-pill-inner', style: { background: shellBg, color: fg } },
+            h('div', { className: 'dsh-uia-pill-floor', 'data-on': mistOn ? 'true' : undefined },
+              renderToneSheet(false, !ended),
+              renderToneSheet(true, ended)),
+            markNode,
+            h('span', { className: 'dsh-uia-pill-brand' }, 'DSH'),
+            h('span', { className: 'dsh-uia-pill-state' }, ended ? '已停止' : '正在操控电脑'))),
+        h('div', { className: 'dsh-uia-stage-bar' },
+          h('span', { className: 'dsh-uia-stage-hint' }, '1:1 桌面胶囊预览 · 真实运行按 Esc 随时终止'),
+          h('div', { className: 'dsh-uia-phase-sw', role: 'group', 'aria-label': '预览状态' },
+            h('button', {
+              type: 'button',
+              className: 'dsh-uia-phase-btn',
+              'data-on': !ended ? 'true' : undefined,
+              onClick: () => setPhase('acting'),
+            }, '操控态'),
+            h('button', {
+              type: 'button',
+              className: 'dsh-uia-phase-btn',
+              'data-on': ended ? 'true' : undefined,
+              onClick: () => setPhase('ended'),
+            }, '已停止'))));
+    }
+
+    function PillSwitch(props) {
+      return h('button', {
+        type: 'button',
+        className: 'dsh-uia-toggle',
+        'data-on': props.on ? 'true' : undefined,
+        'data-pending': props.pending ? 'true' : undefined,
+        'aria-pressed': props.on ? 'true' : 'false',
+        title: props.title,
+        onClick: props.onClick,
+      },
+        h('span', { className: 'dsh-uia-track', 'aria-hidden': 'true' },
+          h('span', { className: 'dsh-uia-thumb' })),
+        h('span', null, props.on ? '开' : '关'));
     }
 
     /**
@@ -151,18 +645,9 @@ window.__ModuleLoader__.load({
       const styles = cfg?.styles ?? [];
       const styleId = summary?.style ?? cfg?.defaultStyle ?? 'orb';
       const activeTheme = themes.find((t) => t.id === themeId) ?? null;
-      // No stop control here: stopping belongs to Esc, which is watched by the always-idle overlay
-      // on a 40 ms poll with an edge latch, so it lands even while a long OCR or batch is running.
-      // A button that can only work between commands is the weaker of the two.
-      /**
-       * One write path for all five settings.
-       *
-       * Fire-and-forget would move the control only on the next poll -- up to 1.5 s later, with no
-       * feedback in between: the click lands, nothing changes, then the highlight jumps. The field
-       * is therefore written locally first (the control moves on the click), the in-flight control
-       * shows a pending state, and a failure puts the previous value back with the reason attached.
-       * `busy` is the field being written, so two rows cannot both look pending from one click.
-       */
+      const activeStyle = styles.find((s) => s.id === styleId) ?? null;
+      const activeMode = MODES.find((m) => m.id === mode) ?? MODES[0];
+
       const [pending, setPending] = react.useState(null);
       const [failed, setFailed] = react.useState('');
       const commit = async (field, value, body) => {
@@ -184,107 +669,138 @@ window.__ModuleLoader__.load({
           setPending(null);
         }
       };
+
       const onMode = (next) => void commit('pointerMode', next, { kind: 'mode', mode: next });
       const onTheme = (next) => void commit('theme', next, { kind: 'theme', theme: next });
       const onStyle = (next) => void commit('style', next, { kind: 'style', style: next });
-      // The smoke is decoration, so it gets a plain on/off rather than joining the shape row: it is
-      // an independent axis (any shape can have it), and mixing it into the shape buttons would read
-      // as a fifth shape.
       const mistOn = summary?.mist !== false;
       const onMist = (next) => void commit('mist', next, { kind: 'mist', mist: next });
-      // Capture exclusion is a privacy guard, not a look: keep it on its own row in 行为. The
-      // optimistic field is published by Store.summary(), so the button moves on the click and
-      // rolls back through the same commit path as the other settings.
       const captureOn = summary?.captureExclude !== false;
       const onCapture = (next) => void commit('captureExclude', next, { kind: 'capture', captureExclude: next });
+
+      const lookSummary = [
+        activeTheme?.name ?? '',
+        activeStyle?.name ?? '',
+        mistOn ? '薄云开' : '薄云关',
+      ].filter(Boolean).join(' · ');
+
       return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}设置` },
         h('div', { className: 'dsh-uia-group' },
-          h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
-          themes.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
-            h('span', { className: 'dsh-uia-label' }, '氛围光'),
-            themes.map((t) => h('button', {
-              key: t.id,
-              type: 'button',
-              className: 'dsh-uia-sw',
-              'data-on': themeId === t.id ? 'true' : undefined,
-              'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
-              'aria-label': `氛围光：${t.name}`,
-              'aria-pressed': themeId === t.id ? 'true' : 'false',
-              title: t.name,
-              style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
-              onClick: () => onTheme(t.id),
-            }))),
-          activeTheme === null ? null : h('div', {
-            className: 'dsh-uia-atmo',
-            title: activeTheme.name,
-            style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
-          }),
-          styles.length === 0 ? null : h('div', { className: 'dsh-uia-row' },
-            h('span', { className: 'dsh-uia-label' }, '胶囊'),
-            styles.map((s) => h('button', {
-              key: s.id,
-              type: 'button',
-              className: 'dsh-uia-btn',
-              'data-on': styleId === s.id ? 'true' : undefined,
-              'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
-              'aria-pressed': styleId === s.id ? 'true' : 'false',
-              title: s.hint,
-              onClick: () => onStyle(s.id),
-            }, s.name))),
-          h('div', { className: 'dsh-uia-row' },
-            h('span', { className: 'dsh-uia-label' }, '薄云'),
-            h('button', {
-              type: 'button',
-              className: 'dsh-uia-btn',
-              'data-on': mistOn ? 'true' : undefined,
-              'data-pending': pending === 'mist' ? 'true' : undefined,
-              'aria-pressed': mistOn ? 'true' : 'false',
-              title: mistOn ? '底缘薄云正在显示，点击关闭' : '底缘薄云已关闭，点击开启',
-              onClick: () => onMist(!mistOn),
-            }, mistOn ? '开' : '关'))),
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
+            lookSummary === '' ? null : h('span', { className: 'dsh-uia-meta' }, lookSummary)),
+          h(CapsulePreview, { theme: activeTheme, styleId, mistOn }),
+          h('div', { className: 'dsh-uia-card' },
+            themes.length === 0 ? null : h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
+              h('div', { className: 'dsh-uia-item-top' },
+                h('div', { className: 'dsh-uia-copy' },
+                  h('span', { className: 'dsh-uia-label' }, '氛围光'),
+                  h('span', { className: 'dsh-uia-note' }, '屏幕边缘运行柔光色板，即时作用于当前悬浮层')),
+                h('div', { className: 'dsh-uia-sw-row' },
+                  themes.map((t) => h('button', {
+                    key: t.id,
+                    type: 'button',
+                    className: 'dsh-uia-sw-btn',
+                    'data-on': themeId === t.id ? 'true' : undefined,
+                    'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
+                    'aria-label': `氛围光：${t.name}`,
+                    'aria-pressed': themeId === t.id ? 'true' : 'false',
+                    title: t.name,
+                    onClick: () => onTheme(t.id),
+                  },
+                    h('span', {
+                      className: 'dsh-uia-sw',
+                      style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
+                    }),
+                    h('span', null, t.name))))),
+              activeTheme === null ? null : h('div', {
+                className: 'dsh-uia-atmo',
+                title: activeTheme.name,
+                style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
+              })),
+            styles.length === 0 ? null : h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', { className: 'dsh-uia-label' }, '胶囊'),
+                h('span', { className: 'dsh-uia-note' }, activeStyle?.hint ?? '切换顶部控制胶囊外观形态')),
+              h('div', { className: 'dsh-uia-seg', role: 'group', 'aria-label': '胶囊样式' },
+                styles.map((s) => h('button', {
+                  key: s.id,
+                  type: 'button',
+                  className: 'dsh-uia-btn',
+                  'data-on': styleId === s.id ? 'true' : undefined,
+                  'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
+                  'aria-pressed': styleId === s.id ? 'true' : 'false',
+                  title: s.hint,
+                  onClick: () => onStyle(s.id),
+                }, s.name)))),
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', { className: 'dsh-uia-label' }, '薄云'),
+                h('span', { className: 'dsh-uia-note' }, mistOn ? '底缘柔丝流岚装饰雾开启中' : '底缘装饰雾已关闭，胶囊纯色呈现')),
+              h(PillSwitch, {
+                on: mistOn,
+                pending: pending === 'mist',
+                title: mistOn ? '底缘薄云正在显示，点击关闭' : '底缘薄云已关闭，点击开启',
+                onClick: () => onMist(!mistOn),
+              })))),
+
         h('div', { className: 'dsh-uia-group' },
-          h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '行为'),
-          h('div', { className: 'dsh-uia-row' },
-            h('span', {
-              className: 'dsh-uia-label',
-              title: '只影响 computer_act 与批次的元素动作；computer_click / computer_type 的 ref 路径仍按各自默认',
-            }, '元素动作投递'),
-            h('span', { className: 'dsh-uia-note' }, '仅元素动作与批次'),
-            MODES.map((m) => h('button', {
-              key: m.id,
-              type: 'button',
-              className: 'dsh-uia-btn',
-              'data-on': mode === m.id ? 'true' : undefined,
-              'data-pending': pending === 'pointerMode' && mode === m.id ? 'true' : undefined,
-              'aria-pressed': mode === m.id ? 'true' : 'false',
-              title: m.hint,
-              onClick: () => onMode(m.id),
-            }, m.label))),
-          h('div', { className: 'dsh-uia-row' },
-            h('span', {
-              className: 'dsh-uia-label',
-              title: '开：胶囊和屏边氛围光仍显示在物理屏幕上，但截屏/录屏拍不到；关：录屏可见，computer_capture 会在截图瞬间临时隐藏它',
-            }, '截屏排除'),
-            h('span', { className: 'dsh-uia-note' }, captureOn ? '录屏不可见' : '录屏可见'),
-            h('button', {
-              type: 'button',
-              className: 'dsh-uia-btn',
-              'data-on': captureOn ? 'true' : undefined,
-              'data-pending': pending === 'captureExclude' ? 'true' : undefined,
-              'aria-pressed': captureOn ? 'true' : 'false',
-              title: captureOn ? '截屏排除已开启，点击关闭' : '截屏排除已关闭，点击开启',
-              onClick: () => onCapture(!captureOn),
-            }, captureOn ? '开' : '关'))),
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '行为')),
+          h('div', { className: 'dsh-uia-card' },
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('div', { className: 'dsh-uia-title-row' },
+                  h('span', {
+                    className: 'dsh-uia-label',
+                    title: '只影响 computer_act 与批次的元素动作；computer_click / computer_type 的 ref 路径仍按各自默认',
+                  }, '元素动作投递'),
+                  h('span', { className: 'dsh-uia-tag' }, '仅元素动作与批次')),
+                h('span', { className: 'dsh-uia-note' }, activeMode.hint)),
+              h('div', { className: 'dsh-uia-seg', role: 'group', 'aria-label': '元素动作投递方式' },
+                MODES.map((m) => h('button', {
+                  key: m.id,
+                  type: 'button',
+                  className: 'dsh-uia-btn',
+                  'data-on': mode === m.id ? 'true' : undefined,
+                  'data-pending': pending === 'pointerMode' && mode === m.id ? 'true' : undefined,
+                  'aria-pressed': mode === m.id ? 'true' : 'false',
+                  title: m.hint,
+                  onClick: () => onMode(m.id),
+                }, m.label)))),
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', {
+                  className: 'dsh-uia-label',
+                  title: '开：胶囊和屏边氛围光仍显示在物理屏幕上，但截屏/录屏拍不到；关：录屏可见，computer_capture 会在截图瞬间临时隐藏它',
+                }, '截屏排除'),
+                h('span', { className: 'dsh-uia-note' }, captureOn ? '录屏不可见（仅物理屏幕显示）' : '录屏可见（截屏采样瞬间临时隐藏）')),
+              h(PillSwitch, {
+                on: captureOn,
+                pending: pending === 'captureExclude',
+                title: captureOn ? '截屏排除已开启，点击关闭' : '截屏排除已关闭，点击开启',
+                onClick: () => onCapture(!captureOn),
+              })))),
+
         cfg === null ? null : h('div', { className: 'dsh-uia-group' },
-          h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '启动参数（只读）'),
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '启动参数（只读）'),
+            h('span', { className: 'dsh-uia-meta' }, summary?.running === true ? '控制中' : '待命')),
           h('div', { className: 'dsh-uia-kv' },
-            h('span', { className: 'dsh-uia-k' }, '监听'), h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`),
-            h('span', { className: 'dsh-uia-k' }, '只读'), h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开' : '关'),
-            h('span', { className: 'dsh-uia-k' }, '租约'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.leaseMs)),
-            h('span', { className: 'dsh-uia-k' }, '空转'), h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs)))),
+            h('div', { className: 'dsh-uia-stat' },
+              h('span', { className: 'dsh-uia-k' }, '监听'),
+              h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`)),
+            h('div', { className: 'dsh-uia-stat' },
+              h('span', { className: 'dsh-uia-k' }, '只读'),
+              h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开（仅观察）' : '关（可控制）')),
+            h('div', { className: 'dsh-uia-stat' },
+              h('span', { className: 'dsh-uia-k' }, '租约'),
+              h('span', { className: 'dsh-uia-v' }, humanMs(cfg.leaseMs))),
+            h('div', { className: 'dsh-uia-stat' },
+              h('span', { className: 'dsh-uia-k' }, '空转'),
+              h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs))))),
+
         error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
-        // A refused write has to say so: the control already snapped back, and without a reason the
-        // person would read that snap-back as another glitch.
         failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
     }
 

@@ -1,4 +1,4 @@
-# 03-window.ps1 -- window registry and ref table
+﻿# 03-window.ps1 -- window registry and ref table
 #
 # Part of worker/uia-worker.ps1, dot-sourced by it in the order scripts/lib/sources.mjs declares.
 # It lives in its own file only so a section can be read without scrolling the whole RPC server.
@@ -51,6 +51,18 @@ function Window-Entry($windowId) {
   return $e
 }
 
+function Is-PidHigherPrivilege($pidVal) {
+  $p = [int]$pidVal
+  if ($p -le 0) { return $false }
+  if ($null -eq ('Native' -as [type])) { return $false }
+  $k = [string]$p
+  if ($script:W.elevatedPids.ContainsKey($k)) { return [bool]$script:W.elevatedPids[$k] }
+  $res = $false
+  try { $res = [bool][Native]::IsHigherPrivilegeThanSelf($p) } catch { $res = $false }
+  $script:W.elevatedPids[$k] = $res
+  return $res
+}
+
 function WindowInfo($entry, $cp, $screens = $null) {
   $rc = RectOf $cp
   $fg = $false
@@ -71,6 +83,7 @@ function WindowInfo($entry, $cp, $screens = $null) {
     isMinimized  = $iconic
     revision     = $entry.revision
   }
+  if (Is-PidHigherPrivilege $entry.pid) { $info['elevated'] = $true }
   if ($null -ne $screens -and $screens.Count -gt 0) {
     $info['screen'] = (Screen-IndexOfRect $rc $screens)
   }
@@ -198,8 +211,12 @@ function New-Ref($entry, $ae, $cp, $node) {
     localizedType = $node['localizedType']
     focus        = $node['focus']
     password     = $node['password']
+    popup        = $node['popup']
     rebound      = $false
     patCache     = @{}
+  }
+  if ($node.Contains('popupHwnd') -and [int64]$node['popupHwnd'] -ne 0) {
+    $re.hwnd = [int64]$node['popupHwnd']
   }
   $script:W.refs[$ref] = $re
   $script:W.refOrder.Add($ref)

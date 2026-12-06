@@ -31,7 +31,7 @@ function Cmd-Shutdown($A) {
 #   * a click or a drag re-reads the window under the point (WindowFromPoint) immediately before
 #     it presses and refuses unless the caller's `expect` matches; the overlay windows this plugin
 #     draws are WS_EX_TRANSPARENT, so hit-testing here is already overlay-free
-$script:ptrVirt = $null
+$script:ptrVirtSig = ''
 $script:ptrPrecision = $false
 
 function Ensure-Pointer {
@@ -39,35 +39,38 @@ function Ensure-Pointer {
 }
 
 function Get-VirtScreen {
-  if ($null -eq $script:ptrVirt) {
-    $x = 0; $y = 0; $w = 0; $h = 0
-    try {
-      # SM_XVIRTUALSCREEN=76 SM_YVIRTUALSCREEN=77 SM_CXVIRTUALSCREEN=78 SM_CYVIRTUALSCREEN=79
-      $x = [int][Native]::GetSystemMetrics(76); $y = [int][Native]::GetSystemMetrics(77)
-      $w = [int][Native]::GetSystemMetrics(78); $h = [int][Native]::GetSystemMetrics(79)
-    } catch { }
-    if ($w -le 0 -or $h -le 0) {
-      # Fall back to the primary monitor's metrics, never to a guessed resolution: a hardcoded
-      # 1920x1080 makes every coordinate normalisation wrong on any other display, and the error
-      # is silent — SendInput just lands somewhere else.
-      try { $w = [int][Native]::GetSystemMetrics(0); $h = [int][Native]::GetSystemMetrics(1) } catch { }
-      $x = 0; $y = 0
-    }
-    if ($w -le 0 -or $h -le 0) {
-      # Last resort: ask the display stack directly (System.Windows.Forms knows the desktop even
-      # when the user32 metrics call failed). Still measured, never assumed.
-      try {
-        $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-        $x = [int]$b.X; $y = [int]$b.Y; $w = [int]$b.Width; $h = [int]$b.Height
-      } catch { }
-    }
-    if ($w -le 0 -or $h -le 0) {
-      Err 'screen_unknown' 'cannot measure the virtual screen: GetSystemMetrics and Screen.Bounds both reported no area'
-    }
-    $script:ptrVirt = @{ x = $x; y = $y; w = $w; h = $h }
-    Log ('pointer virtual screen ' + $x + ',' + $y + ' ' + $w + 'x' + $h + ' inputByteSize=' + [Native]::InputByteSize)
+  # Measured live on every call (GetSystemMetrics is a sub-microsecond read) so monitor hotplug,
+  # DPI changes, and RDP resizes never leave stale coordinate normalization cached in the worker.
+  $x = 0; $y = 0; $w = 0; $h = 0
+  try {
+    # SM_XVIRTUALSCREEN=76 SM_YVIRTUALSCREEN=77 SM_CXVIRTUALSCREEN=78 SM_CYVIRTUALSCREEN=79
+    $x = [int][Native]::GetSystemMetrics(76); $y = [int][Native]::GetSystemMetrics(77)
+    $w = [int][Native]::GetSystemMetrics(78); $h = [int][Native]::GetSystemMetrics(79)
+  } catch { }
+  if ($w -le 0 -or $h -le 0) {
+    # Fall back to the primary monitor's metrics, never to a guessed resolution: a hardcoded
+    # 1920x1080 makes every coordinate normalisation wrong on any other display, and the error
+    # is silent -- SendInput just lands somewhere else.
+    try { $w = [int][Native]::GetSystemMetrics(0); $h = [int][Native]::GetSystemMetrics(1) } catch { }
+    $x = 0; $y = 0
   }
-  return $script:ptrVirt
+  if ($w -le 0 -or $h -le 0) {
+    # Last resort: ask the display stack directly (System.Windows.Forms knows the desktop even
+    # when the user32 metrics call failed). Still measured, never assumed.
+    try {
+      $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      $x = [int]$b.X; $y = [int]$b.Y; $w = [int]$b.Width; $h = [int]$b.Height
+    } catch { }
+  }
+  if ($w -le 0 -or $h -le 0) {
+    Err 'screen_unknown' 'cannot measure the virtual screen: GetSystemMetrics and Screen.Bounds both reported no area'
+  }
+  $sig = '' + $x + ',' + $y + ' ' + $w + 'x' + $h
+  if ($sig -ne $script:ptrVirtSig) {
+    $script:ptrVirtSig = $sig
+    Log ('pointer virtual screen ' + $sig + ' inputByteSize=' + [Native]::InputByteSize)
+  }
+  return @{ x = $x; y = $y; w = $w; h = $h }
 }
 
 # winmm timer resolution: without it Thread.Sleep(1) can overshoot to ~15 ms and an 8 ms cadence
@@ -255,7 +258,11 @@ function Test-Pointer-Target($exp, $x, $y) {
   if ($exp.hwnd -ne 0) {
     $isUnder = [Native]::IsSelfOrDescendant([IntPtr][int64]$under.hitHwnd, [IntPtr][int64]$exp.hwnd)
     $isRoot = ([int64]$under.hwnd -eq [int64]$exp.hwnd)
-    if (-not ($isUnder -or $isRoot)) {
+    $isPopup = $false
+    if (-not ($isUnder -or $isRoot) -and [int64]$under.hwnd -ne 0) {
+      try { $isPopup = [bool][Native]::IsOwnedOrPopupOf([IntPtr][int64]$under.hwnd, [IntPtr][int64]$exp.hwnd) } catch { $isPopup = $false }
+    }
+    if (-not ($isUnder -or $isRoot -or $isPopup)) {
       $ok = $false
       $why = ("the window under " + $x + "," + $y + " is hwnd " + $under.hwnd + " '" + $under.title + "' (hit hwnd " + $under.hitHwnd + "), not the expected hwnd " + $exp.hwnd)
     }
@@ -373,10 +380,14 @@ function Cmd-PointerClick($A) {
   $presses = 0
   $pressesWanted = if ($triple) { 3 } elseif ($double) { 2 } else { 1 }
   Begin-Precision
-  # Modifiers are held for the WHOLE press sequence and released in finally: an Err thrown mid-press
-  # (input_blocked) must never leave ctrl latched down system-wide.
-  foreach ($m in $mods) { if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
+  # Modifiers are held for the WHOLE press sequence and released in finally (including partial
+  # press failure): an Err thrown on modifier #2 or mid-press must never leave ctrl latched down.
+  $pressedMods = New-Object System.Collections.Generic.List[int]
   try {
+    foreach ($m in $mods) {
+      if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' }
+      $pressedMods.Add([int]$m) | Out-Null
+    }
     for ($p = 0; $p -lt $pressesWanted; $p++) {
       if ($p -gt 0) { [Threading.Thread]::Sleep(50) }
       if ([Native]::AbsButtonDown($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' ('SendInput dropped the button-down event at press ' + ($p + 1)) }
@@ -385,7 +396,7 @@ function Cmd-PointerClick($A) {
       $presses++
     }
   } finally {
-    for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
+    for ($j = $pressedMods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$pressedMods[$j]) }
   }
   $at = Pointer-Pos
   $script:W.stats.actionsPerformed += 1
@@ -462,19 +473,33 @@ function Cmd-PointerDrag($A) {
   $v = Get-VirtScreen
   $n = To-Norm $fx $fy $v
   Begin-Precision
-  if ([Native]::AbsButtonDown($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' 'SendInput dropped the drag button-down event' }
-  [Threading.Thread]::Sleep($holdMs)
-  # the button stays logically down; the travel events are plain absolute moves, which is what a
-  # real drag looks like on the wire
-  $travel = Send-Pointer-Path $fx $fy $tx $ty $g1.durationMs $ease $false
-  [Threading.Thread]::Sleep($holdMs)
-  $n2 = To-Norm $tx $ty $v
+  # Always release the mouse button in finally even if Esc cancels or Send-Pointer-Path throws mid-drag.
+  $btnDown = $false
   $upOk = $false
-  try { $upOk = ([Native]::AbsButtonUp($n2.x, $n2.y, $button) -eq 1) } catch { }
-  if (-not $upOk) {
-    # never leave the desktop with a button held down: retry once, then say so loudly
-    try { [void][Native]::AbsButtonUp($n2.x, $n2.y, $button) } catch { }
-    Log 'pointer_drag: the button-up event was dropped twice; the desktop may still think the button is held'
+  $travel = $null
+  try {
+    if ([Native]::AbsButtonDown($n.x, $n.y, $button) -ne 1) { Err 'input_blocked' 'SendInput dropped the drag button-down event' }
+    $btnDown = $true
+    [Threading.Thread]::Sleep($holdMs)
+    # the button stays logically down; the travel events are plain absolute moves, which is what a
+    # real drag looks like on the wire
+    $travel = Send-Pointer-Path $fx $fy $tx $ty $g1.durationMs $ease $false
+    [Threading.Thread]::Sleep($holdMs)
+  } finally {
+    if ($btnDown) {
+      $relX = $tx; $relY = $ty
+      if ($null -eq $travel) {
+        $cur = Pointer-Pos
+        $relX = [int]$cur.x; $relY = [int]$cur.y
+      }
+      $n2 = To-Norm $relX $relY $v
+      try { $upOk = ([Native]::AbsButtonUp($n2.x, $n2.y, $button) -eq 1) } catch { }
+      if (-not $upOk) {
+        # never leave the desktop with a button held down: retry once, then say so loudly
+        try { $upOk = ([Native]::AbsButtonUp($n2.x, $n2.y, $button) -eq 1) } catch { }
+        if (-not $upOk) { Log 'pointer_drag: the button-up event was dropped twice; the desktop may still think the button is held' }
+      }
+    }
   }
   $at = Pointer-Pos
   $under = Window-Under-Info $tx $ty
@@ -503,15 +528,33 @@ function Cmd-PointerDrag($A) {
 # Named-key -> virtual-key-code table for the physical keyboard channel (Cmd-Key). Letters and digits
 # are resolved by ASCII in Resolve-KeyVk; this table covers the rest.
 $script:VK = @{
-  'ctrl' = 0x11; 'control' = 0x11; 'alt' = 0x12; 'option' = 0x12; 'shift' = 0x10;
-  'win' = 0x5B; 'meta' = 0x5B; 'super' = 0x5B; 'cmd' = 0x5B; 'winright' = 0x5C;
+  'ctrl' = 0x11; 'control' = 0x11; 'lctrl' = 0xA2; 'rctrl' = 0xA3; 'ctrlright' = 0xA3;
+  'alt' = 0x12; 'option' = 0x12; 'lalt' = 0xA4; 'ralt' = 0xA5; 'altright' = 0xA5;
+  'shift' = 0x10; 'lshift' = 0xA0; 'rshift' = 0xA1; 'shiftright' = 0xA1;
+  'win' = 0x5B; 'lwin' = 0x5B; 'winleft' = 0x5B; 'meta' = 0x5B; 'super' = 0x5B; 'cmd' = 0x5B;
+  'winright' = 0x5C; 'rwin' = 0x5C; 'apps' = 0x5D; 'menu' = 0x5D;
   'enter' = 0x0D; 'return' = 0x0D; 'tab' = 0x09; 'esc' = 0x1B; 'escape' = 0x1B;
   'backspace' = 0x08; 'delete' = 0x2E; 'del' = 0x2E; 'insert' = 0x2D; 'space' = 0x20; 'spacebar' = 0x20;
   'up' = 0x26; 'down' = 0x28; 'left' = 0x25; 'right' = 0x27; 'home' = 0x24; 'end' = 0x23;
   'pageup' = 0x21; 'pgup' = 0x21; 'pagedown' = 0x22; 'pgdn' = 0x22;
-  'printscreen' = 0x2C; 'capslock' = 0x14;
+  'printscreen' = 0x2C; 'prtsc' = 0x2C; 'capslock' = 0x14; 'numlock' = 0x90; 'scrolllock' = 0x91; 'pause' = 0x13;
   'f1' = 0x70; 'f2' = 0x71; 'f3' = 0x72; 'f4' = 0x73; 'f5' = 0x74; 'f6' = 0x75;
   'f7' = 0x76; 'f8' = 0x77; 'f9' = 0x78; 'f10' = 0x79; 'f11' = 0x7A; 'f12' = 0x7B;
+  # OEM US-layout punctuation keys so hotkeys like ctrl+-, ctrl+=, ctrl+/, ctrl+[ work natively.
+  '-' = 0xBD; 'minus' = 0xBD; 'dash' = 0xBD;
+  '=' = 0xBB; 'equal' = 0xBB; 'equals' = 0xBB; 'plus' = 0xBB;
+  '[' = 0xDB; 'lbracket' = 0xDB; ']' = 0xDD; 'rbracket' = 0xDD;
+  ';' = 0xBA; 'semicolon' = 0xBA; "'" = 0xDE; 'quote' = 0xDE; 'apostrophe' = 0xDE;
+  ',' = 0xBC; 'comma' = 0xBC; '.' = 0xBE; 'period' = 0xBE; 'dot' = 0xBE;
+  '/' = 0xBF; 'slash' = 0xBF; '\' = 0xDC; 'backslash' = 0xDC;
+  '`' = 0xC0; 'grave' = 0xC0; 'backtick' = 0xC0;
+  # Numpad and media/browser keys.
+  'num0' = 0x60; 'num1' = 0x61; 'num2' = 0x62; 'num3' = 0x63; 'num4' = 0x64;
+  'num5' = 0x65; 'num6' = 0x66; 'num7' = 0x67; 'num8' = 0x68; 'num9' = 0x69;
+  'nummul' = 0x6A; 'numadd' = 0x6B; 'numsub' = 0x6D; 'numdec' = 0x6E; 'numdiv' = 0x6F;
+  'browserback' = 0xA6; 'browserforward' = 0xA7; 'browserrefresh' = 0xA8;
+  'volumemute' = 0xAD; 'volumedown' = 0xAE; 'volumeup' = 0xAF;
+  'medianext' = 0xB0; 'mediaprev' = 0xB1; 'mediastop' = 0xB2; 'mediaplaypause' = 0xB3;
 }
 function Resolve-KeyVk($tok) {
   if ($script:VK.ContainsKey($tok)) { return [int]$script:VK[$tok] }
@@ -568,11 +611,16 @@ function Cmd-TypeText($A) {
     # ctrl+v through the exact pipeline Cmd-Key uses (KeyDownVk/KeyUpVk + Sleep(15)). VK_CONTROL
     # = 0x11, VK_V = 0x56; 'v' resolves to the same code in Resolve-KeyVk.
     Begin-Precision
-    if ([Native]::KeyDownVk(0x11) -ne 1) { Err 'input_blocked' 'SendInput dropped the ctrl key-down' }
-    if ([Native]::KeyDownVk(0x56) -ne 1) { Err 'input_blocked' 'SendInput dropped the v key-down' }
-    [Threading.Thread]::Sleep(15)
-    if ([Native]::KeyUpVk(0x56) -ne 1) { Err 'input_blocked' 'SendInput dropped the v key-up' }
-    [void][Native]::KeyUpVk(0x11)
+    $ctrlDown = $false
+    try {
+      if ([Native]::KeyDownVk(0x11) -ne 1) { Err 'input_blocked' 'SendInput dropped the ctrl key-down' }
+      $ctrlDown = $true
+      if ([Native]::KeyDownVk(0x56) -ne 1) { Err 'input_blocked' 'SendInput dropped the v key-down' }
+      [Threading.Thread]::Sleep(15)
+      if ([Native]::KeyUpVk(0x56) -ne 1) { Err 'input_blocked' 'SendInput dropped the v key-up' }
+    } finally {
+      if ($ctrlDown) { [void][Native]::KeyUpVk(0x11) }
+    }
     $script:W.stats.actionsPerformed += 1
     return [ordered]@{ sent = 4; chars = [int]$text.Length; via = 'clipboard'; ms = [Math]::Round((MsFrom $st), 1) }
   }
@@ -604,8 +652,12 @@ function Cmd-Key($A) {
   $holdMs = IntArg $A 'holdMs' 15
   if ($holdMs -lt 1) { $holdMs = 1 }; if ($holdMs -gt 30000) { $holdMs = 30000 }
   Begin-Precision
-  foreach ($m in $mods) { if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
+  $pressedMods = New-Object System.Collections.Generic.List[int]
   try {
+    foreach ($m in $mods) {
+      if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' }
+      $pressedMods.Add([int]$m) | Out-Null
+    }
     for ($n = 0; $n -lt $repeat; $n++) {
       if ([Native]::KeyDownVk($main) -ne 1) { Err 'input_blocked' 'SendInput dropped the key-down' }
       [Threading.Thread]::Sleep($holdMs)
@@ -613,7 +665,7 @@ function Cmd-Key($A) {
       if ($n -lt $repeat - 1) { [Threading.Thread]::Sleep(20) }
     }
   } finally {
-    for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
+    for ($j = $pressedMods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$pressedMods[$j]) }
   }
   $script:W.stats.actionsPerformed += 1
   # Field name is `combo`, not `keys`: a dictionary field literally named "keys" is shadowed by
@@ -643,9 +695,13 @@ function Cmd-PointerScroll($A) {
   if ([Native]::AbsMove($n.x, $n.y) -ne 1) { Err 'input_blocked' 'scroll move refused by SendInput' }
   $sent = 0
   # ctrl+wheel = zoom, shift+wheel = horizontal in most apps; held for the whole notch sequence and
-  # released in finally so a mid-sequence Err cannot latch a modifier down.
-  foreach ($m in $mods) { if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' } }
+  # released in finally (including partial press failure) so no modifier can stay latched down.
+  $pressedMods = New-Object System.Collections.Generic.List[int]
   try {
+    foreach ($m in $mods) {
+      if ([Native]::KeyDownVk([int]$m) -ne 1) { Err 'input_blocked' 'SendInput dropped a modifier key-down' }
+      $pressedMods.Add([int]$m) | Out-Null
+    }
     for ($i = 0; $i -lt $clicks; $i++) {
       if (Test-Escape) { break }
       $d = $sign * 120
@@ -655,7 +711,7 @@ function Cmd-PointerScroll($A) {
       [Threading.Thread]::Sleep(12)
     }
   } finally {
-    for ($j = $mods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$mods[$j]) }
+    for ($j = $pressedMods.Count - 1; $j -ge 0; $j--) { [void][Native]::KeyUpVk([int]$pressedMods[$j]) }
   }
   $script:W.stats.actionsPerformed += 1
   return [ordered]@{ at = [ordered]@{ x = [int]$x; y = [int]$y }; direction = $dir; clicks = [int]$sent; horizontal = [bool]$horiz; mods = [string]($modNames -join '+'); via = 'physical'; under = $g.under; ms = [Math]::Round((MsFrom $st), 1) }
@@ -760,7 +816,7 @@ function Cmd-WindowAction($A) {
   switch ($action) {
     'activate' {
       if ([Native]::IsIconic($h)) { [void][Native]::ShowWindow($h, 9); Start-Sleep -Milliseconds 90 }
-      $applied = [bool][Native]::SetForegroundWindow($h)
+      $applied = [bool][Native]::ForceForeground($h)
       if (-not $applied) { Err 'activation_refused' 'the foreground window did not switch (another process holds the foreground lock); retry after a user input event' }
     }
     'restore' { $applied = [bool][Native]::ShowWindow($h, 9) }

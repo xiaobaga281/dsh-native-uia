@@ -1456,7 +1456,9 @@ gate('the capsule is built like an island, not a badge', () => {
   assert(/\$border\.Width = 172\.0/.test(server), 'the capsule width is content-driven again: the silhouette must be fixed at 172 DIP');
   assert(/GridUnitType\]::Star/.test(server), 'the state column no longer stretches: the right edge would drift between phases');
   assert(/\$restTxt\.HorizontalAlignment = \[System\.Windows\.HorizontalAlignment\]::Right/.test(server), 'the state word lost its right alignment');
-  assert(/Padding = New-Object System\.Windows\.Thickness -ArgumentList 13, 0, 13, 0/.test(server), 'the capsule padding is asymmetric again');
+  assert(/\$border\.Padding = New-Object System\.Windows\.Thickness -ArgumentList 0/.test(server)
+    && /\$grid\.Margin = New-Object System\.Windows\.Thickness -ArgumentList 13, 0, 13, 0/.test(server),
+    'the capsule horizontal margin is no longer symmetric 13 DIP on $grid with full-cavity $border.Padding=0');
   assert(/DropShadowEffect/.test(server) && /ShadowDepth = 0/.test(server), 'the capsule lost its even accent bloom');
   assert(/function Start-PillIntro/.test(server) && /BackEase/.test(server), 'the capsule no longer springs open');
   // The orb is the DSH whale itself, cut out of the shell in silver. The vector comes from the host
@@ -1475,60 +1477,72 @@ gate('the capsule is built like an island, not a badge', () => {
   assert(/function New-WhaleWagGeometry/.test(server) && /PointAnimation/.test(server), 'the whale tail lost its vector wag');
   assert(!/rootR/.test(server), 'the tail joint is a pasted circle again');
   assert(!/\$glint/.test(server) && !/FromMilliseconds\(24000\)/.test(server), 'the old specular orbit is back');
-  // The icon must not be measured from an animated geometry. A Path with Stretch=None reports
-  // DesiredSize from its bounds, so an animated tail re-arranged the element every frame and moved
-  // the drawn origin -- measured as the body's left edge flipping 7<->8 px while the fluke barely
-  // moved. The fix is a constant explicit size plus Stretch=Fill, so layout never sees the
-  // animation. Both halves are pinned, and so is the union envelope that keeps the fluke inside.
+  // Both shake AND horizontal stretch come from letting WPF measure or stretch a Path from live
+  // animated Data.Bounds: Stretch=None without explicit Width/Height shook the origin, while
+  // Stretch=Fill rescaled live Data.Bounds.Width (20.64..25.37 across -20..+20 deg) into a fixed
+  // box and stretched the whale head/body up to +22.9% horizontally every swing. Pinning explicit
+  // constant Width/Height ($slot), Stretch=None, and a frozen isotropic MatrixTransform on
+  // Geometry.Transform eliminates both shake and stretch (0 changed head pixels at 10x render).
   assert(/function Get-WhaleWagEnvelope/.test(server), 'the swing envelope is gone: the pinned box would clip the fluke');
-  assert(/\$shape\.Width = \$slotW/.test(server) && /\$shape\.Height = \$slotH/.test(server), 'the whale element is measured from its animated geometry again (that is the shake)');
-  assert(/\$shape\.Stretch = \[System\.Windows\.Media\.Stretch\]::Fill/.test(server), 'the whale no longer maps its geometry into a constant box');
+  assert(/\(23\.8 - \$p\.Y\)/.test(server), 'the vertical peduncle gate is gone: the lower pectoral fin would counter-swing with the fluke');
+  assert(/\$shape\.Width = \$slot/.test(server) && /\$shape\.Height = \$slot/.test(server), 'the whale element is measured from its animated geometry again (that is the shake)');
+  assert(/\$shape\.Stretch = \[System\.Windows\.Media\.Stretch\]::None/.test(server), 'the whale no longer disables per-frame bounding-box stretch');
+  assert(!/\$shape\.Stretch = \[System\.Windows\.Media\.Stretch\]::Fill/.test(server), 'Stretch=Fill is back: live animated bounds stretch the entire whale body up to +22.9% horizontally');
   assert(/\$shape\.HorizontalAlignment = \[System\.Windows\.HorizontalAlignment\]::Left/.test(server), 'the whale arrange origin follows its measured size again');
-  assert(!/\$shape\.Stretch = \[System\.Windows\.Media\.Stretch\]::None/.test(server), 'Stretch=None is back: DesiredSize follows the animated bounds and the icon shakes');
-  assert(/MatrixTransform/.test(server), 'the whale lost its fit transform');
+  assert(/MatrixTransform/.test(server) && /\$geom\.Transform = \$fitTransform/.test(server), 'the whale lost its frozen isotropic Geometry.Transform');
   assert(!/pillOrb\.Opacity/.test(server), 'the whole-icon breathing is back');
-  // The bottom of the capsule is a thin smoke, and thin smoke is a DENSITY FIELD, not a row of
-  // shapes. The old build drew eight blurred rounded rectangles in a grid; eight of anything is
-  // countable, and countable reads as ticks on a ruler. So the gate pins the properties that make
-  // it read as smoke at all, and rejects a return to drawn lobes.
-  assert(/function New-PillFloor/.test(server), 'the inner-floor mist is gone');
+  // The bottom of the capsule is a continuous domain-warped density field (IndSmoke in C#), clipped
+  // to the true r=21 inner cavity behind the typography, with zero runtime BlurEffect and in-place
+  // phase recolouring on stopped.
+  assert(/public static class IndSmoke/.test(server), 'the C# IndSmoke procedural mist baker is gone');
+  assert(/function New-PillFloor/.test(server) && /function Update-PillFloorPhase/.test(server), 'the inner-floor mist or its in-place phase recolour is gone');
   assert(/function New-SmokeTexture/.test(server) && /function New-SmokeLayer/.test(server), 'the smoke is no longer a baked noise field');
-  // Anisotropy is the difference between smoke and a cloud: strands are long in x, short in y.
-  assert(/New-SmokeTexture 192 32 7301 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/.test(server), 'the far smoke layer lost its measured cell counts');
-  const cellMatch = server.match(/New-SmokeTexture 192 32 7301 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/);
-  assert(cellMatch !== null && Number(cellMatch[1]) > Number(cellMatch[2]), 'the smoke lattice is no longer anisotropic: it would read as a cloud, not as strands');
-  // "A bigger sheet, thinner" is a RATIO, and it is the thing the person asked for: the host must be
-  // clearly wider than it is tall (a band is not a sheet) and wide relative to the text block, or
-  // the smoke reads as a patch under the type again.
+  // Anisotropy is the difference between silky drifting mist and an isotropic cloud: cellsX > cellsY.
+  const farCellMatch = server.match(/New-SmokeTexture 384 64 7309 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/);
+  assert(farCellMatch !== null && Number(farCellMatch[1]) > Number(farCellMatch[2]), 'the far smoke lattice lost its anisotropic cell counts');
+  const nearCellMatch = server.match(/New-SmokeTexture 384 64 4421 (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)/);
+  assert(nearCellMatch !== null && Number(nearCellMatch[1]) > Number(nearCellMatch[2]), 'the near smoke lattice lost its anisotropic cell counts');
+  // The mist spans the full 170 DIP inner cavity and sits cleanly behind the type without a floating shelf.
   const mistBlock = server.match(/\$script:MIST = \[ordered\]@\{[\s\S]*?\n\}/)?.[0] ?? '';
   assert(mistBlock !== '', 'the smoke host config is gone');
   const mistW = Number(mistBlock.match(/width\s*=\s*([\d.]+)/)?.[1] ?? 0);
   const mistH = Number(mistBlock.match(/height\s*=\s*([\d.]+)/)?.[1] ?? 0);
+  const mistInset = Number(mistBlock.match(/inset\s*=\s*([\d.]+)/)?.[1] ?? 99);
   assert(mistW >= 170, `the smoke sheet is only ${mistW} DIP wide: it would not span the capsule`);
-  assert(mistH <= 14, `the smoke sheet is ${mistH} DIP tall: that is a band, not a thin sheet`);
-  assert(mistW / mistH >= 12, `the smoke sheet's aspect is ${(mistW / mistH).toFixed(1)}:1, too chunky to read as a sheet`);
-  // And it must stay faint: a sheet that is opaque is a bar.
-  const farOp = Number(server.match(/New-SmokeLayer \$farTex [\d.]+ [\d.]+ \(\[double\]\$M\.width\) \$\(if \(\$inverse\) \{ ([\d.]+) \}/)?.[1] ?? 1);
-  assert(farOp <= 0.7, `the far smoke layer is at ${farOp} opacity: a thin sheet cannot be that solid`);
-  // The plateau has to be wide, or the sheet bunches in the middle of the capsule.
-  assert(/@\{ o = 0\.10; a = 255 \}[\s\S]{0,120}?@\{ o = 0\.90; a = 255 \}/.test(server),
-    'the smoke mask plateau narrowed again: the sheet would sit in the middle instead of spanning the capsule');
-  // The cut is a percentile of the field this seed actually produced, never a magic constant: a
-  // fixed threshold silently yields either nothing or a solid bar, which is what the first two
-  // attempts did on a real screen.
-  assert(/\[Array\]::Sort\(\$sorted\)/.test(server) && /\$lo = \$sorted\[/.test(server), 'the smoke threshold is a magic number again instead of a measured percentile');
-  // The vertical envelope must grow with y. Writing (1-y) put the densest smoke at the TOP of the
-  // band and left the lip empty; that was a real, measured bug, so it is pinned.
-  assert(/\$dens = \[Math\]::Pow\(\$ny, \$densPow\)/.test(server), 'the smoke density envelope is inverted or gone');
-  assert(!/\$dens = \[Math\]::Pow\(1\.0 - \$ny/.test(server), 'the smoke envelope is inverted again: the lip goes empty and the band gets a grey top');
-  // One-way drift with a seamless wrap, never a repeating ease: AutoReverse is what made the old
-  // lobes look like they were breathing rather than drifting.
+  assert(mistH <= 22, `the smoke sheet is ${mistH} DIP tall: it would climb too high over the capsule`);
+  assert(mistW / mistH >= 8, `the smoke sheet's aspect is ${(mistW / mistH).toFixed(1)}:1, too chunky to read as a low mist`);
+  assert(mistInset === 0, `the smoke inset is ${mistInset} DIP: non-zero inset recreates the floating bottom cutoff line`);
+  // Every palette's far bed stays faint: a sheet that is opaque is a bar.
+  const farOps = [...server.matchAll(/farOp\s*=\s*([\d.]+)/g)].map((m) => Number(m[1]));
+  assert(farOps.length >= 3 && farOps.every((v) => v <= 0.5), `far mist opacity too solid: ${farOps.join(', ')}`);
+  // Long-shoulder cosine lateral feather + horizontal column-mean equalization prevent abrupt mist
+  // pop-in/chop-off and dead dark voids between wisps.
+  assert(/@\{ o = 0\.24; a = 255 \}[\s\S]{0,140}?@\{ o = 0\.76; a = 255 \}/.test(server),
+    'the smoke mask lost its smooth cosine lateral feather shoulders');
+  assert(/colMean/.test(server) && /mistNearB/.test(server),
+    'the smoke baker lost horizontal energy equalization or its counter-phased second silk veil');
+  // Percentile threshold calibrated from the sorted field inside IndSmoke (never a magic cutoff).
+  assert(/Array\.Sort\(sorted\)/.test(server) && /double lo = sorted\[iLo\]/.test(server), 'the smoke threshold is a magic number again instead of a measured percentile');
+  // Vertical envelope grows toward the bottom lip (ny = 1), never inverted (1 - ny).
+  assert(/Math\.Pow\(ny, densPow\)/.test(server), 'the smoke density envelope is inverted or gone');
+  assert(!/Math\.Pow\(1\.0 - ny/.test(server), 'the smoke envelope is inverted again: the lip goes empty and the band gets a grey top');
+  // Softening happens once at C# bake time; New-SmokeLayer must not attach a runtime BlurEffect.
+  const smokeLayerBody = server.slice(server.indexOf('function New-SmokeLayer'), server.indexOf('function Update-PillFloorPhase'));
+  assert(!/New-Object System\.Windows\.Media\.Effects\.BlurEffect/.test(smokeLayerBody), 'runtime BlurEffect is back on the smoke layer: bake-time soften keeps wisps silky and cheaper');
+  // One-way seamless horizontal drift, never AutoReverse on $drift.
   assert(/\$brush\.TileMode = \[System\.Windows\.Media\.TileMode\]::Tile/.test(server), 'the smoke no longer tiles, so a drift would jump at the seam');
   assert(/\$drift\.To = -\$tileW/.test(server) && !/\$drift\.AutoReverse/.test(server), 'the smoke drift reverses again instead of flowing one way');
   assert(/\$floor\.OpacityMask = \$mask/.test(server), 'the smoke ends are hard again: the host mask is gone');
   assert(/\$floor\.VerticalAlignment = \[System\.Windows\.VerticalAlignment\]::Bottom/.test(server), 'the smoke is no longer pinned to the floor');
-  assert(/\$root\.ClipToBounds = \$true/.test(server), 'the smoke can bleed outside the shell');
-  assert(/\$floor = New-PillFloor \$inverse/.test(server), 'the builder no longer mounts the floor layer, or no longer tells it the capsule is inverted');
+  assert(/\$root\.ClipToBounds = \$true/.test(server) && /\$root\.Clip = \$initClip/.test(server) && /RectangleGeometry/.test(server),
+    'the capsule inner cavity lost its true rounded RectangleGeometry clip');
+  // Mist mounts behind the text grid and recolours in place during Update-PhaseLook.
+  const floorMountIdx = server.indexOf('$root.Children.Add($mistParts.floor)');
+  const gridMountIdx = server.indexOf('$root.Children.Add($grid)');
+  assert(floorMountIdx > 0 && gridMountIdx > floorMountIdx, 'the mist is no longer mounted behind the text grid');
+  assert(/\$mistParts = New-PillFloor \$inverse/.test(server), 'the builder no longer mounts the floor layer, or no longer tells it the capsule is inverted');
+  const phaseLookBody = server.slice(server.indexOf('function Update-PhaseLook'), server.indexOf('function Render-Layout'));
+  assert(/Update-PillFloorPhase/.test(phaseLookBody), 'Update-PhaseLook no longer recolours the mist on stopped/acting transitions');
   assert(!/\$specs = @\(/.test(server), 'the drawn mist lobes are back: a row of shapes is countable, and countable is not smoke');
   assert(!/\$progressLine/.test(server), 'the old progress hairline is back');
   // All four shapes have to exist in the worker, not just in the catalog the panel draws.
@@ -2405,6 +2419,63 @@ gate('the packaged market index is format 1, points at this package, and ships i
   }
   assert(manifest.files.includes('market'), 'package.json files omits market, so npm never ships the index');
   return `${versions.length} versions, ${entry.name}@${manifest.version}`;
+});
+
+gate('pointer ESM imports classify, and background ref clicks enforce guard policy', () => {
+  const ptr = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'pointer.js'), 'utf8');
+  assert(/import\s*\{[^}]*\bclassify\b[^}]*\}\s*from\s*'\.\.\/\.\.\/guard\.js'/.test(ptr),
+    'pointer.js does not import classify from guard.js: physical click/drag/scroll/move will throw ReferenceError');
+  const bgBranch = ptr.slice(ptr.indexOf('if (args.ref && plain && args.background !== false)'), ptr.indexOf('const p = await resolvePoint(args)'));
+  assert(/classify\(\{\s*action,\s*descriptor:\s*desc\s*\}\)/.test(bgBranch) && /outcome\.verdict === 'deny'/.test(bgBranch),
+    'computer_click background ref shortcut skips guard.classify before calling worker act');
+  return 'pointer.js imports classify; background ref path enforces guard policy; real ESM execution pinned by load-tools.mjs';
+});
+
+gate('P0 worker reliability invariants: Wait-Window, crop geometry, drag/modifier unwind, keyboard scan/OEM, dynamic screen and foreground', () => {
+  const ps = workerSource();
+  const waitWin = ps.match(/function Wait-Window[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(/\$needle = \[string\]\$c\.Item\('titleContains'\)/.test(waitWin), 'Wait-Window stopped reading titleContains');
+  const ocrFn = ps.match(/function Cmd-Ocr[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(/\$cap\.width = \$iw; \$cap\.height = \$ih/.test(ocrFn), 'Cmd-Ocr forgot to update cap width/height after Crop-PngBox');
+  const capFn = ps.match(/function Cmd-Capture\(\$A\)[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(capFn.indexOf('Crop-PngBox') < capFn.indexOf('ToBase64String($cap.png)'),
+    'Cmd-Capture encodes pngBase64 BEFORE cropping region');
+  const dragFn = ps.match(/function Cmd-PointerDrag[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(/try \{[\s\S]*?AbsButtonDown[\s\S]*?Send-Pointer-Path[\s\S]*?\} finally \{[\s\S]*?AbsButtonUp/.test(dragFn),
+    'Cmd-PointerDrag can leave mouse button held down on Esc/error');
+  for (const fnName of ['Cmd-PointerClick', 'Cmd-Key', 'Cmd-PointerScroll']) {
+    const fn = ps.match(new RegExp(`function ${fnName}[\\s\\S]*?\\n\\}`))?.[0] ?? '';
+    assert(/\$pressedMods[\s\S]*?try \{[\s\S]*?KeyDownVk\(\[int\]\$m\)[\s\S]*?\} finally \{[\s\S]*?KeyUpVk\(\[int\]\$pressedMods/.test(fn),
+      `${fnName} presses modifiers before try/finally unwind`);
+  }
+  assert(/MapVirtualKeyW/.test(ps) && /KF_EXTENDED/.test(ps), 'KeyDownVk/KeyUpVk lost scan-code or EXTENDEDKEY support');
+  for (const key of ["'-' = 0xBD", "'=' = 0xBB", "'/' = 0xBF", "'[' = 0xDB", "']' = 0xDD"]) {
+    assert(ps.includes(key), `$script:VK lost OEM key mapping ${key}`);
+  }
+  const sendUni = ps.match(/public static int SendUnicode[\s\S]*?\n  \}/)?.[0] ?? '';
+  assert(/chunk\.Count >= 128/.test(sendUni) && /0x0D/.test(sendUni) && /0x09/.test(sendUni),
+    'SendUnicode lost chunking or Enter/Tab VK translation');
+  const virtFn = ps.match(/function Get-VirtScreen[\s\S]*?\n\}/)?.[0] ?? '';
+  assert(!/\$script:ptrVirt\b/.test(virtFn), 'Get-VirtScreen caches stale virtual screen geometry again');
+  assert(/ForceForeground/.test(ps) && /AttachThreadInput/.test(ps), 'window activate lost ForceForeground assist');
+  return 'Wait-Window, crop order, drag/mod finally, EXTENDEDKEY+OEM+chunked Unicode, live virtual screen, ForceForeground';
+});
+
+gate('popup awareness, UIPI elevation probe, COM UIA 3.0 LegacyIAccessible, resident HD OCR, and SoM annotation are wired', () => {
+  const ps = workerSource();
+  const tools = toolsSource();
+  const ocrSrc = readFileSync(join(ROOT, 'worker', 'bin', 'ocr.cs'), 'utf8');
+  assert(/OwnedPopups/.test(ps) && /IsOwnedOrPopupOf/.test(ps) && /includePopups/.test(ps), 'popup/context-menu awareness missing from worker');
+  assert(/IsHigherPrivilegeThanSelf/.test(ps) && /uipi_elevated/.test(ps), 'UIPI elevation probe missing from worker');
+  assert(/public static class Uia3/.test(ps) && /TryDoDefaultAction/.test(ps) && /TrySetValue/.test(ps) && /TryGetValue/.test(ps) && /uia3-legacy/.test(ps),
+    'native COM UIA 3.0 LegacyIAccessible fallback missing');
+  assert(/--daemon/.test(ocrSrc) && /MaybeUpscale/.test(ocrSrc) && /Invoke-OcrDaemon/.test(ps) && /Stop-OcrDaemon/.test(ps),
+    'resident HD OCR daemon missing or not cleaned up');
+  assert(/AnnotatePng/.test(ps) && /annotate/.test(tools) && /Set-of-Mark/.test(tools), 'Set-of-Mark annotated capture missing');
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  assert(/function CapsulePreview/.test(client) && /function PillSwitch/.test(client) && /dsh-uia-card/.test(client) && /dsh-uia-seg/.test(client),
+    'redesigned configuration panel components missing from client/client.js');
+  return 'popups + UIPI + COM UIA3 LegacyIAccessible + resident HD OCR + SoM capture + redesigned config panel';
 });
 
 await Promise.all(inflight); // async gates must settle before the summary counts them

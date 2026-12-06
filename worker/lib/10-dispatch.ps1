@@ -116,6 +116,7 @@ function Invoke-Request($line) {
 }
 
 function Cleanup-All {
+  try { Stop-OcrDaemon } catch { }
   # No Marshal.ReleaseComObject here either: managed UIA elements are not COM objects, so the
   # call always threw and the empty catch swallowed it. Dropping every reference and letting the
   # GC run below is the whole cleanup.

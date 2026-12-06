@@ -155,7 +155,8 @@ export class Store {
     this.killed = value;
     // Arming records WHEN. The kill latch refuses only the command that was in flight at the
     // stop instant; index.js reads this age to tell "the stopped command" from "the person's next
-    // instruction". Without the timestamp every arm looked infinitely old or brand new.
+    // instruction". Without the timestamp, an arm is indistinguishable from either extreme:
+    // infinitely old or brand new.
     if (value === true) this.killedAt = Date.now();
   }
 

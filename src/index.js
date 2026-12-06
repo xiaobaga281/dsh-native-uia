@@ -104,10 +104,10 @@ export function apply(ctx, config = {}) {
   const indicator = new CuaWorker({
     script: INDICATOR_SCRIPT,
     logger,
-    // The overlay process dying used to be nearly silent (a WPF composition-thread COM crash was
-    // observed in the wild: WER event 1001, DUCE.Channel.SyncFlush, Node only saw "exit 2"). The
-    // exit handler logs one info line; this warn-level event makes the crash readable from the
-    // panel log. Recovery needs no new code: the lazy start in CuaWorker.call respawns the
+    // An overlay process that dies must not be silent: a WPF composition-thread COM crash (WER
+    // event 1001, DUCE.Channel.SyncFlush) reaches Node only as "exit 2". The exit handler logs one
+    // info line; this warn-level event puts the crash in the panel log. Recovery needs no new code:
+    // the lazy start in CuaWorker.call respawns the
     // process on the next indicator command, and Cmd-Beat/Cmd-Show re-light an invisible window.
     onEvent: (kind, payload) => {
       if (kind === 'worker' && payload?.started === false) {
@@ -210,9 +210,9 @@ export function apply(ctx, config = {}) {
         // Push to a live worker now; if it is not running, the mode rides on every act/commit_batch
         // call's `mode` arg, so a lazily-respawned worker still picks it up on the next action.
         if (worker.running) { try { await worker.call('set_pointer_mode', { mode: store.pointerMode }, { timeoutMs: 5000 }); } catch { /* next act carries it */ } }
-        // The capsule's cursor halo is drawn from the mode carried by its last show/phase. Without
-        // this repaint, a switch made during a run would reach the worker but the halo would keep
-        // the old mode until the next command -- the page would look like it changed nothing.
+        // The capsule's cursor halo is drawn from the mode carried by its last show/phase, so a
+        // switch made during a run has to repaint here: otherwise the halo keeps the previous mode
+        // until the next command and the page looks like it changed nothing.
         saveSettings();
         await activity.refresh();
         logger(`桌面动作模式已切换为 ${store.pointerMode}`);
@@ -265,7 +265,8 @@ export function apply(ctx, config = {}) {
           try { await indicator.call('capture_exclude', { enabled: store.captureExclude }, { timeoutMs: 5000 }); }
           catch { /* next show carries it */ }
         }
-        // The old ping result described the old affinity; make the next capture ask again.
+        // The renderer's cached capture-exclusion answer is stale after a switch: drop it so the
+        // next capture asks again.
         activity.captureExcluded = null;
         await activity.refresh();
         logger(`截屏排除已${store.captureExclude ? '开启' : '关闭'}`);
@@ -534,10 +535,10 @@ export function apply(ctx, config = {}) {
     // back as WorkerDeadError, which computer_run reports as "user stopped, nothing rolled back".
     let escBusy = false;
     const escTimer = setInterval(() => {
-      // 40 ms, not 120: the probe is one user32 call on an idle process, and the latch (low bit)
-      // only helps if something reads it soon after the tap. The old 120 ms interval plus queueing
-      // is what made "点 ESC 停止" feel slow even when the press was caught. Keep this a literal
-      // number: verify.mjs pins the interval digits directly.
+      // 40 ms: the probe is one user32 call on an idle process, and the latch (low bit) only helps
+      // if something reads it soon after the tap — a slower interval plus queueing makes "点 ESC
+      // 停止" feel slow even when the press is caught. Keep this a literal number: verify.mjs pins
+      // the interval digits directly.
       //
       // Probe while the RUN is live, not while the overlay happens to be lit. Measured failure
       // (2026-11-21): the overlay self-closes after a long tool-call silence (120 s default), so any

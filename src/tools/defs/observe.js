@@ -90,6 +90,7 @@ export function registerObserve(d) {
       view: { type: 'string', enum: ['control', 'raw', 'content'], description: 'Which UIA view to walk. control (default) = the curated tree providers publish for assistive tech; raw = every element including the plumbing panes ControlView hides (often 3-10x more nodes, walker-paced, so keep depth/maxNodes tight); content = content elements only.' },
       materialize: { type: 'string', enum: ['auto', 'walker', 'bulk'], description: 'How the worker reads the tree. auto (default) uses the bounded per-child walker for normal snapshots and only chooses the one-shot bulk cache for explicitly large/deep requests (maxNodes>=1200 and depth>=15). bulk is faster per node but materialises the provider\'s whole subtree before maxNodes applies — opt in only for a known-large tree; walker is always bounded by maxNodes/depth.' },
       root: { ...STR, description: 'Optional ref to walk only that element\'s subtree. Refs minted by the pass join the current revision, so a skeleton snapshot stays usable. This is the cheap way to open one container: root=<container ref> instead of raising depth over the whole window.' },
+      includePopups: { ...BOOL, description: 'Also scan active owned popups, context menus (#32768) and dropdowns belonging to this window (default true; ignored when root is set).' },
       compact: { ...BOOL, description: 'Tighter rendering: shorter names and values. Use on large trees you are only scanning.' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
@@ -109,6 +110,7 @@ export function registerObserve(d) {
         view: args.view,
         materialize: args.materialize,
         root: args.root,
+        ...(args.includePopups === undefined ? {} : { includePopups: args.includePopups !== false }),
         filter: {
           controlType: args.controlType,
           nameContains: args.nameContains,
@@ -159,6 +161,7 @@ export function registerObserve(d) {
       caseSensitive: { ...BOOL, description: 'case-sensitive matching for substring/exact/regex (default false)' },
       controlType: { ...STR, description: 'Optional comma-separated control types to keep, e.g. "Button,Edit" (case-insensitive)' },
       within: { ...STR, description: 'Optional ref: search only that element\'s subtree (the container a skeleton snapshot located). Cheaper and more precise than scanning the whole window.' },
+      includePopups: { ...BOOL, description: 'Also search active owned popups, context menus and dropdowns belonging to this window (default true; ignored when within is set).' },
       max: { ...INT, description: 'max matches to return (default 60)' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
@@ -175,6 +178,7 @@ export function registerObserve(d) {
         caseSensitive: args.caseSensitive === true,
         controlType: args.controlType,
         within: args.within,
+        ...(args.includePopups === undefined ? {} : { includePopups: args.includePopups !== false }),
         max: args.max,
       });
       const matches = result.matches ?? [];
@@ -220,6 +224,7 @@ export function registerObserve(d) {
         .map((x) => x.m);
       const lines = ranked.map((m, i) => {
         const flags = [
+          m.popup === true ? 'popup' : '',
           m.enabled === false ? 'disabled' : '',
           m.isOffscreen === true ? 'offscreen' : '',
           m.password === true ? 'password' : '',
@@ -269,6 +274,7 @@ export function registerObserve(d) {
       maxNodes: { ...INT, description: 'UIA node budget (default 600, cap 2000)' },
       includeUia: { ...BOOL, description: 'also list the UIA interactive elements (default true)' },
       region: { ...JSON_ARR, description: 'OCR only this window-space box [x0,y0,x1,y1] — cropping first is what makes small text legible (zoom)' },
+      lang: { ...STR, description: 'Optional OCR language tag (e.g. "zh-Hans-CN", "en-US", "ja"); omit or "auto" to auto-select' },
     },
     output: { schema: STR, render: (_a, v) => text(v) },
     timeoutMs: 45000,
@@ -283,6 +289,7 @@ export function registerObserve(d) {
       try {
         const ocrArgs = { windowId: winId };
         if (Array.isArray(args.region) && args.region.length === 4) ocrArgs.region = args.region;
+        if (args.lang) ocrArgs.lang = String(args.lang);
         ocr = await worker.call('ocr', ocrArgs, { timeoutMs: 40000 });
       } catch (error) {
         await aborted(exec.signal);
@@ -336,6 +343,7 @@ export function registerObserve(d) {
       scope: { type: 'string', enum: ['window', 'screen'], description: 'window (default) = one window; screen = the whole desktop, all monitors' },
       maxDim: { ...INT, description: 'cap the LONGER edge in px to bound tokens; not a target width. Omitted = native 1:1 (scale 1, real pixels) for both scopes. Pass a number to trade size for tokens; 0 means native 1:1 explicitly.' },
       region: { ...JSON_ARR, description: 'scope="window" only: crop to this window-space box [x0,y0,x1,y1] — zoom for small text; coordinateMap still maps to screen pixels' },
+      annotate: { ...BOOL, description: 'scope="window" only: overlay Set-of-Mark (SoM) bounding boxes and numbered ref badges (e1, e2, ...) onto the PNG and return the matching legend so vision models can pick refs directly (default false)' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 60000,
@@ -354,6 +362,7 @@ export function registerObserve(d) {
         }
         capArgs.windowId = String(args.windowId);
         if (Array.isArray(args.region) && args.region.length === 4) capArgs.region = args.region;
+        if (args.annotate === true) capArgs.annotate = true;
       }
       // A DESKTOP capture samples the composited screen, so it would contain our own topmost
       // indicator (and, when the preview is open, a recursive screenshot of itself). Hide it for
@@ -394,7 +403,13 @@ export function registerObserve(d) {
       const sizeNote = result.screenRect
         ? `\n屏幕实际尺寸（实测，非硬编码）：${result.screenRect.w}x${result.screenRect.h}，原点 (${result.screenRect.x},${result.screenRect.y})。`
         : '';
-      return `已截取 ${scope === 'screen' ? '整个桌面' : `窗口 ${args.windowId}`} ${result.width}x${result.height}，方式 ${result.method}（${png.length} 字节）\n路径：${file}${sizeNote}${mapLine}${blank}\n如果你的模型路由声明了 image 输入，对这个路径调用 read_image 就能看像素；元素树仍然是主通道。`;
+      let somNote = '';
+      if (result.annotated === true && Array.isArray(result.marks) && result.marks.length > 0) {
+        const legend = result.marks.slice(0, 60).map((m) => `  ${m.ref} ${m.controlType}${m.name ? ` "${str(m.name, 36)}"` : ''} @(${m.cx},${m.cy})`).join('\n');
+        const more = result.marks.length > 60 ? `\n  …另 ${result.marks.length - 60} 个标注省略` : '';
+        somNote = `\n已叠加 Set-of-Mark 标注（共 ${result.marks.length} 个可操作元素，图中标签可直接作为 computer_act 的 ref）：\n${legend}${more}`;
+      }
+      return `已截取 ${scope === 'screen' ? '整个桌面' : `窗口 ${args.windowId}`} ${result.width}x${result.height}，方式 ${result.method}（${png.length} 字节）\n路径：${file}${sizeNote}${mapLine}${blank}${somNote}\n如果你的模型路由声明了 image 输入，对这个路径调用 read_image 就能看像素；元素树仍然是主通道。`;
     },
   })));
 

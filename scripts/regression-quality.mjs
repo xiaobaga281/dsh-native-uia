@@ -100,8 +100,8 @@ test('effect report distinguishes verified, changed and unobservable', () => {
   ], 1);
   assert.match(blind, /无可观测属性变化/);
   // Button verbs have no assertable reading, so they get NO verify suggestion — a suggested
-  // value_changed there would only produce verify checks that never match. The old blanket
-  // "请再快照确认界面" is gone: the performedCount tail already carries the
+  // value_changed there would only produce verify checks that never match. No blanket
+  // "请再快照确认界面" either: the performedCount tail already carries the
   // "已送达不代表界面已改变" guidance for every unverified step.
   assert.doesNotMatch(blind, /verify:\{type/);
   assert.doesNotMatch(blind, /请再快照确认界面/);

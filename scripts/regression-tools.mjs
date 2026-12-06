@@ -351,4 +351,60 @@ await test('find_text forwards the new filters and reports regex results', async
   } finally { f.dispose(); }
 });
 
+await test('computer_click background ref enforces guard policy before invoking worker act', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') {
+      return { ref: 'e9', windowId: 'w1', name: '关机', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 10, y: 10, w: 60, h: 24 } };
+    }
+    return { ms: 1 };
+  });
+  try {
+    const out = await f.execute('computer_click', { windowId: 'w1', ref: 'e9' });
+    assert.equal(calls.filter((c) => c.cmd === 'act').length, 0, 'dangerous ref reached worker act');
+    assert.match(out, /已拦截|策略禁止/);
+  } finally { f.dispose(); }
+});
+
+await test('computer_capture forwards annotate=true and renders Set-of-Mark legend', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    return {
+      width: 400, height: 300, imageWidth: 400, imageHeight: 300, scaleX: 1, scaleY: 1,
+      method: 'printwindow-full', blank: false, pngBase64: Buffer.from('png').toString('base64'),
+      coordinateMap: 'screenX = 0 + imgX * 1 ; screenY = 0 + imgY * 1',
+      annotated: true,
+      marks: [{ ref: 'e1', controlType: 'Button', name: '保存', cx: 120, cy: 40 }],
+    };
+  });
+  try {
+    const out = await f.execute('computer_capture', { windowId: 'w1', annotate: true });
+    assert.equal(calls[0].body.annotate, true);
+    assert.match(out, /Set-of-Mark/);
+    assert.match(out, /e1 Button "保存" @\(120,40\)/);
+  } finally { f.dispose(); }
+});
+
+await test('windows and snapshot surface UIPI elevation and attached popup metadata', async () => {
+  const f = fixture(async (cmd) => {
+    if (cmd === 'list_windows') {
+      return { windows: [{ windowId: 'w1', pid: 99, appName: 'regedit', title: '注册表编辑器', rect: { x: 0, y: 0, w: 800, h: 600 }, elevated: true }], screens: [] };
+    }
+    return {
+      revision: 3, elevated: true, popupCount: 1, nodeCount: 1, visited: 1,
+      nodes: [{ ref: 'e5', controlType: 'MenuItem', name: '复制', popup: true, enabled: true, isOffscreen: false, rect: { x: 10, y: 10, w: 80, h: 24 }, patterns: ['Invoke'] }],
+    };
+  });
+  try {
+    const winOut = await f.execute('computer_windows', {});
+    assert.match(winOut, /\[elevated\/管理员\]/);
+    const snapOut = await f.execute('computer_snapshot', { windowId: 'w1' });
+    assert.match(snapOut, /UIPI 隔离/);
+    assert.match(snapOut, /附属弹窗\/菜单/);
+    assert.match(snapOut, /MenuItem "复制".*popup/);
+  } finally { f.dispose(); }
+});
+
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

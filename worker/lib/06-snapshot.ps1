@@ -176,6 +176,10 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
       if ($localized -ne '' -and $nm -eq '') { $node['localizedType'] = (TruncStr $localized 40) }
       if ($focus) { $node['focus'] = $true }
       if ($password) { $node['password'] = $true }
+      if ($ctx.inPopup) {
+        $node['popup'] = $true
+        if ($ctx.popupHwnd -ne 0) { $node['popupHwnd'] = [int64]$ctx.popupHwnd }
+      }
       if ($ctx.wantValues -and -not $off -and -not $password) {
         $v = Read-Value $el $patterns $null $true
         if ($v -ne '') {
@@ -223,6 +227,12 @@ function Build-SnapshotNode($el, $depth, $cp, $ctx) {
 }
 
 function Get-EmptyTreeHint($entry, $view) {
+  if (Is-PidHigherPrivilege $entry.pid) {
+    return [ordered]@{
+      kind = 'uipi_elevated'
+      hint = '目标进程以管理员/更高完整性级别运行（UIPI 隔离）：当前普通权限 worker 无法读取其完整 UIA 树或向其发送输入。请让用户自行操作该提权窗口，或以同等管理员权限启动宿主。'
+    }
+  }
   $proc = ''
   try { $proc = (ProcNameOf $entry.pid).ToLowerInvariant() } catch { }
   $web = @(
@@ -259,6 +269,7 @@ function Build-Snapshot($entry, $A) {
   $wantPatterns = BoolArg $A 'patterns' $true
   $wantValues = BoolArg $A 'values' $true
   $wantState = BoolArg $A 'state' $true
+  $includePopups = BoolArg $A 'includePopups' $true
   $maxDepth = IntArg $A 'maxDepth' 30
   # View and subtree root are the two ways to widen what the tree can show without re-reading the
   # whole window. `view` only accepts the three real UIA views; anything else stays control, so a
@@ -360,6 +371,8 @@ function Build-Snapshot($entry, $A) {
     # without letting a 300-node bridged window spend a second on advisory fields.
     stateLiveBudget = 30
     stateBudgetExhausted = $false
+    inPopup        = $false
+    popupHwnd      = [int64]0
   }
 
   # ---- one-shot subtree path ---------------------------------------------------------------
@@ -466,6 +479,54 @@ function Build-Snapshot($entry, $A) {
       for ($j = $kids.Count - 1; $j -ge 0; $j--) { $stack.Push(@($kids[$j], ($depth + 1))) }
     }
   }
+
+  # Attached popups / context menus / combo dropdowns: top-level WS_POPUP or GW_OWNER windows
+  # belonging to this window live outside its HWND subtree in UIA, so scanning them here makes
+  # right-click menus and dropdowns immediately visible and actionable with valid refs.
+  $popupCount = 0
+  if ($includePopups -and $rootRef -eq '' -and $nodes.Count -lt $maxNodes -and $null -ne ('Native' -as [type])) {
+    $indPid = 0
+    try { if ($script:W.ContainsKey('indicatorPid')) { $indPid = [int]$script:W['indicatorPid'] } } catch { $indPid = 0 }
+    $popHwnds = $null
+    try { $popHwnds = [Native]::OwnedPopups([IntPtr]$entry.hwnd, [int]$entry.pid, $indPid) } catch { $popHwnds = $null }
+    if ($null -ne $popHwnds -and $popHwnds.Count -gt 0) {
+      $ctx.inPopup = $true
+      foreach ($ph in $popHwnds) {
+        if ($nodes.Count -ge $maxNodes) { $ctx.truncated = $true; $ctx.partialReasons['maxNodes'] = $true; break }
+        $pae = $null
+        try { $pae = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][int64]$ph) } catch { $pae = $null }
+        if ($null -eq $pae) { continue }
+        $ctx.popupHwnd = [int64]$ph
+        $popupCount += 1
+        $pstack = New-Object System.Collections.Generic.Stack[object]
+        $pstack.Push(@($pae, 1))
+        while ($pstack.Count -gt 0) {
+          if ($nodes.Count -ge $maxNodes) { $ctx.truncated = $true; $ctx.partialReasons['maxNodes'] = $true; break }
+          Test-Deadline 'snapshot'
+          $ppair = $pstack.Pop()
+          $pel = $ppair[0]; $pd = [int]$ppair[1]
+          try {
+            $pcp = if ($null -ne $req -and $pd -gt 1) { $pel.Cached } else { $pel.Current }
+            if ($null -ne $pcp) { [void](Build-SnapshotNode $pel $pd $pcp $ctx) }
+          } catch {
+            $ctx.providerErrors += 1
+          }
+          if ($pd -ge $maxDepth) { continue }
+          $pkids = New-Object System.Collections.Generic.List[object]
+          $pc = $null
+          try { $pc = if ($null -ne $req) { $walker.GetFirstChild($pel, $req) } else { $walker.GetFirstChild($pel) } } catch { $pc = $null }
+          while ($null -ne $pc) {
+            if ($pkids.Count -ge 256) { break }
+            $pkids.Add($pc) | Out-Null
+            try { $pc = if ($null -ne $req) { $walker.GetNextSibling($pc, $req) } else { $walker.GetNextSibling($pc) } } catch { $pc = $null }
+          }
+          for ($j = $pkids.Count - 1; $j -ge 0; $j--) { $pstack.Push(@($pkids[$j], ($pd + 1))) }
+        }
+      }
+      $ctx.inPopup = $false
+      $ctx.popupHwnd = [int64]0
+    }
+  }
   $ms = MsFrom $snap.started
   $result = [ordered]@{
     revision      = $entry.revision
@@ -491,6 +552,8 @@ function Build-Snapshot($entry, $A) {
   }
   if ($ctx.partialReasons.Count -gt 0) { $result['partialReason'] = (($ctx.partialReasons.Keys | Sort-Object) -join ',') }
   if ($ctx.stateBudgetExhausted) { $result['stateBudgetExhausted'] = $true }
+  if ($popupCount -gt 0) { $result['popupCount'] = $popupCount }
+  if (Is-PidHigherPrivilege $entry.pid) { $result['elevated'] = $true }
   if ($rootRef -ne '') { $result['rootRef'] = $rootRef; $result['subtree'] = $true }
   if ($ctx.providerErrors -gt 0) { $result['providerErrors'] = $ctx.providerErrors }
   if ($evicted.Count -gt 0) { $result['evicted'] = $evicted }
