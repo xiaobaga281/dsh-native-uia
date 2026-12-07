@@ -15,7 +15,7 @@ export function registerPermission(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_authorize',
-    description: 'Enable desktop control for this session after the USER explicitly authorizes it in their own message. Use this ONLY when the host cannot display the permission card, or when the card timed out and the user says they cannot see it. Never call it on your own, never infer permission from a task request, and never invent the user sentence. Ask the user to say “我允许”; call this tool with exactly that sentence only after they say it.',
+    description: 'Enable desktop control for this control run after the USER explicitly authorizes it in their own message. Use this ONLY when the host cannot display the permission card, or when the card timed out and the user says they cannot see it. Never call it on your own, never infer permission from a task request, and never invent the user sentence. Ask the user to say “我允许”; call this tool with exactly that sentence only after they say it.',
     parameters: {
       phrase: { ...STR, required: true, description: 'The user’s explicit authorization sentence, verbatim: 我允许' },
     },

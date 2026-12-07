@@ -1106,6 +1106,15 @@ gate('the first delivery asks permission through the host question card, and ref
   assert(/sessionsByKey = new Map\(\)/.test(index) && /sessionsByAgent = new WeakMap\(\)/.test(index), 'permission state is still process-global instead of isolated per conversation');
   assert(/session\.deniedAt/.test(index) && /rejectCooldownMs/.test(index) && /session\.askInFlight === pending\) session\.askInFlight = null/.test(index),
     'a rejected conversation stays permanently locked instead of re-prompting cleanly on a later user request');
+  // Per-run authorization reset: ending a complete run (computer_done, idle auto-close, lease
+  // expiry, Esc, or panel stop) disarms the run so the next run pops up a fresh permission card.
+  assert(/const disarmSession =/.test(index) && /const disarmAllArmed =/.test(index),
+    'index.js lost per-run disarm helpers (disarmSession / disarmAllArmed)');
+  assert(/if \(running === false\) disarmSession\(runSession/.test(index)
+    && /disarmSession\(callerSession, endReason\)/.test(index)
+    && /disarmAllArmed\('用户按下 Esc'\)/.test(index)
+    && /disarmAllArmed\('已从插件面板终止'\)/.test(index),
+    'one or more run-end paths (computer_done, overlay teardown, Esc, panel kill) no longer reset per-run authorization');
   // The state is visible to the panel.
   assert(/armed: this\.armed === true/.test(state), 'the armed state is not published');
   // Missing service fails closed: no question seam means no card to answer. The spoken fallback is
@@ -1552,6 +1561,19 @@ gate('the capsule is built like an island, not a badge', () => {
   // One-way seamless horizontal drift, never AutoReverse on $drift.
   assert(/\$brush\.TileMode = \[System\.Windows\.Media\.TileMode\]::Tile/.test(server), 'the smoke no longer tiles, so a drift would jump at the seam');
   assert(/\$drift\.To = -\$tileW/.test(server) && !/\$drift\.AutoReverse/.test(server), 'the smoke drift reverses again instead of flowing one way');
+  // Scrolling oversized mist strips MUST live inside a Canvas ($scrollHost), never directly under
+  // the 170 DIP Grid $floor: WPF Grid assigns a local LayoutClip [0..170] to wider children, and
+  // RenderTransform slides that clip edge left across the capsule (chopping off the right half).
+  const pillFloorBody = server.slice(server.indexOf('function New-PillFloor'), server.indexOf('function Build-Pill'));
+  assert(/Canvas\]::SetLeft\(\$layer/.test(smokeLayerBody) && /Canvas\]::SetBottom\(\$layer, -\$buoyAmp\)/.test(smokeLayerBody),
+    'New-SmokeLayer lost Canvas left/bottom anchoring (lip-lock against upward buoyancy lift)');
+  assert(/\$scrollHost = New-Object System\.Windows\.Controls\.Canvas/.test(pillFloorBody)
+    && /\$scrollHost\.Children\.Add\(\$farLayer\)/.test(pillFloorBody)
+    && /\$scrollHost\.Children\.Add\(\$nearLayer\)/.test(pillFloorBody)
+    && /\$scrollHost\.Children\.Add\(\$nearBLayer\)/.test(pillFloorBody),
+    'New-PillFloor no longer mounts scrolling mist layers inside a clip-free Canvas: WPF Grid LayoutClip would cut off the right end');
+  assert(!/\$floor\.Children\.Add\(\$(?:farLayer|nearLayer|nearBLayer)\)/.test(pillFloorBody),
+    'a scrolling mist strip was added directly to the Grid $floor: WPF LayoutClip would travel left with TranslateTransform');
   assert(/\$floor\.OpacityMask = \$mask/.test(server), 'the smoke ends are hard again: the host mask is gone');
   assert(/\$floor\.VerticalAlignment = \[System\.Windows\.VerticalAlignment\]::Bottom/.test(server), 'the smoke is no longer pinned to the floor');
   assert(/\$root\.ClipToBounds = \$true/.test(server) && /\$root\.Clip = \$initClip/.test(server) && /RectangleGeometry/.test(server),

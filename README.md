@@ -1,6 +1,6 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.8.1**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.8.2**。
 
 ![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.8.1/promo/00-hero.png)
 
@@ -93,7 +93,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 只有两态：放行 / 硬拒，没有交互式确认。
 
-桌面控制默认关闭，且**按对话会话独立隔离**。每个对话首次投递时经宿主 `userQuestions` 弹出一次授权卡，只有明确选择「允许」才武装当前对话；拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持当前对话关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。同一轮拒绝后有短暂防连弹冷却（默认 3 s 或同轮内不重复弹窗），**当用户稍后在同一对话中再次要求操控桌面（或换到新对话）时，授权卡会正常重新弹出**，选择「允许」即可启用，无需重启宿主或重开对话；换新对话也不会悄悄继承旧对话的「允许」。宿主无法弹出授权卡时不会自动放行；用户明确说出「我允许」后，模型可调用 `computer_authorize` 启用当前对话。这条口头通道只在卡片不可用、或卡片已超时但仍留在输入框时开放；卡片可用或用户刚在卡片拒绝后，不会跳过卡片改走口头授权。超时卡片若之后仍可回答，DSH 会把回答作为新的 `user-question-reply` 消息送入会话，不会回填已结束的 `ask()`；插件不会自动撤销已启用的口头授权，换新对话或重启宿主后重新确认。
+桌面控制默认关闭，且**按轮操控 + 按对话会话独立授权**。每轮操控首次投递时经宿主 `userQuestions` 弹出一次授权卡，只有明确选择「允许」才武装本轮操控（同一轮内的连续多步不再重复打断）；**本轮完整操控结束**（模型调用 `computer_done`、120 s 静默自动收尾、300 s 租约到期、用户按 `Esc` 或面板点「终止」）或换新对话后，授权自动重置，**新开一轮操控时会再次弹出授权卡**。拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持当前轮关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。同一轮拒绝后有短暂防连弹冷却（默认 3 s 或同轮内不重复弹窗），当用户稍后再次要求操控桌面时，授权卡会正常重新弹出。宿主无法弹出授权卡时不会自动放行；用户明确说出「我允许」后，模型可调用 `computer_authorize` 启用本轮操控（同样在本轮结束后重置）。这条口头通道只在卡片不可用、或卡片已超时但仍留在输入框时开放；卡片可用或用户刚在卡片拒绝后，不会跳过卡片改走口头授权。超时卡片若之后仍可回答，DSH 会把回答作为新的 `user-question-reply` 消息送入会话，不会回填已结束的 `ask()`；插件不会自动撤销已启用的本轮口头授权，本轮结束、换新对话或重启宿主后重新确认。
 
 - 硬拒类别：`shutdown`（关机/重启/注销及其程序名）、`exit`（退出应用、关窗口、Alt+F4、窗口关闭按钮）、`delete`（删除/清空类）、`loop`（看门狗）、`shell`（命令行与脚本宿主）。拒时回 `[已拦截 <工具>]` + 原因 + 替代建议。
 - 键盘硬拒：`win+l`、`alt+f4` 及关机组合键。
@@ -138,7 +138,7 @@ node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.8.1.tgz
+npm pack                              # → dsh-native-uia-0.8.2.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -154,6 +154,7 @@ npm pack                              # → dsh-native-uia-0.8.1.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.8.2**　薄云零截断修复与授权卡按轮请求。指示层：`New-PillFloor` 为三层超宽滚动薄云新增独立 `Canvas` 宿主（`$scrollHost`），彻底消除 WPF `Grid` 自动附加的本地 `LayoutClip` 随 `TranslateTransform.X` 左移导致的右端阶梯截断与周期闪回；同步以 `Canvas.Bottom = -$buoyAmp`（详情页 1:1 预览 `bottom:-0.55px / -0.45px`）锁底防止微浮脱缝，并在静态闸门锁定 `Canvas` 宿主不变量。权限：授权状态机收口为「按轮操控 + 按对话隔离」，每轮完整操控结束（`computer_done`、120 s 静默收尾、300 s 租约到期、`Esc` 或面板终止）自动重置授权，新开一轮操控时重新弹出授权卡；拒绝后调 `computer_done(outcome:'blocked')` 保持同轮防连弹与口头授权锁。权限回归 13→17 项。
 - **0.8.1**　自闭环治理、按对话权限隔离、配方与缓存加固及过渡动画精修。权限：授权状态改为按对话会话隔离（显式会话 ID LRU + `WeakMap` + `AsyncLocalStorage` 并发无串扰），换新对话重新确认；同一对话先拒绝、稍后再次请求控制时自动重弹授权卡（同轮与 3 s 冷却防连弹）。配方与缓存：修复 `ref` 批次保存配方（`recipeBy` 200 字前缀 + `fullName`）、`(app, goal)` 自动去重、真实 `ownerWindow` 保留 `appName/title/class`、跨会话自动重绑目标窗口、逐段 `lazy` 配方回放、降级定位自动写回与指针步可选 `verify`；Worker ref 表补齐孤儿 ref 追踪、已关窗口自动清理、四级淘汰硬上限与 PID / `escCache` 封顶。安全与自闭环：封堵无后缀名 Shell / 关机程序启动绕过与修饰键别名/乱序热键绕过；修复指针域门控恒真、`computer_launch` → `computer_window` / `computer_close` 断链与阻塞弹窗回执、结束释放鼠标键补 `allowAnyTarget:true`、`capture_screen` 续租、`lazy` `wait` 继承批次 `windowId`、`busy` 引用计数与设置页防旧轮询回弹。视觉：屏边氛围光双层丝滑交叉淡化与柔淡收起，底缘三层反相呼吸丝状薄云，并同步重绘 5 张 0.8.1 宣传图。静态闸门 102→104，工具回归 31 项，权限回归 13 项，Worker 回归 293 项。
 - **0.8.0**　观测面与设置页的大版本。观测：`computer_snapshot` / `computer_find_text` 默认把同窗附属弹窗、右键菜单与下拉框一起读进来（节点标 `popup`，`popupCount` 汇总，`includePopups` 可关）；提权进程回 `elevated` 并给出“请用户自行操作或提权启动”的说明，不再把 UIPI 拦截误判成元素缺失；`computer_capture` 新增 `annotate`（Set-of-Mark 编号框 + 图例），`computer_parse` 新增 `lang` 指定 OCR 语种。动作：后台 ref 点击补上策略判定，`invoke` 关闭类控件不再绕过 guard；UIA 模式缺位时用 COM UIA 3.0 `LegacyIAccessible` 补 DoDefaultAction / Select / SetValue（回执标 `uia3-legacy`）。性能：`ocr.exe --daemon` 常驻、内存 base64 直传、小字自动放大，worker 收尾一并停止。设置页重做：顶部 1:1 胶囊预览（同一份鲸鱼矢量与摆尾数学、同一套雾场烘焙），氛围光 / 胶囊 / 薄云改为分段开关，写入走乐观更新并在拒绝时回滚；边缘光、鲸鱼摆尾与底缘雾场随之重做（距离场单环、冻结包络避免拉伸、C# 烘焙的丝状雾）。整理：删掉一次性测量脚本，Esc 闩锁回归并入 `npm run test:latch`，源码注释只描述当前约束。静态闸门 99→102。
 - **0.7.4**　诊断与发布收口。系统树补 `partialReason`（`maxWindows` / `maxNodes` / `childrenPerWindow`），`computer_windows` 明确为扁平窗口清单、`computer_system_tree` 为桌面→窗口→子节点地图；节点树补 `stateBudgetExhausted` 与逐节点 `state-missing`，`materialize` 补 `materializeReason`（显式 bulk、auto 大请求、auto 未达阈值、子树/非 control 固定 walker、bulk 失败回退）。同版收口：截屏排除开关（WDA_EXCLUDEFROMCAPTURE，失败回退隐藏）、静默收尾 20 s→120 s、状态改为纯拉取、本机服务 Origin/Host 校验、面板端口占用不再拖垮激活。静态闸门 97→99。

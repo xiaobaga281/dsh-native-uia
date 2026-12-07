@@ -1654,13 +1654,14 @@ function New-RimCausticBrush($rgb, [double]$rimOp) {
 
 function New-SmokeLayer($tex, [double]$tileW, [double]$layerH, [double]$hostW, [double]$opacity, [double]$driftSec, [double]$buoyAmp, [double]$buoySec, [double]$breathMin = 1.0, [double]$breathSec = 0.0, [double]$breathPhaseSec = 0.0) {
   # One seamless horizontal tile repeated by ImageBrush; sliding exactly -$tileW wraps invisibly
-  # in one direction without ever reversing. Optional counter-phased sine breathing lets two silk
-  # veils organically emerge and dissolve into each other with constant total luminance.
+  # in one direction without ever reversing. Hosted inside a Canvas ($scrollHost) so WPF never
+  # attaches a Grid LayoutClip that would translate left with RenderTransform and chop the right
+  # end; anchored at Bottom = -$buoyAmp so upward micro-buoyancy never lifts off the bottom lip.
   $layer = New-Object System.Windows.Controls.Border
   $layer.Width = $hostW + ($tileW * 2.0)
   $layer.Height = $layerH
-  $layer.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Left
-  $layer.VerticalAlignment = [System.Windows.VerticalAlignment]::Bottom
+  [System.Windows.Controls.Canvas]::SetLeft($layer, 0.0)
+  [System.Windows.Controls.Canvas]::SetBottom($layer, -$buoyAmp)
   $layer.Background = (New-SmokeBrush $tex $tileW $layerH)
   $layer.Opacity = $opacity
   $layer.IsHitTestVisible = $false
@@ -1768,17 +1769,28 @@ function New-PillFloor([bool]$inverse, [string]$phase) {
   $anchor.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $rimAnim)
   [void]$floor.Children.Add($anchor)
 
+  # Clip-free Canvas host for oversized scrolling mist sheets: a Grid child wider than 170 DIP gets
+  # an automatic WPF LayoutClip [0..170] that travels with TranslateTransform.X and cuts off the
+  # right half as mist drifts left; Canvas arranges children at their full desired width (no
+  # LayoutClip) while $scrollHost/$floor/$root perform stationary capsule-frame clipping.
+  $scrollHost = New-Object System.Windows.Controls.Canvas
+  $scrollHost.HorizontalAlignment = [System.Windows.HorizontalAlignment]::Stretch
+  $scrollHost.VerticalAlignment = [System.Windows.VerticalAlignment]::Stretch
+  $scrollHost.ClipToBounds = $true
+  $scrollHost.IsHitTestVisible = $false
+  [void]$floor.Children.Add($scrollHost)
+
   # Far layer: unbroken horizontally-equalized velvet bed (43s, 224 DIP tile) -- zero dead voids.
   $farLayer = New-SmokeLayer $set.far ([double]$M.farTileW) ([double]$M.farH) ([double]$M.width) ([double]$mp.farOp) ([double]$M.farSec) 0.0 0.0
-  [void]$floor.Children.Add($farLayer)
+  [void]$scrollHost.Children.Add($farLayer)
 
   # Counter-phased dual near-silk veils (19s and 29s coprime drift, opposite 11s sine breathing):
   # as veil A softly exhales, veil B inhales right through it so tendrils weave continuously.
   $nearLayer = New-SmokeLayer $set.near ([double]$M.nearTileW) ([double]$M.nearH) ([double]$M.width) ([double]$mp.nearOp) ([double]$M.nearSec) 0.55 9.5 0.46 ([double]$M.breathSec) 0.0
-  [void]$floor.Children.Add($nearLayer)
+  [void]$scrollHost.Children.Add($nearLayer)
 
   $nearBLayer = New-SmokeLayer $set.nearB ([double]$M.nearBTileW) ([double]$M.nearBH) ([double]$M.width) ([double]$mp.nearBOp) ([double]$M.nearBSec) 0.45 12.5 0.46 ([double]$M.breathSec) ([double]$M.breathSec * 0.5)
-  [void]$floor.Children.Add($nearBLayer)
+  [void]$scrollHost.Children.Add($nearBLayer)
 
   # Long-shoulder cosine S-curve lateral feather (24% dissolve shoulder on each end) so wisps melt
   # gently into vapor at both curved capsule ends instead of snapping in or chopping off abruptly.

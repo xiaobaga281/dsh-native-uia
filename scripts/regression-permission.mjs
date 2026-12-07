@@ -301,6 +301,104 @@ test('a new turnId in the same conversation re-prompts immediately after an earl
   }
 });
 
+test('completing a control run via computer_done resets authorization so the next run pops up a fresh permission card', async () => {
+  let asks = 0;
+  const gate = boot({
+    ask: async () => {
+      asks += 1;
+      // Run 1: allow; Run 2: reject; Run 3: allow
+      return { answers: [{ selected: [asks === 2 ? '拒绝' : '允许'] }] };
+    },
+  }, { rejectCooldownMs: 25 });
+  try {
+    // Run 1: first delivery pops card once, subsequent deliveries inside the same run do NOT re-prompt
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    assert.equal(asks, 1);
+
+    // Run 1 completes cleanly -> resets authorization
+    assert.match(await gate.call('computer_done', { summary: '第 1 轮完成', outcome: 'done' }), /已完成/);
+
+    // Run 2 starts -> MUST pop up a fresh permission card (user rejects Run 2)
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }), DISARMED_MSG);
+    assert.equal(asks, 2);
+
+    // Run 3 after brief cooldown -> pops up again and user allows
+    await new Promise((r) => setTimeout(r, 40));
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    assert.equal(asks, 3);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    assert.equal(asks, 3);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('ending a run in conversation A disarms ONLY conversation A without disturbing conversation B', async () => {
+  const askedFor = [];
+  const gate = boot({
+    ask: async ({ agent }) => {
+      askedFor.push(agent.sessionId);
+      return { answers: [{ selected: ['允许'] }] };
+    },
+  });
+  const convA = { agent: { sessionId: 'run-A' } };
+  const convB = { agent: { sessionId: 'run-B' } };
+  try {
+    // Both A and B authorize their own active runs
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convA), /不在当前窗口列表/);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convB), /不在当前窗口列表/);
+    assert.deepEqual(askedFor, ['run-A', 'run-B']);
+
+    // A completes its run -> A is disarmed, B remains armed for its in-progress run
+    await gate.call('computer_done', { summary: 'A 完成' }, convA);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convB), /不在当前窗口列表/);
+    assert.deepEqual(askedFor, ['run-A', 'run-B']);
+
+    // A starts a new run -> pops up a fresh authorization card for A
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convA), /不在当前窗口列表/);
+    assert.deepEqual(askedFor, ['run-A', 'run-B', 'run-A']);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('calling computer_done(outcome:blocked) right after a card rejection preserves same-turn anti-nag and spoken-bypass lock', async () => {
+  let asks = 0;
+  const gate = boot({
+    ask: async () => {
+      asks += 1;
+      return { answers: [{ selected: ['拒绝'] }] };
+    },
+  }, { rejectCooldownMs: 60000 });
+  try {
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, { turnId: 'turn-deny' }), DISARMED_MSG);
+    assert.equal(asks, 1);
+    // Model reports blocked via computer_done after user rejected
+    assert.match(await gate.call('computer_done', { outcome: 'blocked', reason: '用户拒绝授权' }, { turnId: 'turn-deny' }), /受阻未完成/);
+    // Same turn still suppresses nag and keeps spoken fallback locked
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, { turnId: 'turn-deny' }), DISARMED_MSG);
+    assert.equal(asks, 1);
+    assert.match(await gate.call('computer_authorize', { phrase: '我允许' }, { turnId: 'turn-deny' }), /已经在授权卡上拒绝/);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('spoken computer_authorize is also scoped to one run and resets after computer_done', async () => {
+  const gate = boot(undefined);
+  try {
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }), DISARMED_MSG);
+    assert.match(await gate.call('computer_authorize', { phrase: '我允许' }), /已启用/);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    // Finish run 1 -> spoken grant resets too
+    await gate.call('computer_done', { summary: '口头授权轮次结束' });
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }), DISARMED_MSG);
+  } finally {
+    gate.cleanup();
+  }
+});
+
 for (const item of cases) {
   try {
     await item.fn();
