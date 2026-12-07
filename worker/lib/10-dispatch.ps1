@@ -117,17 +117,25 @@ function Invoke-Request($line) {
 
 function Cleanup-All {
   try { Stop-OcrDaemon } catch { }
+  if ($script:ptrPrecision) {
+    try { [void][Native]::timeEndPeriod(1) } catch { }
+    $script:ptrPrecision = $false
+  }
   # No Marshal.ReleaseComObject here either: managed UIA elements are not COM objects, so the
   # call always threw and the empty catch swallowed it. Dropping every reference and letting the
   # GC run below is the whole cleanup.
   foreach ($rk in @($script:W.refs.Keys)) {
     $r = $script:W.refs[$rk]
-    if ($null -ne $r) { $r.ae = $null }
+    if ($null -ne $r) { $r.ae = $null; $r.patCache = $null }
   }
   $script:W.refs.Clear()
   $script:W.refOrder.Clear()
   $script:W.windows.Clear()
   $script:W.winByHwnd.Clear()
+  if ($script:W.ContainsKey('procNames') -and $null -ne $script:W.procNames) { $script:W.procNames.Clear() }
+  if ($script:W.ContainsKey('procNamesAt') -and $null -ne $script:W.procNamesAt) { $script:W.procNamesAt.Clear() }
+  if ($script:W.ContainsKey('elevatedPids') -and $null -ne $script:W.elevatedPids) { $script:W.elevatedPids.Clear() }
+  if ($script:W.ContainsKey('elevatedPidsAt') -and $null -ne $script:W.elevatedPidsAt) { $script:W.elevatedPidsAt.Clear() }
   $script:W.totalRefs = 0
   try { [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect() } catch { }
 }

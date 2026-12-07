@@ -1,20 +1,20 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.8.0**。
+给 DeepSeek Harness（DSH）桌面端加 **Windows 原生 computer-use**：以 UI Automation 控件树为主观测通道，纯文本模型就能看懂并操控桌面；动作后台投递（默认不动鼠标、不抢焦点），一次调用批量执行、逐步校验，成功的批次自动存成可回放配方。当前版本 **0.8.1**。
 
-![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 原生 UIA 电脑操控](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.8.1/promo/00-hero.png)
 
 ### 宣传图：机制与指示层
 
 | 先读树，再动手 | 一批，一步，一验 |
 |---|---|
 | UIA 控件树是主观测通道，纯文本模型也能把 `e12` 对到“新建文件夹”。 | `prepare_batch → commit_batch → verify* → computer_replay`，成功批次自动存配方。 |
-| ![控件树](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/02-tree.png) | ![批次](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/03-batch.png) |
+| ![控件树](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.8.1/promo/02-tree.png) | ![批次](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.8.1/promo/03-batch.png) |
 
 | 172 × 44 的呼吸 | 封面 |
 |---|---|
-| 顶部胶囊、20° 尾鳍、2400 ms 整圈边缘光、33 ms tick。 | 御屏与 `dsh-native-uia` 包名。 |
-| ![指示层](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@main/promo/01-cover.png) |
+| 顶部胶囊、20° 尾鳍、三层丝状薄云、双层丝滑过渡边缘光。 | 御屏与 `dsh-native-uia` 包名。 |
+| ![指示层](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.8.1/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.8.1/promo/01-cover.png) |
 
 图片源文件与可复改的 HTML/CSS 在 `promo/`。
 
@@ -35,14 +35,14 @@
 | | `computer_run` | 批次：先 `prepare_batch` 逐段校验（ref 是否仍有效、元素是否可用），再 `commit_batch`；`lazy` 逐段解析；重复看门狗（3 次落空 / 4 次重复即停）；`lazy:true` 时同批可混指针与键盘步 |
 | | `computer_wait` | 等元素出现/消失、名称/值变化、静止（`no_change`）、启用状态、窗口出现/消失/标题变化 |
 | | `computer_resolve_window` | 按 windowId / pid / 标题 / 正则 / 类名解析窗口 |
-| | `computer_replay` | 按名字回放已保存的配方（`names:"list"` 列出） |
+| | `computer_replay` | 按名字回放已保存的配方（`names:"list"` 列出，支持 `windowId`/`lazy` 覆盖与跨重启自动重绑窗口） |
 | 指针/键盘 | `computer_click` | 点击：`ref` + 左键单击默认走 **UIA 后台**（Invoke / Toggle / Select / Expand），不动鼠标、不抬窗、不抢焦点；`background:false` 才走物理指针。右/中/双击/三击/修饰键仍走物理路径 |
 | | `computer_drag` | 按下—拖动—释放；`ref` → `toRef`，或任意 `x/y` 组合 |
 | | `computer_scroll` | 物理滚轮：`ref`（滚在元素中心）或 `x/y`、方向、格数、修饰键；后台滚动优先用 `computer_act` 的 `scroll_up/scroll_down/scroll_to` |
 | | `computer_type` | 输入文本（≤ 4000 字）：带 `ref` 时优先 **UIA ValuePattern 后台写入**（不动鼠标、不抢焦点、不改剪贴板）；无 ref 才走键盘逐键或剪贴板粘贴 |
 | | `computer_key` | 物理组合键（如 `ctrl+s`、`alt+tab`），可重复、可按住；会向前台窗口发键，不适合纯后台 |
 | | `computer_mouse` | move（可给 `ref`）/ down / up / position |
-| 生命周期 | `computer_launch` | 启动应用：`app`（路径 / Windows 目录 / 应用执行别名 / App Paths / PATH / 开始菜单快捷方式）、`msAppAlias` 或 `uri` |
+| 生命周期 | `computer_launch` | 启动应用：`app`（路径 / Windows 目录 / 应用执行别名 / App Paths / PATH / 开始菜单快捷方式 / URI） |
 | | `computer_close` | 只关闭本插件启动的窗口（含确认对话框） |
 | | `computer_window` | activate / restore / minimize / maximize / move / resize |
 | | `computer_clipboard` | read / write / clear；read 只在本轮自己按过 ctrl+c 后放行 |
@@ -79,7 +79,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 **显示器清单一并给。** `computer_windows` 和 `computer_system_tree` 回 `screens`：每块屏的物理坐标、工作区、DPI 缩放和主屏标记；窗口带 `screen` 索引，多屏/缩放下不用再猜坐标原点。`computer_capture` 的屏幕范围仍走实测虚拟屏，不硬编码分辨率。
 
-**批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的批次以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，保留 50 条，`DSH_NATIVE_UIA_RECIPE_KEEP` 可改），`computer_replay` 按名回放，参数可覆盖。
+**批次先校验再执行。** `computer_run` 的每一步在 `prepare_batch` 里走同一套定位阶梯（strict → automationId → 归一化名称 → 显式子串），回 `matchedBy/score/degraded`；`lazy:true` 逐步在执行时解析；重复看门狗停死循环。全部通过的纯 UIA 批次（含纯 UIA 的 `lazy:true` 批次）以 `goal` 为名存入配方（`~/.dsh/native-uia/recipes/`，同 `(app, goal)` 自动去重覆盖，保留 50 条，`DSH_NATIVE_UIA_RECIPE_KEEP` 可改）；`computer_replay` 按名回放，支持跨会话自动重绑目标窗口、参数替换、经典/逐段回放及降级定位自动写回。
 
 **一个批次里可以混动作，但只有 lazy。** `lazy:true` 时同批可写 `click / double_click / right_click / hover / type / key / scroll / drag / wait` 与 UIA 动词，按顺序一段一段执行、共用同一套策略检查与"遇错即停"；指针步的 `ref` 在执行那一刻现算中心。这类批次**不存配方**——坐标是执行时的产物，回放会打到别处。非 lazy 批次遇到指针步直接拒绝并提示改 `lazy:true` 或拆开调用，一个键都不碰。
 
@@ -93,7 +93,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 只有两态：放行 / 硬拒，没有交互式确认。
 
-桌面控制默认关闭。首次投递经宿主 `userQuestions` 弹出授权卡，只有明确选择「允许」才武装本次会话；拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。宿主无法弹出授权卡时不会自动放行；用户明确说出「我允许」后，模型可调用 `computer_authorize` 启用本次会话。这条口头通道只在卡片不可用、或卡片已超时但仍留在输入框时开放；卡片可用、用户已经拒绝过，或被拒绝后，都不会被口头授权覆盖。超时卡片若之后仍可回答，DSH 会把回答作为新的 `user-question-reply` 消息送入会话，不会回填已结束的 `ask()`；插件不会自动撤销已启用的口头授权，需重启宿主或停止投递。
+桌面控制默认关闭，且**按对话会话独立隔离**。每个对话首次投递时经宿主 `userQuestions` 弹出一次授权卡，只有明确选择「允许」才武装当前对话；拒绝、关闭卡片、请求失败，或宿主没有挂载授权卡服务，都保持当前对话关闭——投递类动作在 worker 咽喉点拒绝，观察命令照常。同一轮拒绝后有短暂防连弹冷却（默认 3 s 或同轮内不重复弹窗），**当用户稍后在同一对话中再次要求操控桌面（或换到新对话）时，授权卡会正常重新弹出**，选择「允许」即可启用，无需重启宿主或重开对话；换新对话也不会悄悄继承旧对话的「允许」。宿主无法弹出授权卡时不会自动放行；用户明确说出「我允许」后，模型可调用 `computer_authorize` 启用当前对话。这条口头通道只在卡片不可用、或卡片已超时但仍留在输入框时开放；卡片可用或用户刚在卡片拒绝后，不会跳过卡片改走口头授权。超时卡片若之后仍可回答，DSH 会把回答作为新的 `user-question-reply` 消息送入会话，不会回填已结束的 `ask()`；插件不会自动撤销已启用的口头授权，换新对话或重启宿主后重新确认。
 
 - 硬拒类别：`shutdown`（关机/重启/注销及其程序名）、`exit`（退出应用、关窗口、Alt+F4、窗口关闭按钮）、`delete`（删除/清空类）、`loop`（看门狗）、`shell`（命令行与脚本宿主）。拒时回 `[已拦截 <工具>]` + 原因 + 替代建议。
 - 键盘硬拒：`win+l`、`alt+f4` 及关机组合键。
@@ -104,7 +104,7 @@ ref 属于一个窗口的一次 revision：**整窗**新快照使旧 ref 失效�
 
 ## 4. 指示层
 
-屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式）。可见状态两种：`acting`（银白呼吸）常驻，`stopped`（暖红）短暂显示（默认 1.2 s）后自动收起；`hidden` 整层收起。壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧一层薄雾（fBm 密度场两层，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，换阶段只重烤这张图）；`act` 阶段指针跟一圈光晕。
+屏幕顶部居中一颗 **172×44 DIP** 的胶囊（黑壳 / 石墨银两种氛围光，深黑 / 声波 / 标块 / 反白四种样式）。可见状态两种：`acting`（银白呼吸）常驻，`stopped`（暖红）经丝滑双层淡入淡出过渡后短暂显示（默认 1.2 s）再轻柔淡出收起；`hidden` 整层收起。壳上画银色 DSH 鲸鱼，尾鳍 20° 蒙皮摆尾；壳底缘内侧三层丝状薄云（远床 43 s + 两层反相近丝 19 s / 29 s，可在面板关掉）；**一整圈**边缘光随阶段呼吸（单张按"到最近屏幕边的距离"烘焙的距离场贴图，四边亮度一致、四角不再叠加，切阶段双层交叉淡化不重排视觉树）；`act` 阶段指针跟一圈光晕。
 
 **截屏排除。** Windows 10 2004+ 上，指示层 HWND 默认设置 `WDA_EXCLUDEFROMCAPTURE`：胶囊和屏边氛围光仍然显示在物理屏幕上，但主流 DWM 截屏/录屏（Snipping Tool、OBS、GDI BitBlt、Windows Graphics Capture 等）不会拍到它们。`computer_capture` 会先向指示层确认这一点；确认成功就保持 `acting` 不隐藏，截图里自然没有胶囊；旧系统、RDP 或设置失败才回退到原来的"截图瞬间 `hidden`"路径。详情页的「截屏排除」开关会持久化到 `settings.json`，`DSH_INDICATOR_CAPTURE_EXCLUDE=0` 只改启动默认值。它挡不住用相机拍屏幕，也不是 DRM；开启后手动截屏和录屏同样看不到胶囊。
 
@@ -130,7 +130,7 @@ npm run uninstall-plugin
 ## 6. 验证与打包
 
 ```powershell
-npm run check                         # 静态闸门 102 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
+npm run check                         # 静态闸门 104 项：解析、策略、契约、外观不变量、配置分组、工具与 worker 能力对齐
 npm run verify:config                 # 真机审计详情页五项配置：改值→summary→settings.json，结束自动恢复
 npm run test:latch                    # Esc 终止闩锁：只拦停止瞬间那一单，下一条指令照常
 node scripts/check-lease.mjs          # 租约 / 空闲自熄 / Esc 停止（不起桌面）
@@ -138,7 +138,7 @@ node scripts/smoke.mjs                # worker 启停与 ping
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/regression-worker.ps1   # 定位阶梯（mock 树）
 node scripts/regression-tools.mjs     # 工具面回归
 node scripts/regression-quality.mjs   # 渲染质量
-npm pack                              # → dsh-native-uia-0.8.0.tgz
+npm pack                              # → dsh-native-uia-0.8.1.tgz
 ```
 
 真机脚本（会动桌面）：`verify-live.mjs`、`verify-live-clipboard.mjs`、`verify-live-style.mjs`、`bench-live.mjs`、`verify-locator.mjs`、`verify-capture-scale.mjs`。
@@ -154,6 +154,7 @@ npm pack                              # → dsh-native-uia-0.8.0.tgz
 
 ## 8. 变更记录（压缩版，细节见 git）
 
+- **0.8.1**　自闭环治理、按对话权限隔离、配方与缓存加固及过渡动画精修。权限：授权状态改为按对话会话隔离（显式会话 ID LRU + `WeakMap` + `AsyncLocalStorage` 并发无串扰），换新对话重新确认；同一对话先拒绝、稍后再次请求控制时自动重弹授权卡（同轮与 3 s 冷却防连弹）。配方与缓存：修复 `ref` 批次保存配方（`recipeBy` 200 字前缀 + `fullName`）、`(app, goal)` 自动去重、真实 `ownerWindow` 保留 `appName/title/class`、跨会话自动重绑目标窗口、逐段 `lazy` 配方回放、降级定位自动写回与指针步可选 `verify`；Worker ref 表补齐孤儿 ref 追踪、已关窗口自动清理、四级淘汰硬上限与 PID / `escCache` 封顶。安全与自闭环：封堵无后缀名 Shell / 关机程序启动绕过与修饰键别名/乱序热键绕过；修复指针域门控恒真、`computer_launch` → `computer_window` / `computer_close` 断链与阻塞弹窗回执、结束释放鼠标键补 `allowAnyTarget:true`、`capture_screen` 续租、`lazy` `wait` 继承批次 `windowId`、`busy` 引用计数与设置页防旧轮询回弹。视觉：屏边氛围光双层丝滑交叉淡化与柔淡收起，底缘三层反相呼吸丝状薄云，并同步重绘 5 张 0.8.1 宣传图。静态闸门 102→104，工具回归 31 项，权限回归 13 项，Worker 回归 293 项。
 - **0.8.0**　观测面与设置页的大版本。观测：`computer_snapshot` / `computer_find_text` 默认把同窗附属弹窗、右键菜单与下拉框一起读进来（节点标 `popup`，`popupCount` 汇总，`includePopups` 可关）；提权进程回 `elevated` 并给出“请用户自行操作或提权启动”的说明，不再把 UIPI 拦截误判成元素缺失；`computer_capture` 新增 `annotate`（Set-of-Mark 编号框 + 图例），`computer_parse` 新增 `lang` 指定 OCR 语种。动作：后台 ref 点击补上策略判定，`invoke` 关闭类控件不再绕过 guard；UIA 模式缺位时用 COM UIA 3.0 `LegacyIAccessible` 补 DoDefaultAction / Select / SetValue（回执标 `uia3-legacy`）。性能：`ocr.exe --daemon` 常驻、内存 base64 直传、小字自动放大，worker 收尾一并停止。设置页重做：顶部 1:1 胶囊预览（同一份鲸鱼矢量与摆尾数学、同一套雾场烘焙），氛围光 / 胶囊 / 薄云改为分段开关，写入走乐观更新并在拒绝时回滚；边缘光、鲸鱼摆尾与底缘雾场随之重做（距离场单环、冻结包络避免拉伸、C# 烘焙的丝状雾）。整理：删掉一次性测量脚本，Esc 闩锁回归并入 `npm run test:latch`，源码注释只描述当前约束。静态闸门 99→102。
 - **0.7.4**　诊断与发布收口。系统树补 `partialReason`（`maxWindows` / `maxNodes` / `childrenPerWindow`），`computer_windows` 明确为扁平窗口清单、`computer_system_tree` 为桌面→窗口→子节点地图；节点树补 `stateBudgetExhausted` 与逐节点 `state-missing`，`materialize` 补 `materializeReason`（显式 bulk、auto 大请求、auto 未达阈值、子树/非 control 固定 walker、bulk 失败回退）。同版收口：截屏排除开关（WDA_EXCLUDEFROMCAPTURE，失败回退隐藏）、静默收尾 20 s→120 s、状态改为纯拉取、本机服务 Origin/Host 校验、面板端口占用不再拖垮激活。静态闸门 97→99。
 - **0.7.3**　配置页收口。运行中切换投递时先持久化再刷新胶囊，光晕立即按新模式重绘；详情页按 **外观 → 行为 → 启动参数（只读）** 分组，去掉配置块内重复的「御屏」行；「投递」改名「元素动作投递」，并标注只作用于 `computer_act` 与批次，`computer_click` / `computer_type` 的 ref 默认不变。新增 `verify:config` 实机审计与配置分组闸门，静态闸门 96→97。

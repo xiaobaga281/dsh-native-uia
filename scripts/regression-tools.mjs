@@ -407,4 +407,253 @@ await test('windows and snapshot surface UIPI elevation and attached popup metad
   } finally { f.dispose(); }
 });
 
+await test('ref-based computer_run saves recipe via recipeBy with fullName/200-char prefix and deduplicates by (app, goal)', async () => {
+  const longName = 'A'.repeat(230);
+  const f = fixture(async (cmd) => {
+    if (cmd === 'prepare_batch') {
+      return {
+        allResolved: true, revision: 4,
+        descriptors: [{
+          index: 0, ref: 'e7', windowId: 'w1', name: `${'A'.repeat(160)}~`, fullName: longName,
+          controlType: 'Button', className: 'Btn', automationId: 'submit_btn',
+          ownerWindow: { windowId: 'w1', appName: 'demoapp', title: 'Demo', class: 'DemoWnd' },
+        }],
+      };
+    }
+    return { stoppedAt: null, status: 'ok', performedCount: 1, results: [{ index: 0, ref: 'e7', action: 'invoke', status: 'passed', performed: true, ms: 3 }] };
+  });
+  try {
+    const r1 = await f.execute('computer_run', { windowId: 'w1', goal: 'dedupe-ref-goal', steps: [{ ref: 'e7', action: 'invoke' }] });
+    const name1 = r1.match(/已存配方：([^（\n]+)/)?.[1];
+    assert.ok(name1, `expected saved recipe name in: ${r1}`);
+    const saved = JSON.parse(await fs.readFile(join(dataDir, 'recipes', `${name1}.json`), 'utf8'));
+    assert.equal(saved.steps[0].by.name, 'A'.repeat(200));
+    assert.equal(saved.steps[0].by.nameExact, false);
+    assert.equal(saved.steps[0].by.automationId, 'submit_btn');
+    await new Promise((r) => setTimeout(r, 15));
+    const r2 = await f.execute('computer_run', { windowId: 'w1', goal: 'dedupe-ref-goal', steps: [{ ref: 'e7', action: 'invoke' }] });
+    const name2 = r2.match(/已存配方：([^（\n]+)/)?.[1];
+    assert.ok(name2 && name2 !== name1);
+    const files = (await fs.readdir(join(dataDir, 'recipes'))).filter((n) => n.startsWith('dedupe-ref-goal-'));
+    assert.equal(files.length, 1, `duplicate recipes accumulated: ${files.join(', ')}`);
+    // Reject path traversal in recipe names.
+    const trav = await f.execute('computer_replay', { name: '../settings' });
+    assert.match(trav, /没有名为/);
+  } finally { f.dispose(); }
+});
+
+await test('computer_replay auto-rebinds stale windowId, supports lazy recipes, lists rich summaries, and writes back healed locators', async () => {
+  const recipesDir = join(dataDir, 'recipes');
+  await fs.mkdir(recipesDir, { recursive: true });
+  await fs.writeFile(join(recipesDir, 'lazy-rebind-1700000000999.json'), JSON.stringify({
+    goal: '菜单打开后点子项',
+    lazy: true,
+    window: { windowId: 'w_old', appName: 'editor', title: 'Editor', class: 'EditorWnd' },
+    steps: [
+      { action: 'invoke', by: { name: '文件', controlType: 'MenuItem' } },
+      { action: 'set_value', value: '{{filename}}', by: { name: '文件名', controlType: 'Edit' } },
+    ],
+  }, null, 2), 'utf8');
+
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'resolve_window') {
+      return { windowId: 'w9', appName: 'editor', title: 'Editor', class: 'EditorWnd', pid: 55 };
+    }
+    if (cmd === 'prepare_batch') {
+      if (body.windowId === 'w_old') {
+        return { allResolved: false, descriptors: [{ index: 0, code: 'unknown_window', error: 'no such windowId: w_old' }] };
+      }
+      const isSecond = body.steps[0]?.action === 'set_value';
+      return {
+        allResolved: true, revision: isSecond ? 2 : 1,
+        descriptors: [{
+          index: 0, windowId: 'w9',
+          name: isSecond ? '文件名(新)' : '文件',
+          controlType: isSecond ? 'Edit' : 'MenuItem',
+          automationId: isSecond ? 'fname_new' : 'menu_file',
+          matchedBy: isSecond ? 'normalizedName' : 'strict',
+          score: isSecond ? 0.7 : 1,
+          degraded: isSecond,
+        }],
+      };
+    }
+    if (cmd === 'commit_batch') {
+      const isSecond = body.steps[0]?.action === 'set_value';
+      return {
+        stoppedAt: isSecond ? 0 : null,
+        status: isSecond ? 'verify_failed' : 'ok',
+        performedCount: 1,
+        results: [{ index: 0, action: body.steps[0].action, status: isSecond ? 'verify_failed' : 'passed', performed: true, ms: 2 }],
+      };
+    }
+    return {};
+  });
+  try {
+    const listOut = await f.execute('computer_replay', { name: 'unused', names: 'list' });
+    assert.match(listOut, /lazy-rebind-1700000000999.*\[editor\].*菜单打开后点子项.*逐段.*\{\{filename\}\}/);
+    const out = await f.execute('computer_replay', { name: 'lazy-rebind-1700000000999', params: { filename: 'report.txt' } });
+    assert.match(out, /已自动重绑目标窗口 → w9/);
+    assert.match(out, /逐段回放模式/);
+    assert.match(out, /已把 1 步的新定位写回配方/);
+    const healed = JSON.parse(await fs.readFile(join(recipesDir, 'lazy-rebind-1700000000999.json'), 'utf8'));
+    assert.equal(healed.steps[1].by.automationId, 'fname_new');
+    assert.equal(healed.window.windowId, 'w9');
+  } finally { f.dispose(); }
+});
+
+await test('lazy pointer steps run optional step.verify and hard-stop on verify_failed', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'describe') return { ref: 'e3', windowId: 'w1', name: '搜索', controlType: 'Edit', availablePatterns: ['Value'], rect: { x: 10, y: 10, w: 100, h: 20 } };
+    if (cmd === 'pointer_click') return { ms: 2 };
+    if (cmd === 'wait') return { matched: false, observed: 'absent', ms: 50 };
+    return {};
+  });
+  try {
+    const out = await f.execute('computer_run', {
+      windowId: 'w1', goal: '指针步校验', lazy: true, saveRecipe: false,
+      steps: [
+        { action: 'click', ref: 'e3', verify: { type: 'element_appears', by: { name: '下拉项' }, timeoutMs: 300 } },
+        { action: 'key', keys: 'enter' },
+      ],
+    });
+    assert.deepEqual(calls.map((c) => c.cmd), ['describe', 'pointer_click', 'wait']);
+    assert.match(out, /verify_failed/);
+    assert.match(out, /performedCount=1/);
+    assert.match(out, /剩余 1 步未执行/);
+  } finally { f.dispose(); }
+});
+
+await test('computer_launch -> computer_window -> computer_close forms a self-closed loop without computer_windows', async () => {
+  const calls = [];
+  let closeAttempt = 0;
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'launch') {
+      return {
+        pid: 4321, ownerPid: 4321, windowId: 'w7', hwnd: 98765,
+        appName: 'notepad', isNewWindow: true, matchedBy: 'launched-pid',
+        title: '无标题 - 记事本', class: 'Notepad', appearedMs: 120,
+      };
+    }
+    if (cmd === 'window_action') return { windowId: 'w7', action: body.action, applied: true, ms: 15, after: { rect: { x: 0, y: 0, w: 800, h: 600 } } };
+    if (cmd === 'close_window') {
+      closeAttempt += 1;
+      if (closeAttempt === 1) {
+        return {
+          windowId: 'w7', method: 'windowpattern', closed: false, waitedMs: 300,
+          dialogAppeared: true,
+          dialogs: [{ windowId: 'w8', hwnd: 98766, class: '#32770', title: '是否保存更改？' }],
+          detail: 'a modal dialog is blocking the close',
+        };
+      }
+      return { windowId: 'w7', method: 'windowpattern', closed: true, waitedMs: 40 };
+    }
+    return {};
+  });
+  try {
+    const launched = await f.execute('computer_launch', { app: 'notepad' });
+    assert.match(launched, /windowId=w7/);
+    // Immediate computer_window works without needing a prior computer_windows call
+    const winRes = await f.execute('computer_window', { windowId: 'w7', action: 'maximize' });
+    assert.match(winRes, /已最大化窗口 w7/);
+    // First close blocked by save dialog: must report honestly and keep w7 tracked (plus remember dialog w8)
+    const blockedClose = await f.execute('computer_close', { windowId: 'w7' });
+    assert.match(blockedClose, /未关闭/);
+    assert.match(blockedClose, /w8/);
+    assert.ok(f.store.windows.some((w) => w.windowId === 'w8'), 'blocking dialog should be registered for follow-up');
+    // Second close succeeds: must clear ownership and remove w7 from store.windows
+    const closed = await f.execute('computer_close', { windowId: 'w7' });
+    assert.match(closed, /已关闭窗口 w7/);
+    assert.ok(!f.store.windows.some((w) => w.windowId === 'w7'), 'closed window should be pruned from store.windows');
+  } finally { f.dispose(); }
+});
+
+await test('computer_launch with reused window (title-change-handoff) is NOT claimed by computer_close', async () => {
+  const f = fixture(async (cmd) => {
+    if (cmd === 'launch') {
+      return {
+        pid: 1111, ownerPid: 2222, windowId: 'w12', hwnd: 55555,
+        appName: 'notepad', isNewWindow: false, matchedBy: 'title-change-handoff',
+        title: 'doc.txt - 记事本', class: 'Notepad', appearedMs: 80,
+      };
+    }
+    return {};
+  });
+  try {
+    await f.execute('computer_launch', { app: 'notepad', args: ['doc.txt'] });
+    const refused = await f.execute('computer_close', { windowId: 'w12' });
+    assert.match(refused, /已拦截/);
+    assert.match(refused, /不是本插件本轮启动的/);
+  } finally { f.dispose(); }
+});
+
+await test('computer_done releases held mouse buttons with allowAnyTarget:true', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'pointer_mouse') return { action: body.action, atCursor: { x: 10, y: 10 }, button: body.button ?? 'left', ms: 5 };
+    return {};
+  });
+  try {
+    await f.execute('computer_mouse', { action: 'down', button: 'left', windowId: 'w1' });
+    await f.execute('computer_done', { summary: 'end' });
+    const upCall = calls.find((c) => c.cmd === 'pointer_mouse' && c.body.action === 'up');
+    assert.ok(upCall, 'finishRun did not emit pointer_mouse up for held button');
+    assert.equal(upCall.body.allowAnyTarget, true, 'cleanup release must pass allowAnyTarget:true');
+  } finally { f.dispose(); }
+});
+
+await test('saved recipes preserve store appName/title/class even when descriptor.ownerWindow is sparse', async () => {
+  const f = fixture(async (cmd) => {
+    if (cmd === 'prepare_batch') {
+      return {
+        allResolved: true,
+        revision: 3,
+        descriptors: [{
+          index: 0, ref: 'e1', name: '提交', controlType: 'Button', automationId: 'btnSubmit',
+          ownerWindow: { windowId: 'w1', hwnd: 1001, pid: 100, revision: 3 },
+        }],
+      };
+    }
+    if (cmd === 'commit_batch') {
+      return { stoppedAt: null, status: 'ok', performedCount: 1, results: [{ index: 0, action: 'invoke', ref: 'e1', status: 'passed', performed: true, ms: 5 }] };
+    }
+    return {};
+  });
+  try {
+    f.store.setWindows([{ windowId: 'w1', hwnd: 1001, pid: 100, appName: 'demoapp', title: 'Demo Form', class: 'DemoClass' }]);
+    const out = await f.execute('computer_run', { windowId: 'w1', goal: 'sparse-owner-win', steps: [{ ref: 'e1', action: 'invoke' }] });
+    const name = out.match(/已存配方：([^（\n]+)/)?.[1];
+    assert.ok(name, `expected saved recipe name in: ${out}`);
+    const saved = JSON.parse(await fs.readFile(join(dataDir, 'recipes', `${name}.json`), 'utf8'));
+    assert.equal(saved.window.appName, 'demoapp', 'sparse ownerWindow clobbered store appName');
+    assert.equal(saved.window.title, 'Demo Form', 'sparse ownerWindow clobbered store title');
+    assert.equal(saved.window.class, 'DemoClass', 'sparse ownerWindow clobbered store class');
+  } finally { f.dispose(); }
+});
+
+await test('lazy wait step inherits batch windowId and extensionless shell launch is denied', async () => {
+  const calls = [];
+  const f = fixture(async (cmd, body) => {
+    calls.push({ cmd, body });
+    if (cmd === 'wait') return { matched: true, observed: 'present', ms: 12 };
+    return {};
+  });
+  try {
+    const out = await f.execute('computer_run', {
+      windowId: 'w5', goal: '等元素', lazy: true, saveRecipe: false,
+      steps: [{ action: 'wait', condition: { type: 'element_appears', by: { name: '完成' } } }],
+    });
+    assert.equal(calls[0].cmd, 'wait');
+    assert.equal(calls[0].body.windowId, 'w5', 'lazy wait step lost batch fallback windowId');
+    assert.match(out, /条件命中/);
+    const denied = await f.execute('computer_launch', { app: 'powershell' });
+    assert.match(denied, /已拦截/);
+  } finally { f.dispose(); }
+});
+
 console.log(`${passed}/${passed} tool regressions passed (no desktop actions)`);

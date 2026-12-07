@@ -19,8 +19,8 @@
   .hero-capsule .ghost{clip-path:inset(0 0 0 54%);transform-origin:76% 58%;filter:blur(calc(.5px * var(--u)));}
   .hero-capsule .ghost.a{transform:rotate(10deg)}
   .hero-capsule .ghost.b{transform:rotate(-7deg)}
-  .hero-capsule .mist{opacity:.55;height:calc(13px * var(--u));background-image:url('../assets/mist-hero-far.png');filter:blur(calc(1px * var(--u)));-webkit-mask-image:linear-gradient(0deg,#000 0%,rgba(0,0,0,.72) 46%,transparent 100%);mask-image:linear-gradient(0deg,#000 0%,rgba(0,0,0,.72) 46%,transparent 100%)}
-  .hero-capsule .mist.near{opacity:.32;height:calc(10px * var(--u));background-image:url('../assets/mist-hero-near.png')}
+  .hero-capsule .mist{opacity:.52;height:calc(18.5px * var(--u));background-image:url('../assets/mist-hero-far.png');-webkit-mask-image:linear-gradient(0deg,#000 0%,rgba(0,0,0,.78) 54%,transparent 100%);mask-image:linear-gradient(0deg,#000 0%,rgba(0,0,0,.78) 54%,transparent 100%)}
+  .hero-capsule .mist.near{opacity:.38;height:calc(16px * var(--u));background-image:url('../assets/mist-hero-near.png')}
   .hero-dim{position:absolute;left:50%;top:722px;transform:translateX(-50%);z-index:13;font-family:var(--mono);font-size:12px;letter-spacing:.10em;color:rgba(214,222,233,.44);white-space:nowrap}
 
   .lab{position:absolute;z-index:20;font-family:var(--mono);color:rgba(224,231,240,.78);width:250px}
@@ -53,7 +53,7 @@
   .swatch.graphite{background:linear-gradient(90deg,#E6EBF2,#8593AA)}
   .mood .mn{font-size:20px;color:rgba(243,246,250,.82);margin-top:12px}
   .mood .mv{font-family:var(--mono);font-size:12px;color:rgba(214,222,233,.38);margin-top:5px}
-  .shellnote{position:absolute;left:120px;top:1200px;width:700px;z-index:12;font-family:var(--mono);font-size:11px;line-height:1.7;letter-spacing:.03em;color:rgba(214,222,233,.28)}
+  .shellnote{position:absolute;left:120px;top:1230px;width:700px;z-index:12;font-family:var(--mono);font-size:11px;line-height:1.7;letter-spacing:.03em;color:rgba(214,222,233,.34)}
 
   .stop{position:absolute;left:880px;top:1070px;width:600px;z-index:12;border-left:1px solid rgba(232,54,93,.55);padding-left:24px}
   .stop .sh{font-family:var(--mono);font-size:10px;letter-spacing:.16em;color:rgba(214,222,233,.30)}
@@ -61,7 +61,7 @@
   .stop .st{margin-top:18px;font-size:25px;color:rgba(243,246,250,.86)}
   .stop .sd{margin-top:6px;font-size:13px;line-height:1.65;color:rgba(214,222,233,.40)}
 
-  .footnote{position:absolute;left:120px;top:1270px;width:1250px;z-index:12;font-family:var(--mono);font-size:11px;line-height:1.8;letter-spacing:.03em;color:rgba(214,222,233,.28)}
+  .footnote{position:absolute;left:120px;top:1304px;width:1250px;z-index:12;font-family:var(--mono);font-size:11px;line-height:1.8;letter-spacing:.03em;color:rgba(214,222,233,.30)}
   .footnote b{font-weight:400;color:rgba(214,222,233,.44)}
 </style></head>
 <body><div class="poster square">
@@ -79,7 +79,7 @@
 
   <div class="hero-halo"></div>
   <div class="frame-top"></div>
-  <div class="frame"><div class="frame-note">整圈距离场 · 四边连续 · 换阶段只重烤这张图</div></div>
+  <div class="frame"><div class="frame-note">整圈距离场 · 四边连续 · 双层丝滑交叉淡化</div></div>
 
   <div class="capsule hero-capsule">
     <span class="mist"></span><span class="mist near"></span>
@@ -93,7 +93,7 @@
   <div class="hero-dim">172 × 44 DIP / r22 / fixed shell</div>
 
   <div class="lab tail"><span class="tick"></span><span class="big">20° / 1200ms</span><span class="small">尾鳍摆尾 · 只动尾部控制点</span></div>
-  <div class="lab mist"><span class="tick"></span><span class="big">55s / 31s</span><span class="small">fBm 两层薄雾 · 同向漂移</span></div>
+  <div class="lab mist"><span class="tick"></span><span class="big">43 / 19 / 29s</span><span class="small">三层丝状薄云 · 反相呼吸漂移</span></div>
   <div class="lab edge"><span class="tick"></span><span class="big">2400ms</span><span class="small">整圈边缘光 · 0.68–1.00 呼吸</span></div>
   <div class="lab ticklab"><span class="tick"></span><span class="big">33ms</span><span class="small">tick · 视觉更新上限 ≈30Hz</span></div>
 
@@ -140,11 +140,11 @@
   <div class="stop">
     <div class="sh">STOPPED / WARM RED</div>
     <div class="capsule stopped" style="--u:1.6"><span class="mist"></span><div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div><span class="brand">DSH</span><span class="state">已停止</span></div>
-    <div class="st">暖红 · 1.2s 后收起</div>
+    <div class="st">暖红 · 丝滑过渡后柔淡收起</div>
     <div class="sd">Esc 随时停止；停止后 1.5s 内拒绝继续投递。</div>
   </div>
 
-  <div class="footnote"><b>33 ms</b> DispatcherTimer · 视觉上限约 30 Hz；<b>DSH_INDICATOR_RENDER_HOOK=1</b> 只用于诊断，不承诺帧率。<br>尾鳍 20° / 1200 ms / AutoReverse；边缘光 2400 ms 呼吸；薄雾 55 s / 31 s 同向漂移。</div>
+  <div class="footnote"><b>33 ms</b> DispatcherTimer · 视觉上限约 30 Hz；<b>DSH_INDICATOR_RENDER_HOOK=1</b> 只用于诊断，不承诺帧率。<br>尾鳍 20° / 1200 ms / AutoReverse；边缘光 2400 ms 呼吸；薄云三层 43 s / 19 s / 29 s 漂移，近丝反相呼吸。</div>
 
-  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.8.1 / MIT</span></div><div class="r">23 TOOLS &nbsp;·&nbsp; 104 GATES</div></div>
 </div></body></html>

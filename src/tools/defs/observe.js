@@ -97,10 +97,9 @@ export function registerObserve(d) {
     isConcurrencySafe: true,
     async execute(args, exec) {
       await aborted(exec.signal);
-      // 200, not 300: every node costs a COM round-trip (~5-18 ms) AND tokens, and the tail of a
-      // big tree is usually chrome the model never acts on. A truncated tree says so and names the
-      // two ways out (tighter filter or a higher maxNodes), so the default trades a rare extra call
-      // for a materially faster, smaller snapshot on the common case.
+      // Default 600 nodes (cap 2000): bounded walker + CacheRequest keeps normal trees fast while
+      // covering typical app windows without over-spending tokens. A truncated tree names the exact
+      // drill-down paths (filter, root=<ref>, within=<ref>, or a higher maxNodes).
       const result = await worker.call('snapshot', {
         windowId: args.windowId,
         maxNodes: args.maxNodes ?? 600,
@@ -268,7 +267,7 @@ export function registerObserve(d) {
 
   d.disposers.push(register(defineTool({
     name: 'computer_parse',
-    description: 'One fused, actionable view of a window for a model that cannot see the screen: the UIA tree PLUS OCR of the rendered pixels. Text that Windows OCR reads but no named UIA element already covers is appended as clickable pseudo-targets (screen x,y). This is how you drive self-drawn / UIA-hostile apps (canvas UIs, custom toolkits, some Electron/Qt/Java apps, games) where computer_snapshot returns almost nothing. Use the listed x,y with computer_click; use a ref with computer_act for real UIA elements. Adds no model — OCR is the OS component, the shim is ~7 KB.',
+    description: 'One fused, actionable view of a window for a model that cannot see the screen: the UIA tree PLUS OCR of the rendered pixels. Text that Windows OCR reads but no named UIA element already covers is appended as clickable pseudo-targets (screen x,y). This is how you drive self-drawn / UIA-hostile apps (canvas UIs, custom toolkits, some Electron/Qt/Java apps, games) where computer_snapshot returns almost nothing. Use the listed x,y with computer_click; use a ref with computer_act for real UIA elements. Adds no model — OCR is the OS component, the resident shim is ~12 KB.',
     parameters: {
       windowId: { ...STR, required: true, description: 'windowId from computer_windows' },
       maxNodes: { ...INT, description: 'UIA node budget (default 600, cap 2000)' },

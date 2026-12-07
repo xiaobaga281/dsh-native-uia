@@ -36,7 +36,7 @@
 # LIFETIME / SAFETY NETS
 #   * EOF on stdin exits immediately (the Node parent owns the lifetime).
 #   * no command for idleHideMs (default 120000, settable per show) -> auto-hide + stderr log.
-#   * phase stopped -> red flash, then auto-hide after 1200 ms.
+#   * phase stopped -> silk crossfade into warm rose, then soft fade-out after 1200 ms.
 #   * capture exclusion: WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+) keeps the overlay out of DWM
 #     screenshots/recordings while it stays visible on the physical monitor; old Windows and a
 #     refused SetWindowDisplayAffinity report 0 and leave Node on the phase-hidden fallback.
@@ -122,7 +122,6 @@ public static class IndNative {
   [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
   [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
   [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
-  [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
   [DllImport("gdi32.dll")] public static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint lines, byte[] bits, ref BIMAPINFO bmi, uint usage);
   public class CursData {
     public bool ok = false; public byte[] bgra; public int w; public int h; public int xHot; public int yHot; public IntPtr hCursor;
@@ -194,7 +193,6 @@ public static class IndNative {
     } catch { return null; }
   }
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   // Keep the overlay visible to the person while keeping it out of every DWM capture surface.
   // WDA_EXCLUDEFROMCAPTURE is Windows 10 2004+; older systems fall back to the phase-hidden path.
@@ -205,8 +203,6 @@ public static class IndNative {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
   [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
-  [DllImport("user32.dll")] public static extern IntPtr GetDesktopWindow();
-  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
 
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
@@ -214,10 +210,6 @@ public static class IndNative {
   public static IntPtr MonitorAt(int x, int y) {
     POINT p = new POINT(); p.X = x; p.Y = y;
     try { return MonitorFromPoint(p, 2); } catch { return IntPtr.Zero; }   // MONITOR_DEFAULTTONEAREST
-  }
-  public static int DpiForHwnd(IntPtr h) {
-    try { uint d = GetDpiForWindow(h); if (d > 0) return (int)d; } catch { }
-    return 0;
   }
 
   static int g_aware = 0;
@@ -734,7 +726,6 @@ $script:S = [ordered]@{
   canvas          = $null
   ring            = @()
   bloom           = @()
-  outline         = $null
   halo            = $null
   haloOn          = $false
   haloCurs        = $null
@@ -743,11 +734,11 @@ $script:S = [ordered]@{
   pill            = $null
   pillText        = $null
   pillSub         = $null
+  ringHost        = $null
+  ringOld         = $null
   ringImg         = $null
   pillOrb         = $null
   pillOrbScale    = $null
-  pillOrbHalo     = $null
-  pillOrbHaloScale = $null
   pillBars        = @()
   pillStyle       = 'orb'
   # Live references into the capsule's inner-floor mist so Update-PhaseLook can swap brushes in
@@ -803,6 +794,9 @@ $script:S = [ordered]@{
   dipW            = 0.0
   ringDip         = 0.0
   ringPhase       = ''
+  ringXfadeGen    = [Int64]0
+  hiding          = $false
+  hideFadeGen     = [Int64]0
   pillX           = 0
   pillY           = 0
   pillW           = 0
@@ -1092,23 +1086,47 @@ function New-RingTexture([double]$W, [double]$H, [double]$T, $ph) {
 }
 
 function New-RingLayer([double]$W, [double]$H, [double]$T, $ph) {
-  # Stretch=Fill maps the baked bitmap onto the window surface in DIPs; its own pixels are only
-  # ~1280 wide, and HighQuality scaling keeps the upscaled gradient free of visible steps.
-  $img = New-Object System.Windows.Controls.Image
-  $img.Width = $W
-  $img.Height = $H
-  $img.Stretch = [System.Windows.Media.Stretch]::Fill
-  $img.Source = (New-RingTexture $W $H $T $ph)
-  if ($null -eq $img.Source) { return $null }
-  [System.Windows.Controls.Canvas]::SetLeft($img, 0.0)
-  [System.Windows.Controls.Canvas]::SetTop($img, 0.0)
-  $img.IsHitTestVisible = $false
-  [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($img, [System.Windows.Media.BitmapScalingMode]::HighQuality)
-  return $img
+  # Dual-image crossfade host: one Grid container holds the fading-out ring ($oldImg) beneath
+  # the live ring ($curImg). Update-Pulse drives ONLY the host's Opacity, while phase transitions
+  # crossfade the two children in place (420 ms out / staggered 380 ms in) with zero visual-tree
+  # rebuild. When idle, $oldImg stays Collapsed with Source=$null for zero extra compositing cost.
+  $tex = New-RingTexture $W $H $T $ph
+  if ($null -eq $tex) { return $null }
+  $wrap = New-Object System.Windows.Controls.Grid
+  $wrap.Width = $W
+  $wrap.Height = $H
+  $wrap.IsHitTestVisible = $false
+  [System.Windows.Controls.Canvas]::SetLeft($wrap, 0.0)
+  [System.Windows.Controls.Canvas]::SetTop($wrap, 0.0)
+
+  $oldImg = New-Object System.Windows.Controls.Image
+  $oldImg.Width = $W
+  $oldImg.Height = $H
+  $oldImg.Stretch = [System.Windows.Media.Stretch]::Fill
+  $oldImg.Opacity = 0.0
+  $oldImg.Visibility = [System.Windows.Visibility]::Collapsed
+  $oldImg.IsHitTestVisible = $false
+  [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($oldImg, [System.Windows.Media.BitmapScalingMode]::HighQuality)
+
+  $curImg = New-Object System.Windows.Controls.Image
+  $curImg.Width = $W
+  $curImg.Height = $H
+  $curImg.Stretch = [System.Windows.Media.Stretch]::Fill
+  $curImg.Source = $tex
+  $curImg.Opacity = 1.0
+  $curImg.IsHitTestVisible = $false
+  [System.Windows.Media.RenderOptions]::SetBitmapScalingMode($curImg, [System.Windows.Media.BitmapScalingMode]::HighQuality)
+
+  [void]$wrap.Children.Add($oldImg)
+  [void]$wrap.Children.Add($curImg)
+  $script:S.ringHost = $wrap
+  $script:S.ringOld = $oldImg
+  $script:S.ringImg = $curImg
+  return $wrap
 }
 
 function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
-  # ONE element, one opacity write per pulse tick. Four per-edge bands would let two gradients
+  # ONE host element, one opacity write per pulse tick. Four per-edge bands would let two gradients
   # overlap in every corner square (alpha adds there), so the frame reads as strips meeting at
   # bright patches instead of as one breathing ring.
   $bars = New-Object System.Collections.Generic.List[object]
@@ -1119,7 +1137,6 @@ function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
     # working overlay; falling back to four gradients would put the artefact back on screen.
     Log 'ring texture unavailable: edge light skipped'
   } else {
-    $script:S.ringImg = $layer
     $script:S.ringPhase = [string]$script:S.phase
     [void]$bloom.Add($layer)
   }
@@ -1463,7 +1480,7 @@ function New-PillOrb($ph, [bool]$inverse) {
   }
   [void]$wrap.Children.Add((New-WhaleShape 18.0 17.0 $stops $true))
   $wrap.IsHitTestVisible = $false
-  return @{ wrap = $wrap; scale = $scale; halo = $null; haloScale = $null }
+  return @{ wrap = $wrap; scale = $scale }
 }
 
 function New-PillBars($ph) {
@@ -1523,8 +1540,9 @@ function New-PillMark {
 #   2. DOMAIN-WARPED ANISOTROPIC fBm IN C# (IndSmoke). Periodic X + non-wrapping padded Y +
 #      streamline shear + soft-ridged filaments bake at 384x64 in ~1-2 ms, so the wisps stay crisp
 #      without any runtime Gaussian BlurEffect (sharper silk, lower compositing cost).
-#   3. CALIBRATED PERCENTILE BED + HIGH-PARALLAX WISPS. Far bed (cut 0.30, 47s) guarantees no dead
-#      black voids; near silk wisps (cut 0.44, 19s, 2.47x faster) glide with gentle micro-buoyancy.
+#   3. CALIBRATED PERCENTILE BED + COUNTER-PHASED SILK VEILS. Far bed (cut 0.14, 43s) guarantees no
+#      dead black voids; two counter-phased near silk veils (cut 0.22, 19s and 29s) glide with
+#      gentle micro-buoyancy so wisps overlap seamlessly without cut-in/cut-out gaps.
 #   4. PHASE & SHELL COHESION. Dark shells get moonlit cool-silver mist; stopped phase swaps cached
 #      brushes in place to warm ember-rose without rebuilding the tree; the paper (inverse) shell
 #      pairs a clean glacial-blue bed with crisp snow-white silk wisps so it reads as airy mist
@@ -1708,8 +1726,8 @@ function Update-PillFloorPhase([bool]$inverse, [string]$phase) {
     $fEase = New-Object System.Windows.Media.Animation.CubicEase
     $fEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
     $fAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $fAnim.From = 0.58; $fAnim.To = 1.0
-    $fAnim.Duration = [TimeSpan]::FromMilliseconds(320)
+    $fAnim.From = 0.45; $fAnim.To = 1.0
+    $fAnim.Duration = [TimeSpan]::FromMilliseconds(380)
     $fAnim.EasingFunction = $fEase
     $script:S.mistFloor.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fAnim)
   }
@@ -1813,11 +1831,9 @@ function Build-Pill($ph) {
   $border = New-Object System.Windows.Controls.Border
   $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 22
   $border.MinHeight = 44
-  # FIXED width. Sizing to content makes the length a function of the text: the thin-smoke host
-  # (186 DIP) is the widest child and stretches every capsule to 218 DIP with ~80 empty DIP of shell
-  # past the type. A fixed length keeps the silhouette stable -- constant shape, constant position of
+  # FIXED width. A fixed length keeps the silhouette stable -- constant shape, constant position of
   # everything inside it, no layout shift when the state word changes -- and the smoke sheet fills
-  # whatever this width is instead of dictating it.
+  # the full inner cavity instead of dictating width.
   # 172 DIP: mark(18) + gap(9) + heading(~34) + gap(10) + longest state word(~78) + padding(26).
   # 160 squeezes the heading against the state word; do not go below 172.
   $border.Width = 172.0
@@ -1990,8 +2006,6 @@ function Build-Pill($ph) {
     border = $border; text = $txt; sub = $sub; scale = $scale; brandRun = $brandRun; restRun = $restRun
     orb = if ($null -ne $orb) { $orb.wrap } else { $null }
     orbScale = if ($null -ne $orb) { $orb.scale } else { $null }
-    orbHalo = if ($null -ne $orb) { $orb.halo } else { $null }
-    orbHaloScale = if ($null -ne $orb) { $orb.haloScale } else { $null }
     bars = if ($null -ne $bars) { $bars.bars } else { @() }
     mistAnchor = if ($null -ne $mistParts) { $mistParts.anchor } else { $null }
     mistFar = if ($null -ne $mistParts) { $mistParts.far } else { $null }
@@ -2020,49 +2034,18 @@ function Start-PillIntro {
 }
 
 function Start-PillOrb([bool]$on) {
-  # The whale is fixed in size. Only its tail control points move; there is no whole-icon breathing
-  # and no halo bloom left from the glass-bead version.
+  # The whale is fixed in size. Only its tail control points move; reset any transform cleanly.
   $wrap = $script:S.pillOrb
   if ($null -eq $wrap) { return }
   $scale = $script:S.pillOrbScale
-  $halo = $script:S.pillOrbHalo
-  $haloScale = $script:S.pillOrbHaloScale
+  if ($null -eq $scale) { return }
   if (-not $on) {
     try {
       $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
       $scale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
-      if ($null -ne $halo) { $halo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) }
-      if ($null -ne $haloScale) {
-        $haloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
-        $haloScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
-      }
     } catch { }
-    $scale.ScaleX = 1.0; $scale.ScaleY = 1.0
-    if ($null -ne $halo) { $halo.Opacity = 0.30 }
-    if ($null -ne $haloScale) { $haloScale.ScaleX = 1.0; $haloScale.ScaleY = 1.0 }
-    return
   }
   $scale.ScaleX = 1.0; $scale.ScaleY = 1.0
-  if ($null -ne $halo) {
-    $bloom = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $bloom.From = 0.24; $bloom.To = 0.62
-    $bloom.Duration = [TimeSpan]::FromMilliseconds(2600)
-    $bloom.AutoReverse = $true
-    $bloom.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $bloom.EasingFunction = $ease
-    $halo.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $bloom)
-  }
-  if ($null -ne $haloScale) {
-    foreach ($axis in @([System.Windows.Media.ScaleTransform]::ScaleXProperty, [System.Windows.Media.ScaleTransform]::ScaleYProperty)) {
-      $pulse = New-Object System.Windows.Media.Animation.DoubleAnimation
-      $pulse.From = 0.92; $pulse.To = 1.10
-      $pulse.Duration = [TimeSpan]::FromMilliseconds(2600)
-      $pulse.AutoReverse = $true
-      $pulse.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-      $pulse.EasingFunction = $ease
-      $haloScale.BeginAnimation($axis, $pulse)
-    }
-  }
 }
 
 function Start-PillBars([bool]$on) {
@@ -2096,14 +2079,41 @@ function Clear-Canvas {
   # is what makes "one flash per action" measurable instead of a matter of opinion: a run that does
   # twenty actions must show layoutBuilds = 1, not 20.
   $script:S.layoutBuilds += 1
+  if ($null -ne $script:ringOldTimer) { try { $script:ringOldTimer.Stop() } catch { } }
+  $script:S.ringXfadeGen += 1
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
-  $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null; $script:S.ringPhase = ''
+  $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringHost = $null; $script:S.ringOld = $null; $script:S.ringImg = $null; $script:S.ringPhase = ''
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
-  $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillOrbHalo = $null; $script:S.pillOrbHaloScale = $null; $script:S.pillBars = @()
+  $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillBars = @()
   $script:S.mistAnchor = $null; $script:S.mistFar = $null; $script:S.mistNear = $null; $script:S.mistNearB = $null; $script:S.mistFloor = $null
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
   $script:S.halo = $null; $script:S.haloOn = $false
   $script:S.haloCurs = $null; $script:S.haloShape = [IntPtr]::Zero
+  $script:S.appliedAlpha = $null
+}
+
+$script:ringOldTimer = $null
+function Clear-RingOldLayer {
+  if ($null -ne $script:ringOldTimer) { try { $script:ringOldTimer.Stop() } catch { } }
+  if ($null -ne $script:S.ringOld) {
+    try { $script:S.ringOld.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) } catch { }
+    $script:S.ringOld.Opacity = 0.0
+    $script:S.ringOld.Source = $null
+    $script:S.ringOld.Visibility = [System.Windows.Visibility]::Collapsed
+  }
+}
+
+function Schedule-RingOldCleanup {
+  if ($null -ne $script:ringOldTimer) { try { $script:ringOldTimer.Stop() } catch { } }
+  $t = New-Object System.Windows.Threading.DispatcherTimer
+  $t.Interval = [TimeSpan]::FromMilliseconds(450)
+  $t.Add_Tick({
+    param($sender, $e)
+    try { $sender.Stop() } catch { }
+    if ($sender -eq $script:ringOldTimer) { Clear-RingOldLayer }
+  })
+  $t.Start()
+  $script:ringOldTimer = $t
 }
 
 # Rebuilds the visual set for the current monitor geometry + phase. The Window object is never
@@ -2113,11 +2123,8 @@ function Update-PhaseLook {
   #
   # A phase change must not rebuild the tree: clearing the canvas replays the intro animation, so
   # the capsule turns red and then pops in again -- "the stopped state flashes twice". Phase only
-  # needs new colours, so this rewrites the brushes that depend on it and leaves geometry, layout and
-  # the running animations alone.
-  #
-  # Only the ring/bloom and the pill's own accent depend on the phase; the shell colour, the text
-  # and the mark come from the palette/style and are already correct.
+  # needs new colours, so this crossfades the baked ring layers and smoothly animates the pill
+  # bloom and inner mist in place while leaving geometry, layout and running animations alone.
   if ($null -eq $script:S.canvas) { return }
   $ph = $script:PH[$script:S.phase]
   if ($null -eq $ph) { return }
@@ -2127,32 +2134,123 @@ function Update-PhaseLook {
   $W = [double]$m.w / $sc
   $H = [double]$m.h / $sc
   $T = [double]$CFG.ringPx / $sc
-  # The ring is ONE baked texture, so a phase change re-bakes it (~10 ms at <= 1280 px wide) instead of
-  # repainting four brushes. Geometry, position and the running breath are untouched: the pulse keeps
-  # driving this element's Opacity exactly as before.
+  $liveTransition = ([bool]$script:S.visible -and $null -ne $script:S.ringImg -and $null -ne $script:S.ringImg.Source -and $null -ne $script:S.ringOld)
+  # Proposal A (Silk Crossfade): when the overlay is already visible on screen, transfer the old
+  # baked ring into $ringOld (420 ms CubicEase Out) and fade the fresh phase ring into $ringImg
+  # after a short stagger (40 ms into stopped so Brand Black clears before crimson rises, preventing
+  # dark+red muddiness; 20 ms back into acting). When hidden (pre-show repaint), snap cleanly with
+  # zero leftover red frame.
   if ($null -ne $script:S.ringImg) {
     $fresh = New-RingTexture $W $H $T $ph
-    if ($null -ne $fresh) { $script:S.ringImg.Source = $fresh }
+    if ($null -ne $fresh) {
+      $script:S.ringXfadeGen += 1
+      if ($liveTransition) {
+        $prevSrc = $script:S.ringImg.Source
+        $prevOp = [double]$script:S.ringImg.Opacity
+        if ($prevOp -lt 0.0) { $prevOp = 0.0 } elseif ($prevOp -gt 1.0) { $prevOp = 1.0 }
+        $old = $script:S.ringOld
+        $old.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $old.Source = $prevSrc
+        $old.Opacity = $prevOp
+        $old.Visibility = [System.Windows.Visibility]::Visible
+        $outEase = New-Object System.Windows.Media.Animation.CubicEase
+        $outEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+        $outAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+        $outAnim.From = $prevOp
+        $outAnim.To = 0.0
+        $outAnim.Duration = [TimeSpan]::FromMilliseconds(420)
+        $outAnim.EasingFunction = $outEase
+        [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($outAnim, 60)
+        $old.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $outAnim)
+        Schedule-RingOldCleanup
+
+        $script:S.ringImg.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $script:S.ringImg.Source = $fresh
+        $script:S.ringImg.Opacity = 0.0
+        $inEase = New-Object System.Windows.Media.Animation.CubicEase
+        $inEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+        $inAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+        $inAnim.From = 0.0
+        $inAnim.To = 1.0
+        $inAnim.Duration = [TimeSpan]::FromMilliseconds(380)
+        $staggerMs = if ([string]$script:S.phase -eq 'stopped') { 40 } else { 20 }
+        $inAnim.BeginTime = [TimeSpan]::FromMilliseconds($staggerMs)
+        $inAnim.EasingFunction = $inEase
+        [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($inAnim, 60)
+        $script:S.ringImg.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $inAnim)
+      } else {
+        Clear-RingOldLayer
+        $script:S.ringImg.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+        $script:S.ringImg.Source = $fresh
+        $script:S.ringImg.Opacity = 1.0
+      }
+    }
   }
   $script:S.ringPhase = [string]$script:S.phase
-  # The pill's bloom is the phase accent, so it has to follow too -- otherwise a red stopped phase
-  # sits in a silver halo.
+  # The pill's bloom follows the phase smoothly via ColorAnimation + Opacity animation so a red
+  # stopped capsule glides from silver into warm red instead of snapping on a single frame.
   if ($null -ne $script:S.pill) {
     $glow = $script:S.pill.Effect
     if ($glow -is [System.Windows.Media.Effects.DropShadowEffect]) {
-      # Effect objects are frozen once assigned, so swap in a fresh one.
-      $fresh = New-Object System.Windows.Media.Effects.DropShadowEffect
       $inverse = ($script:S.pillStyle -eq 'inverse')
-      if ($inverse) {
-        $fresh.Color = [System.Windows.Media.Color]::FromRgb(214, 220, 228)
-        $fresh.Opacity = 0.30
+      $targetCol = if ($inverse) {
+        if ([string]$script:S.phase -eq 'stopped') { [System.Windows.Media.Color]::FromRgb(235, 96, 100) }
+        else { [System.Windows.Media.Color]::FromRgb(214, 220, 228) }
       } else {
-        $fresh.Color = [System.Windows.Media.Color]::FromRgb([byte]$ph.base[0], [byte]$ph.base[1], [byte]$ph.base[2])
-        $fresh.Opacity = 0.40
+        [System.Windows.Media.Color]::FromRgb([byte]$ph.base[0], [byte]$ph.base[1], [byte]$ph.base[2])
       }
+      $targetOp = if ($inverse) { if ([string]$script:S.phase -eq 'stopped') { 0.28 } else { 0.30 } } else { 0.40 }
+      $prevCol = $glow.Color
+      $prevOp = [double]$glow.Opacity
+      $fresh = New-Object System.Windows.Media.Effects.DropShadowEffect
       $fresh.BlurRadius = 24
       $fresh.ShadowDepth = 0
-      $script:S.pill.Effect = $fresh
+      if ($liveTransition) {
+        $fresh.Color = $prevCol
+        $fresh.Opacity = $prevOp
+        $script:S.pill.Effect = $fresh
+        $bEase = New-Object System.Windows.Media.Animation.CubicEase
+        $bEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+        $cAnim = New-Object System.Windows.Media.Animation.ColorAnimation
+        $cAnim.From = $prevCol
+        $cAnim.To = $targetCol
+        $cAnim.Duration = [TimeSpan]::FromMilliseconds(380)
+        $cAnim.EasingFunction = $bEase
+        $oAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+        $oAnim.From = $prevOp
+        $oAnim.To = $targetOp
+        $oAnim.Duration = [TimeSpan]::FromMilliseconds(380)
+        $oAnim.EasingFunction = $bEase
+        $fresh.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::ColorProperty, $cAnim)
+        $fresh.BeginAnimation([System.Windows.Media.Effects.DropShadowEffect]::OpacityProperty, $oAnim)
+      } else {
+        $fresh.Color = $targetCol
+        $fresh.Opacity = $targetOp
+        $script:S.pill.Effect = $fresh
+      }
+    }
+  }
+  # Keep wave-style bars aligned with the phase colour too.
+  $bars = @($script:S.pillBars)
+  if ($bars.Count -gt 0) {
+    $barTarget = ColA 0.92 $ph.base
+    foreach ($bar in $bars) {
+      if ($null -eq $bar) { continue }
+      if ($liveTransition -and ($bar.Fill -is [System.Windows.Media.SolidColorBrush])) {
+        $barPrev = $bar.Fill.Color
+        $nb = New-Object System.Windows.Media.SolidColorBrush -ArgumentList $barPrev
+        $bar.Fill = $nb
+        $barEase = New-Object System.Windows.Media.Animation.CubicEase
+        $barEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+        $barAnim = New-Object System.Windows.Media.Animation.ColorAnimation
+        $barAnim.From = $barPrev
+        $barAnim.To = $barTarget
+        $barAnim.Duration = [TimeSpan]::FromMilliseconds(380)
+        $barAnim.EasingFunction = $barEase
+        $nb.BeginAnimation([System.Windows.Media.SolidColorBrush]::ColorProperty, $barAnim)
+      } else {
+        $bar.Fill = (New-Solid $ph.base 0.92)
+      }
     }
   }
   # Recolour the inner-floor mist in place (acting silver <-> stopped warm-red) with cached frozen
@@ -2160,7 +2258,9 @@ function Update-PhaseLook {
   if ($script:S.mistOn) {
     Update-PillFloorPhase ($script:S.pillStyle -eq 'inverse') ([string]$script:S.phase)
   }
-  $script:S.appliedAlpha = $null
+  # Keep appliedAlpha continuous across a live phase crossfade so Update-Pulse's slew limiter
+  # glides the breath envelope smoothly instead of snapping to the new phase's `lo` on frame 0.
+  if (-not $liveTransition) { $script:S.appliedAlpha = $null }
 }
 
 function Render-Layout {
@@ -2206,8 +2306,6 @@ function Render-Layout {
   $script:S.pillSub = $p.sub
   $script:S.pillOrb = $p.orb
   $script:S.pillOrbScale = $p.orbScale
-  $script:S.pillOrbHalo = $p.orbHalo
-  $script:S.pillOrbHaloScale = $p.orbHaloScale
   $script:S.pillBars = @($p.bars)
   $script:S.mistAnchor = $p.mistAnchor
   $script:S.mistFar = $p.mistFar
@@ -2527,8 +2625,22 @@ function Show-Overlay($m) {
   if ($script:S.phase -ne 'hidden' -and $script:S.ringPhase -ne [string]$script:S.phase) { Update-PhaseLook }
   Move-To-Monitor $m
   if (-not $script:S.visible) {
+    if ($null -ne $script:S.canvas) {
+      $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
+      $script:S.canvas.Opacity = 0.0
+    }
     $win.Show()      # ShowActivated=false, so this never takes the foreground
     $script:S.visible = $true
+    if ($null -ne $script:S.canvas) {
+      $showEase = New-Object System.Windows.Media.Animation.CubicEase
+      $showEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+      $showAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+      $showAnim.From = 0.0
+      $showAnim.To = 1.0
+      $showAnim.Duration = [TimeSpan]::FromMilliseconds(180)
+      $showAnim.EasingFunction = $showEase
+      $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $showAnim)
+    }
     # SourceInitialized normally set this before the first paint; re-check after Show for a window
     # that was created before the taskbar/DWM was ready, or a recreated HWND.
     if ($script:S.hwnd -ne 0 -and $script:S.captureAffinity -ne [uint32]0x11) {
@@ -2544,6 +2656,9 @@ function Show-Overlay($m) {
 }
 
 function Hide-Overlay([string]$why) {
+  Cancel-SoftHide $true
+  Clear-RingOldLayer
+  $script:S.appliedAlpha = $null
   if ($null -eq $script:S.win) {
     $script:S.visible = $false
     $script:S.phase = 'hidden'
@@ -2552,6 +2667,18 @@ function Hide-Overlay([string]$why) {
     return
   }
   try { $script:S.win.Hide() } catch { Log ('hide threw: ' + $_.Exception.Message) }
+  if ($null -ne $script:S.canvas) {
+    try { $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) } catch { }
+    $script:S.canvas.Opacity = 1.0
+  }
+  if ($null -ne $script:S.pillScale) {
+    try {
+      $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
+      $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
+    } catch { }
+    $script:S.pillScale.ScaleX = 1.0
+    $script:S.pillScale.ScaleY = 1.0
+  }
   $script:S.visible = $false
   $script:S.phase = 'hidden'
   Stop-RenderLoop
@@ -2639,7 +2766,7 @@ function Update-Pulse([Int64]$now) {
   # moves slowly enough that the limiter never clips it.
   if ($script:S.appliedAlpha -ne $null) {
     $prev = [double]$script:S.appliedAlpha
-    $step = 0.22
+    $step = 0.08
     if ($alpha -gt $prev + $step) { $alpha = $prev + $step }
     elseif ($alpha -lt $prev - $step) { $alpha = $prev - $step }
   }
@@ -2682,13 +2809,111 @@ function New-ServerTimer([double]$ms, $body) {
 
 # ---------------------------------------------------------------- phase
 $script:stoppedTimer = $null
+$script:hideFadeTimer = $null
+
+function Cancel-SoftHide([bool]$instant = $false) {
+  if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
+  if ($null -ne $script:hideFadeTimer) { try { $script:hideFadeTimer.Stop() } catch { } }
+  $script:S.hideFadeGen += 1
+  $wasHiding = [bool]$script:S.hiding
+  $script:S.hiding = $false
+  if (-not $wasHiding) { return }
+  if ($instant -or -not $script:S.visible) {
+    if ($null -ne $script:S.canvas) {
+      try { $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null) } catch { }
+      $script:S.canvas.Opacity = 1.0
+    }
+    if ($null -ne $script:S.pillScale) {
+      try {
+        $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $null)
+        $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $null)
+      } catch { }
+      $script:S.pillScale.ScaleX = 1.0
+      $script:S.pillScale.ScaleY = 1.0
+    }
+    return
+  }
+  $recEase = New-Object System.Windows.Media.Animation.CubicEase
+  $recEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+  if ($null -ne $script:S.canvas) {
+    $curOp = [double]$script:S.canvas.Opacity
+    $opAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $opAnim.From = $curOp
+    $opAnim.To = 1.0
+    $opAnim.Duration = [TimeSpan]::FromMilliseconds(180)
+    $opAnim.EasingFunction = $recEase
+    $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $opAnim)
+  }
+  if ($null -ne $script:S.pillScale) {
+    $curSx = [double]$script:S.pillScale.ScaleX
+    $curSy = [double]$script:S.pillScale.ScaleY
+    $sxAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $sxAnim.From = $curSx; $sxAnim.To = 1.0
+    $sxAnim.Duration = [TimeSpan]::FromMilliseconds(200)
+    $sxAnim.EasingFunction = $recEase
+    $syAnim = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $syAnim.From = $curSy; $syAnim.To = 1.0
+    $syAnim.Duration = [TimeSpan]::FromMilliseconds(200)
+    $syAnim.EasingFunction = $recEase
+    $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $sxAnim)
+    $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $syAnim)
+  }
+}
+
+function Start-SoftHide([string]$why) {
+  if (-not $script:S.visible -or $null -eq $script:S.canvas) {
+    Hide-Overlay $why
+    return
+  }
+  if ($null -ne $script:hideFadeTimer) { try { $script:hideFadeTimer.Stop() } catch { } }
+  $script:S.hiding = $true
+  $script:S.hideFadeGen += 1
+  $ease = New-Object System.Windows.Media.Animation.CubicEase
+  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
+  $dur = [TimeSpan]::FromMilliseconds(360)
+  $curOp = [double]$script:S.canvas.Opacity
+  $fade = New-Object System.Windows.Media.Animation.DoubleAnimation
+  $fade.From = $curOp
+  $fade.To = 0.0
+  $fade.Duration = $dur
+  $fade.EasingFunction = $ease
+  [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($fade, 60)
+  $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $fade)
+  if ($null -ne $script:S.pillScale) {
+    $curSx = [double]$script:S.pillScale.ScaleX
+    $curSy = [double]$script:S.pillScale.ScaleY
+    $sx = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $sx.From = $curSx; $sx.To = 0.96; $sx.Duration = $dur; $sx.EasingFunction = $ease
+    $sy = New-Object System.Windows.Media.Animation.DoubleAnimation
+    $sy.From = $curSy; $sy.To = 0.96; $sy.Duration = $dur; $sy.EasingFunction = $ease
+    [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($sx, 60)
+    [System.Windows.Media.Animation.Timeline]::SetDesiredFrameRate($sy, 60)
+    $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleXProperty, $sx)
+    $script:S.pillScale.BeginAnimation([System.Windows.Media.ScaleTransform]::ScaleYProperty, $sy)
+  }
+  $ht = New-Object System.Windows.Threading.DispatcherTimer
+  $ht.Interval = [TimeSpan]::FromMilliseconds(375)
+  $ht.Add_Tick({
+    param($sender, $e)
+    try { $sender.Stop() } catch { }
+    if ($sender -eq $script:hideFadeTimer -and $script:S.hiding -and $script:S.phase -eq 'stopped') { Hide-Overlay 'stopped auto-hide' }
+  })
+  $ht.Start()
+  $script:hideFadeTimer = $ht
+}
+
 function Schedule-StoppedHide {
   if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
+  if ([int]$CFG.stoppedMs -le 0) {
+    if ($script:S.phase -eq 'stopped') { Hide-Overlay 'stopped auto-hide' }
+    return
+  }
   $t = New-Object System.Windows.Threading.DispatcherTimer
   $t.Interval = [TimeSpan]::FromMilliseconds([double]$CFG.stoppedMs)
   $t.Add_Tick({
-    try { $t.Stop() } catch { }
-    if ($script:S.phase -eq 'stopped') { Hide-Overlay 'stopped auto-hide' }
+    param($sender, $e)
+    try { $sender.Stop() } catch { }
+    if ($sender -eq $script:stoppedTimer -and $script:S.phase -eq 'stopped') { Start-SoftHide 'stopped auto-hide' }
   })
   $t.Start()
   $script:stoppedTimer = $t
@@ -2703,7 +2928,7 @@ function Set-PhaseInPlace([string]$phase) {
   # replayed the intro animation, so the stopped state both turned red and popped in again.
   if ($changed -and $script:S.built) { Update-PhaseLook }
   Update-PillText
-  $script:S.appliedAlpha = $null
+  if (-not $script:S.visible) { $script:S.appliedAlpha = $null }
   Update-Pulse ([Diagnostics.Stopwatch]::GetTimestamp()) | Out-Null
 }
 
@@ -2790,7 +3015,7 @@ function Cmd-Show($A) {
   # the physical pointer (foreground, or auto which may fall back to it). In background the pointer
   # stays the user's own, so a halo there would follow their hand and misreport the action.
   $script:S.mode = (StrArg $A 'mode' 'background')
-  if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
+  Cancel-SoftHide ($phase -eq 'hidden')
   $fgBefore = (Get-Fg)
   $hwndBefore = [Int64]$script:S.hwnd
   $prevPhase = [string]$script:S.phase
@@ -2877,7 +3102,7 @@ function Cmd-Beat($A) {
   if ($null -ne $sb) { $script:S.subtext = [string]$sb }
   $md = ArgOf $A 'mode'
   if ($null -ne $md) { $script:S.mode = [string]$md }
-  if ($null -ne $script:stoppedTimer) { try { $script:stoppedTimer.Stop() } catch { } }
+  Cancel-SoftHide $false
   # A beat has to leave the capsule genuinely ON SCREEN, not merely "text updated".
   #
   # Show-Overlay sets $script:S.visible = $true but leaves the phase at 'hidden', so a gate on
@@ -2935,6 +3160,7 @@ function Cmd-Phase($A) {
   if ($phase -eq 'hidden') {
     Hide-Overlay 'phase hidden'
   } else {
+    Cancel-SoftHide $false
     if ($null -eq $script:S.monitorBounds) {
       # never shown in this process: the primary monitor is the only sane default
       $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -3184,6 +3410,8 @@ function Close-Server([string]$why) {
   Log ('closing (' + $why + ')')
   try { Stop-RenderLoop } catch { }
   try { if ($null -ne $script:stoppedTimer) { $script:stoppedTimer.Stop() } } catch { }
+  try { if ($null -ne $script:hideFadeTimer) { $script:hideFadeTimer.Stop() } } catch { }
+  try { if ($null -ne $script:ringOldTimer) { $script:ringOldTimer.Stop() } } catch { }
   foreach ($t in $script:S.timers) { try { $t.Stop() } catch { } }
   if ($null -ne $script:S.win) {
     try { $script:S.win.Hide() } catch { }
@@ -3193,7 +3421,7 @@ function Close-Server([string]$why) {
     $aliveAfter = (Test-HwndAlive)
     Log ('hwnd ' + [Int64]$script:S.hwnd + ' IsWindow before close = ' + $aliveBefore + ', after close = ' + $aliveAfter)
   }
-  try { $script:S.canvas = $null; $script:S.win = $null; $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringImg = $null } catch { }
+  try { $script:S.canvas = $null; $script:S.win = $null; $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringHost = $null; $script:S.ringOld = $null; $script:S.ringImg = $null } catch { }
   try { if ($null -ne $script:S.app) { $script:S.app.Shutdown() } } catch { }
   try { if ($null -ne $script:dispatcher) { $script:dispatcher.InvokeShutdown() } } catch { }
   # A stuck overlay is the worst failure mode on this list, so unwinding the dispatcher is not

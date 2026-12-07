@@ -457,13 +457,20 @@ gate('every tool renders with the two-argument contract', async () => {
 
 gate('close authority is scoped to the window, not the process', () => {
   const tools = toolsSource();
+  const ps = workerSource();
   assert(!/launched\.has\(/.test(tools), 'tools.js still keys close authority on a pid set: a single-process store app would let the model close unrelated user windows');
   assert(/owned\.get\(`\$\{worker\.epoch\}:\$\{args\.windowId\}`\)/.test(tools), 'the close check does not bind windowId to the worker epoch');
   assert(/owned\.set\(`\$\{worker\.epoch\}:\$\{result\.windowId\}`/.test(tools), 'launch does not claim a per-epoch window identity');
-  assert(/matchedBy === 'new-window'/.test(tools), 'launch claims ownership without checking the window is genuinely new');
+  assert(/NEW_WINDOW_MATCHES\s*=\s*new Set\([^)]*'launched-pid'[^)]*'new-pid-handoff'[^)]*'new-hwnd'/.test(tools),
+    'launch ownership set drifted from the new-window matchedBy values Cmd-Launch actually emits');
+  assert(!/NEW_WINDOW_MATCHES\s*=\s*new Set\([^)]*(?:title-change-handoff|title-hint-reuse)/.test(tools),
+    'launch ownership set must never claim reused single-process windows');
+  assert(/isNewWindow\s*=\s*\[bool\]\$isNewWindow/.test(ps) && /hwnd\s*=\s*\[int\]\$foundEntry\.hwnd/.test(ps),
+    'Cmd-Launch stopped returning hwnd/isNewWindow for per-window ownership and store registration');
+  assert(/result\.closed === false/.test(tools), 'computer_close ignores closed:false and would report a dialog-blocked close as succeeded');
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   assert(/const owned = new Map\(\)/.test(index), 'index.js does not create the ownership map');
-  return 'ownership = epoch + windowId, claimed only for new windows';
+  return 'ownership = epoch + windowId, claimed only for genuinely new windows; close handles closed:false';
 });
 
 gate('manifest satisfies the host bundle contract', () => {
@@ -600,10 +607,14 @@ gate('lease renewal is a whitelist, so internal probes cannot strobe the overlay
   for (const cmd of observes) {
     assert(!actions.has(cmd), `${cmd} is in both sets: it would claim and observe at once`);
   }
-  // Every command the tools actually send must be classified, so a new tool cannot silently land
-  // in neither bucket (an unclassified read would just stop renewing the lease).
+  // Every command the tools actually send (including ternary calls such as capture_screen vs capture)
+  // must be classified, so a new tool cannot silently land in neither bucket.
   const tools = toolsSource();
   const sent = new Set([...tools.matchAll(/worker\.call\('([a-z_]+)'/g)].map((m) => m[1]));
+  for (const m of tools.matchAll(/worker\.call\([^,]*\?\s*'([a-z_]+)'\s*:\s*'([a-z_]+)'/g)) {
+    sent.add(m[1]);
+    sent.add(m[2]);
+  }
   const runtimeOnly = new Set(['set_pointer_mode', 'escape_pressed']); // index.js drives the worker directly
   for (const cmd of sent) {
     if (runtimeOnly.has(cmd)) continue;
@@ -1083,9 +1094,18 @@ gate('the first delivery asks permission through the host question card, and ref
   assert(/ensureArmed\(exec\?\.agent, exec\.signal\)/.test(actSrc), 'the delivery tools do not consult the gate with their exec.agent + exec.signal');
   const pointerSrc = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'pointer.js'), 'utf8');
   assert(/ensureArmed\(exec\?\.agent, exec\?\.signal\)/.test(pointerSrc), 'the pointer domain gate drops the abort signal');
+  assert(/const gate = async \(exec\) => Boolean\(await ensureArmed\(exec\?\.agent, exec\?\.signal\)\)/.test(pointerSrc),
+    'pointer gate must return a boolean (returning a non-empty DISARMED_MSG string is truthy and bypasses `if (!(await gate(exec)))`)');
+  const toolsIndexSrc = readFileSync(join(ROOT, 'src', 'tools', 'index.js'), 'utf8');
+  assert(/pointer_mouse', \{ action: 'up', button, allowAnyTarget: true \}/.test(toolsIndexSrc),
+    'releaseHeldButtons omits allowAnyTarget:true and would be refused with target_mismatch on cleanup');
   // Un-armed refuses delivery at the choke point, before the spawn, without consuming the latch.
   assert(/disarmed/.test(client), 'the worker client has no activation gate');
-  assert(/disarmed: \(\) => store\.armed !== true/.test(index), 'the client does not read the live armed state');
+  assert(/activeSession\.getStore\(\)/.test(index) && /store\.armed !== true/.test(index), 'the client does not read per-conversation live armed state');
+  assert(/const withSession =/.test(index) && /withSession\(exec, run\)/.test(toolsIndexSrc), 'tool executions are not bound to per-conversation permission scope');
+  assert(/sessionsByKey = new Map\(\)/.test(index) && /sessionsByAgent = new WeakMap\(\)/.test(index), 'permission state is still process-global instead of isolated per conversation');
+  assert(/session\.deniedAt/.test(index) && /rejectCooldownMs/.test(index) && /session\.askInFlight === pending\) session\.askInFlight = null/.test(index),
+    'a rejected conversation stays permanently locked instead of re-prompting cleanly on a later user request');
   // The state is visible to the panel.
   assert(/armed: this\.armed === true/.test(state), 'the armed state is not published');
   // Missing service fails closed: no question seam means no card to answer. The spoken fallback is
@@ -1099,21 +1119,21 @@ gate('when the card cannot be shown or has timed out, only the exact spoken phra
   const index = readFileSync(join(ROOT, 'src', 'index.js'), 'utf8');
   const permission = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'permission.js'), 'utf8');
   // The fallback is unlocked by a card-delivery failure, never by a rejection or a live card.
-  assert(/let cardUnavailable = false/.test(index), 'the card-unavailable state is missing');
-  assert(/cardUnavailable = true/.test(index), 'a failed card delivery does not unlock the spoken fallback');
-  assert(/cardUnavailable !== true && !continuedCard/.test(index), 'the spoken fallback does not refuse when the card is available and not timed out');
-  assert(/askInFlight !== null/.test(index) && /continuedCard/.test(index), 'the spoken fallback can race a pending card');
+  assert(/cardUnavailable: false/.test(index), 'the card-unavailable state is missing');
+  assert(/session\.cardUnavailable = true/.test(index), 'a failed card delivery does not unlock the spoken fallback');
+  assert(/session\.cardUnavailable !== true && !session\.continuedCard/.test(index), 'the spoken fallback does not refuse when the card is available and not timed out');
+  assert(/session\.askInFlight !== null/.test(index) && /session\.continuedCard/.test(index), 'the spoken fallback can race a pending card');
   assert(/asked = Promise\.reject\(error\)/.test(index), 'a synchronous ask() throw bypasses the no-card path');
-  assert(/let cardRejected = false/.test(index) && /cardRejected = picked !== '' && picked !== '允许'/.test(index), 'an explicit rejection is not remembered');
+  assert(/cardRejected: false/.test(index) && /session\.cardRejected = picked !== '' && picked !== '允许'/.test(index), 'an explicit rejection is not remembered');
   // The sentence is checked inside the plugin; the tool description is not the trust boundary.
   assert(/const MANUAL_AUTH_PHRASE = '我允许'/.test(index), 'the spoken authorization phrase is missing');
   assert(/normalizeAuthPhrase\(phrase\) !== normalizeAuthPhrase\(MANUAL_AUTH_PHRASE\)/.test(index), 'the spoken phrase is not verified');
   const manual = index.slice(index.indexOf('const authorizeManual'), index.indexOf('const ensureArmed'));
-  assert(/store\.armed = true/.test(manual), 'the spoken fallback cannot arm the session');
-  // The tool exists, is registered, and forwards the phrase rather than an implicit boolean.
+  assert(/session\.armed = true/.test(manual) && /store\.armed = true/.test(manual), 'the spoken fallback cannot arm the session');
+  // The tool exists, is registered, and forwards the phrase + conversation agent rather than an implicit boolean.
   assert(/name: 'computer_authorize'/.test(permission), 'computer_authorize is not registered');
-  assert(/authorizeManual\(args\?\.phrase\)/.test(permission), 'computer_authorize does not forward the spoken phrase');
-  return 'spoken fallback when the card is unavailable or timed out; exact sentence required; a rejection stays final';
+  assert(/authorizeManual\(args\?\.phrase, exec\?\.agent, exec\)/.test(permission), 'computer_authorize does not forward the spoken phrase and conversation agent');
+  return 'per-conversation spoken fallback when the card is unavailable or timed out; exact sentence required; a rejection stays scoped to that conversation';
 });
 
 gate('the timed-card note does not promise an automatic revocation', () => {
@@ -2038,13 +2058,23 @@ gate('keyboard combos go through the same policy gate as elements', () => {
   assert(key !== '', 'computer_key is missing');
   assert(/classifyKeys\(/.test(key), 'computer_key does not route through guard.classifyKeys');
   assert(!/alt\+f4/.test(key), 'computer_key still hand-matches alt+f4: the hotkey policy moved into guard.js');
-  // Behaviour pins: the two dangerous combos still deny, ordinary work still passes.
+  // Behaviour pins: the dangerous combos (including modifier aliases & non-adjacent order) deny, ordinary work passes.
   assert(classifyKeys('alt+f4').verdict === 'deny' && classifyKeys('alt+f4').category === 'exit', 'alt+f4 no longer denies as exit');
+  assert(classifyKeys('lalt+f4').verdict === 'deny' && classifyKeys('option+f4').verdict === 'deny' && classifyKeys('alt+shift+f4').verdict === 'deny',
+    'alt+f4 modifier aliases or reordered chords bypass classifyKeys');
   assert(classifyKeys('win+l').verdict === 'deny' && classifyKeys('win+l').category === 'shutdown', 'win+l no longer denies as shutdown');
+  assert(classifyKeys('lwin+l').verdict === 'deny' && classifyKeys('meta+l').verdict === 'deny' && classifyKeys('ctrl+alt+del').verdict === 'deny',
+    'win+l aliases or ctrl+alt+del bypass classifyKeys');
+  for (const bare of ['cmd', 'powershell', 'pwsh', '"cmd.exe"', 'wt', 'cmd.com']) {
+    assert(classifyLaunch(bare).verdict === 'deny' && classifyLaunch(bare).category === 'shell', `bare/quoted shell ${bare} bypassed classifyLaunch`);
+  }
+  for (const bare of ['shutdown', 'taskkill', 'logoff']) {
+    assert(classifyLaunch(bare).verdict === 'deny' && classifyLaunch(bare).category === 'shutdown', `bare shutdown tool ${bare} bypassed classifyLaunch`);
+  }
   for (const ok of ['ctrl+c', 'ctrl+shift+s', 'alt+tab', 'enter', 'f5']) {
     assert(classifyKeys(ok).verdict === 'allow', `classifyKeys now blocks ordinary combo ${ok}`);
   }
-  return 'classifyKeys in guard.js; alt+f4=exit, win+l=shutdown, ordinary combos allowed';
+  return 'classifyKeys + classifyLaunch cover aliases, reordered chords, and extensionless/quoted names';
 });
 
 gate('a native-scale capture says its coordinates are usable', () => {
@@ -2476,6 +2506,54 @@ gate('popup awareness, UIPI elevation probe, COM UIA 3.0 LegacyIAccessible, resi
   assert(/function CapsulePreview/.test(client) && /function PillSwitch/.test(client) && /dsh-uia-card/.test(client) && /dsh-uia-seg/.test(client),
     'redesigned configuration panel components missing from client/client.js');
   return 'popups + UIPI + COM UIA3 LegacyIAccessible + resident HD OCR + SoM capture + redesigned config panel';
+});
+
+gate('ambient ring phase transitions crossfade smoothly without alpha jumps or hard auto-hide cuts', () => {
+  const server = readFileSync(join(ROOT, 'worker', 'indicator-server.ps1'), 'utf8');
+  const client = readFileSync(join(ROOT, 'client', 'client.js'), 'utf8');
+  // Dual-layer ring host: one Grid container holds ringOld + ringImg so Update-Pulse still drives
+  // one opacity while live phase changes crossfade 420 ms out / staggered 380 ms in without rebuild.
+  assert(/\$script:S\.ringHost\s*=/.test(server) && /\$script:S\.ringOld\s*=/.test(server),
+    'New-RingLayer lost its dual-layer crossfade host (ringHost + ringOld)');
+  assert(/function Clear-RingOldLayer/.test(server) && /function Schedule-RingOldCleanup/.test(server),
+    'ringOld idle cleanup is missing: the hidden image would keep compositing after crossfade');
+  const look = server.slice(server.indexOf('function Update-PhaseLook'), server.indexOf('function Render-Layout'));
+  assert(/\$liveTransition/.test(look) && /FromMilliseconds\(420\)/.test(look) && /FromMilliseconds\(380\)/.test(look) && /BeginTime/.test(look),
+    'Update-PhaseLook lost its staggered dual-layer silk crossfade (420 ms out / 380 ms staggered in)');
+  assert(/ColorAnimation/.test(look) && /DropShadowEffect\]::ColorProperty/.test(look),
+    'Update-PhaseLook snaps pill DropShadowEffect colour instead of animating it smoothly');
+  assert(/if \(-not \$liveTransition\) \{ \$script:S\.appliedAlpha = \$null \}/.test(look),
+    'Update-PhaseLook wipes appliedAlpha during live phase switches, defeating Update-Pulse slew limiter');
+  const setPhase = server.slice(server.indexOf('function Set-PhaseInPlace'), server.indexOf('function Screen-Json'));
+  assert(/if \(-not \$script:S\.visible\) \{ \$script:S\.appliedAlpha = \$null \}/.test(setPhase),
+    'Set-PhaseInPlace wipes appliedAlpha while visible, causing a single-frame brightness jump');
+  assert(/function Start-SoftHide/.test(server) && /function Cancel-SoftHide/.test(server),
+    'stopped auto-hide lost its cancellable soft fade-out (Start-SoftHide / Cancel-SoftHide)');
+  assert(/Start-SoftHide 'stopped auto-hide'/.test(server), 'Schedule-StoppedHide hard-cuts Hide-Overlay again');
+  assert(/dsh-uia-stage-ring-act/.test(client) && /dsh-uia-stage-ring-end/.test(client),
+    'client/client.js preview lost dual-layer staggered ambient ring crossfade');
+  return 'dual-layer 420ms/380ms staggered ring crossfade, smooth bloom ColorAnimation, continuous appliedAlpha, cancellable 360ms soft auto-hide, preview synced';
+});
+
+gate('batch recipes survive ref-based runs, cross-session rebinding, lazy replay, and bounded worker caches', () => {
+  const recipes = readFileSync(join(ROOT, 'src', 'tools', 'recipes.js'), 'utf8');
+  const act = readFileSync(join(ROOT, 'src', 'tools', 'defs', 'act.js'), 'utf8');
+  const ps = workerSource();
+  const stdio = readFileSync(join(ROOT, 'worker', 'ps-stdio.ps1'), 'utf8');
+  // P0: recipeBy must be exported from recipes.js and imported by act.js so ref-based batches save cleanly.
+  assert(/export function recipeBy\(/.test(recipes), 'recipes.js lost recipeBy export');
+  assert(/import\s*\{[^}]*\brecipeBy\b[^}]*\}\s*from\s*'\.\.\/recipes\.js'/.test(act), 'act.js does not import recipeBy');
+  assert(/export function safeRecipeName\(/.test(recipes) && /export async function updateRecipe\(/.test(recipes),
+    'recipes.js lost safeRecipeName / updateRecipe path-traversal guards');
+  assert(/recipeSlug\(prev\?\.goal\)/.test(recipes), 'saveRecipe lost (app, goal) deduplication');
+  assert(/rebindReplayWindow/.test(act) && /lazy: true/.test(act), 'computer_replay lost cross-session window rebind or lazy recipe flag');
+  assert(/stepAction !== 'wait' && steps\[i\]\?\.verify/.test(act), 'lazy pointer steps lost optional step.verify execution');
+  // Worker cache hygiene: orphan ref tracking, dead window pruning, O(N) refOrder compaction, bounded PID & escCache.
+  assert(/orphanRefs/.test(ps) && /function Prune-DeadWindows/.test(ps) && /function Compact-RefOrder/.test(ps),
+    'worker lost orphan-ref tracking, dead-window pruning, or O(N) refOrder compaction');
+  assert(/procNamesAt/.test(ps) && /elevatedPidsAt/.test(ps), 'worker PID caches lost TTL expiry');
+  assert(/escCache\.Count -lt 4096/.test(stdio), 'ps-stdio.ps1 escCache lost its 4096 ceiling');
+  return 'recipeBy + dedupe + safe paths + cross-session/lazy replay + pointer verify + bounded worker refs/PIDs/escCache';
 });
 
 await Promise.all(inflight); // async gates must settle before the summary counts them

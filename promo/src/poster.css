@@ -87,9 +87,9 @@ body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased
 .capsule .ghost.b{transform:rotate(-7deg)}
 .capsule .brand{font-family:var(--sans);font-size:calc(13px * var(--u));font-weight:700;letter-spacing:.01em;color:#F2F5FA;z-index:4;white-space:nowrap}
 .capsule .state{margin-left:auto;font-family:var(--sans);font-size:calc(13px * var(--u));font-weight:400;color:rgba(242,245,250,.74);z-index:4;white-space:nowrap;padding-left:calc(8px * var(--u))}
-.capsule .mist{position:absolute;left:-5%;right:-5%;bottom:calc(1px * var(--u));height:calc(16px * var(--u));z-index:2;pointer-events:none;
-  background:url('../assets/mist-far.png') center bottom/100% 100% no-repeat;mix-blend-mode:screen;opacity:.55;filter:blur(calc(.25px * var(--u)))}
-.capsule .mist.near{left:-2%;right:-2%;bottom:0;height:calc(11px * var(--u));background:url('../assets/mist-near.png') center bottom/100% 100% no-repeat;opacity:.34}
+.capsule .mist{position:absolute;left:-2%;right:-2%;bottom:0;height:calc(18px * var(--u));z-index:2;pointer-events:none;
+  background:url('../assets/mist-far.png') center bottom/100% 100% no-repeat;mix-blend-mode:screen;opacity:.46}
+.capsule .mist.near{left:-1%;right:-1%;bottom:0;height:calc(15px * var(--u));background:url('../assets/mist-near.png') center bottom/100% 100% no-repeat;opacity:.34}
 .capsule.inverse{background:linear-gradient(180deg,#FFFFFF 0%,#F1F4F8 70%,#E7ECF3 100%);box-shadow:0 0 calc(30px * var(--u)) rgba(214,220,228,.16),0 calc(10px * var(--u)) calc(28px * var(--u)) rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.9)}
 .capsule.inverse::before{background:linear-gradient(180deg,rgba(0,0,0,.28),rgba(0,0,0,.04) 40%,rgba(0,0,0,.10))}
 .capsule.inverse .brand{color:#0A0C10}

@@ -2,14 +2,13 @@ import { POLICY } from '../guard.js';
 import { join } from 'node:path';
 import { idleTimeoutMs } from './runtime.js';
 import { NOT_EXECUTED_TEXT } from './format.js';
-import { saveRecipe, listRecipes, loadRecipe } from './recipes.js';
 import { registerObserve } from './defs/observe.js';
 import { registerAct } from './defs/act.js';
 import { registerPointer } from './defs/pointer.js';
 import { registerLifecycle } from './defs/lifecycle.js';
 import { registerPermission } from './defs/permission.js';
 
-export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity, ensureArmed, authorizeManual }) {
+export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: finishRunInner, activity, ensureArmed, authorizeManual, withSession }) {
   const recipeDir = join(dataDir, 'recipes');
   const disposers = [];
 
@@ -81,12 +80,15 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
     const execute = definition.execute;
     if (typeof execute === 'function') {
       definition.execute = async function wrapped(args, exec) {
-        touch();
-        try {
-          return await execute.call(this, args, exec);
-        } finally {
+        const run = async () => {
           touch();
-        }
+          try {
+            return await execute.call(this, args, exec);
+          } finally {
+            touch();
+          }
+        };
+        return typeof withSession === 'function' ? withSession(exec, run) : run();
       };
     }
     return ctx.tools.register(definition);
@@ -97,7 +99,9 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
   // wrapper is the only place that sees all of them.
   const releaseHeldButtons = async () => {
     for (const button of [...store.heldButtons]) {
-      try { await worker.call('pointer_mouse', { action: 'up', button }, { timeoutMs: 4000 }); } catch { /* worker gone: nothing to release */ }
+      // Unconditional cleanup release: allowAnyTarget bypasses the window-under-cursor gate so a
+      // held button is never left latched down just because focus/cursor moved before run end.
+      try { await worker.call('pointer_mouse', { action: 'up', button, allowAnyTarget: true }, { timeoutMs: 4000 }); } catch { /* worker gone: nothing to release */ }
       store.heldButtons.delete(button);
     }
   };
@@ -110,7 +114,7 @@ export function registerTools(ctx, { worker, store, dataDir, owned, finishRun: f
     return finishRunInner(args);
   };
 
-  const d = { ctx, worker, store, dataDir, owned, finishRun, activity, ensureArmed, authorizeManual, recipeDir, register, refuse, touch, disarmIdle, saveRecipe, listRecipes, loadRecipe, disposers };
+  const d = { ctx, worker, store, dataDir, owned, finishRun, activity, ensureArmed, authorizeManual, recipeDir, register, refuse, disarmIdle, disposers };
   registerObserve(d);
   registerAct(d);
   registerPointer(d);

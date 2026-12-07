@@ -34,7 +34,9 @@ $script:W = @{
   lastMatch     = $null
   stats         = @{ commands = 0; snapshots = 0; actionsPerformed = 0; refused = 0; evictions = 0 }
   procNames     = @{}
+  procNamesAt   = @{}
   elevatedPids  = @{}
+  elevatedPidsAt = @{}
   # How element actions (act / commit_batch) reach the desktop: background = UIA patterns only (safe
   # default, no cursor motion); auto = UIA first, pixel fallback when the element has no usable
   # pattern; foreground = always drive the physical pointer at the element's rect. Explicit
@@ -94,6 +96,7 @@ public static class Native {
   [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
   [DllImport("user32.dll")] public static extern uint MapVirtualKeyW(uint uCode, uint uMapType);
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
@@ -802,10 +805,6 @@ public static class Native {
     return r;
   }
 
-  public static IntPtr WindowUnder(int x, int y) {
-    POINT p = new POINT(); p.x = x; p.y = y;
-    try { return WindowFromPoint(p); } catch { return IntPtr.Zero; }
-  }
   public static IntPtr RootOf(IntPtr h) {
     if (h == IntPtr.Zero) return IntPtr.Zero;
     try { IntPtr r = GetAncestor(h, 2u); return (r == IntPtr.Zero) ? h : r; } catch { return h; }
@@ -834,59 +833,6 @@ public static class Native {
     System.Text.StringBuilder sb = new System.Text.StringBuilder(256);
     try { GetClassNameW(h, sb, sb.Capacity); } catch { return ""; }
     return sb.ToString();
-  }
-
-  // win32 truth about where the input focus and the caret actually are; this proves that a
-  // physical click landed in a document, rather than only proving that an event was queued.
-  [StructLayout(LayoutKind.Sequential)]
-  public struct GUITHREADINFO {
-    public int cbSize; public int flags;
-    public IntPtr hwndActive; public IntPtr hwndFocus; public IntPtr hwndCapture;
-    public IntPtr hwndMenuOwner; public IntPtr hwndMoveSize; public IntPtr hwndCaret;
-    public RECT rcCaret;
-  }
-  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint idThread, out GUITHREADINFO r);
-  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
-  // rcCaret is client-relative for some providers (Win11 Notepad's RichEditD2DPT is one) and
-  // screen-absolute for others, so both readings are returned and the caller can tell which one
-  // lines up with the element it is looking at.
-  public static int[] ClientToScreenPt(long hwnd, int x, int y) {
-    POINT p = new POINT(); p.x = x; p.y = y;
-    try { if (hwnd != 0 && ClientToScreen(new IntPtr(hwnd), ref p)) return new int[] { p.x, p.y }; } catch { }
-    return new int[] { x, y };
-  }
-
-  public class CaretInfo {
-    public long hwndFocus = 0; public long hwndCaret = 0; public long tid = 0;
-    public int x = 0; public int y = 0; public int w = 0; public int h = 0;
-    public int sx = 0; public int sy = 0;
-    public bool hasCaret = false;
-  }
-  // The second instrument for "the click landed": UIA reports which element has focus,
-  // GetGUIThreadInfo reports which window owns the caret and where the system put it.
-  public static CaretInfo FindCaret(int pid) {
-    CaretInfo r = new CaretInfo();
-    try {
-      Process p = Process.GetProcessById(pid);
-      foreach (ProcessThread pt in p.Threads) {
-        GUITHREADINFO g = new GUITHREADINFO();
-        g.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
-        bool got = false;
-        try { got = GetGUIThreadInfo((uint)pt.Id, out g); } catch { got = false; }
-        if (!got) continue;
-        if (g.hwndFocus == IntPtr.Zero && g.hwndCaret == IntPtr.Zero) continue;
-        r.hwndFocus = g.hwndFocus.ToInt64();
-        r.hwndCaret = g.hwndCaret.ToInt64();
-        r.x = g.rcCaret.Left; r.y = g.rcCaret.Top;
-        r.w = g.rcCaret.Right - g.rcCaret.Left; r.h = g.rcCaret.Bottom - g.rcCaret.Top;
-        int[] sc = ClientToScreenPt(r.hwndCaret, r.x, r.y);
-        r.sx = sc[0]; r.sy = sc[1];
-        r.tid = pt.Id;
-        r.hasCaret = (g.hwndCaret != IntPtr.Zero);
-        if (g.hwndCaret != IntPtr.Zero) break;   // prefer the thread that actually owns a caret
-      }
-    } catch { }
-    return r;
   }
 }
 

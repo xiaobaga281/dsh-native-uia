@@ -1,5 +1,3 @@
-import { text } from './runtime.js';
-
 export const CJK = /[\u2e80-\u9fff\uff00-\uffef\u3000-\u303f]/;
 export const isCjk = (ch) => ch !== undefined && ch !== '' && CJK.test(ch);
 

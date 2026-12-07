@@ -380,7 +380,9 @@ function Reset-WorkerState {
   $script:W.refSeq = 0
   $script:W.totalRefs = 0
   $script:W.procNames = @{}
+  $script:W.procNamesAt = @{}
   $script:W.elevatedPids = @{}
+  $script:W.elevatedPidsAt = @{}
   $script:nativeLoaded = $true
   $script:stdErr = [Console]::Error
   $script:escCache = @{}
@@ -398,7 +400,7 @@ function Reset-WorkerState {
 # type_text 用例的 [Native] 桩：worker 源码按类名引用 [Native]，测试环境不编译原生助手，给一个
 # 纯内存实现（键盘路径返回固定计数），这样 via 缺省=keyboard 的正测也不会真发 SendInput。
 if (-not ('Native' -as [type])) {
-  Add-Type -TypeDefinition 'public static class Native { public static int SendUnicode(string s) { return s.Length * 2; } public static uint KeyDownVk(int vk) { return 1u; } public static uint KeyUpVk(int vk) { return 1u; } public static System.IntPtr GetForegroundWindow() { return System.IntPtr.Zero; } public static bool IsWindowVisible(System.IntPtr h) { return true; } public static bool IsHigherPrivilegeThanSelf(int pid) { return false; } public static System.Collections.Generic.List<long> OwnedPopups(System.IntPtr h, int pid, int ex) { return new System.Collections.Generic.List<long>(); } }'
+  Add-Type -TypeDefinition 'public static class Native { public static System.Collections.Generic.HashSet<long> DeadHwnds = new System.Collections.Generic.HashSet<long>(); public static bool IsWindow(System.IntPtr h) { return !DeadHwnds.Contains(h.ToInt64()); } public static int SendUnicode(string s) { return s.Length * 2; } public static uint KeyDownVk(int vk) { return 1u; } public static uint KeyUpVk(int vk) { return 1u; } public static System.IntPtr GetForegroundWindow() { return System.IntPtr.Zero; } public static bool IsWindowVisible(System.IntPtr h) { return true; } public static bool IsHigherPrivilegeThanSelf(int pid) { return false; } public static System.Collections.Generic.List<long> OwnedPopups(System.IntPtr h, int pid, int ex) { return new System.Collections.Generic.List<long>(); } }'
 }
 
 # 真实 worker 函数（不含任何桌面调用）
@@ -428,7 +430,7 @@ $workerDeps = @(
   # 快照/扫描/输入通道（P-01/P-02/P-05）：一次性子树路径 + walker 回退、缓存可用性、find_text
   # 缓存扫描、type_text via 分支，全部走真实源码（walker/前台/根窗口由下面 mock 区顶替）。
   'Build-Snapshot', 'Build-SnapshotNode', 'Snapshot-CacheRequest', 'Subtree-CacheRequest',  'New-SnapshotCacheRequest', 'Find-CacheRequest', 'Cached-PatternsOf', 'Cached-ValueOf',
-  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation',
+  'Cmd-FindText', 'Cmd-TypeText', 'Ensure-Pointer', 'Log', 'Evict-ForReservation', 'Test-WindowAlive', 'Compact-RefOrder', 'Prune-DeadWindows', 'Remove-Window',
   # 0.7.0: empty-tree diagnosis, monitor inventory and the bounded system tree. They are loaded so
   # a future case can call them without CommandNotFound; the same goes for the password guard and
   # the window-info/screen helpers the new command composes.
@@ -1281,6 +1283,59 @@ Assert-Int '22.3 超出预算的 2 个节点被标记' ([int]$budgetMissing.Coun
 Assert-True '22.4 首节点未被标记' (-not $snapBudget['nodes'][0].Contains('stateMissing')) 'first node wrongly marked'
 Assert-Bool '22.5 末节点被标记' ([bool]$snapBudget['nodes'][-1]['stateMissing']) $true
 Assert-True '22.6 标记节点没有 state' (-not $snapBudget['nodes'][-1].Contains('state')) 'marked node still has state'
+
+Section '23. Worker 缓存边界：孤儿 ref、已关闭窗口清理、多窗硬上限与 escCache 封顶'
+Reset-WorkerState
+function Read-Value($el, $patterns, $refRec, $useCached = $false) { return '' }
+[Native]::DeadHwnds.Clear()
+$script:W.maxRefs = 10
+# 1) 0-snapshot 窗口经 commit_batch (by 步骤) 铸造的 ref 进入 orphanRefs 并受 maxRefs 硬限控制
+$elOrph = New-MockElement '提交' 'Button' 'Btn' 'ok1' 10 10 40 20
+$script:mockAe = New-MockWindow @($elOrph)
+$wOrph = @{ id = 'w_orph'; hwnd = 9001; pid = 1001; class = 'Mock'; revision = 0; element = $script:mockAe; snapshots = (New-Object System.Collections.Generic.List[object]); orphanRefs = (New-Object System.Collections.Generic.List[string]) }
+$script:W.windows['w_orph'] = $wOrph
+$script:W.winByHwnd['9001'] = 'w_orph'
+for ($k = 1; $k -le 14; $k++) {
+  [void](Cmd-CommitBatch @{ revision = 0; windowId = 'w_orph'; steps = @(@{ action = 'invoke'; by = @{ name = '提交'; controlType = 'Button' } }) })
+}
+Assert-True '23.1 高频 by 回放后 totalRefs 不超过 maxRefs(10)' ($script:W.totalRefs -le 10) ('totalRefs=' + $script:W.totalRefs)
+Assert-Int '23.2 refOrder 与 refs 数量保持严格一致' ([int]$script:W.refOrder.Count) ([int]$script:W.refs.Count)
+Assert-True '23.3 orphanRefs 记录已随淘汰收缩' ($wOrph.orphanRefs.Count -le 10) ('orphans=' + $wOrph.orphanRefs.Count)
+
+# 2) 已关闭窗口在 Tier 1 优先回收（含其最后 1 份 snapshot 与 winByHwnd），不波及活跃窗
+$wDead = @{ id = 'w_dead'; hwnd = 9002; pid = 1002; class = 'Mock'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]); orphanRefs = (New-Object System.Collections.Generic.List[string]) }
+$deadSnap = @{ revision = 1; windowId = 'w_dead'; createdTick = 1L; refs = (New-Object System.Collections.Generic.List[string]) }
+$wDead.snapshots.Add($deadSnap) | Out-Null
+$script:W.windows['w_dead'] = $wDead
+$script:W.winByHwnd['9002'] = 'w_dead'
+$null = New-Ref $wDead $elOrph $elOrph.Current @{ controlType = 'Button'; name = '旧窗按钮'; className = ''; automationId = ''; patterns = @('Invoke'); enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 0 }
+[void][Native]::DeadHwnds.Add(9002L)
+$evDead = Evict-ForReservation 3 'w_orph'
+Assert-True '23.4 已关闭窗口被自动从 windows 表清理' (-not $script:W.windows.ContainsKey('w_dead')) 'w_dead remained in windows'
+Assert-True '23.5 已关闭窗口从 winByHwnd 清理' (-not $script:W.winByHwnd.ContainsKey('9002')) '9002 remained in winByHwnd'
+[Native]::DeadHwnds.Clear()
+
+# 3) 多活窗 Tier 4 硬上限：每个窗口只有 1 份 snapshot 时，淘汰最老的非活跃窗，保护 keepWindowId
+Reset-WorkerState
+$script:W.maxRefs = 4
+foreach ($idx in @(1, 2, 3)) {
+  $wid = 'w' + $idx
+  $we = @{ id = $wid; hwnd = (9100 + $idx); pid = 2000; class = 'Mock'; revision = 1; snapshots = (New-Object System.Collections.Generic.List[object]); orphanRefs = (New-Object System.Collections.Generic.List[string]) }
+  $ws = @{ revision = 1; windowId = $wid; createdTick = [Int64]($idx * 100); refs = (New-Object System.Collections.Generic.List[string]) }
+  $we.snapshots.Add($ws) | Out-Null
+  $script:W.windows[$wid] = $we
+  $null = New-Ref $we $elOrph $elOrph.Current @{ controlType = 'Button'; name = ('B' + $idx + 'a'); className = ''; automationId = ''; patterns = @(); enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 0 }
+  $null = New-Ref $we $elOrph $elOrph.Current @{ controlType = 'Button'; name = ('B' + $idx + 'b'); className = ''; automationId = ''; patterns = @(); enabled = $true; isOffscreen = $false; rect = @{ x = 0; y = 0; w = 10; h = 10 }; depth = 0 }
+}
+$evT4 = Evict-ForReservation 2 'w3'
+Assert-True '23.6 Tier 4 把多活窗总 ref 压回上限以内' (($script:W.totalRefs + 2) -le $script:W.maxRefs) ('totalRefs=' + $script:W.totalRefs)
+Assert-Int '23.7 被保护的活跃窗 w3 快照完好' ([int]$script:W.windows['w3'].snapshots.Count) 1
+Assert-Int '23.8 最老非活跃窗 w1 快照已释放' ([int]$script:W.windows['w1'].snapshots.Count) 0
+
+# 4) escCache 容量封顶 <= 4096
+$script:escCache = @{}
+for ($ci = 0; $ci -lt 4120; $ci++) { [void](Esc ([string][char](0x4E00 + $ci))) }
+Assert-True '23.9 escCache 封顶不超过 4096' ($script:escCache.Count -le 4096) ('escCache=' + $script:escCache.Count)
 
 # ================================================================ 汇总
 $total = $script:pass + $script:fail

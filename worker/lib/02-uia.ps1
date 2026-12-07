@@ -256,13 +256,26 @@ function TruncStr([string]$s, $max) {
 
 function ProcNameOf($procId) {
   $k = [string]$procId
-  if ($script:W.procNames.ContainsKey($k)) { return $script:W.procNames[$k] }
+  $now = TickNow
+  $atMap = if ($script:W.ContainsKey('procNamesAt') -and $null -ne $script:W.procNamesAt) { $script:W.procNamesAt } else { $null }
+  if ($script:W.procNames.ContainsKey($k)) {
+    # Honor entries without a timestamp (e.g. unit-test stubs) and live entries within 60 s;
+    # expire older entries so Windows PID reuse cannot return a stale process name.
+    if ($null -eq $atMap -or -not $atMap.ContainsKey($k) -or (($now - [Int64]$atMap[$k]) -lt 600000000L)) {
+      return $script:W.procNames[$k]
+    }
+  }
   $n = ''
   try { $n = [Native]::ProcName([int]$procId) } catch { }
   if ($n -eq '') {
     try { $p = Get-Process -Id ([int]$procId) -ErrorAction SilentlyContinue; if ($null -ne $p) { $n = [string]$p.ProcessName } } catch { }
   }
+  if ($script:W.procNames.Count -ge 256) {
+    $script:W.procNames.Clear()
+    if ($null -ne $atMap) { $atMap.Clear() }
+  }
   $script:W.procNames[$k] = $n
+  if ($null -ne $atMap) { $atMap[$k] = $now }
   return $n
 }
 

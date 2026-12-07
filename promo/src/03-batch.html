@@ -98,7 +98,7 @@
     <div class="station" style="left:0"><div class="no">01 / PREPARE</div><div class="fn">prepare_batch</div><div class="cn">逐段定位</div><div class="ds">strict → automationId<br>→ 名称 → 子串</div><div class="node"></div></div>
     <div class="station hot" style="left:340px"><div class="no">02 / COMMIT</div><div class="fn">commit_batch</div><div class="cn">后台投递</div><div class="ds">默认不动鼠标、不抢焦点<br>按同一 revision 执行</div><div class="node"></div></div>
     <div class="station" style="left:680px"><div class="no">03 / VERIFY</div><div class="fn">verify*</div><div class="cn">回读校验</div><div class="ds">每一步确认结果<br>落空即停</div><div class="node"></div></div>
-    <div class="station" style="left:1020px"><div class="no">04 / RECIPE</div><div class="fn">computer_replay</div><div class="cn">配方回放</div><div class="ds">全通过才落盘<br>按名回放，参数可覆盖</div><div class="node"></div></div>
+    <div class="station" style="left:1020px"><div class="no">04 / RECIPE</div><div class="fn">computer_replay</div><div class="cn">配方回放</div><div class="ds">同目标自动去重<br>跨重启自动重绑窗口</div><div class="node"></div></div>
   </div>
 
   <div class="ledger">
@@ -126,7 +126,7 @@
   </div>
 
   <div class="lazy">
-    <div class="it"><b>LAZY: TRUE</b>同批可混指针与键盘；这类批次不存配方。</div>
+    <div class="it"><b>LAZY: TRUE</b>纯 UIA 逐段也可存配方；含指针步不存。</div>
     <div class="it"><b>POINTER MODE</b>auto 才在控件不支持时落到真实光标。</div>
     <div class="it"><b>LEASE</b>每次调用续租约；静默 120 s 自动收尾。</div>
   </div>
@@ -137,5 +137,5 @@
     <div class="pn">每一步都有 ref、结果与失败边界；<br>全通过才写成配方。</div>
   </div>
 
-  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.6.4 / MIT</span></div><div class="r">21 TOOLS &nbsp;·&nbsp; 93 GATES</div></div>
+  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.8.1 / MIT</span></div><div class="r">23 TOOLS &nbsp;·&nbsp; 104 GATES</div></div>
 </div></body></html>

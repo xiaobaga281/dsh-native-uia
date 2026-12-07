@@ -276,8 +276,9 @@ export class ActivityWindow {
       phase: 'acting',
       subtext: this.resolveLabel?.() ?? '',
       mode: this.resolveMode?.() ?? 'background',
-      // The renderer's own idle watchdog hides it; this is the same mechanism, just short.
-      idleHideMs: ms,
+      // The renderer's own idle watchdog stays as a backstop past `ms` so the smooth `phase: stopped`
+      // fade-out below always lands first without racing a hard idle cut-off.
+      idleHideMs: ms + 4000,
     }, { swallow: false });
     if (!shown) { this.#clearPreview(); return false; }
     // A run or a newer preview may have started while `show` was in flight. Do not arm a fade over
@@ -289,7 +290,7 @@ export class ActivityWindow {
     // The window is shown by the renderer's idle timer; `stopped` is the fade-out the person sees
     // at the end of a run, and it is the honest way to end a preview too (no fake run state).
     this.previewTimer = setTimeout(() => {
-      if (seq !== this.previewSeq) return;
+      if (this.active || seq !== this.previewSeq) return;
       this.previewTimer = null;
       void this.#send('phase', { phase: 'stopped' });
     }, ms);

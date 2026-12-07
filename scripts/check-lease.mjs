@@ -171,6 +171,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   fire('list_windows');
   fire('describe');
   fire('capture');
+  fire('capture_screen');
   fire('ocr');
   fire('wait');
   fire('prepare_batch');
@@ -186,9 +187,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   // Only the two real input commands fired here may reach the action hook; the probes must not.
   assert.deepEqual([...fired.action].sort(), ['act', 'pointer_click'],
     `the action hook saw ${JSON.stringify(fired.action)}: a probe leaked into it`);
-  assert.deepEqual([...fired.observe].sort(), ['capture', 'describe', 'find_text', 'list_windows', 'ocr', 'pointer_target', 'prepare_batch', 'resolve_window', 'snapshot', 'wait'],
+  assert.deepEqual([...fired.observe].sort(), ['capture', 'capture_screen', 'describe', 'find_text', 'list_windows', 'ocr', 'pointer_target', 'prepare_batch', 'resolve_window', 'snapshot', 'wait'],
     `observation whitelist drifted: ${JSON.stringify(fired.observe)}`);
-  console.log('✅ 咽喉点分类正确：内部探针（escape_pressed/ping/set_pointer_mode）静默，10 个观测命令续租');
+  console.log('✅ 咽喉点分类正确：内部探针（escape_pressed/ping/set_pointer_mode）静默，11 个观测命令续租');
 }
 
 // --- 9: the heartbeat renders, but a SILENT run still goes out (the 用完不停止 regression) -------

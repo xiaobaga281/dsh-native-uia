@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { CuaWorker } from './worker-client.js';
@@ -155,9 +156,13 @@ export function apply(ctx, config = {}) {
     // 只读观察模式（DSH_NATIVE_UIA_READ_ONLY=1，Store 激活时置位）：投递类动作在 worker-client
     // 的 call() 咽喉点被拒（read_only_mode），观察命令照常——一刀切在咽喉点，不逐工具加开关。
     readOnly: store.readOnly === true,
-    // The activation permission request: read live at the choke point, so a future re-ask on the
-    // panel applies to the very next command without rebuilding anything.
-    disarmed: () => store.armed !== true,
+    // The session permission gate: read live from the calling conversation's AsyncLocalStorage
+    // scope (falling back to store.armed outside tool calls), so concurrent conversations never
+    // bleed permission state and arming applies to the very next command immediately.
+    disarmed: () => {
+      const current = activeSession.getStore()?.session;
+      return current ? current.armed !== true : store.armed !== true;
+    },
     // The kill latch refuses the ONE command that was already in flight when the run was stopped.
     // It is not a session-wide block: a stop the person asked for must not cost them the next
     // action too.
@@ -299,150 +304,265 @@ export function apply(ctx, config = {}) {
       themes: THEMES, styles: STYLES, defaultTheme: DEFAULT_THEME, defaultStyle: DEFAULT_STYLE,
     }),
   });
-  // ---- the permission question: asked at FIRST DELIVERY, not at activation ----
+  // ---- the permission question: asked at FIRST DELIVERY PER CONVERSATION, not globally ----
   // Measured: asking at activation always fails with NO_PROVIDER — the answerer for
   // user-questions/request is the session UI, and at activation there is no live agent/session to
   // route to (the browser may not even be attached yet). The ask therefore belongs at the first
   // delivery attempt, when a live agent exists by definition (the model is calling a tool) and the
   // waterfall has a scoped answerer. Same fail-closed contract, just at a time it can actually
-  // fire: every outcome except an explicit 允许 leaves the session disarmed, and disarmed means
-  // the choke point refuses delivery while observation stays available.
+  // fire: every outcome except an explicit 允许 leaves THAT conversation disarmed, and disarmed
+  // means the choke point refuses delivery while observation stays available.
   //
-  // ensureArmed(agent) is called by the delivery tools with the exec.agent of that call. It asks
-  // once per session, caches the verdict, and returns whether delivery may proceed. One ask at a
-  // time: two tools racing the first delivery must not draw two cards.
+  // State is scoped PER CONVERSATION (keyed by explicit session/conversation ID with an LRU cap,
+  // or by agent object identity via WeakMap when no ID field is present):
+  //   - switching to a new conversation never silently inherits an earlier conversation's 允许;
+  //   - rejecting in one conversation never locks out a brand-new conversation until host restart;
+  //   - within the same conversation, concurrent first deliveries share one askInFlight card.
   //
   // The service is fetched at CALL time via ctx.get('userQuestions') — the same pattern the host's
   // own computer-use plugin uses (its MouseControl does ctx.get("userQuestions") inside approve(),
   // NOT an inject declaration). Resolving it once at activation read undefined, because the service
   // mounts after plugin activation; by the first tool call it is always present.
-  let askInFlight = null;
-  // Set when a card outlived its tool call: the host keeps a blocking card answerable as
-  // 'continued' after the call dies, so the person may still answer it in the input box. Re-asking
-  // would stack a second card on top of a live one — instead the retry gets told the card stands.
-  // A late answer arrives as a new user-question-reply message, not through the rejected ask();
-  // the spoken arm cannot be revoked automatically when that happens.
-  let continuedCard = false;
-  // True only when the card could not be delivered at all (no userQuestions service, or ask()
-  // failed before a card existed). This is what unlocks the spoken fallback; a rejection or a
-  // pending card must not become a silent bypass. A card that timed out while still answerable is
-  // tracked separately by continuedCard and may be overridden only by the exact spoken sentence.
-  let cardUnavailable = false;
-  let cardRejected = false;
+  const createSessionAuth = () => ({
+    armed: false,
+    askInFlight: null,
+    // Set when a card outlived its tool call: the host keeps a blocking card answerable as
+    // 'continued' after the call dies, so the person may still answer it in the input box.
+    continuedCard: false,
+    // True only when the card could not be delivered at all (no userQuestions service, or ask()
+    // failed before a card existed), unlocking the spoken fallback for THIS conversation only.
+    cardUnavailable: false,
+    cardRejected: false,
+    // Anti-nag guard for the immediate turn/burst after a denial or dismissal; once the short
+    // cooldown passes (or a new turn arrives), a later user request pops up the card cleanly again.
+    deniedAt: 0,
+    deniedTurn: '',
+    deniedSignal: null,
+  });
+  const rawRejectCooldown = Number(config.rejectCooldownMs ?? process.env.DSH_NATIVE_UIA_REJECT_COOLDOWN_MS ?? 3000);
+  const rejectCooldownMs = Number.isFinite(rawRejectCooldown) && rawRejectCooldown >= 0 ? rawRejectCooldown : 3000;
+  const MAX_KEYED_SESSIONS = 64;
+  const GENERIC_AGENT_IDS = /^(default|main|assistant|agent|root|system)$/i;
+  const sessionsByKey = new Map();
+  const sessionsByAgent = new WeakMap();
+  const defaultSession = createSessionAuth();
+  const activeSession = new AsyncLocalStorage();
+
+  const turnIdOf = (exec) => {
+    const id = exec?.turnId ?? exec?.messageId ?? exec?.runId ?? exec?.requestId;
+    return id !== undefined && id !== null && String(id).trim() !== '' ? String(id).trim() : '';
+  };
+
+  const sessionKeyOf = (agent, exec) => {
+    const explicit =
+      exec?.sessionId ?? exec?.conversationId ?? exec?.threadId ?? exec?.chatId ??
+      agent?.sessionId ?? agent?.conversationId ?? agent?.threadId ?? agent?.chatId ??
+      agent?.session?.id ?? agent?.session?.sessionId ??
+      agent?.conversation?.id ?? agent?.conversation?.conversationId ??
+      agent?.ctx?.sessionId ?? agent?.context?.sessionId;
+    if (typeof explicit === 'string' && explicit.trim() !== '') return `sid:${explicit.trim()}`;
+    if (typeof explicit === 'number' && Number.isFinite(explicit)) return `sid:${explicit}`;
+    if (agent && typeof agent === 'object' && agent.id !== undefined) {
+      const aid = String(agent.id).trim();
+      if (aid !== '' && !GENERIC_AGENT_IDS.test(aid)) return `aid:${aid}`;
+    }
+    if (typeof agent === 'string' && agent.trim() !== '') return `agent:${agent.trim()}`;
+    if (typeof agent === 'number' && Number.isFinite(agent)) return `agent:${agent}`;
+    return null;
+  };
+
+  const sessionOf = (agent, exec) => {
+    const key = sessionKeyOf(agent, exec);
+    if (key !== null) {
+      let state = sessionsByKey.get(key);
+      if (!state) {
+        state = createSessionAuth();
+        sessionsByKey.set(key, state);
+        while (sessionsByKey.size > MAX_KEYED_SESSIONS) {
+          const oldest = sessionsByKey.keys().next().value;
+          sessionsByKey.delete(oldest);
+        }
+      } else {
+        sessionsByKey.delete(key);
+        sessionsByKey.set(key, state);
+      }
+      return state;
+    }
+    if (agent !== null && typeof agent === 'object') {
+      const ref = (agent.session && typeof agent.session === 'object')
+        ? agent.session
+        : (agent.conversation && typeof agent.conversation === 'object')
+          ? agent.conversation
+          : agent;
+      let state = sessionsByAgent.get(ref);
+      if (!state) {
+        state = createSessionAuth();
+        sessionsByAgent.set(ref, state);
+      }
+      return state;
+    }
+    return defaultSession;
+  };
+
+  const withSession = (exec, fn) => activeSession.run({ session: sessionOf(exec?.agent, exec), turnId: turnIdOf(exec) }, fn);
   const MANUAL_AUTH_PHRASE = '我允许';
   const normalizeAuthPhrase = (value) => String(value ?? '')
     .replace(/[\s"'“”‘’「」『』()（）.,，。!！?？、;；:：]/g, '');
   /**
    * The spoken fallback. The model calls computer_authorize only after the person explicitly says
    * the sentence; the phrase is verified here, not trusted from the tool description. Every guard
-   * below is deliberately a refusal, never an implicit allow.
+   * below is deliberately a refusal, never an implicit allow, and applies ONLY to the current
+   * conversation's permission state.
    */
-  const authorizeManual = (phrase) => {
-    if (store.armed === true) return '桌面控制已启用（本次会话已授权）。';
-    if (cardRejected) return '用户已经在授权卡上拒绝：本次会话不再接受口头授权，重启宿主后再试。';
+  const authorizeManual = (phrase, agent, exec) => {
+    const session = activeSession.getStore()?.session ?? sessionOf(agent, exec);
+    if (session.armed === true) {
+      store.armed = true;
+      return '当前会话桌面控制已启用。';
+    }
+    if (session.cardRejected) return '用户已经在授权卡上拒绝：当前会话不再接受口头授权；如需启用请再次发起操作并在重新弹出的授权卡上选择「允许」。';
     // A host with no question seam at all can be recognised before the first delivery attempt;
     // do not make the person trigger a refused action just to discover there is no card.
-    if (cardUnavailable !== true) {
+    if (session.cardUnavailable !== true) {
       const userQuestions = optional('userQuestions');
-      if (!userQuestions || typeof userQuestions.ask !== 'function') cardUnavailable = true;
+      if (!userQuestions || typeof userQuestions.ask !== 'function') session.cardUnavailable = true;
     }
     // continuedCard means the tool call timed out while the host kept the card answerable as
     // 'continued'. The person may be looking at a normal prompt, or at nothing at all; the exact
     // spoken sentence is the only way to tell. A later card answer becomes a new user message,
     // not a resolution of this rejected promise, so it cannot auto-revoke this arm.
-    if (cardUnavailable !== true && !continuedCard) {
-      return askInFlight !== null
+    if (session.cardUnavailable !== true && !session.continuedCard) {
+      return session.askInFlight !== null
         ? '授权卡正在等待回答或已给出结果：请以卡片为准；口头授权只在没有卡片时使用。'
         : '授权卡可用：请在卡片上选择「允许」；口头授权只在宿主无法弹出授权卡时使用。';
     }
     if (normalizeAuthPhrase(phrase) !== normalizeAuthPhrase(MANUAL_AUTH_PHRASE)) {
       return `口头授权需要用户明确说出「${MANUAL_AUTH_PHRASE}」，再把这句话原样传给 computer_authorize。`;
     }
+    session.armed = true;
+    session.deniedAt = 0;
+    session.deniedTurn = '';
+    session.deniedSignal = null;
     store.armed = true;
-    logger(continuedCard
-      ? '授权卡已超时但仍在输入框等待；用户口头授权后，桌面控制已启用（该卡之后若仍可回答，回答会作为新输入处理，本次口头授权不会自动撤销）'
-      : '桌面控制已由用户口头授权启用（宿主无法弹出授权卡）', 'warn');
-    return continuedCard
-      ? '桌面控制已启用：用户已明确口头授权。注意：那张超时卡之后若仍可回答，回答会作为新输入处理，本次授权不会自动撤销；需要撤销请重启宿主。停止仍用 Esc。'
-      : '桌面控制已启用：用户已明确口头授权，本次会话可以投递桌面动作。停止仍用 Esc。';
+    logger(session.continuedCard
+      ? '授权卡已超时但仍在输入框等待；用户口头授权后，当前会话桌面控制已启用（该卡之后若仍可回答，回答会作为新输入处理，本次口头授权不会自动撤销）'
+      : '当前会话桌面控制已由用户口头授权启用（宿主无法弹出授权卡）', 'warn');
+    return session.continuedCard
+      ? '当前会话桌面控制已启用：用户已明确口头授权。注意：那张超时卡之后若仍可回答，回答会作为新输入处理，本次授权不会自动撤销；换新对话将重新确认。停止仍用 Esc。'
+      : '当前会话桌面控制已启用：用户已明确口头授权，当前会话可以投递桌面动作。停止仍用 Esc。';
   };
   const ensureArmed = async (agent, signal) => {
-    if (store.armed === true) return true;
-    if (continuedCard) return false;
+    const scope = activeSession.getStore();
+    const session = scope?.session ?? sessionOf(agent);
+    const turn = scope?.turnId ?? '';
+    if (session.armed === true) {
+      store.armed = true;
+      return true;
+    }
+    if (session.continuedCard) {
+      store.armed = false;
+      return false;
+    }
     const userQuestions = optional('userQuestions');
     if (!userQuestions || typeof userQuestions.ask !== 'function') {
       // No question seam mounted: there is no channel through which the person can grant
       // permission. Fail closed — desktop control stays off and every delivery is refused at the
       // worker choke point. Observation remains available, and the spoken fallback can still arm
-      // this session if the person explicitly says the authorization sentence.
-      cardUnavailable = true;
+      // this conversation if the person explicitly says the authorization sentence.
+      session.cardUnavailable = true;
+      session.armed = false;
       store.armed = false;
-      logger('宿主未挂载 userQuestions 服务，无法弹出授权卡：桌面控制保持关闭（观察可用；用户可明确口头授权后启用）', 'warn');
+      logger('宿主未挂载 userQuestions 服务，无法弹出授权卡：当前会话桌面控制保持关闭（观察可用；用户可明确口头授权后启用）', 'warn');
       return false;
     }
-    if (askInFlight === null) {
-      // A settled REJECTION stays cached here on purpose: the person said no for this session, and
-      // re-asking on every delivery would be nagging. A fresh ask only happens after a host restart
-      // (new session) — or if the ask itself failed transiently (askInFlight reset to null above).
-      cardUnavailable = false;
-      cardRejected = false;
-      let asked;
-      try {
-        asked = Promise.resolve(userQuestions.ask({
-          questions: [{
-            id: 'desktop-control-permission',
-            question: '御屏请求控制这台电脑的桌面',
-            detail: '允许后，本次会话内模型可以读取窗口元素树并投递键盘/鼠标动作。停止靠 Esc；关机、注销、退出应用与破坏性删除始终硬拒。',
-            header: '桌面控制',
-            options: [
-              { label: '允许', description: '本会话允许模型操控这台电脑的桌面' },
-              { label: '拒绝', description: '本会话不启用桌面控制，只保留观察' },
-            ],
-            intent: { kind: 'approval', approve: '允许', reject: '拒绝' },
-          }],
-          ...(agent !== undefined ? { agent } : {}),
-          ...(signal !== undefined ? { signal } : {}),
-        }));
-      } catch (error) {
-        // A synchronous throw from ask() never becomes a rejected promise. Route it through the
-        // same no-card path; otherwise the spoken fallback would stay locked on such a host.
-        asked = Promise.reject(error);
-      }
-      askInFlight = asked.then((answer) => {
-        const picked = answer?.answers?.[0]?.selected?.[0] ?? answer?.answers?.[0]?.custom ?? '';
-        // An empty answer means no decision reached us (the card timed out or was dismissed
-        // without a choice); that is still a no-card outcome, so the spoken fallback may be used.
-        // Any other non-允许 answer is a refusal: the card is binary, so a custom negative answer
-        // must not leave the spoken path open.
-        cardUnavailable = picked === '';
-        cardRejected = picked !== '' && picked !== '允许';
-        store.armed = picked === '允许';
-        logger(store.armed
-          ? '桌面控制已获准（权限请求：允许）'
-          : `桌面控制未获准（权限请求：${picked || '无响应'}），投递类动作将被拒绝`, 'warn');
-        return store.armed;
-      }).catch((error) => {
-        const code = String(error?.code ?? '');
-        if (code === 'ASK_ABORTED') {
-          // The tool call died (host timeout or the model aborted) but the host keeps the card
-          // answerable as 'continued'. Mark that so the next delivery attempt does NOT stack a
-          // second card on top of the live one — it reports the standing card instead.
-          continuedCard = true;
-          cardUnavailable = false;
-          cardRejected = false;
-          logger('权限卡片仍在输入框等待回答（工具调用已超时；允许它即启用本会话桌面控制）', 'warn');
-        } else {
-          // No card reached the user: keep delivery closed, but remember that the spoken
-          // fallback is the remaining explicit path.
-          cardUnavailable = true;
-          cardRejected = false;
-          logger(`权限请求未能送达（保持未武装；用户可明确口头授权后启用）：${error?.message ?? error}`, 'warn');
-          askInFlight = null;   // transient failure: allow a retry on the next delivery attempt
-        }
-        return false;
-      });
+    if (session.askInFlight !== null) {
+      return session.askInFlight;
     }
-    return askInFlight;
+    // Suppress duplicate popups inside the SAME turn or rapid retry burst right after a rejection /
+    // dismissal, while allowing the card to pop up normally again when the user asks to control
+    // later in a new turn or after the brief cooldown expires.
+    if (session.deniedAt > 0) {
+      const sameTurn = (turn !== '' && session.deniedTurn === turn)
+        || (signal !== undefined && signal !== null && session.deniedSignal === signal);
+      const newTurn = turn !== '' && session.deniedTurn !== '' && session.deniedTurn !== turn;
+      const inCooldown = (Date.now() - session.deniedAt) < rejectCooldownMs;
+      if (sameTurn || (inCooldown && !newTurn)) {
+        store.armed = false;
+        return false;
+      }
+    }
+    session.cardUnavailable = false;
+    session.cardRejected = false;
+    let asked;
+    try {
+      asked = Promise.resolve(userQuestions.ask({
+        questions: [{
+          id: 'desktop-control-permission',
+          question: '御屏请求控制这台电脑的桌面',
+          detail: '允许后，仅在当前对话内允许模型读取窗口元素树并投递键盘/鼠标动作；换新对话会重新请求确认。若本次选择拒绝，稍后再次需要操控桌面时会重新弹出确认卡。停止靠 Esc；关机、注销、退出应用与破坏性删除始终硬拒。',
+          header: '桌面控制',
+          options: [
+            { label: '允许', description: '仅在当前对话允许模型操控这台电脑的桌面' },
+            { label: '拒绝', description: '暂不启用桌面控制，只保留观察（稍后需要时可重新授权）' },
+          ],
+          intent: { kind: 'approval', approve: '允许', reject: '拒绝' },
+        }],
+        ...(agent !== undefined ? { agent } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+      }));
+    } catch (error) {
+      // A synchronous throw from ask() never becomes a rejected promise. Route it through the
+      // same no-card path; otherwise the spoken fallback would stay locked on such a host.
+      asked = Promise.reject(error);
+    }
+    const pending = asked.then((answer) => {
+      const picked = answer?.answers?.[0]?.selected?.[0] ?? answer?.answers?.[0]?.custom ?? '';
+      // An empty answer means no decision reached us (the card timed out or was dismissed
+      // without a choice); that is still a no-card outcome, so the spoken fallback may be used.
+      // Any other non-允许 answer is a refusal: the card is binary, so a custom negative answer
+      // must not leave the spoken path open (the user can still re-authorize via a fresh card later).
+      session.cardUnavailable = picked === '';
+      session.cardRejected = picked !== '' && picked !== '允许';
+      session.armed = picked === '允许';
+      store.armed = picked === '允许';
+      if (session.armed) {
+        session.deniedAt = 0;
+        session.deniedTurn = '';
+        session.deniedSignal = null;
+      } else {
+        session.deniedAt = Date.now();
+        session.deniedTurn = turn;
+        session.deniedSignal = signal ?? null;
+      }
+      logger(session.armed
+        ? '当前会话桌面控制已获准（权限请求：允许）'
+        : `当前会话桌面控制未获准（权限请求：${picked || '无响应'}），本轮投递将被拒绝；稍后再次请求控制时会重新弹出授权卡`, 'warn');
+      return session.armed;
+    }).catch((error) => {
+      const code = String(error?.code ?? '');
+      if (code === 'ASK_ABORTED') {
+        // The tool call died (host timeout or the model aborted) but the host keeps the card
+        // answerable as 'continued'. Mark that so the next delivery attempt in THIS conversation
+        // does NOT stack a second card on top of the live one.
+        session.continuedCard = true;
+        session.cardUnavailable = false;
+        session.cardRejected = false;
+        store.armed = false;
+        logger('当前会话权限卡片仍在输入框等待回答（工具调用已超时；用户可口头说出「我允许」启用当前会话）', 'warn');
+      } else {
+        // No card reached the user: keep delivery closed, but remember that the spoken
+        // fallback is the remaining explicit path.
+        session.cardUnavailable = true;
+        session.cardRejected = false;
+        store.armed = false;
+        logger(`当前会话权限请求未能送达（保持未武装；用户可明确口头授权后启用）：${error?.message ?? error}`, 'warn');
+      }
+      return false;
+    }).finally(() => {
+      if (session.askInFlight === pending) session.askInFlight = null;
+    });
+    session.askInFlight = pending;
+    return pending;
   };
   const unregisterTools = registerTools(ctx, {
     worker,
@@ -450,12 +570,14 @@ export function apply(ctx, config = {}) {
     dataDir,
     owned,
     activity,
-    // The activation permission ask: delivery tools call this with exec.agent before their first
-    // mutating command (see the long comment above the definition).
+    // The per-conversation permission ask: delivery tools call this with exec.agent before their
+    // first mutating command in each conversation (see ensureArmed above).
     ensureArmed,
-    // The spoken fallback for hosts that cannot render the permission card. It refuses while a
-    // card is available, pending, rejected, or already answered; only the exact sentence works.
+    // The spoken fallback for hosts that cannot render the permission card. Scoped per conversation.
     authorizeManual,
+    // Binds every tool execution to its conversation's permission state so concurrent chats never
+    // cross-contaminate the worker choke point.
+    withSession,
     // The tool says "the run is over"; the overlay's owner decides what that looks like. The
     // reason distinguishes WHO ended it: an idle-timeout teardown (reason:'idle') is not the
     // model declaring completion — logging it as 模型宣告完成 misread a silent run as a done one.

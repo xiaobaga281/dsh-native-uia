@@ -21,13 +21,14 @@ function Ensure-Window($hwnd, $aeHint) {
   $script:W.winSeq += 1
   $id = 'w' + $script:W.winSeq
   $entry = @{
-    id        = $id
-    hwnd      = [int]$hwnd
-    pid       = [int]$cp.ProcessId
-    class     = [string]$cp.ClassName
-    revision  = 0
-    snapshots = New-Object System.Collections.Generic.List[object]
-    lastSeen  = (TickNow)
+    id         = $id
+    hwnd       = [int]$hwnd
+    pid        = [int]$cp.ProcessId
+    class      = [string]$cp.ClassName
+    revision   = 0
+    snapshots  = New-Object System.Collections.Generic.List[object]
+    orphanRefs = New-Object System.Collections.Generic.List[string]
+    lastSeen   = (TickNow)
   }
   $script:W.windows[$id] = $entry
   $script:W.winByHwnd[$hk] = $id
@@ -56,10 +57,21 @@ function Is-PidHigherPrivilege($pidVal) {
   if ($p -le 0) { return $false }
   if ($null -eq ('Native' -as [type])) { return $false }
   $k = [string]$p
-  if ($script:W.elevatedPids.ContainsKey($k)) { return [bool]$script:W.elevatedPids[$k] }
+  $now = TickNow
+  $atMap = if ($script:W.ContainsKey('elevatedPidsAt') -and $null -ne $script:W.elevatedPidsAt) { $script:W.elevatedPidsAt } else { $null }
+  if ($script:W.elevatedPids.ContainsKey($k)) {
+    if ($null -eq $atMap -or -not $atMap.ContainsKey($k) -or (($now - [Int64]$atMap[$k]) -lt 600000000L)) {
+      return [bool]$script:W.elevatedPids[$k]
+    }
+  }
   $res = $false
   try { $res = [bool][Native]::IsHigherPrivilegeThanSelf($p) } catch { $res = $false }
+  if ($script:W.elevatedPids.Count -ge 256) {
+    $script:W.elevatedPids.Clear()
+    if ($null -ne $atMap) { $atMap.Clear() }
+  }
   $script:W.elevatedPids[$k] = $res
+  if ($null -ne $atMap) { $atMap[$k] = $now }
   return $res
 }
 
@@ -220,16 +232,73 @@ function New-Ref($entry, $ae, $cp, $node) {
   }
   $script:W.refs[$ref] = $re
   $script:W.refOrder.Add($ref)
-  $script:W.totalRefs += 1
-  if ($entry.snapshots.Count -gt 0) {
-    $entry.snapshots[$entry.snapshots.Count - 1].refs.Add($ref)
+  $script:W.totalRefs = $script:W.refs.Count
+  if ($null -ne $entry.snapshots -and $entry.snapshots.Count -gt 0) {
+    $entry.snapshots[$entry.snapshots.Count - 1].refs.Add($ref) | Out-Null
+  } else {
+    # Track refs minted outside a snapshot (e.g. find_text or commit_batch by-steps on a window
+    # that has never been snapshotted) so Evict-ForReservation and Remove-Window can reclaim them
+    # instead of leaking orphan AutomationElement wrappers forever.
+    if (-not $entry.ContainsKey('orphanRefs') -or $null -eq $entry['orphanRefs']) {
+      $entry['orphanRefs'] = New-Object System.Collections.Generic.List[string]
+    }
+    $entry['orphanRefs'].Add($ref) | Out-Null
   }
   return $re
 }
 
-function Evict-ForReservation($needed) {
+function Test-WindowAlive($entry) {
+  if ($null -eq $entry) { return $false }
+  $h = [int64]$entry.hwnd
+  if ($h -le 0) { return $false }
+  if ($null -ne ('Native' -as [type]) -and $null -ne ([Native].GetMethod('IsWindow'))) {
+    try { return [bool][Native]::IsWindow([IntPtr]$h) } catch { return $true }
+  }
+  return $true
+}
+
+function Compact-RefOrder {
+  if ($null -eq $script:W.refOrder) { return }
+  if ($script:W.refOrder.Count -eq $script:W.refs.Count) {
+    $script:W.totalRefs = $script:W.refs.Count
+    return
+  }
+  $kept = New-Object System.Collections.Generic.List[string] ($script:W.refs.Count)
+  foreach ($rk in $script:W.refOrder) {
+    if (-not [string]::IsNullOrEmpty([string]$rk) -and $script:W.refs.ContainsKey($rk)) {
+      $kept.Add($rk) | Out-Null
+    }
+  }
+  $script:W.refOrder = $kept
+  $script:W.totalRefs = $script:W.refs.Count
+}
+
+function Prune-DeadWindows([string]$keepWindowId = '') {
+  $pruned = 0
+  foreach ($wid in @($script:W.windows.Keys)) {
+    if ($keepWindowId -ne '' -and $wid -eq $keepWindowId) { continue }
+    $e = $script:W.windows[$wid]
+    if ($null -eq $e) { continue }
+    if (-not (Test-WindowAlive $e)) {
+      Remove-Window $e
+      $pruned += 1
+    }
+  }
+  return $pruned
+}
+
+function Evict-ForReservation($needed, [string]$keepWindowId = '') {
   $evicted = @()
+  $anyRemoved = $false
   $guard = 0
+  # Tier 1: reclaim refs owned by windows that are already closed before touching live snapshots.
+  if ($script:W.totalRefs + $needed -gt $script:W.maxRefs) {
+    $deadCount = Prune-DeadWindows $keepWindowId
+    if ($deadCount -gt 0) {
+      $evicted += @{ reason = 'dead_windows'; windows = $deadCount }
+    }
+  }
+  # Tier 2: evict the oldest superseded snapshot across windows that hold more than one snapshot.
   while ($script:W.totalRefs + $needed -gt $script:W.maxRefs -and $guard -lt 400) {
     $guard += 1
     $victim = $null; $victimWin = $null
@@ -253,16 +322,83 @@ function Evict-ForReservation($needed) {
         # it — a guaranteed-failing call that misled readers into seeing resource release. The
         # wrappers are reclaimed by GC; dropping the last reference is the cleanup.
         $r.ae = $null
+        $r.patCache = $null
         $script:W.refs.Remove($rk) | Out-Null
+        $anyRemoved = $true
       }
-      $i = $script:W.refOrder.IndexOf($rk)
-      if ($i -ge 0) { $script:W.refOrder.RemoveAt($i) }
     }
     $victimWin.snapshots.RemoveAt(0)
-    $script:W.totalRefs -= $count
+    $script:W.totalRefs = $script:W.refs.Count
     $script:W.stats.evictions += 1
     $evicted += @{ windowId = $victimWin.id; revision = $victim.revision; refs = $count }
   }
+  # Tier 3: evict oldest orphan refs (minted by commit_batch by-steps or find_text outside a
+  # snapshot) from other windows first, then from the active window if still over ceiling.
+  if ($script:W.totalRefs + $needed -gt $script:W.maxRefs) {
+    $passIds = New-Object System.Collections.Generic.List[string]
+    foreach ($wid in @($script:W.windows.Keys)) {
+      if ($wid -ne $keepWindowId) { $passIds.Add($wid) | Out-Null }
+    }
+    if ($keepWindowId -ne '' -and $script:W.windows.ContainsKey($keepWindowId)) {
+      $passIds.Add($keepWindowId) | Out-Null
+    }
+    foreach ($wid in $passIds) {
+      if ($script:W.totalRefs + $needed -le $script:W.maxRefs) { break }
+      $e = $script:W.windows[$wid]
+      if ($null -eq $e -or -not $e.ContainsKey('orphanRefs') -or $null -eq $e['orphanRefs'] -or $e['orphanRefs'].Count -eq 0) { continue }
+      $orph = $e['orphanRefs']
+      $excess = ($script:W.totalRefs + $needed) - $script:W.maxRefs
+      $take = [Math]::Min($orph.Count, $excess)
+      if ($take -le 0) { continue }
+      for ($oi = 0; $oi -lt $take; $oi++) {
+        $rk = $orph[$oi]
+        if ([string]::IsNullOrEmpty([string]$rk)) { continue }
+        $r = $null
+        if ($script:W.refs.ContainsKey($rk)) { $r = $script:W.refs[$rk] }
+        if ($null -ne $r) {
+          $r.ae = $null
+          $r.patCache = $null
+          $script:W.refs.Remove($rk) | Out-Null
+          $anyRemoved = $true
+        }
+      }
+      $orph.RemoveRange(0, $take)
+      $script:W.totalRefs = $script:W.refs.Count
+      $script:W.stats.evictions += 1
+      $evicted += @{ windowId = $e.id; reason = 'orphan_refs'; refs = $take }
+    }
+  }
+  # Tier 4: hard ceiling guard across many live windows -- evict the oldest inactive window's
+  # sole remaining snapshot (never touching $keepWindowId) so totalRefs cannot escape maxRefs.
+  while ($script:W.totalRefs + $needed -gt $script:W.maxRefs -and $guard -lt 800) {
+    $guard += 1
+    $victim = $null; $victimWin = $null
+    foreach ($wid in @($script:W.windows.Keys)) {
+      if ($keepWindowId -ne '' -and $wid -eq $keepWindowId) { continue }
+      $e = $script:W.windows[$wid]
+      if ($null -eq $e.snapshots -or $e.snapshots.Count -eq 0) { continue }
+      $cand = $e.snapshots[0]
+      if ($null -eq $victim -or $cand.createdTick -lt $victim.createdTick) { $victim = $cand; $victimWin = $e }
+    }
+    if ($null -eq $victim) { break }
+    $count = $victim.refs.Count
+    foreach ($rk in $victim.refs) {
+      if ([string]::IsNullOrEmpty([string]$rk)) { continue }
+      $r = $null
+      if ($script:W.refs.ContainsKey($rk)) { $r = $script:W.refs[$rk] }
+      if ($null -ne $r) {
+        $r.ae = $null
+        $r.patCache = $null
+        $script:W.refs.Remove($rk) | Out-Null
+        $anyRemoved = $true
+      }
+    }
+    $victimWin.snapshots.RemoveAt(0)
+    $script:W.totalRefs = $script:W.refs.Count
+    $script:W.stats.evictions += 1
+    $evicted += @{ windowId = $victimWin.id; revision = $victim.revision; refs = $count; reason = 'inactive_window' }
+  }
+  if ($anyRemoved) { Compact-RefOrder }
   return ,$evicted
 }
 

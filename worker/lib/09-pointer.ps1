@@ -523,8 +523,6 @@ function Cmd-PointerDrag($A) {
   }
 }
 
-# Read-only: where is the caret / the keyboard focus right now, for an element the caller already
-# has a ref for. This is the instrument that turns "an event was queued" into "the click landed".
 # Named-key -> virtual-key-code table for the physical keyboard channel (Cmd-Key). Letters and digits
 # are resolved by ASCII in Resolve-KeyVk; this table covers the rest.
 $script:VK = @{

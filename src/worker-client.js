@@ -60,7 +60,7 @@ const ACTION_COMMANDS = new Set([
  * on the ring. Internal probes are not observations and must stay silent here.
  */
 const OBSERVE_COMMANDS = new Set([
-  'list_windows', 'system_tree', 'snapshot', 'describe', 'capture', 'ocr', 'wait', 'prepare_batch',
+  'list_windows', 'system_tree', 'snapshot', 'describe', 'capture', 'capture_screen', 'ocr', 'wait', 'prepare_batch',
   // A text search is a pure read of the tree — observation, exactly like a snapshot.
   'find_text',
   // Resolving (or waiting for) a window only reads the desktop window list.
@@ -81,6 +81,7 @@ export class CuaWorker {
   pending = new Map();
   buffer = '';
   stderrTail = '';
+  inFlightActions = 0;
   stats = { started: 0, requests: 0, timeouts: 0, refused: 0, noise: 0, halted: 0, readOnlyRefused: 0 };
 
   constructor({ script, onEvent, logger, halt, busy, onActionStart, onObserve, readOnly, disarmed }) {
@@ -94,9 +95,9 @@ export class CuaWorker {
     // Fixed for the session's lifetime: the flag is read once from the env at activation (Store)
     // and wired in by index.js, so a plain boolean is enough — unlike halt it needs no callback.
     this.readOnly = readOnly === true;
-    // The activation permission gate. A callback, not a boolean, because unlike read-only this
-    // decision can change during the session (the panel can re-ask); the choke point reads it at
-    // call time so a re-arm applies to the very next command.
+    // The session permission gate. A callback, not a boolean, because unlike read-only this
+    // decision can flip from disarmed to armed during the session (via the approval card or
+    // computer_authorize); the choke point reads it at call time so arming applies immediately.
     this.disarmed = disarmed ?? (() => false);
   }
 
@@ -137,7 +138,10 @@ export class CuaWorker {
     this.proc = null;
     const stderr = this.stderrTail.trim();
     const detail = stderr === '' ? reason : `${reason}; stderr: ${stderr.slice(-600)}`;
-    for (const [, entry] of this.pending) entry.reject(new WorkerDeadError(detail));
+    for (const [, entry] of this.pending) {
+      clearTimeout(entry.timer);
+      entry.reject(new WorkerDeadError(detail));
+    }
     this.pending.clear();
     this.onEvent('worker', { epoch: this.epoch, started: false, reason: detail });
   }
@@ -199,7 +203,7 @@ export class CuaWorker {
         this.stats.halted++;
         throw new HaltedError(message);
       }
-      this.busy?.(true);
+      if (++this.inFlightActions === 1) this.busy?.(true);
       try {
         this.onActionStart?.(cmd);
       } catch {
@@ -252,7 +256,8 @@ export class CuaWorker {
     try {
       return await promise;
     } finally {
-      this.busy?.(false);
+      this.inFlightActions = Math.max(0, this.inFlightActions - 1);
+      if (this.inFlightActions === 0) this.busy?.(false);
     }
   }
 

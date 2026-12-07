@@ -48,6 +48,12 @@ const dispose = registerTools(
           if (args?.ref === 'e_danger') return { ref: 'e_danger', windowId: 'w1', name: 'Shut down', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 10, y: 10, w: 40, h: 20 } };
           return { ref: args?.ref ?? 'e1', windowId: 'w1', name: 'OK', controlType: 'Button', availablePatterns: ['Invoke'], rect: { x: 10, y: 10, w: 40, h: 20 } };
         }
+        if (cmd === 'prepare_batch') {
+          return { allResolved: true, revision: 1, descriptors: [{ index: 0, ref: 'e1', windowId: 'w1', name: 'OK', controlType: 'Button', automationId: 'okBtn', availablePatterns: ['Invoke'], ownerWindow: { windowId: 'w1', appName: 'notepad', title: 'Notepad', class: 'Notepad' } }] };
+        }
+        if (cmd === 'commit_batch') {
+          return { stoppedAt: null, status: 'ok', performedCount: 1, results: [{ index: 0, ref: 'e1', action: 'invoke', status: 'passed', performed: true, ms: 2 }] };
+        }
         return { ms: 1, clicks: 3, atCursor: { x: 20, y: 20 }, under: { title: 'Notepad' }, hover: { title: 'Notepad' } };
       },
     },
@@ -100,4 +106,15 @@ if (actsAfter !== actsBefore || !/已拦截|策略禁止/.test(String(refused)))
   console.error(`background ref click bypassed policy guard: acts=${actsBefore}->${actsAfter} reply=${refused}`);
   process.exit(1);
 }
-console.log(`${names.length}/${EXPECTED.length} tools registered, module graph loads, pointer ESM+policy verified, dispose=${disposed}`);
+// Real ESM execution of ref-based computer_run recipe saving (catches missing recipeBy binding).
+const runReply = await byName.get('computer_run').execute({
+  windowId: 'w1',
+  goal: 'esm-ref-recipe',
+  steps: [{ ref: 'e1', action: 'invoke' }],
+  saveRecipe: true,
+}, { signal: undefined });
+if (!/已存配方：/.test(String(runReply))) {
+  console.error(`ref-based computer_run failed to save recipe in real ESM: ${runReply}`);
+  process.exit(1);
+}
+console.log(`${names.length}/${EXPECTED.length} tools registered, module graph loads, pointer ESM+policy + ref recipe verified, dispose=${disposed}`);

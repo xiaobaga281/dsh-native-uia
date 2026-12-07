@@ -131,7 +131,14 @@ export class Dashboard {
           json(res, 403, { ok: false, error: `missing required ${API_HEADER}: 1 header` }, cors);
           return;
         }
-        const body = JSON.parse((await this.#readBody(req)) || '{}');
+        let body;
+        try {
+          body = JSON.parse((await this.#readBody(req)) || '{}');
+        } catch (parseErr) {
+          const status = parseErr?.message === 'body too large' ? 413 : 400;
+          json(res, status, { ok: false, error: status === 413 ? 'body too large' : 'invalid JSON body' }, cors);
+          return;
+        }
         const outcome = await this.commands.action(body);
         json(res, outcome.ok === false ? 400 : 200, outcome, cors);
         return;

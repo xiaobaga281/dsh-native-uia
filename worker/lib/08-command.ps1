@@ -113,6 +113,7 @@ function Cmd-ListWindows($A) {
     $info['isMinimized'] = $iconic
     $out.Add($info) | Out-Null
   }
+  [void](Prune-DeadWindows)
   return [ordered]@{ windows = $out; count = $out.Count; totalRefs = $script:W.totalRefs; screens = $screens }
 }
 
@@ -589,6 +590,14 @@ function Cmd-CommitBatch($A) {
   }
   $wantRev = [int]$givenRev
   $batchWid = StrArg $A 'windowId' ''
+  # Reserve ref slots for by-steps (which mint temporary refs in phase 1) so repeated replays
+  # never grow the ref table past maxRefs. Ref-based steps reuse existing refs and need 0 slots.
+  $needByRefs = 0
+  foreach ($raw0 in $steps) {
+    $sd0 = Dict $raw0
+    if ($null -ne $sd0 -and [string]$sd0.Item('ref') -eq '') { $needByRefs += 1 }
+  }
+  if ($needByRefs -gt 0) { [void](Evict-ForReservation $needByRefs $batchWid) }
   # phase 1: resolve every step, perform nothing
   $plan = New-Object System.Collections.Generic.List[object]
   $i = -1
@@ -1389,6 +1398,7 @@ function Cmd-FindText($A) {
     $reWithin = Resolve-Ref $within $null
     $ae = $reWithin.ae
   }
+  [void](Evict-ForReservation $max $entry.id)
   # ---- cached scan: Activate a PRIVATE request (same property/pattern shape as the snapshot
   # request, incl. pattern availability + RuntimeId), so FindAll returns elements that already
   # carry their cache and the per-element loop reads $c.Cached with no per-node round-trips
@@ -1803,10 +1813,14 @@ function Cmd-Launch($A) {
   # window as foreign and it must be closed explicitly. Only a brand-new owner pid is claimed.
   $ownerPid = [int]$foundEntry.pid
   $claimPid = if ($foundPidNew) { $ownerPid } else { $launchedPid }
+  $isNewWindow = ($matchedBy -eq 'launched-pid' -or $matchedBy -eq 'new-pid-handoff' -or $matchedBy -eq 'new-hwnd')
   return [ordered]@{
     pid         = $claimPid
     ownerPid    = $ownerPid
     windowId    = $foundEntry.id
+    hwnd        = [int]$foundEntry.hwnd
+    appName     = (ProcNameOf $ownerPid)
+    isNewWindow = [bool]$isNewWindow
     title       = (TruncStr ([string]$cp2.Name) 200)
     class       = [string]$cp2.ClassName
     appearedMs  = [Math]::Round((MsFrom $st), 1)
@@ -1819,22 +1833,35 @@ function Cmd-Launch($A) {
 }
 
 function Remove-Window($entry) {
-  $refs = @()
-  foreach ($snap in $entry.snapshots) { $refs += $snap.refs }
+  $refs = New-Object System.Collections.Generic.List[string]
+  if ($null -ne $entry.snapshots) {
+    foreach ($snap in $entry.snapshots) {
+      if ($null -ne $snap -and $null -ne $snap.refs) {
+        foreach ($rk0 in $snap.refs) { $refs.Add([string]$rk0) | Out-Null }
+      }
+    }
+    $entry.snapshots.Clear()
+  }
+  if ($entry.ContainsKey('orphanRefs') -and $null -ne $entry['orphanRefs']) {
+    foreach ($rk0 in $entry['orphanRefs']) { $refs.Add([string]$rk0) | Out-Null }
+    $entry['orphanRefs'].Clear()
+  }
+  $anyRemoved = $false
   foreach ($rk in $refs) {
-    $r = $script:W.refs.Item($rk)
+    if ([string]::IsNullOrEmpty($rk)) { continue }
+    $r = $null
+    if ($script:W.refs.ContainsKey($rk)) { $r = $script:W.refs[$rk] }
     if ($null -ne $r) {
       # No Marshal.ReleaseComObject here: managed UIA elements are not COM objects
       # (IsComObject(AutomationElement::RootElement) is False), so the call always threw and an
       # empty catch swallowed it. GC reclaims the wrappers once the last reference drops.
       $r.ae = $null
+      $r.patCache = $null
       $script:W.refs.Remove($rk) | Out-Null
+      $anyRemoved = $true
     }
-    $i = $script:W.refOrder.IndexOf($rk)
-    if ($i -ge 0) { $script:W.refOrder.RemoveAt($i) }
-    $script:W.totalRefs -= 1
   }
-  $entry.snapshots.Clear()
+  if ($anyRemoved) { Compact-RefOrder } else { $script:W.totalRefs = $script:W.refs.Count }
   $script:W.winByHwnd.Remove([string]$entry.hwnd) | Out-Null
   $script:W.windows.Remove($entry.id) | Out-Null
 }

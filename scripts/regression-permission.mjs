@@ -24,7 +24,7 @@ function test(name, fn) {
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-function boot(userQuestions) {
+function boot(userQuestions, config = {}) {
   const tools = new Map();
   const dataDir = mkdtempSync(join(tmpdir(), 'dsh-uia-permission-'));
   const ctx = {
@@ -42,12 +42,17 @@ function boot(userQuestions) {
     // tools are registered before the effect, which is all this test needs.
     effect: () => () => {},
   };
-  apply(ctx, { dataDir, dashboardPort: 0 });
+  apply(ctx, { dataDir, dashboardPort: 0, ...config });
+  const defaultAgent = { sessionId: 'session-default' };
   return {
-    call(name, args) {
+    call(name, args, execOverride = {}) {
       const tool = tools.get(name);
       assert(tool, `tool ${name} was not registered`);
-      return tool.execute(args, { agent: {}, signal: new AbortController().signal });
+      return tool.execute(args, {
+        agent: defaultAgent,
+        signal: new AbortController().signal,
+        ...execOverride,
+      });
     },
     cleanup() {
       rmSync(dataDir, { recursive: true, force: true });
@@ -153,6 +158,144 @@ test('a synchronous ask failure is a no-card outcome; the sentence arms it', asy
   try {
     assert.equal(await gate.call('computer_launch', { app: 'notepad' }), DISARMED_MSG);
     assert.match(await gate.call('computer_authorize', { phrase: '我允许' }), /已启用/);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('disarmed pointer/keyboard/clipboard delivery tools return DISARMED_MSG cleanly without spawning worker', async () => {
+  const gate = boot({
+    ask: async () => ({ answers: [{ selected: ['拒绝'] }] }),
+  });
+  try {
+    assert.equal(await gate.call('computer_click', { windowId: 'w1', x: 10, y: 10 }), DISARMED_MSG);
+    assert.equal(await gate.call('computer_type', { text: 'hello' }), DISARMED_MSG);
+    assert.equal(await gate.call('computer_key', { keys: 'enter' }), DISARMED_MSG);
+    assert.equal(await gate.call('computer_mouse', { action: 'position' }), DISARMED_MSG);
+    assert.equal(await gate.call('computer_clipboard', { op: 'write', text: 'abc' }), DISARMED_MSG);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('switching to a new conversation re-asks instead of inheriting allow or reject from an earlier conversation', async () => {
+  const askedFor = [];
+  const gate = boot({
+    ask: async ({ agent }) => {
+      askedFor.push(agent.sessionId);
+      if (agent.sessionId === 'conv-A') return { answers: [{ selected: ['允许'] }] };
+      if (agent.sessionId === 'conv-B') return { answers: [{ selected: ['拒绝'] }] };
+      return { answers: [{ selected: ['允许'] }] };
+    },
+  });
+  try {
+    const convA = { agent: { sessionId: 'conv-A' } };
+    const convB = { agent: { sessionId: 'conv-B' } };
+    const convC = { agent: { sessionId: 'conv-C' } };
+    // Conversation A allows once and stays armed without re-asking
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convA), /不在当前窗口列表/);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convA), /不在当前窗口列表/);
+    assert.deepEqual(askedFor, ['conv-A']);
+    // Conversation B does NOT inherit A's allow; it asks fresh and rejects
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, convB), DISARMED_MSG);
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, convB), DISARMED_MSG);
+    assert.match(await gate.call('computer_authorize', { phrase: '我允许' }, convB), /已经在授权卡上拒绝/);
+    assert.deepEqual(askedFor, ['conv-A', 'conv-B']);
+    // Conversation C does NOT inherit B's reject; it asks fresh and allows
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convC), /不在当前窗口列表/);
+    assert.deepEqual(askedFor, ['conv-A', 'conv-B', 'conv-C']);
+    // Conversation A is still armed without re-asking
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convA), /不在当前窗口列表/);
+    assert.deepEqual(askedFor, ['conv-A', 'conv-B', 'conv-C']);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('distinct agent objects without sessionId stay isolated via WeakMap identity', async () => {
+  let asks = 0;
+  const agent1 = { id: 'default' };
+  const agent2 = { id: 'default' };
+  const gate = boot({
+    ask: async ({ agent }) => {
+      asks += 1;
+      return { answers: [{ selected: [agent === agent1 ? '允许' : '拒绝'] }] };
+    },
+  });
+  try {
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, { agent: agent1 }), /不在当前窗口列表/);
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, { agent: agent1 }), /不在当前窗口列表/);
+    assert.equal(asks, 1);
+    // Distinct agent instance with the same generic template id still gets its own prompt
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, { agent: agent2 }), DISARMED_MSG);
+    assert.equal(asks, 2);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('spoken computer_authorize arms ONLY the calling conversation', async () => {
+  const gate = boot(undefined);
+  const convA = { agent: { sessionId: 'spoken-A' } };
+  const convB = { agent: { sessionId: 'spoken-B' } };
+  try {
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, convA), DISARMED_MSG);
+    assert.match(await gate.call('computer_authorize', { phrase: '我允许' }, convA), /已启用/);
+    // convA is armed, convB stays disarmed
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, convA), /不在当前窗口列表/);
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, convB), DISARMED_MSG);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('after rejecting in a conversation, a later request re-prompts and can arm cleanly (while immediate burst does not nag)', async () => {
+  let asks = 0;
+  const gate = boot({
+    ask: async () => {
+      asks += 1;
+      // 1st prompt: user rejects; 2nd prompt later: user approves
+      return { answers: [{ selected: [asks === 1 ? '拒绝' : '允许'] }] };
+    },
+  }, { rejectCooldownMs: 30 });
+  try {
+    // 1st ask -> rejected
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }), DISARMED_MSG);
+    assert.equal(asks, 1);
+    // Immediate retry within cooldown -> suppressed, no nagging popup
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }), DISARMED_MSG);
+    assert.equal(asks, 1);
+    // Spoken fallback still stays locked while the card is available
+    assert.match(await gate.call('computer_authorize', { phrase: '我允许' }), /已经在授权卡上拒绝/);
+    // Later in the SAME conversation (cooldown elapsed) -> card pops up cleanly again and user approves!
+    await new Promise((r) => setTimeout(r, 45));
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    assert.equal(asks, 2);
+    // Once approved, subsequent calls in the same conversation do NOT re-prompt
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }), /不在当前窗口列表/);
+    assert.equal(asks, 2);
+  } finally {
+    gate.cleanup();
+  }
+});
+
+test('a new turnId in the same conversation re-prompts immediately after an earlier rejection, while same turnId never nags', async () => {
+  let asks = 0;
+  const gate = boot({
+    ask: async () => {
+      asks += 1;
+      return { answers: [{ selected: [asks === 1 ? '拒绝' : '允许'] }] };
+    },
+  }, { rejectCooldownMs: 60000 });
+  try {
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, { turnId: 'turn-1' }), DISARMED_MSG);
+    assert.equal(asks, 1);
+    // Same turnId: suppressed (even if model retries)
+    assert.equal(await gate.call('computer_launch', { app: 'notepad' }, { turnId: 'turn-1' }), DISARMED_MSG);
+    assert.equal(asks, 1);
+    // User sends a new turn asking to control: re-prompts IMMEDIATELY without waiting for cooldown
+    assert.match(await gate.call('computer_window', { windowId: 'missing', action: 'activate' }, { turnId: 'turn-2' }), /不在当前窗口列表/);
+    assert.equal(asks, 2);
   } finally {
     gate.cleanup();
   }

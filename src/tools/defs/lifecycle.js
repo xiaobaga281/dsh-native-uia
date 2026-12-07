@@ -13,6 +13,17 @@ export function registerLifecycle(d) {
   // Keep this indentation: scripts/verify.mjs matches the concatenated source assembled by
   // scripts/lib/sources.mjs, so changing the block shape can break a gate anchor.
 
+  const NEW_WINDOW_MATCHES = new Set(['new-window', 'launched-pid', 'new-pid-handoff', 'new-hwnd']);
+  const rememberWindow = (entry, setTarget = true) => {
+    if (!entry?.windowId) return;
+    const byId = new Map((store.windows ?? []).map((w) => [String(w.windowId), w]));
+    const prev = byId.get(String(entry.windowId)) ?? {};
+    const merged = { ...prev, ...entry, windowId: String(entry.windowId) };
+    byId.set(merged.windowId, merged);
+    store.setWindows([...byId.values()]);
+    if (setTarget) store.setTarget(merged);
+  };
+
   d.disposers.push(register(defineTool({
     name: 'computer_launch',
     description: 'Start an application and wait until its window appears (polled). Returns its windowId.',
@@ -51,6 +62,7 @@ export function registerLifecycle(d) {
             const win = await worker.call('resolve_window', { title: leaf, timeoutMs: 3000 }, { timeoutMs: 12000 });
             if (win?.windowId) {
               owned.set(`${worker.epoch}:${win.windowId}`, { hwnd: win.hwnd, pid: win.pid });
+              rememberWindow(win);
               store.step({ label: `启动 ${str(args.app, 24)}`, kind: 'lifecycle', status: 'passed', ms: win.appearedMs ?? 0, detail: `pid=${win.pid} window=${win.windowId}（launch 等待超时后补查确认）` });
               return `已启动 ${args.app}：pid=${win.pid} windowId=${win.windowId}（launch 等待超时，经 resolve_window 补查确认窗口已出现并认领）`;
             }
@@ -58,12 +70,23 @@ export function registerLifecycle(d) {
         }
         throw error;
       }
-      // Close authority is claimed per window identity inside one worker session.
-      // A Win11 store app can fold a new document into a window the user already
-      // owns under the same process, so a pid-keyed claim would hand the model
-      // permission to close unrelated user documents.
-      if (result.matchedBy === 'new-window' && result.windowId !== undefined) {
+      // Close authority is claimed per window identity inside one worker session, and ONLY when
+      // launch actually created a new window (launched-pid / new-pid-handoff / new-hwnd).
+      // A Win11 store app can fold a new document into an existing user window under the same
+      // process (title-change-handoff / title-hint-reuse), so those are never claimed.
+      const isNewWindow = result.isNewWindow === true || NEW_WINDOW_MATCHES.has(result.matchedBy);
+      if (isNewWindow && result.windowId !== undefined) {
         owned.set(`${worker.epoch}:${result.windowId}`, { hwnd: result.hwnd, pid: result.ownerPid ?? result.pid });
+      }
+      if (result.windowId !== undefined) {
+        rememberWindow({
+          windowId: result.windowId,
+          hwnd: result.hwnd,
+          pid: result.ownerPid ?? result.pid,
+          appName: result.appName ?? '',
+          title: result.title ?? '',
+          class: result.class ?? '',
+        });
       }
       store.step({ label: `启动 ${str(args.app, 24)}`, kind: 'lifecycle', status: 'passed', ms: result.appearedMs, detail: `pid=${result.pid} window=${result.windowId}` });
       return `已启动 ${args.app}：pid=${result.pid} windowId=${result.windowId} 窗口出现耗时=${result.appearedMs}ms`;
@@ -90,7 +113,7 @@ export function registerLifecycle(d) {
       // A mistyped/stale windowId is a parameter error, not a policy refusal: windowOf returning
       // null made ownedNow false and classifyClose wrapped "no such window" as 退出应用程序 — the
       // model read a permission problem where the real answer is "get a valid id first", and the
-      // control page got a non-policy block row. Split the two cases before classifying.
+      // block log recorded a non-policy refusal. Split the two cases before classifying.
       if (win === null) {
         return `windowId ${args.windowId} 不在当前窗口列表里——先 computer_windows 拿有效 id（窗口是刚启动或改过标题的话，用 computer_resolve_window 重新解析）。`;
       }
@@ -104,7 +127,25 @@ export function registerLifecycle(d) {
         return refuse(outcome, { tool: 'computer_close', windowId: args.windowId, window: win }) + note;
       }
       const result = await worker.call('close_window', { windowId: args.windowId });
-      store.step({ label: `关闭窗口 ${args.windowId}`, kind: 'lifecycle', status: 'passed', ms: result.ms, detail: result.method });
+      const ms = result.waitedMs ?? result.ms;
+      if (result.closed === false) {
+        const dialogs = Array.isArray(result.dialogs) ? result.dialogs : [];
+        for (const dlg of dialogs) rememberWindow(dlg, false);
+        const dlgText = dialogs.length > 0
+          ? `；弹出阻塞对话框：${dialogs.map((d0) => `${d0.windowId} "${str(d0.title || d0.class, 40)}"`).join('、')}（请先用 computer_find_text / computer_act 处理，worker 不会替你点击保存/放弃）`
+          : '';
+        const detail = result.detail ? `（${result.detail}）` : '';
+        store.step({ label: `关闭窗口 ${args.windowId} 未关闭`, kind: 'lifecycle', status: 'failed', ms, detail: result.detail ?? result.method });
+        return `窗口 ${args.windowId} 未关闭（方式 ${result.method ?? 'WM_CLOSE'}）${detail}${dlgText}`;
+      }
+      owned.delete(`${worker.epoch}:${args.windowId}`);
+      if (Array.isArray(store.windows)) {
+        store.setWindows(store.windows.filter((w) => String(w?.windowId) !== String(args.windowId)));
+      }
+      if (store.target && String(store.target.windowId) === String(args.windowId)) {
+        store.setTarget(null);
+      }
+      store.step({ label: `关闭窗口 ${args.windowId}`, kind: 'lifecycle', status: 'passed', ms, detail: result.method });
       return `已关闭窗口 ${args.windowId}，方式 ${result.method ?? 'WM_CLOSE'}`;
     },
   })));

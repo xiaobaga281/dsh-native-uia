@@ -45,7 +45,10 @@ function Esc([string]$s) {
     } else {
       $key = [string]$code
       $rep = $script:escCache.Item($key)
-      if ($null -eq $rep) { $rep = '\u' + $code.ToString('x4'); $script:escCache[$key] = $rep }
+      if ($null -eq $rep) {
+        $rep = '\u' + $code.ToString('x4')
+        if ($script:escCache.Count -lt 4096) { $script:escCache[$key] = $rep }
+      }
       [void]$sb.Append($rep)
     }
   }

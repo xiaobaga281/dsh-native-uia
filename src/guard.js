@@ -76,23 +76,30 @@ function verdictFor(category) {
   return denied(category);
 }
 
-// A raw hotkey has no element descriptor to feed the name table, so the two combos that end an
-// app or lock the session are matched on the combo text itself. Everything else falls through to
-// the same categoryOf hay pipeline (SHUTDOWN/EXIT/DELETE never match an ordinary combo like
-// ctrl+c, so it stays allowed). The refusal wording stays in CATEGORIES instead of being
-// hand-written inside the tool: guard.js is the only policy decision point.
-const KEY_LOCK = /(?:^|\+)win\+l(?:\+|$)/;
-const KEY_EXIT = /(?:^|\+)alt\+f4(?:\+|$)/;
+const KEY_MOD_ALIAS = {
+  lwin: 'win', rwin: 'win', winleft: 'win', winright: 'win', meta: 'win', super: 'win', cmd: 'win',
+  lalt: 'alt', ralt: 'alt', altright: 'alt', option: 'alt',
+  lctrl: 'ctrl', rctrl: 'ctrl', control: 'ctrl',
+  lshift: 'shift', rshift: 'shift',
+  del: 'delete',
+};
 
 /**
  * Same policy vocabulary as classify(), for keyboard combos.
- * @param {string} combo - lowercased key combo, e.g. "ctrl+shift+s"
+ * Normalises worker modifier aliases (lwin/meta/super/lalt/option/control/del) and checks the
+ * token set independent of ordering so chords like "lwin+l", "option+f4", "alt+shift+f4" or
+ * "ctrl+alt+del" cannot slip past literal substring patterns.
+ * @param {string} combo - key combo, e.g. "ctrl+shift+s"
  */
 export function classifyKeys(combo) {
   const hay = String(combo ?? '').trim().toLowerCase();
   if (hay === '') return { verdict: 'allow' };
-  if (KEY_LOCK.test(hay)) return denied('shutdown');   // win+l locks the session
-  if (KEY_EXIT.test(hay)) return denied('exit');       // alt+f4 closes the focused app
+  const tokens = new Set(
+    hay.split('+').map((t) => t.trim()).filter(Boolean).map((t) => KEY_MOD_ALIAS[t] ?? t),
+  );
+  if (tokens.has('win') && tokens.has('l')) return denied('shutdown');                         // win+l locks the session
+  if (tokens.has('ctrl') && tokens.has('alt') && tokens.has('delete')) return denied('shutdown'); // ctrl+alt+del security screen
+  if (tokens.has('alt') && tokens.has('f4')) return denied('exit');                            // alt+f4 closes the focused app
   const category = categoryOf({ name: hay, command: hay });
   if (category === null) return { verdict: 'allow' };
   return denied(category);
@@ -187,12 +194,18 @@ export function classifyClose(descriptor) {
 }
 
 export function classifyLaunch(app) {
-  const leaf = String(app ?? '').trim().split(/[\\/]/).pop() ?? '';
-  if (DENY_EXECUTABLES.test(leaf)) {
+  // Strip surrounding quotes/spaces and normalise executable extensions: Resolve-LaunchTarget
+  // automatically appends `.exe` and also matches Start Menu `.lnk` shortcuts, so bare names like
+  // "cmd", "powershell", "shutdown" or "cmd.com" resolve to the same blocked programs.
+  const cleaned = String(app ?? '').trim().replace(/^["']+|["']+$/g, '').trim();
+  const leaf = (cleaned.split(/[\\/]/).pop() ?? '').trim().toLowerCase();
+  if (leaf === '') return { verdict: 'allow' };
+  const stem = leaf.replace(/\.(?:exe|com|bat|cmd|lnk|msc)$/i, '');
+  const asExe = `${stem}.exe`;
+  if (DENY_EXECUTABLES.test(leaf) || DENY_EXECUTABLES.test(asExe)) {
     return denied('shutdown');
   }
-  // Case-insensitive because Windows is: `CMD.EXE` is the same program.
-  if (DENY_SHELLS.has(leaf.toLowerCase())) {
+  if (DENY_SHELLS.has(leaf) || DENY_SHELLS.has(asExe)) {
     return denied('shell');
   }
   return { verdict: 'allow' };

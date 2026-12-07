@@ -297,7 +297,21 @@ function DescriptorOf($re, $live) {
   # and the recipe then replays with no windowId.
   $we = $script:W.windows.Item([string]$re.windowId)
   if ($null -ne $we) {
-    $d['ownerWindow'] = [ordered]@{ windowId = $re.windowId; hwnd = $we.hwnd; pid = $we.pid; revision = $we.revision }
+    $owTitle = ''
+    try { if ($null -ne ('Native' -as [type]) -and [int]$we.hwnd -ne 0) { $owTitle = TruncStr ([Native]::TitleOf([IntPtr]$we.hwnd)) 160 } } catch { }
+    if ($owTitle -eq '' -and $we.ContainsKey('title')) { $owTitle = TruncStr ([string]$we.title) 160 }
+    $owApp = ''
+    try { if ([int]$we.pid -gt 0) { $owApp = ProcNameOf ([int]$we.pid) } } catch { }
+    if ($owApp -eq '' -and $we.ContainsKey('appName')) { $owApp = [string]$we.appName }
+    $d['ownerWindow'] = [ordered]@{
+      windowId = $re.windowId
+      hwnd     = $we.hwnd
+      pid      = $we.pid
+      appName  = $owApp
+      class    = [string]$we.class
+      title    = $owTitle
+      revision = $we.revision
+    }
   }
   return $d
 }

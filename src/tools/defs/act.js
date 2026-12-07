@@ -1,11 +1,9 @@
 import { classify, classifyBatch, classifyKeys } from '../../guard.js';
 import { noteHint } from '../../notes.js';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { STR, INT, BOOL, JSON_ARR, text, str, windowOf, aborted, DISARMED_MSG } from '../runtime.js';
 import { renderResults, stoppedNote, newWindowNote, preparationFailure, locatorNotes, stuckNote } from '../format.js';
-import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
+import { substitute, recipeBy, saveRecipe, listRecipeSummaries, loadRecipe, updateRecipe } from '../recipes.js';
 
 /**
  * Tools of the act domain. Every one takes the shared `d` bundle built by registerTools: the
@@ -13,7 +11,7 @@ import { substitute, saveRecipe, listRecipes, loadRecipe } from '../recipes.js';
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerAct(d) {
-  const { worker, store, dataDir, activity, ensureArmed, recipeDir, register, refuse, saveRecipe, listRecipes, loadRecipe } = d;
+  const { worker, store, dataDir, activity, ensureArmed, recipeDir, register, refuse } = d;
   // Keep this indentation: scripts/verify.mjs matches the concatenated source assembled by
   // scripts/lib/sources.mjs, so changing the block shape can break a gate anchor.
 
@@ -36,7 +34,7 @@ export function registerAct(d) {
       // First delivery in the session asks the permission card (through ctx.userQuestions, with
       // this call's agent so the ask routes to THIS conversation's UI). Refused/unanswered = the
       // tool ends with an honest refusal instead of touching the desktop.
-      if (!await ensureArmed(exec.agent)) {
+      if (!await ensureArmed(exec?.agent, exec?.signal)) {
         return DISARMED_MSG;
       }
       const label = `${args.action} ${args.ref}${args.value ? ` "${str(args.value, 30)}"` : ''}`;
@@ -138,6 +136,18 @@ export function registerAct(d) {
   })));
 
 
+  // Merge store window metadata (appName/title/class) with descriptor.ownerWindow (hwnd/pid/revision)
+  // so saved recipes always retain full identity for (app, goal) deduplication and cross-restart rebinding.
+  const recipeWindow = (desc, wid) => {
+    const known = windowOf(store, wid) ?? {};
+    const ow = desc?.ownerWindow ?? {};
+    const merged = { ...known, ...ow };
+    if (!merged.appName && known.appName) merged.appName = known.appName;
+    if (!merged.title && known.title) merged.title = known.title;
+    if (!merged.class && known.class) merged.class = known.class;
+    return merged.windowId || merged.appName || merged.title || merged.class ? merged : null;
+  };
+
   // Steps the batch can only run one at a time (lazy): they act on pixels/keys, not on a ref of a
   // resolvable element, so the classic "resolve every target, then commit against one revision"
   // shape cannot express them. Every one still goes through the same policy table and the same
@@ -180,7 +190,7 @@ export function registerAct(d) {
     if (action === 'wait') {
       const cond = step.condition ?? step.verify ?? null;
       if (cond === null) return { status: 'failed', detail: 'wait 步需要 condition（与 computer_wait 的 condition 同形）' };
-      const r = await worker.call('wait', { windowId: step.windowId ?? '', condition: cond, timeoutMs: step.timeoutMs ?? 10000 }, { timeoutMs: 98000 });
+      const r = await worker.call('wait', { windowId: step.windowId ?? fallbackWindow ?? '', condition: cond, timeoutMs: step.timeoutMs ?? 10000 }, { timeoutMs: 98000 });
       return {
         status: r.matched === true ? 'passed' : 'failed',
         ms: Date.now() - started,
@@ -195,7 +205,7 @@ export function registerAct(d) {
       const verdict = classifyKeys(combo);
       if (verdict.verdict === 'deny') return { status: 'blocked', detail: verdict.refusal, performed: 0 };
       const r = await worker.call('key', { keys: combo, repeat: step.repeat, holdMs: step.holdMs });
-      if (/(?:^|\+)ctrl\+c(?:\+|$)/.test(combo)) store.ctrlCAt = Date.now();
+      if (/(?:^|\+)(?:ctrl|control|lctrl|rctrl)\+(?:c|insert)(?:\+|$)/.test(combo)) store.ctrlCAt = Date.now();
       return done(`按键 ${combo}${r?.repeat > 1 ? ` ×${r.repeat}` : ''}`, 1);
     }
     if (action === 'type') {
@@ -265,10 +275,45 @@ export function registerAct(d) {
         } catch (error) {
           pr = { status: 'failed', performed: 0, detail: `执行失败（${error?.code ?? 'worker_error'}）：${error?.message ?? error}` };
         }
+        // Optional per-step verify on non-wait pointer steps: run local worker wait right after
+        // delivery so a missed verify hard-stops the batch with performed=true just like UIA steps.
+        const stepAction = String(steps[i].action).toLowerCase();
+        let pVerify = null;
+        if (pr.status === 'passed' && stepAction !== 'wait' && steps[i]?.verify && typeof steps[i].verify === 'object') {
+          try {
+            const vTimeout = Number(steps[i].verify.timeoutMs ?? steps[i].timeoutMs ?? 900);
+            pVerify = await worker.call('wait', {
+              windowId: steps[i].windowId ?? args.windowId ?? '',
+              condition: steps[i].verify,
+              timeoutMs: Number.isFinite(vTimeout) && vTimeout > 0 ? vTimeout : 900,
+            }, { timeoutMs: 68000 });
+            if (pVerify?.matched !== true) {
+              pr = {
+                ...pr,
+                status: 'verify_failed',
+                detail: `${pr.detail}；校验未命中(${steps[i].verify.type ?? '?'})${pVerify?.observed !== undefined ? ` observed=${JSON.stringify(pVerify.observed)}` : ''}`,
+              };
+            }
+          } catch (error) {
+            pr = {
+              ...pr,
+              status: 'verify_failed',
+              detail: `${pr.detail}；校验异常（${error?.code ?? 'worker_error'}）：${error?.message ?? error}`,
+            };
+          }
+        }
         descriptors.push(null);
-        results.push({ index: i, action: String(steps[i].action), status: pr.status, ms: pr.ms, detail: pr.detail, performed: pr.performed === 1 });
+        results.push({
+          index: i,
+          action: String(steps[i].action),
+          status: pr.status,
+          ms: pr.ms,
+          detail: pr.detail,
+          performed: pr.performed === 1,
+          ...(pVerify ? { verify: pVerify } : {}),
+        });
         performed += pr.performed ?? 0;
-        store.step({ label, status: pr.status, ms: pr.ms, detail: pr.detail });
+        store.step({ label, status: pr.status, ms: pr.ms, verify: pVerify, detail: pr.detail });
         if (pr.status !== 'passed') {
           stopReason = pr.status === 'blocked'
             ? `策略拒绝：${pr.detail}`
@@ -333,8 +378,9 @@ export function registerAct(d) {
     if (allPassed && args.saveRecipe !== false && !mixed) {
       const name = await saveRecipe(recipeDir, {
         goal: args.goal,
-        window: descriptors[0]?.ownerWindow ?? windowOf(store, args.windowId),
+        window: recipeWindow(descriptors[0], args.windowId),
         revision: null,
+        lazy: true,
         steps: steps.map((step, i) => ({
           action: step.action,
           value: step.value,
@@ -437,7 +483,7 @@ export function registerAct(d) {
       if (allPassed && args.saveRecipe !== false) {
         const name = await saveRecipe(recipeDir, {
           goal: args.goal,
-          window: descriptors[0]?.ownerWindow ?? windowOf(store, args.windowId),
+          window: recipeWindow(descriptors[0], args.windowId),
           revision: prepared.revision,
           steps: steps.map((step, i) => ({
             action: step.action,
@@ -471,7 +517,8 @@ export function registerAct(d) {
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 90000,
-    async execute(args) {
+    async execute(args, exec) {
+      await aborted(exec?.signal);
       const cond = args.condition ?? {};
       const type = String(cond.type ?? '');
       const isWindowType = ['window_appears', 'window_gone', 'window_title_contains'].includes(type);
@@ -561,21 +608,70 @@ export function registerAct(d) {
   })));
 
 
+  // Resolve the live target window for a replayed recipe when the saved windowId is missing,
+  // unknown to a freshly spawned worker, or belongs to a different app after restart.
+  const rebindReplayWindow = async (savedWin) => {
+    if (!savedWin || typeof savedWin !== 'object') return null;
+    const savedApp = String(savedWin.appName ?? '').trim().toLowerCase();
+    const savedClass = String(savedWin.class ?? '').trim();
+    const savedTitle = String(savedWin.title ?? '').trim();
+    const tries = [];
+    if (savedClass && savedTitle) tries.push({ class: savedClass, title: savedTitle, timeoutMs: 1200 });
+    if (savedTitle) tries.push({ title: savedTitle, timeoutMs: 1200 });
+    if (savedClass) tries.push({ class: savedClass, timeoutMs: 1200 });
+    for (const q of tries) {
+      try {
+        const hit = await worker.call('resolve_window', q, { timeoutMs: 6000 });
+        if (hit?.windowId) {
+          const hitApp = String(hit.appName ?? '').trim().toLowerCase();
+          if (savedApp === '' || hitApp === '' || hitApp === savedApp) {
+            store.setTarget(hit);
+            return hit;
+          }
+        }
+      } catch { /* try next selector */ }
+    }
+    if (savedApp !== '') {
+      try {
+        const listed = await worker.call('list_windows', { onlyVisible: true }, { timeoutMs: 8000 });
+        const wins = Array.isArray(listed?.windows) ? listed.windows : [];
+        if (wins.length > 0) store.setWindows(wins);
+        const match = wins.find((w) => String(w.appName ?? '').trim().toLowerCase() === savedApp && (savedClass === '' || String(w.class ?? '') === savedClass))
+          ?? wins.find((w) => String(w.appName ?? '').trim().toLowerCase() === savedApp);
+        if (match?.windowId) {
+          store.setTarget(match);
+          return match;
+        }
+      } catch { /* fall through */ }
+    }
+    return null;
+  };
+
   d.disposers.push(register(defineTool({
     name: 'computer_replay',
-    description: 'Re-run a saved recipe from a previous successful batch. Element identity is resolved by descriptor, so it survives layout drift; every step still passes the same policy check.',
+    description: 'Re-run a saved recipe from a previous successful batch. Element identity is resolved by descriptor, so it survives layout drift; automatically rebinds the target window across restarts when appName/title/class is recorded, supports both classic and lazy recipes, and passes every step through the same policy check.',
     parameters: {
       name: { ...STR, required: true, description: 'Recipe name from computer_run output, or list them with names="list"' },
       params: { type: 'json', description: 'Values substituted for {{placeholders}} in the recipe step values' },
-      names: { ...STR, description: 'Pass "list" to see the saved recipes instead of running one' },
+      windowId: { ...STR, description: 'Optional target windowId override; omit to reuse or auto-rebind the saved window' },
+      lazy: { ...BOOL, description: 'Override per-step lazy replay (defaults to the recipe saved mode)' },
+      names: { ...STR, description: 'Pass "list" to see the saved recipes with goal, app and placeholders instead of running one' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 180000,
     async execute(args, exec) {
       await aborted(exec.signal);
       if (args.names === 'list') {
-        const names = await listRecipes(recipeDir);
-        return names.length === 0 ? '还没有保存任何配方' : names.join('\n');
+        const summaries = await listRecipeSummaries(recipeDir);
+        if (summaries.length === 0) return '还没有保存任何配方';
+        return summaries.map((r) => {
+          const tags = [
+            r.app ? `[${r.app}]` : '',
+            r.goal ? `"${str(r.goal, 48)}"` : '',
+            `(${r.steps}步${r.lazy ? ' · 逐段' : ''}${r.placeholders.length ? ` · 参数: ${r.placeholders.map((p) => `{{${p}}}`).join(',')}` : ''})`,
+          ].filter(Boolean).join(' ');
+          return `${r.name}  ${tags}`;
+        }).join('\n');
       }
       if (!args.name) return 'computer_replay 需要 name，或者用 names="list" 先看清单';
       // Replay delivers real input like any other tool: it passes the permission gate too.
@@ -590,53 +686,161 @@ export function registerAct(d) {
         verify: step.verify,
         by: step.by,
       }));
-      const windowId = recipe.window?.windowId ?? null;
-      const prepared = await worker.call('prepare_batch', { steps, windowId, rebindBy: true }, { timeoutMs: 188000 });
-      const prepError = preparationFailure(prepared, steps.length);
-      if (prepError) {
-        // A failed replay must leave a step in the store: without one the panel showed nothing
-        // about the replay the model just attempted.
-        store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail: prepError });
-        return prepError;
+      let windowId = args.windowId ? String(args.windowId) : (recipe.window?.windowId ?? null);
+      let reboundWindow = null;
+      const savedApp = String(recipe.window?.appName ?? '').trim().toLowerCase();
+      // Guard against silent windowId collision across worker restarts: if the current store
+      // already maps `windowId` to a different app than the recipe recorded, rebind up front.
+      if (!args.windowId && windowId && savedApp !== '') {
+        const known = windowOf(store, windowId);
+        const knownApp = String(known?.appName ?? '').trim().toLowerCase();
+        if (known && knownApp !== '' && knownApp !== savedApp) {
+          const freshWin = await rebindReplayWindow(recipe.window);
+          if (freshWin?.windowId) {
+            windowId = String(freshWin.windowId);
+            reboundWindow = freshWin;
+          }
+        }
       }
-      const descriptors = prepared.descriptors ?? [];
-      const batchDeny = classifyBatch(steps, descriptors);
-      if (batchDeny) return refuse(batchDeny, { tool: 'computer_replay', recipe: args.name, stepIndex: batchDeny.index, descriptor: descriptors[batchDeny.index] ?? null });
-      let committed;
-      try {
-        // mode rides on every act/commit_batch (the worker's declared contract): without it a
-        // replay after an Esc stop always ran background and UIA-hostile elements lost
-        // their pixel fallback.
-        committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 188000 });
-      } catch (error) {
-        // 与 computer_run 同一条在飞批次被终止路径（Esc/面板关 worker）：worker_dead 不裸抛，
-        // 已送达的步骤不回滚，剩余步骤不再执行。其余 Err（revision/descriptor/unknown_window）
-        // 也按 code 翻译成自纠指引，而不是把裸 WorkerCommandError 丢给模型。
-        if (!['worker_dead', 'stale_revision', 'revision_mismatch', 'descriptor_unresolved', 'unknown_window'].includes(String(error?.code ?? ''))) throw error;
-        const code = String(error?.code ?? '');
-        // worker_dead 是「在飞回放被打断」，与「一个动作都没有执行」的预检类错误不同框：
-        // performedCount 未知，不能套「回放未执行（performedCount=0）」的话术。
-        if (code === 'worker_dead') {
-          const byUser = store.killed === true;
-          const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：回放在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定是否重放。`;
+      if (!args.windowId && !windowId && recipe.window) {
+        const freshWin = await rebindReplayWindow(recipe.window);
+        if (freshWin?.windowId) {
+          windowId = String(freshWin.windowId);
+          reboundWindow = freshWin;
+        }
+      }
+      const useLazy = typeof args.lazy === 'boolean' ? args.lazy : recipe.lazy === true;
+      const hasUnknownWindow = (prep) => (prep?.descriptors ?? []).some((d) => d?.code === 'unknown_window');
+      const prepareWithRebind = async (batchSteps) => {
+        let prep;
+        try {
+          prep = await worker.call('prepare_batch', { steps: batchSteps, windowId }, { timeoutMs: 188000 });
+        } catch (error) {
+          if (String(error?.code ?? '') !== 'unknown_window' || args.windowId || !recipe.window) throw error;
+          const freshWin = await rebindReplayWindow(recipe.window);
+          if (!freshWin?.windowId) throw error;
+          windowId = String(freshWin.windowId);
+          reboundWindow = freshWin;
+          prep = await worker.call('prepare_batch', { steps: batchSteps, windowId }, { timeoutMs: 188000 });
+        }
+        if (hasUnknownWindow(prep) && !args.windowId && recipe.window) {
+          const freshWin = await rebindReplayWindow(recipe.window);
+          if (freshWin?.windowId) {
+            windowId = String(freshWin.windowId);
+            reboundWindow = freshWin;
+            prep = await worker.call('prepare_batch', { steps: batchSteps, windowId }, { timeoutMs: 188000 });
+          }
+        }
+        return prep;
+      };
+
+      let descriptors = [];
+      let replayResults = [];
+      let committed = { stoppedAt: null, status: 'ok', performedCount: 0, newWindows: [] };
+
+      if (useLazy) {
+        const newWindows = [];
+        let performed = 0;
+        let stoppedAt = null;
+        let status = 'ok';
+        for (let i = 0; i < steps.length; i++) {
+          await aborted(exec.signal);
+          if (store.killed === true) { stoppedAt = i; status = 'cancelled'; break; }
+          const one = [steps[i]];
+          let prep;
+          try {
+            prep = await prepareWithRebind(one);
+          } catch (error) {
+            const detail = `回放第 ${i + 1} 步预检失败（${error?.code ?? 'worker_error'}）：${error?.message ?? error}`;
+            replayResults.push({ index: i, action: steps[i]?.action, status: 'failed', performed: false, detail });
+            store.step({ label: `回放 ${args.name} 第 ${i} 步`, kind: 'batch', status: 'failed', detail });
+            stoppedAt = i; status = 'failed'; break;
+          }
+          const prepError = preparationFailure(prep, 1);
+          if (prepError) {
+            replayResults.push({ index: i, action: steps[i]?.action, status: 'failed', performed: false, detail: prepError });
+            store.step({ label: `回放 ${args.name} 第 ${i} 步`, kind: 'batch', status: 'failed', detail: prepError });
+            stoppedAt = i; status = 'failed'; break;
+          }
+          const d0 = (prep.descriptors ?? [])[0] ?? null;
+          if (d0) descriptors.push({ ...d0, index: i });
+          const deny = classifyBatch(one, [d0]);
+          if (deny) return refuse(deny, { tool: 'computer_replay', recipe: args.name, stepIndex: i, descriptor: d0 });
+          let c1;
+          try {
+            c1 = await worker.call('commit_batch', { revision: prep.revision, steps: one, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 60000 });
+          } catch (error) {
+            const code = String(error?.code ?? '');
+            if (code === 'worker_dead') {
+              const byUser = store.killed === true;
+              const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：回放在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定是否重放。`;
+              store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
+              return detail;
+            }
+            replayResults.push({ index: i, action: steps[i]?.action, status: 'failed', performed: false, detail: `commit 失败（${code || 'worker_error'}）：${error?.message ?? error}` });
+            stoppedAt = i; status = 'failed'; break;
+          }
+          const r0 = (c1.results ?? [])[0] ?? { status: 'failed', detail: 'no result', performed: false };
+          replayResults.push({ ...r0, index: i });
+          if (Array.isArray(c1.newWindows)) newWindows.push(...c1.newWindows);
+          performed += c1.performedCount ?? (r0.performed === true ? 1 : 0);
+          store.step({ label: `回放 ${args.name} 第 ${i} 步 ${r0.action}`, status: r0.status, ms: r0.ms, verify: r0.verify, detail: r0.detail });
+          if (r0.status !== 'passed') { stoppedAt = i; status = r0.status; break; }
+        }
+        if (stoppedAt !== null) {
+          for (let j = stoppedAt + 1; j < steps.length; j++) {
+            replayResults.push({ index: j, action: steps[j]?.action, status: 'not_executed', ms: 0, performed: false });
+          }
+        }
+        committed = { stoppedAt, status, performedCount: performed, newWindows };
+      } else {
+        const prepared = await prepareWithRebind(steps);
+        const prepError = preparationFailure(prepared, steps.length);
+        if (prepError) {
+          // A failed replay must leave a step in the store: without one the panel showed nothing
+          // about the replay the model just attempted.
+          store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail: prepError });
+          return prepError;
+        }
+        descriptors = prepared.descriptors ?? [];
+        const batchDeny = classifyBatch(steps, descriptors);
+        if (batchDeny) return refuse(batchDeny, { tool: 'computer_replay', recipe: args.name, stepIndex: batchDeny.index, descriptor: descriptors[batchDeny.index] ?? null });
+        try {
+          // mode rides on every act/commit_batch (the worker's declared contract): without it a
+          // replay after an Esc stop always ran background and UIA-hostile elements lost
+          // their pixel fallback.
+          committed = await worker.call('commit_batch', { revision: prepared.revision, steps, windowId, mode: store.pointerMode, indicatorPid: activity?.indicator?.proc?.pid ?? 0 }, { timeoutMs: 188000 });
+        } catch (error) {
+          // 与 computer_run 同一条在飞批次被终止路径（Esc/面板关 worker）：worker_dead 不裸抛，
+          // 已送达的步骤不回滚，剩余步骤不再执行。其余 Err（revision/descriptor/unknown_window）
+          // 也按 code 翻译成自纠指引，而不是把裸 WorkerCommandError 丢给模型。
+          if (!['worker_dead', 'stale_revision', 'revision_mismatch', 'descriptor_unresolved', 'unknown_window'].includes(String(error?.code ?? ''))) throw error;
+          const code = String(error?.code ?? '');
+          // worker_dead 是「在飞回放被打断」，与「一个动作都没有执行」的预检类错误不同框：
+          // performedCount 未知，不能套「回放未执行（performedCount=0）」的话术。
+          if (code === 'worker_dead') {
+            const byUser = store.killed === true;
+            const detail = `${byUser ? '用户已终止本轮（Esc/面板）' : 'worker 进程中途停止'}：回放在飞时被打断，剩余步骤不再执行，已完成的动作不回滚。先 computer_snapshot 重新观察桌面，再决定是否重放。`;
+            store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
+            return detail;
+          }
+          const guide = code === 'stale_revision' || code === 'revision_mismatch'
+            ? '配方修订号已过期（界面在此期间更新过，一个动作都没有执行）。直接重新发起同样的 computer_replay 即可——会自动重新 prepare。'
+            : code === 'descriptor_unresolved'
+              ? '配方里至少一个步骤解析不到元素，一个动作都没有执行。先 computer_find_text / computer_snapshot 找到目标，必要时用 computer_run 重新执行并保存新配方。'
+              : code === 'unknown_window'
+                ? '配方记录的窗口已不存在或尚未登记。先用 computer_windows / computer_resolve_window 找到该应用的新 windowId，再传 windowId 重放。'
+                : `${error?.message ?? error}。`;
+          const detail = `回放未执行（performedCount=0）：${guide}`;
           store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
           return detail;
         }
-        const guide = code === 'stale_revision' || code === 'revision_mismatch'
-          ? '配方修订号已过期（界面在此期间更新过，一个动作都没有执行）。直接重新发起同样的 computer_replay 即可——会自动重新 prepare。'
-          : code === 'descriptor_unresolved'
-            ? '配方里至少一个步骤解析不到元素，一个动作都没有执行。先 computer_find_text / computer_snapshot 找到目标，必要时用 computer_run 重新执行并保存新配方。'
-            : code === 'unknown_window'
-              ? '配方记录的窗口已不存在或尚未登记。先用 computer_windows / computer_resolve_window 找到该应用的新 windowId。'
-              : `${error?.message ?? error}。`;
-        const detail = `回放未执行（performedCount=0）：${guide}`;
-        store.step({ label: `回放 ${args.name}`, kind: 'batch', status: 'failed', detail });
-        return detail;
+        replayResults = committed.results ?? [];
+        for (const r of replayResults) {
+          store.step({ label: `回放 ${args.name} 第 ${r.index} 步 ${r.action}`, status: r.status, ms: r.ms, verify: r.verify, detail: r.detail });
+        }
       }
-      const replayResults = committed.results ?? [];
-      for (const r of replayResults) {
-        store.step({ label: `回放 ${args.name} 第 ${r.index} 步 ${r.action}`, status: r.status, ms: r.ms, verify: r.verify, detail: r.detail });
-      }
+
       store.actionDone(committed.performedCount ?? 0);
       const replayCancelled = (store.killed === true || committed.status === 'cancelled')
         ? '\n用户已终止本轮（Esc/面板）：已完成的动作不回滚。'
@@ -645,7 +849,9 @@ export function registerAct(d) {
       // one event that should feed the new positions BACK into the recipe (sediment was one-way).
       // Descriptors that only matched by relaxing the match carry the fresh identity; write them
       // into the failed recipe so the next replay starts from the updated locator.
-      let rebindNote = '';
+      let rebindNote = reboundWindow
+        ? `\n已自动重绑目标窗口 → ${reboundWindow.windowId}（${reboundWindow.appName || reboundWindow.class || ''} "${str(reboundWindow.title ?? '', 40)}"）`
+        : '';
       if ((committed.stoppedAt ?? null) !== null && committed.status !== 'cancelled') {
         let touched = 0;
         for (const d of descriptors) {
@@ -656,14 +862,17 @@ export function registerAct(d) {
         }
         if (touched > 0) {
           try {
-            await writeFile(join(recipeDir, `${args.name}.json`), JSON.stringify({ ...recipe, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
-            rebindNote = `\n已把 ${touched} 步的新定位写回配方「${args.name}」（下次回放从新位置解析）。`;
+            const updated = reboundWindow ? { ...recipe, window: reboundWindow } : recipe;
+            if (await updateRecipe(recipeDir, args.name, updated)) {
+              rebindNote += `\n已把 ${touched} 步的新定位写回配方「${args.name}」（下次回放从新位置解析）。`;
+            }
           } catch { /* best-effort sediment: a failed write must not fail the replay report */ }
         }
       }
+      const modeNote = useLazy ? '\n（逐段回放模式：每步按需解析与校验）' : '';
       // Same stop wording as computer_run, including the Esc branch: a replay that stops must
       // tell the model to re-observe (or pause for the user) instead of just listing the tail.
-      return `回放「${args.name}」（目标：${str(recipe.goal, 70)}）\n${renderResults(replayResults, committed.performedCount ?? 0)}${stoppedNote(committed)}${replayCancelled}${rebindNote}${newWindowNote(committed.newWindows, activity?.indicator?.proc?.pid ?? 0)}${locatorNotes(descriptors, replayResults)}`;
+      return `回放「${args.name}」（目标：${str(recipe.goal, 70)}）\n${renderResults(replayResults, committed.performedCount ?? 0)}${stoppedNote(committed)}${replayCancelled}${rebindNote}${newWindowNote(committed.newWindows, activity?.indicator?.proc?.pid ?? 0)}${locatorNotes(descriptors, replayResults)}${modeNote}`;
     },
   })));
 }

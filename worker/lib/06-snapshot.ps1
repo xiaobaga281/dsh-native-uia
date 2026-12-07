@@ -333,7 +333,7 @@ function Build-Snapshot($entry, $A) {
     $incOff = BoolArg $A 'includeOffscreen' $true
   }
   $reserve = [Math]::Min($maxNodes, 2000)
-  $evicted = Evict-ForReservation $reserve
+  $evicted = Evict-ForReservation $reserve $entry.id
 
   # A subtree pass is a drill-down inside one revision: the refs it mints join the existing
   # revision, so the shallow skeleton the caller just read is still usable afterwards. A whole-window

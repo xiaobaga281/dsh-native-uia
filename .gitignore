@@ -13,7 +13,7 @@ dist/
 .npm-cache/
 *.log
 
-# Harness scratch space: regression-tools.mjs / measure-parse.mjs write here
+# Harness scratch space: regression-tools.mjs writes here
 .test-output/
 smoke-capture-*.png
 
@@ -21,9 +21,11 @@ smoke-capture-*.png
 .DS_Store
 Thumbs.db
 .zcode/
+.workbuddy/
 
-# Promo build scratch (final PNGs and source assets are tracked)
+# Promo build scratch (final PNGs and source assets are tracked; local video project excluded)
 promo/.edge-profile/
+promo/video/
 promo/src/test-*.html
 promo/src/test-*.png
 promo/src/preview-*.png

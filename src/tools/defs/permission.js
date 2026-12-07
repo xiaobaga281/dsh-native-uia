@@ -6,9 +6,9 @@ import { STR, text } from '../runtime.js';
  *
  * This is deliberately not a second, easier approval path: the model may call it only after the
  * person explicitly says the sentence, and `authorizeManual` refuses it while a card is available
- * or was already rejected. A card that timed out while still answerable can be overridden only by
- * the exact sentence; a later card answer still wins. The phrase is checked inside the plugin, not
- * trusted from the tool description.
+ * or was already rejected. A card that timed out while still answerable can be overridden by the
+ * exact sentence, and a late card answer after `ask()` already ended does not auto-revoke it. The
+ * phrase is checked inside the plugin, not trusted from the tool description.
  */
 export function registerPermission(d) {
   const { register, authorizeManual } = d;
@@ -21,9 +21,9 @@ export function registerPermission(d) {
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 10000,
-    async execute(args) {
+    async execute(args, exec) {
       if (typeof authorizeManual !== 'function') return '口头授权通道未挂载：当前插件实例没有授权回调。';
-      return authorizeManual(args?.phrase);
+      return authorizeManual(args?.phrase, exec?.agent, exec);
     },
   })));
 }

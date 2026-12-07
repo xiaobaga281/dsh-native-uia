@@ -35,10 +35,10 @@ export class Store {
   // capture tool that needs to see the capsule, and the panel's persisted choice wins over that
   // default on the next load.
   captureExclude = process.env.DSH_INDICATOR_CAPTURE_EXCLUDE !== '0';
-  // Whether the activation permission request was granted. False = every delivery command is
+  // Whether session desktop-control permission was granted. False = every delivery command is
   // refused at the worker choke point, exactly like read-only mode; observation stays available so
-  // the person can see what the plugin WOULD control before deciding. Read at the choke point, not
-  // cached in the client, so a future re-ask (panel button) applies to the next call immediately.
+  // the person can see what the plugin WOULD control before deciding. Read live at the choke point
+  // so arming via the approval card or computer_authorize applies to the next call immediately.
   armed = false;
   running = false;
   counters = { stepsRun: 0, actions: 0, blocked: 0, refused: 0, stepMsTotal: 0, stepSamples: 0 };

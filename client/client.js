@@ -284,7 +284,10 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-stage{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:106px;padding-top:20px;border-radius:11px;border:1px solid var(--dsw-alias-border-l2);overflow:hidden;transition:background 220ms ease}'
       + '.dsh-uia-stage[data-surface=dark]{background:radial-gradient(90% 130% at 50% 0%,rgba(28,36,50,.72),rgba(11,13,18,.96) 72%)}'
       + '.dsh-uia-stage[data-surface=paper]{background:radial-gradient(90% 130% at 50% 0%,rgba(246,248,252,.98),rgba(229,235,244,.96) 74%)}'
-      + '.dsh-uia-stage-ring{position:absolute;inset:0;border-radius:11px;pointer-events:none;transition:box-shadow 200ms ease,opacity 200ms ease}'
+      + '.dsh-uia-stage-ring{position:absolute;inset:0;border-radius:11px;pointer-events:none;opacity:0;transition:opacity 420ms cubic-bezier(.22,1,.36,1) 0ms,box-shadow 220ms ease}'
+      + '.dsh-uia-stage-ring[data-on=true]{opacity:1}'
+      + '.dsh-uia-stage-ring-act[data-on=true]{transition:opacity 380ms cubic-bezier(.22,1,.36,1) 20ms,box-shadow 220ms ease}'
+      + '.dsh-uia-stage-ring-end[data-on=true]{transition:opacity 380ms cubic-bezier(.22,1,.36,1) 40ms,box-shadow 220ms ease}'
       + '.dsh-uia-stage-bar{position:absolute;left:10px;right:10px;bottom:7px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:2}'
       + '.dsh-uia-stage-hint{font-size:10px;line-height:14px;opacity:.62;user-select:none}'
       + '.dsh-uia-stage[data-surface=dark] .dsh-uia-stage-hint{color:rgb(214,221,230)}'
@@ -299,12 +302,12 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-stage[data-surface=paper] .dsh-uia-phase-btn[data-on=true]{background:rgba(255,255,255,.92);color:rgb(15,23,36);box-shadow:0 1px 2px rgba(0,0,0,.08)}'
       // 1:1 desktop capsule geometry: 172x44 true semicircular pill (explicit corner-shape:round
       // overrides any host/theme squircle rule that would otherwise square off the capsule ends).
-      + '.dsh-uia-pill{position:relative;z-index:1;box-sizing:border-box;width:172px;height:44px;border-radius:9999px !important;corner-shape:round !important;padding:1px;transition:box-shadow 220ms ease,background 220ms ease}'
+      + '.dsh-uia-pill{position:relative;z-index:1;box-sizing:border-box;width:172px;height:44px;border-radius:9999px !important;corner-shape:round !important;padding:1px;transition:box-shadow 380ms cubic-bezier(.22,1,.36,1),background 220ms ease}'
       + '.dsh-uia-pill-inner{position:relative;width:170px;height:42px;border-radius:9999px !important;corner-shape:round !important;overflow:hidden;display:grid;grid-template-columns:auto auto 1fr;align-items:center;box-sizing:border-box;padding:0 13px;font-family:"Microsoft YaHei UI","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;transition:background 200ms ease}'
       + '.dsh-uia-pill-floor{position:absolute;left:0;right:0;bottom:0;height:20px;pointer-events:none;overflow:hidden;opacity:0;transform:translateY(2px);transition:opacity 460ms cubic-bezier(.4,0,.2,1),transform 460ms cubic-bezier(.4,0,.2,1);-webkit-mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.11) 6%,rgba(0,0,0,.52) 14%,rgb(0,0,0) 24%,rgb(0,0,0) 76%,rgba(0,0,0,.52) 86%,rgba(0,0,0,.11) 94%,transparent 100%);mask-image:linear-gradient(90deg,transparent 0%,rgba(0,0,0,.11) 6%,rgba(0,0,0,.52) 14%,rgb(0,0,0) 24%,rgb(0,0,0) 76%,rgba(0,0,0,.52) 86%,rgba(0,0,0,.11) 94%,transparent 100%)}'
       + '.dsh-uia-pill-floor[data-on=true]{opacity:1;transform:translateY(0)}'
-      + '.dsh-uia-pill-tone{position:absolute;inset:0;opacity:0;transition:opacity 420ms ease}'
-      + '.dsh-uia-pill-tone[data-active=true]{opacity:1}'
+      + '.dsh-uia-pill-tone{position:absolute;inset:0;opacity:0;transition:opacity 420ms cubic-bezier(.22,1,.36,1)}'
+      + '.dsh-uia-pill-tone[data-active=true]{opacity:1;transition:opacity 380ms cubic-bezier(.22,1,.36,1) 40ms}'
       + '.dsh-uia-pill-caustic{position:absolute;left:3px;right:3px;bottom:0;height:6.2px;animation:dsh-uia-rim-breath 4.8s ease-in-out infinite}'
       + '.dsh-uia-pill-far{position:absolute;left:0;bottom:0;width:448px;height:18.5px;background-repeat:repeat-x;background-size:224px 18.5px;animation:dsh-uia-mist-far 43s linear infinite;will-change:transform}'
       + '.dsh-uia-pill-near-wrap{position:absolute;left:0;right:0;bottom:0;height:19.5px;animation:dsh-uia-mist-buoy 9.5s ease-in-out infinite}'
@@ -384,16 +387,20 @@ window.__ModuleLoader__.load({
       const [summary, setSummary] = react.useState(null);
       const [error, setError] = react.useState('');
       const pullRef = react.useRef(null);
+      // Bumped on every optimistic apply() so an in-flight background poll that started before a
+      // click cannot overwrite the newly toggled control with stale pre-write server state.
+      const genRef = react.useRef(0);
       react.useEffect(() => {
         if (enabled !== true) return undefined;
         let alive = true;
         let timer = null;
         const pull = async () => {
+          const seq = genRef.current;
           try {
             const res = await fetch(`${SERVICE}/api/summary`, { cache: 'no-store' });
             if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
-            if (alive) {
+            if (alive && seq === genRef.current) {
               setSummary(data);
               setError('');
             }
@@ -418,6 +425,7 @@ window.__ModuleLoader__.load({
         };
       }, [enabled]);
       const apply = (patch) => {
+        genRef.current += 1;
         setSummary((prev) => (prev === null ? prev : { ...prev, ...patch }));
       };
       const refresh = () => {
@@ -563,12 +571,13 @@ window.__ModuleLoader__.load({
         ? (inverse ? '0 0 22px rgba(235,96,100,.24)' : '0 0 24px rgba(255,95,99,.40)')
         : (inverse ? '0 4px 20px rgba(15,23,36,.10), 0 0 22px rgba(214,220,228,.45)' : '0 4px 22px rgba(0,0,0,.45), 0 0 24px rgba(169,180,196,.22)');
 
-      // Screen-edge ambient aura matching activeTheme.ringFrom / ringTo (or ember in ended preview).
-      const auraFrom = ended ? 'rgb(255,95,99)' : (theme?.ringFrom ?? 'var(--dsw-alias-brand-primary)');
-      const auraTo = ended ? 'rgb(196,42,48)' : (theme?.ringTo ?? 'var(--dsw-alias-border-l2)');
-      const stageRingShadow = ended
-        ? 'inset 0 0 0 1.5px rgba(255,95,99,.48), inset 0 0 22px rgba(255,88,92,.28)'
-        : `inset 0 0 0 1.5px color-mix(in srgb, ${auraFrom} 58%, transparent), inset 0 0 24px color-mix(in srgb, ${auraTo} 46%, transparent)`;
+      // Dual-layer staggered silk crossfade matching indicator-server.ps1 (Proposal A):
+      // running aura fades out 420 ms while crimson rises 380 ms after a 40 ms stagger, avoiding
+      // muddy dark-plus-red interpolation on Brand Black.
+      const auraFrom = theme?.ringFrom ?? 'var(--dsw-alias-brand-primary)';
+      const auraTo = theme?.ringTo ?? 'var(--dsw-alias-border-l2)';
+      const actingRingShadow = `inset 0 0 0 1.5px color-mix(in srgb, ${auraFrom} 58%, transparent), inset 0 0 24px color-mix(in srgb, ${auraTo} 46%, transparent)`;
+      const endedRingShadow = 'inset 0 0 0 1.5px rgba(255,93,93,.52), inset 0 0 24px rgba(232,54,93,.34)';
 
       let markNode = h('span', { className: 'dsh-uia-pill-mark-slot' },
         h(WhaleMark, { tone: inverse ? 'paper' : 'silver', size: 18, animate: !ended }));
@@ -584,7 +593,16 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'dsh-uia-stage', 'data-surface': inverse ? 'paper' : 'dark' },
-        h('div', { className: 'dsh-uia-stage-ring', style: { boxShadow: stageRingShadow } }),
+        h('div', {
+          className: 'dsh-uia-stage-ring dsh-uia-stage-ring-act',
+          'data-on': !ended ? 'true' : undefined,
+          style: { boxShadow: actingRingShadow },
+        }),
+        h('div', {
+          className: 'dsh-uia-stage-ring dsh-uia-stage-ring-end',
+          'data-on': ended ? 'true' : undefined,
+          style: { boxShadow: endedRingShadow },
+        }),
         h('div', {
           className: 'dsh-uia-pill',
           'aria-hidden': 'true',
@@ -650,9 +668,11 @@ window.__ModuleLoader__.load({
 
       const [pending, setPending] = react.useState(null);
       const [failed, setFailed] = react.useState('');
+      const commitSeqRef = react.useRef(0);
       const commit = async (field, value, body) => {
         const before = summary?.[field];
         if (value === before) return;
+        const seq = ++commitSeqRef.current;
         setFailed('');
         setPending(field);
         apply({ [field]: value });
@@ -666,7 +686,7 @@ window.__ModuleLoader__.load({
           apply({ [field]: before });
           setFailed(String(cause?.message ?? cause));
         } finally {
-          setPending(null);
+          if (seq === commitSeqRef.current) setPending(null);
         }
       };
 

@@ -9,14 +9,11 @@ import { stuckNote } from '../format.js';
  * hook. Policy is never decided here — `d.refuse` renders what guard.js already judged.
  */
 export function registerPointer(d) {
-  const { worker, store, register, refuse, touch, ensureArmed } = d;
-  // The activation permission gate: every delivery tool calls this first with its exec.agent. The
-  // FIRST call in the session draws the host question card (input-box上方), the verdict is cached,
-  // and a refusal ends the tool with an honest message instead of touching the desktop.
-  const gate = async (exec) => {
-    if (await ensureArmed(exec?.agent, exec?.signal)) return true;
-    return DISARMED_MSG;
-  };
+  const { worker, store, register, refuse, ensureArmed } = d;
+  // The session permission gate: every delivery tool calls this first with its exec.agent + signal.
+  // The FIRST call draws the host question card (input-box上方), the verdict is cached, and a
+  // refusal returns false so the tool exits with DISARMED_MSG instead of spawning the worker.
+  const gate = async (exec) => Boolean(await ensureArmed(exec?.agent, exec?.signal));
   // One normaliser for every tool that takes held keys: array or "ctrl+shift" string both work, and
   // the worker re-validates (an unknown modifier becomes bad_arg there, not a silent no-op here).
   const normMods = (value) => {
@@ -238,7 +235,7 @@ export function registerPointer(d) {
       // only place that can create that permission: a ctrl+c the model pressed. It is not a grant
       // for the user's earlier clipboard content; it says the CURRENT buffer came from a copy we
       // just performed, so reading it back is reading our own action's result.
-      if (/(?:^|\+)ctrl\+c(?:\+|$)/.test(combo) || /(?:^|\+)ctrl\+insert(?:\+|$)/.test(combo)) {
+      if (/(?:^|\+)(?:ctrl|control|lctrl|rctrl)\+(?:c|insert)(?:\+|$)/.test(combo)) {
         store.ctrlCAt = Date.now();
       }
       store.step({ label: `按键 ${combo}${r.repeat > 1 ? ` ×${r.repeat}` : ''}`, kind: 'pointer', status: 'passed', ms: r.ms });
