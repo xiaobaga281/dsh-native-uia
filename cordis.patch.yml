@@ -1,20 +1,35 @@
 # dsh-native-uia —— 御屏全量纯增益组合。
 #
+# 复用宿主官方行 id（ui-cua / app-cast / cua-animations）：这些行在多数 profile 里由宿主自己提供，
+# 御屏再插一份会变成"两个同模块实例"——官方模块注册的服务（如 frameForwarding）会重复注册，
+# 启用直接失败。所以御屏只声明自己真正需要的那份，不重复声明。
+#
+# frame-forwarding（投屏传输层）由宿主的 office 组合包提供，御屏不再插入：
+#   1) 重复插入会让第二个 @deepseek-ai/dsh-frame-forwarding 实例注册 frameForwarding 服务失败；
+#   2) DSH 卸载前会检查"是否还有活着的条目与本组合包的行 id+name 同时相同"，
+#      重复声明会把宿主那行算成"别的配置仍在使用"，导致御屏无法卸载。
+#
 # - ui-cua: 复用 DSH 宿主共享的官方 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、
 #   授权结果浮层提示、会话侧栏活动图标）与偏好服务；御屏设置页通过 configEditor 实时同步。
 # - native-uia: 内置官方 MIT dsh-cua-windows 内核 + 御屏高危确认守卫/只读/Esc 急停 + WGC/WinRT
 #   内存直传 OCR & 真 Set-of-Mark 画框 + 跨会话应用笔记与配方库 + 御屏鲸鱼胶囊与氛围光指示层。
-# - frame-forwarding & app-cast: 60fps Electron GPU 零拷贝实时投屏与右侧栏停靠（受御屏实时小屏开关控制）。
+# - app-cast: 60fps Electron GPU 零拷贝实时投屏与右侧栏停靠（受御屏实时小屏开关控制），
+#   传输层复用宿主已挂载的 frame-forwarding 行。
 # - cua-animations: Direct3D12 目标窗高亮边框与点击落点波纹（受御屏窗口动效开关控制）。
 
 - insert:
     - id: ui-cua
       name: '@deepseek-ai/dsh-cua'
+      # 御屏默认偏好写在行内（后台键鼠接管 / 开实时投屏 / 开窗口动效）。
+      # 写在这里而不是 profile 补丁的覆盖条目：御屏停用时行不存在，profile 覆盖会悬空并报
+      # "patch: entry not found" 警告；行内 config 只在启用时生效，御屏设置页再按用户设置实时同步。
+      config:
+        blockSystemInput: true
+        blockPreview: false
+        blockAnimations: false
     - id: native-uia
       name: 'dsh-native-uia'
       inject: [cuaInputPreference]
-    - id: frame-forwarding
-      name: '@deepseek-ai/dsh-frame-forwarding'
     - id: app-cast
       name: '@deepseek-ai/dsh-app-cast'
       inject: [cuaPreviewPreference]

@@ -207,9 +207,16 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE 一�
   const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
   assert(patch.includes('dsh-native-uia'), 'cordis.patch.yml missing plugin entry');
   assert(patch.includes('@deepseek-ai/dsh-cua'), 'cordis.patch.yml missing ui-cua entry');
-  assert(patch.includes('@deepseek-ai/dsh-frame-forwarding'), 'cordis.patch.yml missing frame-forwarding entry');
   assert(patch.includes('@deepseek-ai/dsh-app-cast'), 'cordis.patch.yml missing app-cast entry');
   assert(patch.includes('@deepseek-ai/dsh-cua-animations'), 'cordis.patch.yml missing cua-animations entry');
+  // 不得再插入 frame-forwarding 行：宿主 office 组合包已提供同名行，御屏再插一份会变成第二个
+  // @deepseek-ai/dsh-frame-forwarding 实例，重复注册 frameForwarding 服务 → 启用失败；
+  // 同时 DSH 卸载前按 "id + name 同时相同" 判定"别的配置仍在使用"，会拒绝卸载御屏。
+  assert(!/name:\s*['"]?@deepseek-ai\/dsh-frame-forwarding['"]?/.test(patch), 'cordis.patch.yml 不得插入 frame-forwarding 行（宿主已提供，重复插入会导致启用失败且无法卸载）');
+  // 传输层只能走"宿主提供 + 御屏运行时兜底"：补丁里不声明，御屏在确认宿主没有时才自己挂一份。
+  const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
+  assert(indexSrc.includes('ensureFrameForwarding'), 'src/index.js 缺少 frame-forwarding 运行时兜底（宿主没提供时投屏会不可用）');
+  assert(indexSrc.includes("'@deepseek-ai/dsh-frame-forwarding'"), 'src/index.js 兜底未引用宿主传输层模块');
   const market = JSON.parse(readFileSync(join(ROOT, 'market/index.json'), 'utf8'));
   assert(Array.isArray(market.plugins) && market.plugins.length > 0, 'invalid market/index.json');
   assert.equal(market.plugins[0].versions?.[0]?.version, pkg.version, `market latest version != package.json version (${pkg.version})`);
