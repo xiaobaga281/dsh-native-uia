@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>御屏 · 04 Indicator (v0.9.0)</title>
+  <title>御屏 · 04 Indicator (v0.9.5)</title>
   <link rel="stylesheet" href="poster.css">
   <style>
     .ind-title { position: absolute; left: 120px; top: 144px; width: 1320px; z-index: 12; }
@@ -138,7 +138,7 @@
       <div class="eyebrow">SCREEN TOP / INDEPENDENT CONTROLS</div>
       <h2 class="display h2">172 × 44 的呼吸</h2>
       <p class="lede">整颗不动，只有尾鳍在摆；每一层视觉皆可独立开关。</p>
-      <div class="sub">WPF 顶层指示 · 四种胶囊形态 · 两种氛围光 · 仅真实控鼠时描边光标</div>
+      <div class="sub">WPF 顶层指示 · 四种胶囊形态 · 两种氛围光 · 全屏物理像素贴边</div>
     </div>
 
     <div class="hero-halo"></div>
@@ -160,7 +160,7 @@
     <div class="lab tail"><span class="tick"></span><span class="big">20° / 1200ms</span><span class="small">尾鳍摆尾 · 仅尾部控制点动</span></div>
     <div class="lab mist"><span class="tick"></span><span class="big">43 / 19 / 29s</span><span class="small">三层丝状薄云 · 反相呼吸漂移</span></div>
     <div class="lab edge"><span class="tick"></span><span class="big">2400ms</span><span class="small">整圈屏边氛围光 · 独立可关</span></div>
-    <div class="lab esc"><span class="tick"></span><span class="big">40ms Esc</span><span class="small">全局键盘轮询 · 1.5s 急停闩锁</span></div>
+    <div class="lab esc"><span class="tick"></span><span class="big">40ms Esc</span><span class="small">全局键盘轮询 · 持久急停（手动恢复）</span></div>
 
     <svg class="leaders" viewBox="0 0 1600 1600" aria-hidden="true">
       <!-- tail fin target at capsule whale (x~505, y~587) -->
@@ -236,16 +236,16 @@
           <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
           <span class="brand">DSH</span><span class="state">已停止</span>
         </div>
-        <div class="st">随时按 Esc，40ms 熔断本轮操控</div>
-        <div class="sd">按下 Esc 立即熔断内核分发并过渡到柔玫色，1.2 秒后柔和淡出。全层 WS_EX_NOACTIVATE + WS_EX_TRANSPARENT，不抢焦点、不拦点击。</div>
+        <div class="st">随时按 Esc，40ms 中止在途操控</div>
+        <div class="sd">按下 Esc 立即中止在途操控并锁定；指示层收尾淡出，恢复需在设置页点击“恢复操控”。全层 WS_EX_NOACTIVATE + WS_EX_TRANSPARENT，不抢焦点、不拦点击。</div>
         <div class="cursor-rule">
-          <b style="color:#A8FAF6">光标描边防误触设计：</b>仅当存在真正在飞的物理控鼠动作（useSystemInput === true）时才点亮光标描边光，后台读树与用户自移鼠标绝不打扰。
+          <b style="color:#A8FAF6">官方同款虚拟鼠标协同：</b>窗口内蓝色流光与虚拟鼠标动效交由官方 Direct3D12 动效层统一负责，御屏专注全屏物理贴边氛围光与顶部胶囊，零重影零干扰。
         </div>
       </div>
     </div>
 
     <div class="footer">
-      <div><b>dsh-native-uia</b><span class="ver">v0.9.0 / MIT</span></div>
+      <div><b>dsh-native-uia</b><span class="ver">v0.9.5 / MIT</span></div>
       <div class="r">WPF OVERLAY · ZERO FOCUS STEAL</div>
     </div>
   </div>

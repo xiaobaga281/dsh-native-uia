@@ -86,7 +86,7 @@ async function buildNativeExecutable$1(spec) {
 */
 async function prepareNativeExecutable(spec) {
 	spec.signal.throwIfAborted();
-	if (await sourceNativePackage(spec.packageRoot, "packages/experimental/cua-windows")) return buildNativeExecutable$1(spec);
+	if (await sourceNativePackage(spec.packageRoot, "packages/computer-use/cua-windows")) return buildNativeExecutable$1(spec);
 	return checkedExecutable(nativeExecutablePath(spec.packageRoot, spec.architecture), spec.signal);
 }
 //#endregion

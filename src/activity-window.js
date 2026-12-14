@@ -22,9 +22,10 @@ export function composeSubtext(store) {
 }
 
 export class ActivityWindow {
-  constructor({ indicator, resolveBounds, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveRing, resolvePill, resolveMist, resolveCaptureExclude, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
+  constructor({ indicator, resolveBounds, resolveTargetHwnd, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveRing, resolvePill, resolveMist, resolveCaptureExclude, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
     this.indicator = indicator;
     this.resolveBounds = resolveBounds;
+    this.resolveTargetHwnd = resolveTargetHwnd;
     this.resolveLabel = resolveLabel;
     this.resolveMode = resolveMode;
     this.resolvePalette = resolvePalette;
@@ -74,8 +75,10 @@ export class ActivityWindow {
     this.captureExcluded = null;
     this.onState(true);
     const bounds = this.resolveBounds?.() ?? null;
+    const th = Number(this.resolveTargetHwnd?.() ?? 0);
     void this.#send('show', {
       ...(bounds !== null ? { bounds } : {}),
+      ...(Number.isFinite(th) && th > 0 ? { targetHwnd: th } : {}),
       phase: 'acting',
       subtext: this.resolveLabel?.() ?? '',
       mode,
@@ -99,7 +102,12 @@ export class ActivityWindow {
       return;
     }
     this.#renewLease();
-    void this.#send('beat', { subtext: this.resolveLabel?.() ?? '', mode: this.resolveMode?.() ?? 'background' });
+    const th = Number(this.resolveTargetHwnd?.() ?? 0);
+    void this.#send('beat', {
+      ...(Number.isFinite(th) && th > 0 ? { targetHwnd: th } : {}),
+      subtext: this.resolveLabel?.() ?? '',
+      mode: this.resolveMode?.() ?? 'background',
+    });
   }
 
   async end({ reason = 'done' } = {}) {
@@ -138,6 +146,22 @@ export class ActivityWindow {
     this.graceTimer = timer;
   }
 
+  /** Cancel a pending turn-end hold when another session starts using the desktop. */
+  async resume() {
+    if (!this.active || this.graceTimer === null) return false;
+    this.#clearGrace();
+    this.#clearPreview();
+    this.phase = 'acting';
+    this.#renewLease();
+    this.#startHeartbeat();
+    await this.#send('phase', {
+      phase: 'acting',
+      subtext: this.resolveLabel?.() ?? '',
+      mode: this.resolveMode?.() ?? 'background',
+    });
+    return true;
+  }
+
   #clearGrace() {
     if (this.graceTimer !== null) clearTimeout(this.graceTimer);
     this.graceTimer = null;
@@ -172,7 +196,12 @@ export class ActivityWindow {
     this.#stopHeartbeat();
     const timer = setInterval(() => {
       if (!this.active) { this.#stopHeartbeat(); return; }
-      void this.#send('beat', { subtext: this.resolveLabel?.() ?? '', mode: this.resolveMode?.() ?? 'background' });
+      const th = Number(this.resolveTargetHwnd?.() ?? 0);
+      void this.#send('beat', {
+        ...(Number.isFinite(th) && th > 0 ? { targetHwnd: th } : {}),
+        subtext: this.resolveLabel?.() ?? '',
+        mode: this.resolveMode?.() ?? 'background',
+      });
     }, this.beatMs);
     timer.unref?.();
     this.heartbeat = timer;
@@ -198,8 +227,10 @@ export class ActivityWindow {
     this.#clearPreview();
     const seq = this.previewSeq;
     const bounds = this.resolveBounds?.() ?? null;
+    const th = Number(this.resolveTargetHwnd?.() ?? 0);
     const shown = await this.#send('show', {
       ...(bounds !== null ? { bounds } : {}),
+      ...(Number.isFinite(th) && th > 0 ? { targetHwnd: th } : {}),
       phase: 'acting',
       subtext: this.resolveLabel?.() ?? '',
       mode: this.resolveMode?.() ?? 'background',

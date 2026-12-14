@@ -1418,17 +1418,19 @@ var ApplicationAccess = class {
 		};
 	}
 	/**
-	* Whether any listed live Session currently holds an active application handle for `appId`.
-	* @param sessionIds Sessions whose open native handles to inspect.
-	* @param appId Application identity.
-	* @returns true while at least one unaborted handle exists on an open native client.
+	* Read active application handles and their native icon targets grouped by the Agent that selected them.
+	* @returns A snapshot keyed by Agent for each open native client. Each held application maps to its icon
+	*   path, its executable path, or undefined when neither is available.
 	*/
-	hasActiveHandle(sessionIds, appId) {
-		for (const [client, state] of this.clients) {
-			if (client.disposed || !sessionIds.has(state.agent.id)) continue;
-			for (const selection of state.handles.values()) if (selection.identity.id === appId && !selection.lifetime.signal.aborted) return true;
+	activeApplications() {
+		const appsByAgent = /* @__PURE__ */ new Map();
+		for (const [client, { agent, handles }] of this.clients) {
+			if (client.disposed) continue;
+			const apps = /* @__PURE__ */ new Map();
+			for (const selection of handles.values()) if (!selection.lifetime.signal.aborted) apps.set(selection.identity.id, selection.identity.iconPath ?? selection.identity.executablePath);
+			appsByAgent.set(agent, apps);
 		}
-		return false;
+		return appsByAgent;
 	}
 	/**
 	* Remove saved always-allow decisions so future sessions ask again without interrupting active sessions.
@@ -1676,6 +1678,7 @@ var ApplicationAccess = class {
 				sessionId,
 				revoked: authorized.revoked,
 				revision: authorized.revision,
+				windows: /* @__PURE__ */ new Set(),
 				lifetime: new AbortController()
 			});
 			this.notifyHandlesChanged();
@@ -1724,11 +1727,51 @@ var ApplicationAccess = class {
 	* Read the consented application behind a selected handle without checking saved access.
 	* @param client Helper that issued the handle.
 	* @param handle Selected application.
-	* @returns Identity and name from the authorization that admitted the selection, or undefined when this
-	* connection holds no selection for the handle.
+	* @returns The application identity and native presentation for the selected handle, or undefined for an unselected handle.
 	*/
 	selectedApplication(client, handle) {
 		return this.clients.get(client)?.handles.get(handle)?.identity;
+	}
+	/**
+	* Remember window ids that a native observation returned for an Agent's selected application.
+	* Extra observers (OCR/Set-of-Mark) use this binding instead of trusting a raw model-supplied
+	* HWND or a process-global "last target". Records disappear with the handle on forget/revoke.
+	* @param agent Agent that owns the selected application handle.
+	* @param handle Selected application handle.
+	* @param windowIds Native window ids observed for that application.
+	*/
+	rememberWindows(agent, handle, windowIds) {
+		for (const [client, state] of this.clients) {
+			if (client.disposed || state.agent !== agent) continue;
+			const selected = state.handles.get(handle);
+			if (selected === void 0 || selected.lifetime.signal.aborted) continue;
+			for (const id of windowIds) {
+				if (id !== void 0 && id !== null && String(id) !== "") selected.windows.add(String(id));
+			}
+		}
+	}
+	/**
+	* Return the selected application identity when this Agent owns the handle, the window was
+	* observed through host authorization, and the application consent is still valid.
+	* @param agent Agent requesting the extra observation.
+	* @param handle Selected application handle.
+	* @param windowId Native window id to observe.
+	* @returns Application identity, or undefined when any authorization condition fails.
+	*/
+	async authorizeWindowRead(agent, handle, windowId) {
+		const requestedWindow = String(windowId);
+		for (const [client, state] of this.clients) {
+			if (client.disposed || state.agent !== agent) continue;
+			const selected = state.handles.get(handle);
+			if (selected === void 0 || selected.lifetime.signal.aborted || !selected.windows.has(requestedWindow)) continue;
+			try {
+				const permitted = await this.options.store.withState(this.lifetime.signal, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
+				if (permitted) return selected.identity;
+			} catch {
+				return void 0;
+			}
+		}
+		return void 0;
 	}
 	authorizedHandle(client, handle, signal) {
 		const state = this.clients.get(client);
@@ -2333,28 +2376,23 @@ const EMPTY_SESSION_APPS = [];
 * Record one admitted window or `launchApp` operation, keeping one row per `appId` in first-seen order.
 * @param current - tracked applications for the owning Session before this event.
 * @param event - admitted application target metadata.
-* @param operatorSessionId - Session (the owning Session or a descendant subagent) that dispatched the operation.
+* @param operatorSessionId - Session (the owning Session, or a managed descendant when owning a tree root) that dispatched the operation.
 * @param time - wall-clock Unix epoch milliseconds of this operation.
+* @param iconTarget - native icon lookup target from the active handle, retained only on the Host.
 * @returns the next tracked application list.
 */
-function recordAppAccess(current, event, operatorSessionId, time) {
+function recordAppAccess(current, event, operatorSessionId, time, iconTarget) {
 	const known = current.findIndex((entry) => entry.appId === event.appId);
 	const existing = known === -1 ? void 0 : current[known];
-	const operatorKey = String(operatorSessionId);
-	const recentOperations = {
-		...existing?.recentOperations,
-		[operatorKey]: time
-	};
-	let operatorSessions;
-	if (existing === void 0) operatorSessions = [operatorSessionId];
-	else if (existing.operatorSessions.includes(operatorSessionId)) operatorSessions = existing.operatorSessions;
-	else operatorSessions = [...existing.operatorSessions, operatorSessionId];
 	const row = {
 		appId: event.appId,
 		appName: event.appName,
 		lastUsedAt: time,
-		recentOperations,
-		operatorSessions
+		recentOperations: {
+			...existing?.recentOperations,
+			[operatorSessionId]: time
+		},
+		iconTarget
 	};
 	if (existing === void 0) return [...current, row];
 	return current.map((entry, index) => index === known ? row : entry);
@@ -2387,13 +2425,13 @@ function pruneSessionAppOperations(current, keep) {
 * Project tracked applications into wire rows with computed `running` / `done` / `inactive` status and the earliest
 * timestamp at which a currently `running` application will age out of its 60-second active window.
 * @param current - tracked applications for one owning Session.
-* @param sessionId - owning Session id.
-* @param hasHandle - checks whether any Session in `sessions` currently holds an active handle for `appId`.
+* @param holders - live application handles held by this Session (and by live managed descendants when this
+*   Session is a subagent tree root), grouped by Session id.
 * @param isSessionRunning - checks whether an operating Session currently has an open turn.
 * @param now - current wall-clock Unix epoch milliseconds.
 * @returns wire rows and the next expiry timestamp in epoch ms, or undefined when no application is `running`.
 */
-function projectSessionApps(current, sessionId, hasHandle, isSessionRunning, now) {
+function projectSessionApps(current, holders, isSessionRunning, now) {
 	if (current.length === 0) return {
 		apps: EMPTY_SESSION_APPS,
 		nextExpiryAt: void 0
@@ -2401,19 +2439,18 @@ function projectSessionApps(current, sessionId, hasHandle, isSessionRunning, now
 	let nextExpiryAt;
 	return {
 		apps: current.map((entry) => {
-			const sessions = new Set([sessionId, ...entry.operatorSessions]);
 			let status = "inactive";
-			if (hasHandle(sessions, entry.appId)) {
-				let latestActiveAt;
-				for (const [operatorKey, operatedAt] of Object.entries(entry.recentOperations)) {
-					const operatorId = operatorKey;
-					if (now - operatedAt < 6e4 && isSessionRunning(operatorId) && hasHandle(new Set([operatorId]), entry.appId) && (latestActiveAt === void 0 || operatedAt > latestActiveAt)) latestActiveAt = operatedAt;
-				}
-				if (latestActiveAt !== void 0) {
-					status = "running";
-					const expiry = latestActiveAt + SESSION_APP_ACTIVE_MS;
-					if (nextExpiryAt === void 0 || expiry < nextExpiryAt) nextExpiryAt = expiry;
-				} else status = "done";
+			let latestActiveAt;
+			for (const [operatorId, applications] of holders) {
+				if (!applications.has(entry.appId)) continue;
+				status = "done";
+				const operatedAt = entry.recentOperations[operatorId];
+				if (operatedAt !== void 0 && now - operatedAt < 6e4 && isSessionRunning(operatorId) && (latestActiveAt === void 0 || operatedAt > latestActiveAt)) latestActiveAt = operatedAt;
+			}
+			if (latestActiveAt !== void 0) {
+				status = "running";
+				const expiry = latestActiveAt + SESSION_APP_ACTIVE_MS;
+				if (nextExpiryAt === void 0 || expiry < nextExpiryAt) nextExpiryAt = expiry;
 			}
 			return {
 				appId: entry.appId,
@@ -2478,6 +2515,7 @@ var __esDecorate = function(ctor, descriptorIn, decorators, contextIn, initializ
 	if (target) Object.defineProperty(target, contextIn.name, descriptor);
 	done = true;
 };
+const EMPTY_HOLDERS = /* @__PURE__ */ new Map();
 const permissionProcess = z.object({
 	path: z.string().optional(),
 	name: z.string().optional()
@@ -2737,31 +2775,29 @@ let CuaAccess = (() => {
 			this.systemInputEntry = systemInputEntry;
 			ctx.on("cua/operation-submit", ({ sessionId, method, target }) => {
 				if (target === void 0 || target.windowId === void 0 && method !== "launchApp") return;
+				const agent = ctx.agents.get(sessionId);
+				if (agent === void 0) return;
 				const now = Date.now();
-				const access = {
-					appId: target.appId,
-					appName: target.appName
-				};
-				for (const ownerId of this.sessionAncestors(sessionId)) {
+				const appsByAgent = policy.activeApplications();
+				const iconTarget = appsByAgent.get(agent)?.get(target.appId);
+				for (const ownerId of this.panelSessions(agent)) {
 					const current = this.trackedApps.get(ownerId) ?? EMPTY_TRACKED_APPS;
-					this.trackedApps.set(ownerId, recordAppAccess(current, access, sessionId, now));
+					this.trackedApps.set(ownerId, recordAppAccess(current, target, sessionId, now, iconTarget));
 				}
-				this.reconcileAllApps(now);
+				this.reconcileAllApps(appsByAgent, now);
 			});
 			ctx.on("session/event", (_session, event) => {
 				if ((event.type === "turn/start" || event.type === "turn/end") && this.trackedApps.size > 0) this.reconcileAllApps();
 			});
 			ctx.effect(() => policy.onHandlesChanged(() => {
-				if (this.trackedApps.size === 0) return;
-				this.pruneAppOperations((operatorId, appId) => this.policy.hasActiveHandle(new Set([operatorId]), appId));
-				this.reconcileAllApps();
+				if (this.trackedApps.size > 0) this.reconcileAllApps();
 			}), "cua-access.handles");
 			ctx.on("agent/disposed", ({ agent }) => {
 				const hadOwn = this.trackedApps.delete(agent.id);
 				this.publishedApps.delete(agent.id);
 				if (hadOwn) this.notifyAppViewers(agent.id);
-				const prunedParent = this.pruneAppOperations((operatorId) => operatorId !== agent.id);
-				if (hadOwn || prunedParent) this.reconcileAllApps();
+				const appsByAgent = policy.activeApplications();
+				if (hadOwn || appsByAgent.has(agent)) this.reconcileAllApps(appsByAgent);
 			});
 			ctx.effect(() => () => {
 				this.lifetime.abort();
@@ -2771,19 +2807,9 @@ let CuaAccess = (() => {
 				this.publishedApps.clear();
 			}, "cua-access.apps");
 		}
-		sessionAncestors(sessionId) {
-			const sessions = [sessionId];
-			const seen = new Set(sessions);
-			const agents = this.ctx.get("agents");
-			let currentId = sessionId;
-			while (true) {
-				const header = agents?.get(currentId)?.session.header;
-				if (header?.origin !== "subagent" || header.parentSession === void 0 || seen.has(header.parentSession)) break;
-				seen.add(header.parentSession);
-				sessions.push(header.parentSession);
-				currentId = header.parentSession;
-			}
-			return sessions;
+		panelSessions(agent) {
+			const rootId = this.policy.consentSession(agent);
+			return rootId === agent.id ? [agent.id] : [agent.id, rootId];
 		}
 		isOperatorRunning(sessionId) {
 			const agents = this.ctx.get("agents");
@@ -2791,24 +2817,27 @@ let CuaAccess = (() => {
 			const agent = agents.get(sessionId);
 			return agent !== void 0 && agents.turnBoundaryOf(agent.session).openTurnStartSeq !== null;
 		}
-		pruneAppOperations(keep) {
-			let changed = false;
-			for (const [sessionId, current] of [...this.trackedApps]) {
-				const next = pruneSessionAppOperations(current, keep);
-				if (next === current) continue;
-				this.trackedApps.set(sessionId, next);
-				changed = true;
-			}
-			return changed;
-		}
-		reconcileAllApps(now = Date.now()) {
+		reconcileAllApps(appsByAgent = this.policy.activeApplications(), now = Date.now()) {
 			clearTimeout(this.appStatusTimer);
 			this.appStatusTimer = void 0;
-			const hasHandle = (sessions, appId) => this.policy.hasActiveHandle(sessions, appId);
+			if (this.trackedApps.size === 0) return;
+			const panels = /* @__PURE__ */ new Map();
+			for (const [agent, apps] of appsByAgent) for (const panelId of this.panelSessions(agent)) {
+				if (!this.trackedApps.has(panelId)) continue;
+				let holders = panels.get(panelId);
+				if (holders === void 0) {
+					holders = /* @__PURE__ */ new Map();
+					panels.set(panelId, holders);
+				}
+				holders.set(agent.id, apps);
+			}
 			const isRunning = (sessionId) => this.isOperatorRunning(sessionId);
 			let earliest;
-			for (const [sessionId, tracked] of this.trackedApps) {
-				const { apps, nextExpiryAt } = projectSessionApps(tracked, sessionId, hasHandle, isRunning, now);
+			for (const [sessionId, current] of this.trackedApps) {
+				const holders = panels.get(sessionId) ?? EMPTY_HOLDERS;
+				const tracked = pruneSessionAppOperations(current, (operatorId, appId) => holders.get(operatorId)?.has(appId) === true);
+				if (tracked !== current) this.trackedApps.set(sessionId, tracked);
+				const { apps, nextExpiryAt } = projectSessionApps(tracked, holders, isRunning, now);
 				if (nextExpiryAt !== void 0 && (earliest === void 0 || nextExpiryAt < earliest)) earliest = nextExpiryAt;
 				if (sameSessionApps(this.publishedApps.get(sessionId) ?? EMPTY_SESSION_APPS, apps)) continue;
 				this.publishedApps.set(sessionId, apps);
@@ -2933,21 +2962,14 @@ let CuaAccess = (() => {
 			return this.policy.revoke(id);
 		}
 		/**
-		* Load the icon of one application a Session (or a subagent that operated it and rolled up into it) holds a
-		* decision for. The saved decision names the native lookup target, so a caller cannot name a path.
-		* @param sessionId - Session whose decision, or rolled-up subagent operators' decisions, names the application.
+		* Load the icon of an application in this Session's panel. Without a live row, use the Session's saved decision.
+		* @param sessionId - Session whose application icon to read.
 		* @param id - Application whose icon to load.
-		* @returns native PNG data URL; null without a decision, when it recorded no target, or when the target no
-		*   longer exists.
+		* @returns Native PNG data URL, or null when the application has no target or the target has no icon.
 		*/
 		async sessionAppIcon(sessionId, id) {
-			const candidates = new Set([sessionId]);
-			for (const app of this.trackedApps.get(sessionId) ?? EMPTY_TRACKED_APPS) if (app.appId === id) for (const operator of app.operatorSessions) candidates.add(operator);
-			let target;
-			for (const candidate of candidates) {
-				target = await this.policy.sessionIconTarget(candidate, id);
-				if (target !== void 0) break;
-			}
+			const app = this.trackedApps.get(sessionId)?.find((entry) => entry.appId === id);
+			const target = app === void 0 ? await this.policy.sessionIconTarget(sessionId, id) : app.iconTarget;
 			if (target === void 0) return null;
 			return z.record(z.string(), ApplicationIcon).parse(await this.control("applicationIcons", { paths: [target] }))[target] ?? null;
 		}
@@ -2998,6 +3020,20 @@ let CuaAccess = (() => {
 		async retryApproval(id) {
 			await this.policy.retryApproval(id);
 		}
+		/**
+		* Authorize an extra window observation (OCR / Set-of-Mark) for a live Session. The
+		* caller must name a handle selected by that Agent and a window id previously observed
+		* through an authorized host operation. Consent is rechecked against the current store.
+		* @param sessionId Session requesting the observation.
+		* @param appHandle Application handle selected by that Session's Agent.
+		* @param windowId Native window id observed for that selected application.
+		* @returns Application identity when authorized, otherwise undefined.
+		*/
+		async authorizeWindowRead(sessionId, appHandle, windowId) {
+			const agent = this.ctx.agents.get(sessionId);
+			if (agent === void 0 || this.ctx.agents.get(agent.id) !== agent) return void 0;
+			return await this.policy.authorizeWindowRead(agent, appHandle, windowId);
+		}
 	};
 })();
 /**
@@ -3045,6 +3081,7 @@ function installCuaAccess(ctx, options) {
 		run: policy.run.bind(policy),
 		readCached: policy.readCached.bind(policy),
 		selectedApplication: policy.selectedApplication.bind(policy),
+		rememberWindows: policy.rememberWindows.bind(policy),
 		forget: policy.forget.bind(policy),
 		dispose
 	};
@@ -3548,7 +3585,7 @@ async function screenshotStore(ctx, execution, configured) {
 	if (!info.inputModalities?.includes("image")) throw new NativeError("MODEL_DOES_NOT_SUPPORT_IMAGES", `CUA screenshots require model "${model}" to declare image input`);
 	return {
 		attachments,
-		target: (image) => llm.imageRequestTarget(provider, model, image)
+		target: async (image) => usableScreenshotTarget(await llm.imageRequestTarget(provider, model, image), image)
 	};
 }
 /**
@@ -3614,6 +3651,33 @@ function installCua(ctx, config, backend) {
 }
 function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 	const heldInputs = backend.heldInputState ? new CuaHeldInputs(ctx) : void 0;
+	const haltControllers = /* @__PURE__ */ new Map();
+	const haltSignalFor = (agent) => {
+		let controller = haltControllers.get(agent);
+		if (!controller || controller.signal.aborted) {
+			controller = new AbortController();
+			haltControllers.set(agent, controller);
+		}
+		return controller.signal;
+	};
+	// Host-facing emergency stop. It cancels operations already dispatched through native CUA
+	// (the provider's beforeDispatch latch alone can only stop the next call), and releases held
+	// synthetic inputs for the affected Agents.
+	ctx.provide("cuaEmergency", {
+		async abortAll(reason = "用户终止了本轮电脑操控") {
+			const agents = [...haltControllers.keys()];
+			for (const controller of haltControllers.values()) {
+				if (!controller.signal.aborted) controller.abort(new NativeError("NATIVE_CANCELLED", String(reason)));
+			}
+			if (heldInputs) await Promise.allSettled(agents.map((agent) => heldInputs.release(agent)));
+		}
+	});
+	ctx.effect(() => () => {
+		for (const controller of haltControllers.values()) {
+			if (!controller.signal.aborted) controller.abort(new NativeError("NATIVE_CANCELLED", "CUA runtime disposed"));
+		}
+		haltControllers.clear();
+	}, "dsh-cua.emergency");
 	const systemInputControl = systemInput ? new SystemInputControl(ctx, config.requireSystemInputApproval) : void 0;
 	const requestSchema = systemInput ? SystemInputRequest : Request;
 	const formatGuidance = (text) => {
@@ -3798,6 +3862,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					signal.throwIfAborted();
 				}
 				execution.coordinates.screenshot(parsedParams.appHandle, screenshot.windowId, screenshot.bounds, image);
+				access.rememberWindows(agent, parsedParams.appHandle, [screenshot.windowId]);
 				confirmRead?.(reply);
 				return {
 					...screenshot,
@@ -3821,6 +3886,16 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				}).parse(result);
 				await access.select(agent, client, prepared.appHandle, identity, signal, applicationIcon, legacyPersistable);
 				signal.throwIfAborted();
+				if (!prepared.running && typeof backend.beforeDispatch === "function") {
+					// getApp may launch an application internally. The outer dispatch only saw getApp,
+					// so the launch path must pass through the same guard as an explicit launchApp.
+					await backend.beforeDispatch({ method: "launchApp", params: { appHandle: prepared.appHandle } }, {
+						agent,
+						signal,
+						application: identity
+					});
+					signal.throwIfAborted();
+				}
 				const selected = prepared.running ? prepared : AppResult.parse(await access.run(client, prepared.appHandle, signal, (signal) => submit(execution, "launchApp", { appHandle: prepared.appHandle }, { appHandle: prepared.appHandle }, signal)));
 				if (selected.appHandle !== prepared.appHandle) throw new NativeError("NATIVE_PROTOCOL", "Launched application has another handle");
 				return selected;
@@ -3843,6 +3918,11 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			}
 			if (request.method === "getState" || request.method === "listWindows") {
 				const observation = observeNativeWindows(request, result, execution.coordinates);
+				const windowIds = [];
+				if (observation.windowId !== null && observation.windowId !== void 0) windowIds.push(observation.windowId);
+				if (observation.focusedWindowId !== null && observation.focusedWindowId !== void 0) windowIds.push(observation.focusedWindowId);
+				for (const window of observation.windows ?? []) if (window.windowId !== null && window.windowId !== void 0) windowIds.push(window.windowId);
+				access.rememberWindows(agent, request.params.appHandle, windowIds);
 				confirmRead?.(result);
 				return observation;
 			}
@@ -3870,7 +3950,8 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					execution.signal,
 					lifetime.signal,
 					owner.signal,
-					...inputOwner ? [inputOwner.controller.signal] : []
+					...inputOwner ? [inputOwner.controller.signal] : [],
+					haltSignalFor(agent)
 				]);
 				signal.throwIfAborted();
 				const operation = (async () => {
@@ -3901,7 +3982,12 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					const route = followsPress ? void 0 : systemInputControl?.resolve(agent, "useSystemInput" in request.params && request.params.useSystemInput === true);
 					if (route?.prepare) coordinates.parameters(request);
 					const dispatch = async (signal) => {
-						if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(request, { agent, signal });
+						const application = "appHandle" in request.params ? access.selectedApplication(nativeClient, request.params.appHandle) : void 0;
+						if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(request, {
+							agent,
+							signal,
+							...application ? { application } : {}
+						});
 						const result = await callNative(request, {
 							...execution,
 							agent,
@@ -3938,6 +4024,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 }
 /** Expose the switches through the standard profile configuration form. */
 const Config = Schema.object({
+	enabled: Schema.boolean().default(false).volatile(),
 	blockSystemInput: Schema.boolean().default(true).volatile(),
 	blockPreview: Schema.boolean().default(false).volatile(),
 	blockAnimations: Schema.boolean().default(false).volatile()
@@ -3951,6 +4038,10 @@ const Config = Schema.object({
 function apply(ctx, config) {
 	const onChange = (field) => (listener) => ctx.on("loader/volatile-update", (paths) => {
 		if (paths.some((path) => path[0] === field)) listener();
+	});
+	ctx.reflect.provide("cuaEnabled", true, () => config.enabled.get());
+	onChange("enabled")(() => {
+		ctx.reflect.notify(["cuaEnabled"]);
 	});
 	const registerable = (field, label) => {
 		const consumers = /* @__PURE__ */ new Set();

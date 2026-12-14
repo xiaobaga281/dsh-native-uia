@@ -1,3 +1,5 @@
+import { normalizeRuleList } from './guard.js';
+
 const LIMITS = { steps: 200, log: 300 };
 
 function trim(list, max) {
@@ -10,6 +12,9 @@ export class Store {
   target = null;
   killed = false;
   readOnly = process.env.DSH_NATIVE_UIA_READ_ONLY === '1';
+  customKeywords = [];
+  customApps = [];
+  indicatorScreens = 0;
   // Controls official CUA's `cuaInputPreference.blocked`:
   //   background / auto => blockSystemInput=true (background PostMessage + UIA only, never steals focus)
   //   foreground        => blockSystemInput=false (allows explicit useSystemInput:true when needed)
@@ -120,6 +125,25 @@ export class Store {
     return true;
   }
 
+  setReadOnly(value) {
+    if (typeof value !== 'boolean') return false;
+    this.readOnly = value;
+    return true;
+  }
+
+  setCustomGuard({ keywords, apps } = {}) {
+    if (keywords !== undefined) this.customKeywords = normalizeRuleList(keywords, { lowercase: false });
+    if (apps !== undefined) this.customApps = normalizeRuleList(apps, { lowercase: false });
+    return { customKeywords: [...this.customKeywords], customApps: [...this.customApps] };
+  }
+
+  setIndicatorScreens(count) {
+    const n = Number(count);
+    if (!Number.isFinite(n) || n < 0) return false;
+    this.indicatorScreens = Math.floor(n);
+    return true;
+  }
+
   snapshot(policy) {
     const c = this.counters;
     return {
@@ -127,6 +151,10 @@ export class Store {
         busy: this.busy === true,
         running: this.running === true,
         killed: this.killed,
+        readOnly: this.readOnly === true,
+        customKeywords: [...this.customKeywords],
+        customApps: [...this.customApps],
+        indicatorScreens: this.indicatorScreens,
         pointerMode: this.pointerMode,
         theme: this.themeId,
         style: this.styleId,
@@ -161,6 +189,10 @@ export class Store {
       running: this.running === true,
       busy: this.busy === true,
       killed: this.killed,
+      readOnly: this.readOnly === true,
+      customKeywords: [...this.customKeywords],
+      customApps: [...this.customApps],
+      indicatorScreens: this.indicatorScreens,
       pointerMode: this.pointerMode,
       theme: this.themeId,
       style: this.styleId,

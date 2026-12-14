@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { containsSensitiveText } from './redaction.js';
 
 const MAX_NOTES_PER_APP = 12;
 const MAX_NOTE_LEN = 240;
@@ -43,6 +44,9 @@ export class AppNotes {
     if (!slug) return { ok: false, error: 'app 名称不能为空' };
     const note = sanitizeNote(rawNote);
     if (!note) return { ok: false, error: 'note 内容不能为空' };
+    if (containsSensitiveText(note)) {
+      return { ok: false, error: '笔记中检测到疑似密码、令牌或验证码，已拒绝保存；请删除敏感内容后重试。' };
+    }
     const prev = this.#read(slug) ?? { app: String(app).trim(), slug, notes: [], updatedAt: 0 };
     const dedup = prev.notes.filter((n) => n.toLowerCase() !== note.toLowerCase());
     dedup.push(note);
@@ -94,9 +98,22 @@ export class AppNotes {
     return out;
   }
 
-  promptSummary(maxApps = 6) {
-    const all = this.listAll().slice(0, maxApps);
+  promptSummary(maxApps = 6, { activeApp = '' } = {}) {
+    const all = this.listAll();
     if (all.length === 0) return '';
-    return all.map((e) => `- ${e.app}: ${e.notes.slice(-4).join(' ; ')}`).join('\n');
+    const active = String(activeApp ?? '').trim().toLowerCase().replace(/\.exe$/i, '');
+    if (active) {
+      all.sort((a, b) => {
+        const aApp = String(a.app ?? '').toLowerCase();
+        const aSlug = String(a.slug ?? '').toLowerCase();
+        const bApp = String(b.app ?? '').toLowerCase();
+        const bSlug = String(b.slug ?? '').toLowerCase();
+        const aHit = aApp.includes(active) || active.includes(aApp) || aSlug.includes(active) || active.includes(aSlug) ? 1 : 0;
+        const bHit = bApp.includes(active) || active.includes(bApp) || bSlug.includes(active) || active.includes(bSlug) ? 1 : 0;
+        if (aHit !== bHit) return bHit - aHit;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      });
+    }
+    return all.slice(0, maxApps).map((e) => `- ${e.app}: ${e.notes.slice(-4).join(' ; ')}`).join('\n');
   }
 }

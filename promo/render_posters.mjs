@@ -1,4 +1,4 @@
-// 御屏 · dsh-native-uia (v0.9.0) — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
+// 御屏 · dsh-native-uia (v0.9.5) — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
 //   node promo/render_posters.mjs            重新生成 SVG/薄云/噪点资源并渲染全部 5 张宣传图
 //   node promo/render_posters.mjs 04-indicator 只重出指定的一张
 import { spawn } from 'node:child_process';
@@ -313,9 +313,12 @@ function sizeOf(html) {
   return [1600, 2000];
 }
 
-const port = 9300 + Math.floor(Math.random() * 600);
-const userDir = path.join(tmpdir(), 'dsh-promo-edge-' + Date.now());
-const proc = spawn(EDGE, [
+// Node-spawned browsers can be blocked by a constrained host sandbox. Set
+// PROMO_CDP_PORT to reuse a headless Edge launched separately (same CDP contract).
+const externalPort = Number(process.env.PROMO_CDP_PORT || 0);
+const port = externalPort > 0 ? externalPort : 9300 + Math.floor(Math.random() * 600);
+const userDir = externalPort > 0 ? null : path.join(tmpdir(), 'dsh-promo-edge-' + Date.now());
+const proc = externalPort > 0 ? null : spawn(EDGE, [
   '--headless=new',
   `--remote-debugging-port=${port}`,
   `--user-data-dir=${userDir}`,
@@ -338,7 +341,7 @@ for (let i = 0; i < 30 && !target; i++) {
   } catch { /* wait for browser */ }
 }
 if (!target) {
-  proc.kill();
+  proc?.kill();
   throw new Error('headless Edge did not start');
 }
 
@@ -384,7 +387,7 @@ try {
   }
 } finally {
   try { ws.close(); } catch { /* ignore */ }
-  proc.kill();
+  proc?.kill();
   await sleep(300);
-  try { rmSync(userDir, { recursive: true, force: true }); } catch { /* ignore */ }
+  if (userDir) try { rmSync(userDir, { recursive: true, force: true }); } catch { /* ignore */ }
 }

@@ -63,8 +63,6 @@ $CFG = [ordered]@{
   pulseMs   = EnvInt 'DSH_INDICATOR_PULSE_MS' 2400    # acting pulse period
   idleMs    = EnvInt 'DSH_INDICATOR_IDLE_MS' 120000   # default auto-hide after silence
   ringPx    = EnvInt 'DSH_INDICATOR_RING_PX' 26       # ring thickness in PHYSICAL pixels
-  haloPx    = EnvInt 'DSH_INDICATOR_HALO_PX' 16       # cursor-halo radius in PHYSICAL pixels
-  haloOn    = EnvInt 'DSH_INDICATOR_HALO_ON' 1        # follow the pointer with an outline glow in the acting phase
   pillTopPx = EnvInt 'DSH_INDICATOR_PILL_TOP_PX' 24   # pill gap from monitor top, physical px
   dpiAware  = EnvInt 'DSH_INDICATOR_DPI_AWARE' 1      # 1 = PerMonitorV2
   pumpMs    = EnvInt 'DSH_INDICATOR_PUMP_MS' 250      # idle input pump; arrivals wake the dispatcher directly
@@ -79,20 +77,10 @@ function Log($msg) {
   try { $script:stdErr.WriteLine('[indicator-server] ' + $msg) } catch { }
 }
 
-# ---------------------------------------------------------------- assemblies
-$script:loadMs = 0
-$tl = [Diagnostics.Stopwatch]::GetTimestamp()
-foreach ($asm in @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml',
-                   'System.Drawing', 'System.Windows.Forms')) {
-  try { Add-Type -AssemblyName $asm } catch { Log ('assembly missing: ' + $asm + ' (' + $_.Exception.Message + ')') }
-}
-$script:loadMs = [Math]::Round(([Diagnostics.Stopwatch]::GetTimestamp() - $tl) / 10000.0, 1)
-$script:wpfAssemblies = $false
-try { if ($null -ne [System.Windows.Window]) { $script:wpfAssemblies = $true } } catch { Log 'WPF types unavailable' }
-
-# ---------------------------------------------------------------- native: user32 / shcore
+# ---------------------------------------------------------------- native: user32 / shcore (loaded BEFORE WinForms/WPF so PerMonitorV2 sticks)
 $nativeSrc = @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 public static class IndNative {
@@ -102,96 +90,9 @@ public static class IndNative {
   [DllImport("user32.dll")] public static extern uint GetDpiForSystem();
   [DllImport("shcore.dll")] public static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   // VK_ESCAPE probe for the host watchdog: this process is idle by design and answers in ms, so
   // Esc stays observable even while the ACTION worker sits inside a long OCR/wait/batch.
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
-  public static int[] CursorXY() {
-    POINT p = new POINT();
-    try { if (GetCursorPos(out p)) return new int[] { p.X, p.Y }; } catch { }
-    return new int[] { -1, -1 };
-  }
-  // ---- current cursor bitmap, so the halo traces WHATEVER the cursor is (arrow / hand / ibeam / resize) ----
-  [StructLayout(LayoutKind.Sequential)] public struct CURINFO { public int cbSize; public int flags; public IntPtr hCursor; public POINT pt; }
-  [StructLayout(LayoutKind.Sequential)] public struct ICONINFO { [MarshalAs(UnmanagedType.Bool)] public bool fIcon; public int xHotspot; public int yHotspot; public IntPtr hbmMask; public IntPtr hbmColor; }
-  [StructLayout(LayoutKind.Sequential)] public struct BIH { public int biSize; public int biWidth; public int biHeight; public short biPlanes; public short biBitCount; public int biCompression; public int biSizeImage; public int biXPels; public int biYPels; public int biClrUsed; public int biClrImportant; }
-  [StructLayout(LayoutKind.Sequential)] public struct BIMAPINFO { public BIH bmiHeader; public int bmiColors0; }
-  [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURINFO pci);
-  [DllImport("user32.dll")] public static extern IntPtr CopyIcon(IntPtr hIcon);
-  [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO pii);
-  [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr hIcon);
-  [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-  [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr hdc);
-  [DllImport("gdi32.dll")] public static extern int GetDIBits(IntPtr hdc, IntPtr hbm, uint start, uint lines, byte[] bits, ref BIMAPINFO bmi, uint usage);
-  public class CursData {
-    public bool ok = false; public byte[] bgra; public int w; public int h; public int xHot; public int yHot; public IntPtr hCursor;
-  }
-  public static CursData ReadCursor() {
-    CursData r = new CursData();
-    try {
-      CURINFO ci = new CURINFO(); ci.cbSize = Marshal.SizeOf(typeof(CURINFO));
-      if (!GetCursorInfo(ref ci)) return r;
-      r.hCursor = ci.hCursor;
-      IntPtr ic = CopyIcon(ci.hCursor);
-      if (ic == IntPtr.Zero) return r;
-      ICONINFO ii;
-      if (!GetIconInfo(ic, out ii)) { DestroyIcon(ic); return r; }
-      r.xHot = ii.xHotspot; r.yHot = ii.yHotspot;
-      if (ii.hbmColor != IntPtr.Zero) {
-        IntPtr dc = CreateCompatibleDC(IntPtr.Zero);
-        BIMAPINFO bi = new BIMAPINFO();
-        bi.bmiHeader.biSize = Marshal.SizeOf(typeof(BIH));
-        GetDIBits(dc, ii.hbmColor, 0, 0, null, ref bi, 0);
-        int w = bi.bmiHeader.biWidth, h = Math.Abs(bi.bmiHeader.biHeight);
-        if (w > 0 && h > 0 && w <= 256 && h <= 256) {
-          bi.bmiHeader.biHeight = -h; bi.bmiHeader.biBitCount = 32; bi.bmiHeader.biCompression = 0; bi.bmiHeader.biSizeImage = w * h * 4;
-          byte[] bits = new byte[w * h * 4];
-          if (GetDIBits(dc, ii.hbmColor, 0, (uint)h, bits, ref bi, 0) > 0) {
-            // The AND mask is the authoritative shape (calibrated: bit 0 = shape pixel). The colour
-            // bitmap's alpha is NOT reliable as the silhouette: for some cursors it is a solid
-            // square, fully transparent, or even a square-with-arrow-hole, each of which rendered a
-            // solid coloured block. So prefer the mask and fall back to alpha only when absent.
-            if (ii.hbmMask != IntPtr.Zero) {
-              byte[] sil = MaskSilhouette(dc, ii.hbmMask, w, h);
-              if (sil != null) { r.bgra = sil; r.w = w; r.h = h; r.ok = true; }
-            } else {
-              int opaque = 0, clear = 0;
-              for (int i = 0; i < w * h; i++) { byte a = bits[i * 4 + 3]; if (a > 120) opaque++; else if (a < 40) clear++; }
-              if (opaque > 0 && clear > 0) { r.bgra = bits; r.w = w; r.h = h; r.ok = true; }
-            }
-          }
-        }
-        DeleteDC(dc);
-      }
-      DestroyIcon(ic);
-    } catch { }
-    return r;
-  }
-  // AND mask -> Pbgra32 silhouette: mask bit 0 = shape pixel (opaque), bit 1 = transparent.
-  static byte[] MaskSilhouette(IntPtr dc, IntPtr hMask, int w, int h) {
-    try {
-      BIMAPINFO bi = new BIMAPINFO();
-      bi.bmiHeader.biSize = Marshal.SizeOf(typeof(BIH));
-      bi.bmiHeader.biWidth = w; bi.bmiHeader.biHeight = -h; bi.bmiHeader.biPlanes = 1;
-      bi.bmiHeader.biBitCount = 1; bi.bmiHeader.biCompression = 0;
-      int stride = ((w + 31) / 32) * 4;
-      byte[] mbits = new byte[stride * h];
-      if (GetDIBits(dc, hMask, 0, (uint)h, mbits, ref bi, 0) <= 0) return null;
-      byte[] outb = new byte[w * h * 4];
-      for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-          int byteIdx = y * stride + (x >> 3);
-          int bit = 7 - (x & 7);
-          bool shape = ((mbits[byteIdx] >> bit) & 1) == 0;   // AND mask bit 0 = shape pixel, bit 1 = transparent (calibrated against the colour alpha: bit==0 agrees 95.7%)
-          int px = (y * w + x) * 4;
-          byte v = shape ? (byte)255 : (byte)0;
-          outb[px] = outb[px + 1] = outb[px + 2] = v;
-          outb[px + 3] = v;
-        }
-      }
-      return outb;
-    } catch { return null; }
-  }
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -225,9 +126,60 @@ public static class IndNative {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
 
   [DllImport("user32.dll")] public static extern IntPtr MonitorFromPoint(POINT p, uint flags);
+  delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
+  [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfoW(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct MONITORINFOEXW {
+    public int cbSize;
+    public RECT rcMonitor;
+    public RECT rcWork;
+    public uint dwFlags;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+    public string szDevice;
+  }
+  public class MonInfo {
+    public int x; public int y; public int w; public int h;
+    public int wx; public int wy; public int ww; public int wh;
+    public bool primary; public int dpi; public string device;
+  }
+
+  public static MonInfo[] ListMonitors() {
+    var list = new List<MonInfo>();
+    MonitorEnumProc cb = delegate(IntPtr hm, IntPtr hdc, ref RECT r, IntPtr data) {
+      try {
+        MONITORINFOEXW mi = new MONITORINFOEXW();
+        mi.cbSize = Marshal.SizeOf(typeof(MONITORINFOEXW));
+        if (GetMonitorInfoW(hm, ref mi)) {
+          var m = new MonInfo();
+          m.x = mi.rcMonitor.Left;
+          m.y = mi.rcMonitor.Top;
+          m.w = mi.rcMonitor.Right - mi.rcMonitor.Left;
+          m.h = mi.rcMonitor.Bottom - mi.rcMonitor.Top;
+          m.wx = mi.rcWork.Left;
+          m.wy = mi.rcWork.Top;
+          m.ww = mi.rcWork.Right - mi.rcWork.Left;
+          m.wh = mi.rcWork.Bottom - mi.rcWork.Top;
+          m.primary = (mi.dwFlags & 1u) != 0;
+          m.dpi = MonitorDpi(hm);
+          m.device = mi.szDevice ?? "";
+          if (m.w > 0 && m.h > 0) list.Add(m);
+        }
+      } catch { }
+      return true;
+    };
+    try { EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero); } catch { }
+    return list.ToArray();
+  }
+
+  public static bool MoveWindowPhysical(IntPtr h, int x, int y, int w, int hpx) {
+    if (h == IntPtr.Zero || w <= 0 || hpx <= 0) return false;
+    // HWND_TOPMOST (-1), SWP_NOACTIVATE (0x10) | SWP_NOOWNERZORDER (0x200) | SWP_NOZORDER? Wait: keep topmost cleanly without activating
+    try { return SetWindowPos(h, new IntPtr(-1), x, y, w, hpx, 0x0010u | 0x0200u); } catch { return false; }
+  }
 
   public static IntPtr MonitorAt(int x, int y) {
     POINT p = new POINT(); p.X = x; p.Y = y;
@@ -272,9 +224,9 @@ public static class IndNative {
 // corners instead of one breathing frame. A radial gradient is the other obvious answer and is also
 // wrong -- it brightens the middle of each edge and dims the corners, i.e. the opposite artefact.
 //
-// Two profiles, chosen from the palette: 0 = light bleeding in from the
-// frame (dense at the edge, dissolving inward); 1 = vignette for a darkening ambient (ramps up just
-// inside the edge, holds, then releases, so the frame reads as intentional rather than as a dim border).
+// Two profiles, chosen from the palette: 0 = light bleeding in from the frame (dense at the
+// outer bezel, dissolving inward); 1 = dark vignette (deepest darkest ink right at the physical
+// edge t=0, smoothly dissolving inward via quintic falloff with zero inset rim).
 public static class IndRing {
   public static byte[] Pixels(int w, int h, double e, int r0, int g0, int b0, int r1, int g1, int b1, double amp, int profile) {
     byte[] px = new byte[w * h * 4];
@@ -287,34 +239,17 @@ public static class IndRing {
       double dy = Math.Min(y, h - 1 - y);
       for (int x = 0; x < w; x++) {
         double dx = Math.Min(x, w - 1 - x);
-        // Plain minimum of the two nearest-edge distances. Measured alternatives, so nobody retries
-        // them: a rounded-rectangle field put the physical corner outside the arc and painted that
-        // triangle at full alpha (a bevelled picture frame); a smooth minimum rounded the iso-lines
-        // but carved a visibly dimmer notch out of each corner. The min() leaves one gradient crease
-        // on the 45-degree diagonal and is otherwise uniform -- the least artefact of the three.
+        // Plain minimum of the two nearest-edge distances: leaves one gradient crease on the 45-deg
+        // diagonal and stays uniform right up to every physical edge pixel.
         double t = (dx < dy ? dx : dy) / e;
         if (t >= 1.0) continue;
-        double a;
-        if (profile == 1) {
-          if (t < 0.18) {
-            double u = t / 0.18;
-            a = 0.55 + 0.45 * (u * u * (3.0 - 2.0 * u));
-          } else if (t < 0.46) {
-            a = 1.0;
-          } else {
-            double u = (t - 0.46) / 0.54;
-            a = 1.0 - (u * u * (3.0 - 2.0 * u));
-          }
-        } else {
-          double s = 1.0 - t;
-          a = s * s * s * (s * (s * 6.0 - 15.0) + 10.0);
-        }
-        a *= amp;
+        double s = 1.0 - t;
+        double a = s * s * s * (s * (s * 6.0 - 15.0) + 10.0) * amp;
         if (a <= 0.0) continue;
         if (a > 1.0) a = 1.0;
-        double rr = r0 + (r1 - r0) * t;
-        double gg = g0 + (g1 - g0) * t;
-        double bb = b0 + (b1 - b0) * t;
+        double rr = (profile == 1) ? (r1 + (r0 - r1) * t) : (r0 + (r1 - r0) * t);
+        double gg = (profile == 1) ? (g1 + (g0 - g1) * t) : (g0 + (g1 - g0) * t);
+        double bb = (profile == 1) ? (b1 + (b0 - b1) * t) : (b0 + (b1 - b0) * t);
         int i = (y * w + x) * 4;
         px[i + 0] = (byte)(bb * a);
         px[i + 1] = (byte)(gg * a);
@@ -528,6 +463,17 @@ try {
 if ($script:nativeLoaded -and $CFG.dpiAware -eq 1) {
   try { $script:dpiMode = [IndNative]::MakeAware() } catch { Log ('MakeAware threw: ' + $_.Exception.Message) }
 }
+
+# ---------------------------------------------------------------- assemblies (after DPI awareness)
+$script:loadMs = 0
+$tl = [Diagnostics.Stopwatch]::GetTimestamp()
+foreach ($asm in @('PresentationFramework', 'PresentationCore', 'WindowsBase', 'System.Xaml',
+                   'System.Drawing', 'System.Windows.Forms')) {
+  try { Add-Type -AssemblyName $asm } catch { Log ('assembly missing: ' + $asm + ' (' + $_.Exception.Message + ')') }
+}
+$script:loadMs = [Math]::Round(([Diagnostics.Stopwatch]::GetTimestamp() - $tl) / 10000.0, 1)
+$script:wpfAssemblies = $false
+try { if ($null -ne [System.Windows.Window]) { $script:wpfAssemblies = $true } } catch { Log 'WPF types unavailable' }
 
 # ---------------------------------------------------------------- WPF helper (render hook + glyph probe)
 # CompositionTarget.Rendering is a STATIC event, and on this framework its delegate is plain
@@ -748,11 +694,6 @@ $script:S = [ordered]@{
   canvas          = $null
   ring            = @()
   bloom           = @()
-  halo            = $null
-  haloOn          = $false
-  haloCurs        = $null
-  haloShape       = [IntPtr]::Zero
-  haloPad         = 0
   pill            = $null
   pillText        = $null
   pillSub         = $null
@@ -913,38 +854,93 @@ function Send-Err($id, $code, $message) {
 function Refresh-Screens {
   $list = New-Object System.Collections.Generic.List[object]
   $i = 0
-  foreach ($sc in [System.Windows.Forms.Screen]::AllScreens) {
-    $b = $sc.Bounds
-    # WinForms Screen.Handle is not usable here (measured: it converts to a null IntPtr and the
-    # P/Invoke throws), so the HMONITOR is taken from the point at the centre of the monitor.
-    $dpi = 0
-    if ($script:nativeLoaded) {
-      try {
-        $cx = [int]($b.X + ($b.Width / 2))
-        $cy = [int]($b.Y + ($b.Height / 2))
-        $hm = [IndNative]::MonitorAt($cx, $cy)
-        $dpi = [IndNative]::MonitorDpi($hm)
-      } catch { $dpi = 0 }
+  if ($script:nativeLoaded) {
+    try {
+      $mons = [IndNative]::ListMonitors()
+      if ($null -ne $mons) {
+        foreach ($m in $mons) {
+          [void]$list.Add([ordered]@{
+            index   = $i
+            device  = [string]$m.device
+            bounds  = [ordered]@{ x = [int]$m.x; y = [int]$m.y; w = [int]$m.w; h = [int]$m.h }
+            work    = [ordered]@{ x = [int]$m.wx; y = [int]$m.wy; w = [int]$m.ww; h = [int]$m.wh }
+            primary = [bool]$m.primary
+            dpi     = [int]$m.dpi
+          })
+          $i++
+        }
+      }
+    } catch { Log ('ListMonitors failed, falling back to WinForms: ' + $_.Exception.Message) }
+  }
+  if ($list.Count -eq 0) {
+    foreach ($sc in [System.Windows.Forms.Screen]::AllScreens) {
+      $b = $sc.Bounds
+      $dpi = 0
+      if ($script:nativeLoaded) {
+        try {
+          $cx = [int]($b.X + ($b.Width / 2))
+          $cy = [int]($b.Y + ($b.Height / 2))
+          $hm = [IndNative]::MonitorAt($cx, $cy)
+          $dpi = [IndNative]::MonitorDpi($hm)
+        } catch { $dpi = 0 }
+      }
+      if ($dpi -le 0) {
+        $ds = (Get-DeviceScale)
+        if ($ds -gt 0) { $dpi = [int][Math]::Round(96.0 * $ds) } else { $dpi = 96 }
+      }
+      [void]$list.Add([ordered]@{
+        index   = $i
+        device  = [string]$sc.DeviceName
+        bounds  = [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height }
+        work    = [ordered]@{ x = [int]$sc.WorkingArea.X; y = [int]$sc.WorkingArea.Y; w = [int]$sc.WorkingArea.Width; h = [int]$sc.WorkingArea.Height }
+        primary = [bool]$sc.Primary
+        dpi     = [int]$dpi
+      })
+      $i++
     }
-    if ($dpi -le 0) {
-      # last resort: WPF's own device scale, which is the number the layout will actually use
-      $ds = (Get-DeviceScale)
-      if ($ds -gt 0) { $dpi = [int][Math]::Round(96.0 * $ds) } else { $dpi = 96 }
-    }
-    [void]$list.Add([ordered]@{
-      index   = $i
-      device  = [string]$sc.DeviceName
-      bounds  = [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height }
-      work    = [ordered]@{ x = [int]$sc.WorkingArea.X; y = [int]$sc.WorkingArea.Y; w = [int]$sc.WorkingArea.Width; h = [int]$sc.WorkingArea.Height }
-      primary = [bool]$sc.Primary
-      dpi     = [int]$dpi
-    })
-    $i++
   }
   # NOTE: .ToArray(), never @($list) -- an array built from a List whose only element is an
   # IDictionary makes PowerShell's hashtable assignment throw "parameter type mismatch" on this box.
   $script:S.screens = $list.ToArray()
   return $script:S.screens
+}
+
+function Get-DefaultMonitorRect {
+  $screens = Refresh-Screens
+  if ($null -ne $screens -and ([array]$screens).Count -gt 0) {
+    foreach ($s in $screens) {
+      if ($s.primary) { return $s.bounds }
+    }
+    return $screens[0].bounds
+  }
+  $prim = [System.Windows.Forms.Screen]::PrimaryScreen
+  if ($null -eq $prim) { Err 'no_screen' 'no monitor reported by this session' }
+  $b = $prim.Bounds
+  return [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height }
+}
+
+function Resolve-TargetRect($A, [bool]$fallbackPrimary) {
+  $rect = Rect-From-Args $A
+  if ($null -ne $rect) { return $rect }
+  $thRaw = ArgOf $A 'targetHwnd'
+  if ($null -ne $thRaw -and $script:nativeLoaded) {
+    $th = [Int64]0
+    try { $th = [Int64]$thRaw } catch { $th = 0 }
+    if ($th -gt 0) {
+      try {
+        $wr = New-Object 'IndNative+RECT'
+        if ([IndNative]::GetWindowRect([IntPtr]$th, [ref]$wr)) {
+          $ww = [int]($wr.Right - $wr.Left)
+          $wh = [int]($wr.Bottom - $wr.Top)
+          if ($ww -gt 0 -and $wh -gt 0) {
+            return [ordered]@{ x = [int]$wr.Left; y = [int]$wr.Top; w = $ww; h = $wh }
+          }
+        }
+      } catch { }
+    }
+  }
+  if ($fallbackPrimary) { return Get-DefaultMonitorRect }
+  return $null
 }
 
 # WPF's own DIP -> device-pixel factor for this window. Measured, because GetDpiForMonitor through
@@ -1167,115 +1163,6 @@ function Build-Ring([double]$W, [double]$H, [double]$T, $ph) {
     [void]$bloom.Add($layer)
   }
   return @{ bars = $bars; bloom = $bloom }
-}
-
-function New-CursorGlowSource($cd, $ph, $opacity) {
-  # OUTER-GLOW halo: a soft coloured glow that hugs the cursor's OUTLINE and spreads outward, while the
-  # cursor's own interior is left fully transparent so the real pointer stays visible (we never swap the
-  # system cursor). Build the silhouette, box-blur it, subtract the sharp core (glow = blur*(255-core)/255)
-  # so nothing is painted where the cursor itself is, then premultiply into Pbgra32 (R<=A). A symmetric pad
-  # around the bitmap lets the glow spill past the cursor's bounding box without clipping at the edges.
-  # NOTE: PowerShell variables are CASE-INSENSITIVE, so the padded size uses $gw/$gh, never $W/$H (which
-  # would silently clobber the cursor's own $w/$h).
-  $w = $cd.w; $h = $cd.h
-  if ($w -le 0 -or $h -le 0 -or $cd.bgra.Length -lt $w * $h * 4) { return $null }
-  $src = $cd.bgra
-  $R = [int][Math]::Max(2, [Math]::Round([double]$CFG.haloPx * 0.5))
-  $pad = $R + 2
-  $gw = $w + 2 * $pad; $gh = $h + 2 * $pad
-  $core = [int[]]::new($gw * $gh)
-  for ($y = 0; $y -lt $h; $y++) { for ($x = 0; $x -lt $w; $x++) { $core[($y + $pad) * $gw + ($x + $pad)] = [int]$src[($y * $w + $x) * 4 + 3] } }
-  $tmp = [int[]]::new($gw * $gh)
-  $blur = [int[]]::new($gw * $gh)
-  for ($y = 0; $y -lt $gh; $y++) {
-    for ($x = 0; $x -lt $gw; $x++) {
-      $lo = [Math]::Max(0, $x - $R); $hi = [Math]::Min($gw - 1, $x + $R); $s = 0
-      for ($k = $lo; $k -le $hi; $k++) { $s += $core[$y * $gw + $k] }
-      $tmp[$y * $gw + $x] = [int][Math]::Round($s / ($hi - $lo + 1))
-    }
-  }
-  for ($x = 0; $x -lt $gw; $x++) {
-    for ($y = 0; $y -lt $gh; $y++) {
-      $lo = [Math]::Max(0, $y - $R); $hi = [Math]::Min($gh - 1, $y + $R); $s = 0
-      for ($k = $lo; $k -le $hi; $k++) { $s += $tmp[$k * $gw + $x] }
-      $blur[$y * $gw + $x] = [int][Math]::Round($s / ($hi - $lo + 1))
-    }
-  }
-  $out = New-Object byte[] ($gw * $gh * 4)
-  $r = [double]$ph.g0[0]; $g = [double]$ph.g0[1]; $b = [double]$ph.g0[2]
-  for ($i = 0; $i -lt $gw * $gh; $i++) {
-    $c = $core[$i]
-    $a = [int][Math]::Round($blur[$i] * (255 - $c) / 255.0 * $opacity)
-    if ($a -le 0) { $out[$i * 4 + 0] = 0; $out[$i * 4 + 1] = 0; $out[$i * 4 + 2] = 0; $out[$i * 4 + 3] = 0; continue }
-    if ($a -gt 255) { $a = 255 }
-    $f = $a / 255.0
-    $out[$i * 4 + 0] = [byte][Math]::Round($b * $f)
-    $out[$i * 4 + 1] = [byte][Math]::Round($g * $f)
-    $out[$i * 4 + 2] = [byte][Math]::Round($r * $f)
-    $out[$i * 4 + 3] = [byte]$a
-  }
-  $bmp = [System.Windows.Media.Imaging.BitmapSource]::Create($gw, $gh, 96, 96, [System.Windows.Media.PixelFormats]::Pbgra32, $null, $out, $gw * 4)
-  return @{ bmp = $bmp; w = $gw; h = $gh; pad = $pad }
-}
-
-function Build-Halo($ph, $sc) {
-  # The halo glows along the LIVE cursor bitmap, so it follows the cursor's actual shape (arrow,
-  # hand, ibeam, resize...) instead of assuming one. The image is rebuilt only when the OS cursor
-  # handle changes; each track tick just repositions it, so per-tick cost stays tiny (no blur re-run).
-  if ($sc -le 0) { $sc = 1.0 }
-  $radDip = [double]$CFG.haloPx / $sc
-  $img = New-Object System.Windows.Controls.Image
-  # Stretch=Fill so the bitmap is drawn at the Image's Width/Height (set to cursorPx/scale in
-  # Update-HaloGlow), i.e. its true PHYSICAL size. Stretch=None would ignore those and render the
-  # bitmap's pixels 1:1 as DIPs -- on a 150% display that inflates the halo to 1.5x the real cursor.
-  $img.Stretch = [System.Windows.Media.Stretch]::Fill
-  $img.IsHitTestVisible = $false
-  $blur = New-Object System.Windows.Media.Effects.BlurEffect
-  $blur.Radius = [Math]::Max(1.2, $radDip * 0.18)
-  $img.Effect = $blur
-  return @{ items = @($img); img = $img; radDip = $radDip }
-}
-
-function Update-HaloGlow($ph) {
-  if ($null -eq $script:S.halo -or $null -eq $script:S.halo.img) { return }
-  $cd = [IndNative]::ReadCursor()
-  if (-not $cd.ok) { $script:S.haloCurs = $null; return }
-  $script:S.haloCurs = $cd
-  if ($cd.hCursor -ne $script:S.haloShape) {
-    $glow = New-CursorGlowSource $cd $ph 0.85
-    if ($null -ne $glow) {
-      $sc = [double]$script:S.scale; if ($sc -le 0) { $sc = 1.0 }
-      $script:S.halo.img.Source = $glow.bmp
-      $script:S.halo.img.Width = [double]$glow.w / $sc
-      $script:S.halo.img.Height = [double]$glow.h / $sc
-      $script:S.haloPad = [int]$glow.pad
-      $script:S.haloShape = $cd.hCursor
-    }
-  }
-}
-
-function Position-Halo {
-  if ($null -eq $script:S.halo) { return }
-  $sc = [double]$script:S.scale; if ($sc -le 0) { $sc = 1.0 }
-  if (-not $script:nativeLoaded) { return }
-  $mb = $script:S.monitorBounds
-  $ph = $script:PH[$script:S.phase]; if ($null -eq $ph) { $ph = $script:PH['acting'] }
-  if ($null -ne $mb -and [int]$CFG.haloOn -eq 1 -and [string]$script:S.phase -eq 'acting' -and [string]$script:S.mode -eq 'foreground') {
-    $c = [IndNative]::CursorXY()
-    if ($c[0] -lt 0) { if ($script:S.haloOn) { $script:S.haloOn = $false; foreach ($it in $script:S.halo.items) { $it.Opacity = 0.0 } }; return }
-    Update-HaloGlow $ph
-    if ($null -eq $script:S.haloCurs) { if ($script:S.haloOn) { $script:S.haloOn = $false; foreach ($it in $script:S.halo.items) { $it.Opacity = 0.0 } }; return }
-    $cd = $script:S.haloCurs
-    $pad = [int]$script:S.haloPad
-    $lx = (([double]$c[0] - [double]$mb.x) - ($cd.xHot + $pad)) / $sc
-    $ly = (([double]$c[1] - [double]$mb.y) - ($cd.yHot + $pad)) / $sc
-    $lt = New-Object System.Windows.Media.TranslateTransform -ArgumentList $lx, $ly
-    foreach ($it in $script:S.halo.items) { $it.RenderTransform = $lt; $it.Opacity = 1.0 }
-    $script:S.haloOn = $true
-  } elseif ($script:S.haloOn) {
-    $script:S.haloOn = $false
-    foreach ($it in $script:S.halo.items) { $it.Opacity = 0.0 }
-  }
 }
 
 function Get-WhaleWagPoint([System.Windows.Point]$p, [double]$angle, [double]$thr, [double]$tip, [double]$px, [double]$py) {
@@ -2125,8 +2012,6 @@ function Clear-Canvas {
   $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillBars = @()
   $script:S.mistAnchor = $null; $script:S.mistFar = $null; $script:S.mistNear = $null; $script:S.mistNearB = $null; $script:S.mistFloor = $null
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
-  $script:S.halo = $null; $script:S.haloOn = $false
-  $script:S.haloCurs = $null; $script:S.haloShape = [IntPtr]::Zero
   $script:S.appliedAlpha = $null
 }
 
@@ -2366,17 +2251,12 @@ function Render-Layout {
     $script:S.pillX = 0; $script:S.pillY = 0; $script:S.pillW = 0; $script:S.pillH = 0
     $script:S.pillDipX = 0.0; $script:S.pillDipY = 0.0; $script:S.pillDipW = 0.0
   }
-  $halo = Build-Halo $ph $sc
-  foreach ($it in $halo.items) { [void]$script:S.canvas.Children.Add($it) }
-  $script:S.halo = $halo
-  $script:S.haloOn = $false
   if ($script:S.pillOn) {
     Update-PillText
     Start-PillIntro
     Start-PillOrb ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'orb')
     Start-PillBars ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'wave')
   }
-  Position-Halo
   return $true
 }
 
@@ -2616,19 +2496,28 @@ function Ensure-Window {
 }
 
 function Move-To-Monitor($m) {
+  $win = $script:S.win
+  if ($script:S.hwnd -ne 0 -and $script:nativeLoaded) {
+    [void][IndNative]::MoveWindowPhysical([IntPtr]$script:S.hwnd, [int]$m.bounds.x, [int]$m.bounds.y, [int]$m.bounds.w, [int]$m.bounds.h)
+    $ds = (Get-DeviceScale)
+    if ($ds -gt 0 -and [Math]::Abs($ds - [double]$script:S.scale) / [double]$script:S.scale -gt 0.002) {
+      $script:S.scale = $ds
+      Render-Layout | Out-Null
+    }
+    return
+  }
   $sc = [double]$script:S.scale
   if ($sc -le 0) { $sc = 1.0 }
-  $win = $script:S.win
-  # WPF measures Left/Top/Width/Height in DIPs while the pipe speaks physical pixels.
+  # Pre-HWND initial DIP seed before the first Show() creates the underlying Win32 window.
   $win.Width = [double]$m.bounds.w / $sc
   $win.Height = [double]$m.bounds.h / $sc
   $win.Left = [double]$m.bounds.x / $sc
   $win.Top = [double]$m.bounds.y / $sc
 }
 
-# The window must land on the monitor to the pixel, so the scale is never trusted from one API:
-# set the size, read the real GetWindowRect back, and re-derive the DIP->pixel factor from what the
-# HWND actually did. Two passes converge; state reports the residual delta so a bad fit is visible.
+# The window must land on the monitor to the physical pixel regardless of mixed DPI or negative
+# secondary-monitor coordinates. Drive Win32 SetWindowPos directly in physical pixels and verify
+# GetWindowRect + WPF TransformToDevice scale until both geometry and ring bitmap match 1:1.
 function Fit-To-Monitor($m, [int]$maxPasses) {
   $win = $script:S.win
   if ($null -eq $win -or $null -eq $m) { return }
@@ -2643,21 +2532,19 @@ function Fit-To-Monitor($m, [int]$maxPasses) {
     $dx = [int]$target.x - [int]$r.x
     $dy = [int]$target.y - [int]$r.y
     $script:S.fitDelta = [ordered]@{ w = $dw; h = $dh; x = $dx; y = $dy }
-    if ([Math]::Abs($dw) -le 1 -and [Math]::Abs($dh) -le 1 -and [Math]::Abs($dx) -le 1 -and [Math]::Abs($dy) -le 1) {
+    $sc = [double]$script:S.scale
+    $ds = (Get-DeviceScale)
+    $obs = if ($ds -gt 0) { $ds } elseif ([double]$win.ActualWidth -gt 1) { [double]$r.w / [double]$win.ActualWidth } elseif ([double]$win.Width -gt 1) { [double]$r.w / [double]$win.Width } else { $sc }
+    $scaleChanged = ($obs -gt 0.05 -and [Math]::Abs($obs - $sc) / [Math]::Max(0.1, $sc) -gt 0.002)
+    if ($scaleChanged) {
+      $script:S.scale = $obs
+      Render-Layout | Out-Null
+    }
+    if (-not $scaleChanged -and [Math]::Abs($dw) -le 1 -and [Math]::Abs($dh) -le 1 -and [Math]::Abs($dx) -le 1 -and [Math]::Abs($dy) -le 1) {
       $script:S.fitConverged = $true
       return
     }
     $script:S.fitConverged = $false
-    # re-derive the factor from the observed geometry, then correct
-    $sc = [double]$script:S.scale
-    if ([double]$win.Width -gt 1) {
-      $obs = [double]$r.w / [double]$win.Width
-      if ($obs -gt 0.05 -and [Math]::Abs($obs - $sc) / $sc -gt 0.002) {
-        $script:S.scale = $obs
-        $sc = $obs
-        Render-Layout | Out-Null      # ring / pill geometry is in DIPs, so rebuild it
-      }
-    }
     Move-To-Monitor $m
   }
 }
@@ -2704,7 +2591,6 @@ function Show-Overlay($m) {
   Fit-To-Monitor $m 3
   Sync-Hwnd | Out-Null
   Update-Pulse ([Diagnostics.Stopwatch]::GetTimestamp()) | Out-Null
-  Start-HaloLoop
   return [IntPtr]$script:S.hwnd
 }
 
@@ -2716,7 +2602,6 @@ function Hide-Overlay([string]$why) {
     $script:S.visible = $false
     $script:S.phase = 'hidden'
     Stop-RenderLoop
-    Stop-HaloLoop
     return
   }
   try { $script:S.win.Hide() } catch { Log ('hide threw: ' + $_.Exception.Message) }
@@ -2735,7 +2620,6 @@ function Hide-Overlay([string]$why) {
   $script:S.visible = $false
   $script:S.phase = 'hidden'
   Stop-RenderLoop
-  Stop-HaloLoop
   Log ('overlay hidden (' + $why + ')')
 }
 
@@ -2779,21 +2663,6 @@ function Stop-RenderLoop {
 }
 
 $script:pulseTimer = $null
-$script:haloTimer = $null
-
-# The halo is decoupled from the pulse tick: a dedicated ~16 ms loop repositions it with
-# GetCursorPos, so it tracks the pointer without the one-beat lag a shared pulse tick would cause.
-function Start-HaloLoop {
-  if ($null -ne $script:haloTimer) { return }
-  $t = New-Object System.Windows.Threading.DispatcherTimer
-  $t.Interval = [TimeSpan]::FromMilliseconds(10)
-  $t.Add_Tick({ Position-Halo })
-  $t.Start()
-  $script:haloTimer = $t
-}
-function Stop-HaloLoop {
-  if ($null -ne $script:haloTimer) { try { $script:haloTimer.Stop() } catch { } ; $script:haloTimer = $null }
-}
 
 function Update-Pulse([Int64]$now) {
   $ph = $script:PH[$script:S.phase]
@@ -2844,7 +2713,6 @@ function Tick-Pulse {
   $script:S.lastPulseStamp = $now
   $script:S.framesRendered += 1
   [void](Update-Pulse $now)
-  Position-Halo
 }
 
 # ---------------------------------------------------------------- timers
@@ -3046,13 +2914,8 @@ function Get-Fg {
 
 function Cmd-Show($A) {
   $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
-  $rect = Rect-From-Args $A
-  if ($null -eq $rect) {
-    $prim = [System.Windows.Forms.Screen]::PrimaryScreen
-    if ($null -eq $prim) { Err 'no_screen' 'no primary screen and no bounds given' }
-    $b = $prim.Bounds
-    $rect = [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height }
-  }
+  Refresh-Screens | Out-Null
+  $rect = Resolve-TargetRect $A $true
   $script:S.idleHideMs = IntArg $A 'idleHideMs' ([int]$CFG.idleMs)
   $phase = (StrArg $A 'phase' 'acting')
   if (-not $script:PH.ContainsKey($phase)) { Err 'bad_phase' ('unknown phase ' + (OneLine $phase)) }
@@ -3064,9 +2927,6 @@ function Cmd-Show($A) {
   # The panel's persisted choice arrives on every show, so a renderer respawn (which starts from
   # the env default) is brought back to it before the first frame is captured.
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
-  # The delivery mode decides whether the cursor halo may be drawn: strictly ONLY when an actual
-  # physical pointer operation is in flight (`mode -eq 'foreground'`). In background / auto / idle /
-  # settle phases the pointer belongs to the user, so the halo must stay off.
   $script:S.mode = (StrArg $A 'mode' 'background')
   Cancel-SoftHide ($phase -eq 'hidden')
   $fgBefore = (Get-Fg)
@@ -3142,12 +3002,19 @@ function Cmd-Beat($A) {
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
   $hwndBefore = [Int64]$script:S.hwnd
   if (-not $script:S.built -or $null -eq $script:S.monitorBounds) {
-    # nothing to re-assert yet: paint on the primary so a heartbeat can always be seen
-    $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-    $rect = [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height }
+    # nothing to re-assert yet: pick targetHwnd monitor or primary so a heartbeat is always seen
+    $rect = Resolve-TargetRect $A $true
     $pick = Pick-Monitor $rect
     Show-Overlay $pick.monitor | Out-Null
     Start-RenderLoop
+  } else {
+    $trect = Resolve-TargetRect $A $false
+    if ($null -ne $trect) {
+      $pick = Pick-Monitor $trect
+      if ($null -ne $pick.monitor -and [int]$pick.monitor.index -ne [int]$script:S.monitorIndex) {
+        Show-Overlay $pick.monitor | Out-Null
+      }
+    }
   }
   $tx = ArgOf $A 'text'
   if ($null -ne $tx) { $script:S.textOverride = [string]$tx }
@@ -3155,8 +3022,6 @@ function Cmd-Beat($A) {
   if ($null -ne $sb) { $script:S.subtext = [string]$sb }
   $md = ArgOf $A 'mode'
   if ($null -ne $md) { $script:S.mode = [string]$md }
-  $md = ArgOf $A 'mode'
-  if ($null -ne $md) { $script:S.mode = [string]$md; Position-Halo }
   Cancel-SoftHide $false
   # A beat has to leave the capsule genuinely ON SCREEN, not merely "text updated".
   #
@@ -3219,9 +3084,8 @@ function Cmd-Phase($A) {
   } else {
     Cancel-SoftHide $false
     if ($null -eq $script:S.monitorBounds) {
-      # never shown in this process: the primary monitor is the only sane default
-      $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-      $rect = [ordered]@{ x = [int]$b.X; y = [int]$b.Y; w = [int]$b.Width; h = [int]$b.Height }
+      # never shown in this process: pick targetHwnd monitor or primary
+      $rect = Resolve-TargetRect $A $true
       $pick = Pick-Monitor $rect
       Show-Overlay $pick.monitor | Out-Null
     } elseif (-not $wasVisible) {
@@ -3229,7 +3093,6 @@ function Cmd-Phase($A) {
       Show-Overlay $mm | Out-Null
     }
     Set-PhaseInPlace $phase
-    Position-Halo
     if ($phase -eq 'stopped') { Schedule-StoppedHide }
     Start-RenderLoop
   }

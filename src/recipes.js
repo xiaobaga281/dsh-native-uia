@@ -3,6 +3,8 @@ import { join } from 'node:path';
 
 const DEFAULT_KEEP = 50;
 const MAX_CODE_LEN = 32 * 1024;
+const MAX_HISTORY = 5;
+const PARAM_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*(json|str)\s*)?\}\}/g;
 
 function slugOf(name) {
   const clean = String(name ?? '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '_').replace(/^_+|_+$/g, '');
@@ -12,7 +14,7 @@ function slugOf(name) {
 export function extractParams(code) {
   const seen = new Set();
   const out = [];
-  for (const m of String(code ?? '').matchAll(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g)) {
+  for (const m of String(code ?? '').matchAll(PARAM_RE)) {
     if (seen.has(m[1])) continue;
     seen.add(m[1]);
     out.push(m[1]);
@@ -20,11 +22,17 @@ export function extractParams(code) {
   return out;
 }
 
-function substitute(code, params) {
-  if (!params || typeof params !== 'object') return code;
-  return code.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (full, key) => {
+export function substitute(code, params) {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return code;
+  return code.replace(PARAM_RE, (full, key, mode) => {
     if (!Object.prototype.hasOwnProperty.call(params, key)) return full;
-    return String(params[key]);
+    const value = params[key];
+    // Backward-compatible raw interpolation remains available for trusted template authors.
+    // New recipes should use {{key|json}} or {{key|str}} when a value lands inside a JS string,
+    // so quotes/newlines/backslashes cannot escape the template.
+    if (mode === 'json') return JSON.stringify(value);
+    if (mode === 'str') return JSON.stringify(String(value)).slice(1, -1);
+    return String(value);
   });
 }
 
@@ -72,6 +80,21 @@ export class RecipeLibrary {
     if (src.length > MAX_CODE_LEN) return { ok: false, error: `配方代码超过上限（${MAX_CODE_LEN} 字符）` };
     const now = Date.now();
     const prev = this.#read(slug);
+    const history = Array.isArray(prev?.history) ? [...prev.history] : [];
+    const metadataChanged = !prev || prev.code !== src || prev.name !== trimmedName
+      || (prev.app ?? '') !== String(app ?? '').trim()
+      || (prev.description ?? '') !== String(description ?? '').trim().slice(0, 240);
+    if (prev && metadataChanged) {
+      history.push({
+        version: Number(prev.version ?? 1),
+        at: Number(prev.updatedAt ?? now),
+        name: prev.name,
+        app: prev.app ?? '',
+        description: prev.description ?? '',
+        code: prev.code,
+      });
+      while (history.length > MAX_HISTORY) history.shift();
+    }
     const recipe = {
       name: trimmedName,
       slug,
@@ -79,6 +102,10 @@ export class RecipeLibrary {
       description: String(description ?? '').trim().slice(0, 240),
       code: src,
       params: extractParams(src),
+      useCount: Number(prev?.useCount ?? 0),
+      lastUsedAt: Number(prev?.lastUsedAt ?? 0),
+      version: prev ? Number(prev.version ?? 1) + (metadataChanged ? 1 : 0) : 1,
+      history,
       createdAt: prev?.createdAt ?? now,
       updatedAt: now,
     };
@@ -87,12 +114,47 @@ export class RecipeLibrary {
     return { ok: true, recipe };
   }
 
-  get(nameOrSlug, params = {}) {
+  get(nameOrSlug, params = {}, { trackUsage = false } = {}) {
+    const slug = slugOf(nameOrSlug);
+    if (!slug) return { ok: false, error: '配方名称不能为空' };
+    if (!params || typeof params !== 'object' || Array.isArray(params)) {
+      return { ok: false, error: 'params 必须是 JSON 对象' };
+    }
+    const recipe = this.#read(slug);
+    if (!recipe) return { ok: false, error: 'not found' };
+    const renderedCode = substitute(recipe.code, params);
+    // Compute missing values from the template keys rather than from renderedCode: a parameter
+    // value may legitimately contain braces, and scanning the rendered text would misreport it
+    // as an unfilled placeholder.
+    const missingParams = extractParams(recipe.code)
+      .filter((key) => !Object.prototype.hasOwnProperty.call(params, key));
+    if (trackUsage === true) {
+      recipe.useCount = Number(recipe.useCount ?? 0) + 1;
+      recipe.lastUsedAt = Date.now();
+      try { writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8'); } catch { }
+    }
+    return {
+      ok: true,
+      recipe: { ...recipe, params: extractParams(recipe.code) },
+      renderedCode,
+      missingParams,
+    };
+  }
+
+  rollback(nameOrSlug) {
     const slug = slugOf(nameOrSlug);
     if (!slug) return { ok: false, error: '配方名称不能为空' };
     const recipe = this.#read(slug);
     if (!recipe) return { ok: false, error: 'not found' };
-    return { ok: true, recipe: { ...recipe, params: extractParams(recipe.code) }, renderedCode: substitute(recipe.code, params) };
+    const history = Array.isArray(recipe.history) ? recipe.history : [];
+    const previous = history[history.length - 1];
+    if (!previous || typeof previous.code !== 'string') return { ok: false, error: '该配方没有可回滚的历史版本' };
+    return this.save({
+      name: recipe.name,
+      app: previous.app ?? recipe.app ?? '',
+      description: previous.description ?? recipe.description ?? '',
+      code: previous.code,
+    });
   }
 
   exportAll() {
@@ -153,9 +215,20 @@ export class RecipeLibrary {
     return out;
   }
 
-  promptSummary(maxItems = 8) {
-    const all = this.list().slice(0, maxItems);
+  promptSummary(maxItems = 8, { activeApp = '' } = {}) {
+    const all = this.list();
     if (all.length === 0) return '';
-    return all.map((r) => `- "${r.name}" [${r.app || '通用'}]${r.description ? `: ${r.description}` : ''}`).join('\n');
+    const active = String(activeApp ?? '').trim().toLowerCase().replace(/\.exe$/i, '');
+    if (active) {
+      all.sort((a, b) => {
+        const aApp = String(a.app ?? '').toLowerCase();
+        const bApp = String(b.app ?? '').toLowerCase();
+        const aHit = aApp && (aApp.includes(active) || active.includes(aApp)) ? 1 : 0;
+        const bHit = bApp && (bApp.includes(active) || active.includes(bApp)) ? 1 : 0;
+        if (aHit !== bHit) return bHit - aHit;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+      });
+    }
+    return all.slice(0, maxItems).map((r) => `- "${r.name}" [${r.app || '通用'}]${r.description ? `: ${r.description}` : ''}`).join('\n');
   }
 }

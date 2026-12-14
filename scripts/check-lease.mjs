@@ -117,7 +117,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const indicator = fakeIndicator();
   const activity = new ActivityWindow({ indicator, leaseMs: 200, beatMs: 50 });
   assert.equal(typeof activity.waiting, 'undefined');
-  assert.equal(typeof activity.resume, 'undefined');
+  assert.equal(typeof activity.resume, 'function', 'resume is available to cancel a settle hold');
   activity.claim();
   activity.claim();
   assert.deepEqual(indicator.calls.filter((c) => c.cmd === 'phase').map((c) => c.args.phase), []);
@@ -244,6 +244,26 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   assert.equal(await activity.preview(), false, 'idle preview must skip when both ring and pill are off');
   console.log('✅ 8. 全部外观与行为配置实时读取并透传，双关时跳过空闲预览');
+}
+
+// --- 9: a new turn resumes a pending settle hold instead of letting the old timer hide it ----
+{
+  const indicator = fakeIndicator();
+  const activity = new ActivityWindow({ indicator, leaseMs: 600, beatMs: 60 });
+  activity.claim();
+  await activity.settle({ reason: 'turn ended', holdMs: 80 });
+  assert.equal(activity.phase, 'holding');
+  assert.equal(await activity.resume(), true, 'resume must cancel the pending settle hold');
+  assert.equal(activity.phase, 'acting');
+  assert.equal(activity.graceTimer, null, 'settle timer must be cleared on resume');
+  await sleep(130);
+  assert.equal(activity.active, true, 'resumed activity must stay visible past the old hold deadline');
+  const phase = indicator.calls.filter((c) => c.cmd === 'phase').at(-1);
+  assert.equal(phase.args.phase, 'acting');
+  await activity.end({ reason: 'done' });
+  await sleep(30);
+  assert.equal(activity.active, false);
+  console.log('✅ 9. 新 turn 的 resume() 取消待执行的 settle 计时并恢复 acting');
 }
 
 console.log('\n🎉 test:lease 全部通过');

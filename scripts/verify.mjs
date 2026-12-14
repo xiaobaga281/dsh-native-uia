@@ -22,7 +22,7 @@ import { registerHooks } from 'node:module';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { Dashboard } from '../src/dashboard.js';
+import { Dashboard, listenDashboardWithRetry } from '../src/dashboard.js';
 import { POLICY } from '../src/guard.js';
 import { Store } from '../src/state.js';
 
@@ -68,6 +68,15 @@ await check('目录洁净：无旧版 PowerShell UIA worker 与废弃模块残�
     'kernel/cua/lib/remote-types.js',
     'kernel/cua/lib/typert.host.js',
     'kernel/cua/lib/typert.remote-client.js',
+    'kernel/cua/lib/api.js',
+    'kernel/cua/lib/protocol.js',
+    'kernel/cua/locale',
+    'kernel/cua-windows/locale',
+    'kernel/zod/v4/mini',
+    'kernel/zod/v4/index.js',
+    'kernel/zod/v4/classic/index.js',
+    'kernel/zod/v4/core/standard-schema.js',
+    'screenshots.json',
     '.test-output',
   ];
   const found = banned.filter((p) => existsSync(join(ROOT, p)));
@@ -162,12 +171,12 @@ await check('worker/*.ps1 编码安全（纯 ASCII 或带 UTF-8 BOM）且 PowerS
   }
 });
 
-await check('indicator-server.ps1 已彻底移除外部 WPF 小屏（零 DWM 残影风险）且保留独立开关/薄云/截屏排除', () => {
+await check('indicator-server.ps1 已彻底移除外部 WPF 小屏与旧光标描边，并保留多屏物理贴边/独立开关/薄云/截屏排除', () => {
   const src = readFileSync(join(ROOT, 'worker/indicator-server.ps1'), 'utf8');
-  for (const banned of ['DwmRegisterThumbnail', 'Ensure-PreviewWindow', 'IndPreviewHook', 'Cmd-LivePreview', '$script:PV', 'TeardownPreviewHwnd']) {
-    assert(!src.includes(banned), `stale external preview symbol still present: ${banned}`);
+  for (const banned of ['DwmRegisterThumbnail', 'Ensure-PreviewWindow', 'IndPreviewHook', 'Cmd-LivePreview', '$script:PV', 'TeardownPreviewHwnd', 'Start-HaloLoop', 'New-CursorGlowSource', 'Position-Halo']) {
+    assert(!src.includes(banned), `stale symbol still present: ${banned}`);
   }
-  for (const required of ['ringOn', 'pillOn', 'mistOn', 'SetWindowDisplayAffinity', 'StartParentWatchdog', 'Cmd-EscapePressed', '$scrollHost = New-Object System.Windows.Controls.Canvas', "[string]$script:S.mode -eq 'foreground'"]) {
+  for (const required of ['ringOn', 'pillOn', 'mistOn', 'SetWindowDisplayAffinity', 'StartParentWatchdog', 'Cmd-EscapePressed', '$scrollHost = New-Object System.Windows.Controls.Canvas', 'MoveWindowPhysical', 'ListMonitors']) {
     assert(src.includes(required), `required indicator feature missing: ${required}`);
   }
 });
@@ -186,12 +195,13 @@ await check('client/client.js 仅 require("react")，主面板与组件行面板
   assert(!src.includes('/api/preview-frame'), 'stale /api/preview-frame polling left in client.js');
   assert(src.includes('function CapsulePreview'), 'missing 1:1 CapsulePreview');
   assert(src.includes('revoke_grant'), 'missing official cuaAccess grant revocation UI in client.js');
-  assert(src.includes('delete_recipe') && src.includes('save_recipe') && src.includes('import_recipes') && src.includes('delete_note'), 'missing full notes & recipes management UI in client.js');
+  assert(src.includes('delete_recipe') && src.includes('save_recipe') && src.includes('import_recipes') && src.includes('delete_note') && src.includes('save_note'), 'missing full notes & recipes management UI in client.js');
+  assert(src.includes('read_only') && src.includes('custom_guard') && src.includes('resume'), 'missing runtime readOnly/customGuard/resume controls in client.js');
   assert(!src.includes('元素动作投递'), 'stale legacy mode label left in client.js');
   const iLook = src.indexOf("'外观'");
   const iBehave = src.indexOf("'行为'");
-  const iReadOnly = src.indexOf("'启动参数（只读）'");
-  assert(iLook > 0 && iBehave > iLook && iReadOnly > iBehave, 'config panel section order drifted');
+  const iStatus = src.indexOf("'运行与能力状态'");
+  assert(iLook > 0 && iBehave > iLook && iStatus > iBehave, 'config panel section order drifted');
 });
 
 // 6. Manifest, cordis patch, market index, license
@@ -225,15 +235,18 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE 一�
 });
 
 // 7. Live Dashboard loopback security & API contract
-await check('Dashboard 回环服务：/api/summary、CSRF 校验、外源拦截与状态写入', async () => {
+await check('Dashboard 回环服务：/api/summary、Origin/令牌校验、外源拦截与状态写入', async () => {
   const store = new Store();
   store.setTarget({ hwnd: 12345, appName: 'Notepad', title: 'demo.txt' });
   store.running = true;
+  const allowedOrigin = 'http://127.0.0.1:60086';
   const dash = new Dashboard({
     host: '127.0.0.1',
     port: 0,
     store,
     policy: POLICY,
+    allowedOrigins: [allowedOrigin, 'dsh-app://app'],
+    token: 'test-token-0123456789abcdef',
     config: () => ({ host: '127.0.0.1', port: 0, readOnly: false, leaseMs: 300000, idleMs: 120000 }),
     summaryExtra: async () => ({ gpuCastAvailable: true, winAnimAvailable: true, appGrants: [] }),
     commands: {
@@ -256,6 +269,20 @@ await check('Dashboard 回环服务：/api/summary、CSRF 校验、外源拦截�
     assert.equal(sum.livePreview, true);
     assert.equal(sum.winAnim, true);
     assert.equal(sum.gpuCastAvailable, true);
+    assert.equal(sum.apiToken, dash.token);
+
+    const allowedRes = await fetch(`${base}/api/summary`, { headers: { origin: allowedOrigin } });
+    assert.equal(allowedRes.status, 200);
+    assert.equal(allowedRes.headers.get('access-control-allow-origin'), allowedOrigin);
+    const desktopRes = await fetch(`${base}/api/summary`, { headers: { origin: 'dsh-app://app' } });
+    assert.equal(desktopRes.status, 200, 'DSH Desktop dsh-app://app renderer origin must be allowed');
+    assert.equal(desktopRes.headers.get('access-control-allow-origin'), 'dsh-app://app');
+    const desktopWrite = await fetch(`${base}/api/action`, {
+      method: 'POST',
+      headers: { origin: 'dsh-app://app', 'content-type': 'application/json', 'x-dsh-cua': '1', 'x-dsh-cua-token': dash.token },
+      body: JSON.stringify({ kind: 'pill', pill: true }),
+    });
+    assert.equal(desktopWrite.status, 200);
 
     // Missing CSRF header -> 403
     const noCsrf = await fetch(`${base}/api/action`, {
@@ -264,6 +291,31 @@ await check('Dashboard 回环服务：/api/summary、CSRF 校验、外源拦截�
       body: JSON.stringify({ kind: 'ring', ring: false }),
     });
     assert.equal(noCsrf.status, 403);
+
+    // Missing/wrong per-launch token -> 403 even with the CSRF marker.
+    const noToken = await fetch(`${base}/api/action`, {
+      method: 'POST',
+      headers: { origin: allowedOrigin, 'content-type': 'application/json', 'x-dsh-cua': '1' },
+      body: JSON.stringify({ kind: 'ring', ring: false }),
+    });
+    assert.equal(noToken.status, 403);
+    const wrongToken = await fetch(`${base}/api/action`, {
+      method: 'POST',
+      headers: { origin: allowedOrigin, 'content-type': 'application/json', 'x-dsh-cua': '1', 'x-dsh-cua-token': 'wrong-token-0123456789' },
+      body: JSON.stringify({ kind: 'ring', ring: false }),
+    });
+    assert.equal(wrongToken.status, 403);
+
+    // Sandboxed iframe / file page origin: null must never be echoed or accepted.
+    const nullOrigin = await fetch(`${base}/api/summary`, { headers: { origin: 'null' } });
+    assert.equal(nullOrigin.status, 403);
+    assert.equal(nullOrigin.headers.get('access-control-allow-origin'), null);
+    const nullAction = await fetch(`${base}/api/action`, {
+      method: 'POST',
+      headers: { origin: 'null', 'content-type': 'application/json', 'x-dsh-cua': '1', 'x-dsh-cua-token': dash.token },
+      body: JSON.stringify({ kind: 'ring', ring: false }),
+    });
+    assert.equal(nullAction.status, 403);
 
     // Foreign Origin -> 403
     const badOrigin = await fetch(`${base}/api/summary`, {
@@ -274,7 +326,7 @@ await check('Dashboard 回环服务：/api/summary、CSRF 校验、外源拦截�
     // Valid CSRF write -> 200 and mutates store
     const okWrite = await fetch(`${base}/api/action`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-dsh-cua': '1' },
+      headers: { origin: allowedOrigin, 'content-type': 'application/json', 'x-dsh-cua': '1', 'x-dsh-cua-token': dash.token },
       body: JSON.stringify({ kind: 'pill', pill: false }),
     });
     assert.equal(okWrite.status, 200);
@@ -282,6 +334,70 @@ await check('Dashboard 回环服务：/api/summary、CSRF 校验、外源拦截�
   } finally {
     await dash.close();
   }
+});
+
+await check('Dashboard 端口短暂占用后自动重试（DSH 快速重启场景）', async () => {
+  const { createServer } = await import('node:http');
+  const blocker = createServer((_req, res) => { res.statusCode = 503; res.end('busy'); });
+  await new Promise((resolve, reject) => {
+    blocker.once('error', reject);
+    blocker.listen(0, '127.0.0.1', resolve);
+  });
+  const port = blocker.address().port;
+  const store = new Store();
+  const dash = new Dashboard({
+    host: '127.0.0.1',
+    port,
+    store,
+    policy: POLICY,
+    config: () => ({}),
+    summaryExtra: async () => ({}),
+    commands: { async action() { return { ok: true }; } },
+  });
+  const logs = [];
+  const pending = listenDashboardWithRetry(dash, {
+    retries: 5,
+    baseDelayMs: 40,
+    maxDelayMs: 100,
+    logger: (message, level) => logs.push({ message, level }),
+  });
+  setTimeout(() => { blocker.close(); }, 60);
+  try {
+    const ready = await pending;
+    assert.equal(ready, true, `retry listener did not recover: ${JSON.stringify(logs)}`);
+    assert.equal(dash.url, `http://127.0.0.1:${port}`);
+    assert(logs.some((entry) => entry.level === 'warn'), 'port contention should be logged as a warning');
+  } finally {
+    dash.close();
+    await new Promise((resolve) => blocker.close(resolve));
+  }
+});
+
+// 7b. The vendored rc.2 kernel must not silently load on a different DSH release.
+await check('engines.dsh 精确锁定 0.3.0-rc.2，peerDependencies 不使用通配符', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert.equal(pkg.engines?.dsh, '0.3.0-rc.2', 'engines.dsh must pin the supported DSH release');
+  const peers = Object.entries(pkg.peerDependencies ?? {});
+  assert(peers.length > 0, 'peerDependencies missing');
+  const wildcard = peers.filter(([, range]) => typeof range !== 'string' || range.trim() === '' || range.trim() === '*');
+  assert.deepEqual(wildcard, [], `wildcard peer ranges remain: ${wildcard.map(([name]) => name).join(', ')}`);
+});
+
+await check('工具面与治理契约：computer_find / computer_wait / 配方回滚 / 自检入口', () => {
+  const toolsSrc = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  for (const needle of [
+    "name: 'computer_find'",
+    "name: 'computer_wait'",
+    'authorizeVisionWindow',
+    "action === 'rollback'",
+    'includeScore: true',
+  ]) assert(toolsSrc.includes(needle), `missing capability: ${needle}`);
+  const clientSrc = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+  assert(clientSrc.includes('环境自检'), 'missing doctor button in client');
+  assert(clientSrc.includes('最近操作审计'), 'missing audit tail section in client');
+  const recipesSrc = readFileSync(join(ROOT, 'src/recipes.js'), 'utf8');
+  assert(recipesSrc.includes("mode === 'json'") && recipesSrc.includes("mode === 'str'"), 'missing safe template modes');
+  assert(recipesSrc.includes('rollback('), 'missing recipe rollback');
 });
 
 // 8. System prompt template brace safety (must never emit {{var}} / }} in systemPrompt.section)

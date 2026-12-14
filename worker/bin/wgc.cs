@@ -228,7 +228,8 @@ class WgcTool {
     try {
       RECT wr;
       int w = bw, h = bh;
-      if (GetWindowRect(hwnd, out wr) && (wr.Right - wr.Left) > 1 && (wr.Bottom - wr.Top) > 1) {
+      bool haveWindowRect = GetWindowRect(hwnd, out wr) && (wr.Right - wr.Left) > 1 && (wr.Bottom - wr.Top) > 1;
+      if (haveWindowRect) {
         w = wr.Right - wr.Left;
         h = wr.Bottom - wr.Top;
       }
@@ -246,16 +247,35 @@ class WgcTool {
       oldObj = IntPtr.Zero;
       byte[] rawPng;
       using (Bitmap bmp = Image.FromHbitmap(hBmp)) {
-        using (MemoryStream ms = new MemoryStream()) {
-          bmp.Save(ms, ImageFormat.Png);
-          rawPng = ms.ToArray();
+        Bitmap visible = bmp;
+        try {
+          // GetWindowRect includes invisible resize borders, while WGC and CUA use the DWM
+          // extended frame (`rBefore`). Crop the PrintWindow bitmap to that same visible rect,
+          // otherwise OCR coordinates returned to the model are offset by those borders.
+          if (haveWindowRect) {
+            int ox = rBefore.Left - wr.Left;
+            int oy = rBefore.Top - wr.Top;
+            int cw = Math.Min(bw, bmp.Width - ox);
+            int ch = Math.Min(bh, bmp.Height - oy);
+            if (ox >= 0 && oy >= 0 && cw > 1 && ch > 1 && (cw != bmp.Width || ch != bmp.Height)) {
+              visible = bmp.Clone(new Rectangle(ox, oy, cw, ch), PixelFormat.Format32bppArgb);
+              bw = cw;
+              bh = ch;
+            }
+          }
+          using (MemoryStream ms = new MemoryStream()) {
+            visible.Save(ms, ImageFormat.Png);
+            rawPng = ms.ToArray();
+          }
+        } finally {
+          if (!object.ReferenceEquals(visible, bmp)) visible.Dispose();
         }
       }
       int outW, outH;
       byte[] finalPng = DownscalePng(rawPng, maxDim, out outW, out outH);
       string b64 = Convert.ToBase64String(finalPng);
       return "{\"ok\":true,\"method\":\"printwindow\",\"width\":" + outW + ",\"height\":" + outH
-        + ",\"nativeWidth\":" + w + ",\"nativeHeight\":" + h
+        + ",\"nativeWidth\":" + bw + ",\"nativeHeight\":" + bh
         + ",\"rect\":{\"x\":" + rBefore.Left + ",\"y\":" + rBefore.Top + ",\"w\":" + bw + ",\"h\":" + bh + "}"
         + ",\"pngBase64\":\"" + b64 + "\"}";
     } catch (Exception ex) {

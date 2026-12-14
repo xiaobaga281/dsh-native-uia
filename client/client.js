@@ -16,6 +16,8 @@ window.__ModuleLoader__.load({
     const SERVICE = 'http://127.0.0.1:3099';
     /** Writes must carry this; the server refuses anything else. It is a CSRF marker, not a secret. */
     const API_HEADER = 'x-dsh-cua';
+    const API_TOKEN_HEADER = 'x-dsh-cua-token';
+    let apiToken = '';
     const POLL_MS = 1500;
 
     // Exact DSH whale vector path from worker/assets/dsh-whale.path (zero approximation).
@@ -395,12 +397,6 @@ window.__ModuleLoader__.load({
 
     const h = react.createElement;
 
-    const MODES = [
-      { id: 'background', label: '后台', hint: '默认仅后台投递，禁止接管系统键鼠、不抢焦点' },
-      { id: 'auto', label: '自动', hint: '优先后台投递，默认阻止系统键鼠接管以保护当前焦点' },
-      { id: 'foreground', label: '前台', hint: '允许内核按需接管系统键鼠前台操作，可见真实轨迹' },
-    ];
-
     /**
      * Poll the loopback service while the panel is on screen. The service answers a 400-byte
      * summary; there is no stream because the panel does not need one, and an EventSource would
@@ -423,12 +419,13 @@ window.__ModuleLoader__.load({
             const res = await fetch(`${SERVICE}/api/summary`, { cache: 'no-store' });
             if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
             const data = await res.json();
+            if (typeof data.apiToken === 'string' && data.apiToken.length > 0) apiToken = data.apiToken;
             if (alive && seq === genRef.current) {
               setSummary(data);
               setError('');
             }
           } catch {
-            if (alive) setError('本机状态接口未响应：插件未激活，或 127.0.0.1:3099 被占用');
+            if (alive) setError('本机状态接口未响应：插件正在加载，或 127.0.0.1:3099 被另一个 DSH 实例占用。请稍等重试；若持续出现，关闭多余的 DSH 后重新打开本页');
           }
         };
         pullRef.current = pull;
@@ -458,12 +455,36 @@ window.__ModuleLoader__.load({
       return { summary, error, apply, refresh };
     }
 
-    async function send(body) {
-      const res = await fetch(`${SERVICE}/api/action`, {
+    async function refreshApiToken() {
+      const res = await fetch(`${SERVICE}/api/summary`, { cache: 'no-store' });
+      if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (typeof data.apiToken === 'string' && data.apiToken.length > 0) apiToken = data.apiToken;
+      return apiToken;
+    }
+
+    async function postAction(body, token) {
+      return fetch(`${SERVICE}/api/action`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', [API_HEADER]: '1' },
+        headers: {
+          'content-type': 'application/json',
+          [API_HEADER]: '1',
+          [API_TOKEN_HEADER]: token,
+        },
         body: JSON.stringify(body),
       });
+    }
+
+    async function send(body) {
+      let token = apiToken;
+      if (token === '') token = await refreshApiToken();
+      let res = await postAction(body, token);
+      if (res.status === 403) {
+        // A restarted Desktop host rotates the per-launch token. Re-read it once and retry;
+        // the server still enforces exact Origin + Host + token on the retried request.
+        token = await refreshApiToken();
+        res = await postAction(body, token);
+      }
       return res.json();
     }
 
@@ -642,7 +663,7 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dsh-uia-pill-brand' }, 'DSH'),
                 h('span', { className: 'dsh-uia-pill-state' }, ended ? '已停止' : '正在操控电脑')))
           : h('div', { className: 'dsh-uia-pill-off' },
-              ringOn ? '胶囊已关闭 · 仅显示屏幕边缘氛围光' : '胶囊与氛围光均已关闭 · 仍支持实时小屏与 Esc 终止'),
+              ringOn ? '胶囊已关闭 · 仅显示屏幕边缘氛围光' : '胶囊与氛围光均已关闭 · 仍支持实时预览与 Esc 终止'),
         h('div', { className: 'dsh-uia-stage-bar' },
           h('span', { className: 'dsh-uia-stage-hint' }, '1:1 桌面胶囊预览 · 真实运行按 Esc 随时终止'),
           h('div', { className: 'dsh-uia-phase-sw', role: 'group', 'aria-label': '预览状态' },
@@ -692,16 +713,22 @@ window.__ModuleLoader__.load({
       const styleId = summary?.style ?? cfg?.defaultStyle ?? 'orb';
       const activeTheme = themes.find((t) => t.id === themeId) ?? null;
       const activeStyle = styles.find((s) => s.id === styleId) ?? null;
-      const activeMode = MODES.find((m) => m.id === mode) ?? MODES[0];
+      const allowSysInput = mode === 'foreground';
 
       const [pending, setPending] = react.useState(null);
       const [failed, setFailed] = react.useState('');
+      const [cfgNotice, setCfgNotice] = react.useState('');
+      const [doctorReport, setDoctorReport] = react.useState(null);
+      const [guardOpen, setGuardOpen] = react.useState(false);
+      const [kwInput, setKwInput] = react.useState('');
+      const [appInput, setAppInput] = react.useState('');
       const commitSeqRef = react.useRef(0);
       const commit = async (field, value, body) => {
         const before = summary?.[field];
         if (value === before) return;
         const seq = ++commitSeqRef.current;
         setFailed('');
+        setCfgNotice('');
         setPending(field);
         apply({ [field]: value });
         try {
@@ -733,13 +760,82 @@ window.__ModuleLoader__.load({
       const onPreview = (next) => void commit('livePreview', next, { kind: 'preview', livePreview: next });
       const winAnimOn = summary?.winAnim !== false;
       const onWinAnim = (next) => void commit('winAnim', next, { kind: 'anim', winAnim: next });
+      const readOnlyOn = summary?.readOnly === true || cfg?.readOnly === true;
+      const onReadOnly = (next) => void commit('readOnly', next, { kind: 'read_only', readOnly: next });
+      const customKeywords = Array.isArray(summary?.customKeywords) ? summary.customKeywords : [];
+      const customApps = Array.isArray(summary?.customApps) ? summary.customApps : [];
       const appGrants = Array.isArray(summary?.appGrants) ? summary.appGrants : [];
+      const auditTail = Array.isArray(summary?.auditTail) ? summary.auditTail : [];
+      const capabilityBits = [
+        { label: '投屏', ok: summary?.gpuCastAvailable ?? cfg?.gpuCastAvailable },
+        { label: '动效', ok: summary?.winAnimAvailable ?? cfg?.winAnimAvailable },
+        { label: 'OCR', ok: summary?.visionStatus?.ocrAvailable !== false },
+      ];
+      const capabilityText = capabilityBits.every((item) => item.ok)
+        ? '投屏、动效、OCR 均可用'
+        : capabilityBits.map((item) => `${item.label}${item.ok ? '可用' : '不可用'}`).join(' · ');
       const onRevokeGrant = async (g) => {
         setFailed('');
+        setCfgNotice('');
         try {
           const outcome = await send({ kind: 'revoke_grant', id: g.id, name: g.name, decision: g.decision });
           if (outcome?.ok === false) throw new Error(outcome.error ?? '撤销失败');
           refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onToggleGuardEditor = () => {
+        if (!guardOpen) {
+          setKwInput(customKeywords.join(', '));
+          setAppInput(customApps.join(', '));
+        }
+        setGuardOpen(!guardOpen);
+      };
+      const onSaveCustomGuard = async () => {
+        setFailed('');
+        setCfgNotice('');
+        try {
+          const outcome = await send({ kind: 'custom_guard', keywords: kwInput, apps: appInput });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '保存失败');
+          setGuardOpen(false);
+          setCfgNotice(`已保存自定义守卫（敏感词 ${outcome.customKeywords?.length ?? 0} 个，敏感应用 ${outcome.customApps?.length ?? 0} 个）`);
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onKillRun = async () => {
+        setFailed('');
+        setCfgNotice('');
+        try {
+          const outcome = await send({ kind: 'kill' });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '终止失败');
+          setCfgNotice('已中止在途操控并锁定；需要继续时请点击“恢复操控”');
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onResumeRun = async () => {
+        setFailed('');
+        setCfgNotice('');
+        try {
+          const outcome = await send({ kind: 'resume' });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '恢复失败');
+          setCfgNotice('已解除急停锁定，恢复桌面操控');
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onRunDoctor = async () => {
+        setFailed('');
+        setCfgNotice('');
+        try {
+          const outcome = await send({ kind: 'doctor' });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '自检失败');
+          setDoctorReport(outcome.report ?? null);
         } catch (cause) {
           setFailed(String(cause?.message ?? cause));
         }
@@ -837,21 +933,18 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-uia-title-row' },
                   h('span', {
                     className: 'dsh-uia-label',
-                    title: '实时同步到内置官方操控内核的 cuaInputPreference：后台/自动阻止系统键鼠接管，前台允许系统键鼠接管',
-                  }, '操控模式'),
+                    title: '实时同步到内置官方操控内核的 cuaInputPreference：开启后允许内核在前台接管真实鼠标和键盘，关闭则仅限后台无干扰操控',
+                  }, '允许请求使用系统鼠标和键盘'),
                   h('span', { className: 'dsh-uia-tag' }, '即时同步内核')),
-                h('span', { className: 'dsh-uia-note' }, activeMode.hint)),
-              h('div', { className: 'dsh-uia-seg', role: 'group', 'aria-label': '桌面操控模式' },
-                MODES.map((m) => h('button', {
-                  key: m.id,
-                  type: 'button',
-                  className: 'dsh-uia-btn',
-                  'data-on': mode === m.id ? 'true' : undefined,
-                  'data-pending': pending === 'pointerMode' && mode === m.id ? 'true' : undefined,
-                  'aria-pressed': mode === m.id ? 'true' : 'false',
-                  title: m.hint,
-                  onClick: () => onMode(m.id),
-                }, m.label)))),
+                h('span', { className: 'dsh-uia-note' }, allowSysInput
+                  ? '允许智能体在会话中申请接管你的鼠标和键盘（每次会话仍需你手动确认后才会生效）'
+                  : '已禁止接管系统键鼠：默认仅后台操控，不抢焦点、不动真实鼠标')),
+              h(PillSwitch, {
+                on: allowSysInput,
+                pending: pending === 'pointerMode',
+                title: allowSysInput ? '已允许请求使用系统鼠标和键盘，点击切回纯后台操控' : '已禁止接管系统鼠标和键盘，点击允许按会话申请接管',
+                onClick: () => onMode(allowSysInput ? 'background' : 'foreground'),
+              })),
             h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
                 h('span', {
@@ -869,30 +962,87 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dsh-uia-copy' },
                 h('span', {
                   className: 'dsh-uia-label',
-                  title: '开：通过 DSH 内置 GPU App-Cast 实时投屏后台窗口（60fps 零拷贝，支持悬浮拖拽与右侧栏停靠，零外部窗残影）',
-                }, '实时小屏'),
+                  title: '智能体自动化操作应用时，在 DeepSeek Harness 中通过 GPU App-Cast 实时预览窗口（60fps 零拷贝，支持右侧栏停靠）',
+                }, '显示实时预览'),
                 h('span', { className: 'dsh-uia-note' }, previewOn
-                  ? 'GPU 零拷贝实时投屏（60fps、支持右侧栏停靠、零外部窗残影）'
-                  : '已关闭（仅显示顶部控制胶囊与边缘氛围光）')),
+                  ? '智能体自动化操作应用时，在 DeepSeek Harness 中实时预览窗口（Win11 预览期间目标窗四周会显示系统浅红捕获框，关闭即消失）'
+                  : '已关闭窗口实时预览（仅显示顶部控制胶囊与边缘氛围光）')),
               h(PillSwitch, {
                 on: previewOn,
                 pending: pending === 'livePreview',
-                title: previewOn ? '实时小屏已开启，点击关闭' : '实时小屏已关闭，点击开启',
+                title: previewOn ? '显示实时预览已开启，点击关闭' : '显示实时预览已关闭，点击开启',
                 onClick: () => onPreview(!previewOn),
               })),
             h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
                 h('span', {
                   className: 'dsh-uia-label',
-                  title: '控制官方 Direct3D12 窗口级动效（目标窗高亮边框 + 点击落点指针波纹），可与御屏顶部胶囊和屏边氛围光自由搭配',
+                  title: '控制官方 Direct3D12 窗口级动效与虚拟指针操作动画；关闭可减少延迟、加快执行速度',
                 }, '逐窗与点击动效'),
-                h('span', { className: 'dsh-uia-note' }, winAnimOn ? '完整动效：目标窗高亮边框 + 点击落点指针波纹' : '低动态模式：仅静态轻量提示，跳过过渡动画')),
+                h('span', { className: 'dsh-uia-note' }, winAnimOn
+                  ? '显示目标窗高亮边框与虚拟指针操作动画；这会给指针操作增加一定延迟并占用额外性能开销，关闭可获得更快的执行速度'
+                  : '已关闭操作动画（低动态模式），跳过过渡动画以获得更快的执行速度')),
               h(PillSwitch, {
                 on: winAnimOn,
                 pending: pending === 'winAnim',
-                title: winAnimOn ? '逐窗与点击动效已开启，点击切换低动态模式' : '逐窗与点击动效已切为低动态模式，点击开启完整动效',
+                title: winAnimOn ? '逐窗与点击动效已开启，点击关闭以加快执行速度' : '逐窗与点击动效已关闭，点击开启操作动画',
                 onClick: () => onWinAnim(!winAnimOn),
               })),
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', {
+                  className: 'dsh-uia-label',
+                  title: '开启后仅允许读取窗口/控件树/截图/OCR，拦截一切点击、输入与按键操控',
+                }, '只读观察模式'),
+                h('span', { className: 'dsh-uia-note' }, readOnlyOn
+                  ? '已开启：仅允许读屏与 OCR 观察，拦截所有桌面控制动作'
+                  : '已关闭：允许在授权与高危守卫保护下执行桌面操控')),
+              h(PillSwitch, {
+                on: readOnlyOn,
+                pending: pending === 'readOnly',
+                title: readOnlyOn ? '只读观察模式已开启，点击恢复操控' : '只读观察模式已关闭，点击开启只读',
+                onClick: () => onReadOnly(!readOnlyOn),
+              })),
+            h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
+              h('div', { className: 'dsh-uia-item-top' },
+                h('div', { className: 'dsh-uia-copy' },
+                  h('div', { className: 'dsh-uia-title-row' },
+                    h('span', { className: 'dsh-uia-label' }, '自定义高危守卫'),
+                    h('span', { className: 'dsh-uia-tag' }, `敏感词 ${customKeywords.length}`),
+                    h('span', { className: 'dsh-uia-tag' }, `敏感应用 ${customApps.length}`)),
+                  h('span', { className: 'dsh-uia-note' }, '补充需要弹窗二次确认的输入敏感词或敏感应用名（如转账、alipay），多个项用逗号或换行分隔')),
+                h('button', {
+                  type: 'button',
+                  className: 'dsh-uia-btn',
+                  onClick: onToggleGuardEditor,
+                }, guardOpen ? '收起' : '编辑规则')),
+              guardOpen ? h('div', { className: 'dsh-uia-form' },
+                h('input', {
+                  type: 'text',
+                  className: 'dsh-uia-input',
+                  value: kwInput,
+                  placeholder: '输入敏感关键词（如：转账, 确认付款, 群发）',
+                  onChange: (e) => setKwInput(e.target.value),
+                }),
+                h('input', {
+                  type: 'text',
+                  className: 'dsh-uia-input',
+                  value: appInput,
+                  placeholder: '敏感应用/进程名（如：alipay, wechat, bank）',
+                  onChange: (e) => setAppInput(e.target.value),
+                }),
+                h('div', { className: 'dsh-uia-act-bar', style: { justifyContent: 'flex-end' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    onClick: () => setGuardOpen(false),
+                  }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    'data-on': 'true',
+                    onClick: () => void onSaveCustomGuard(),
+                  }, '保存规则'))) : null),
             appGrants.length === 0 ? null : h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
               h('div', { className: 'dsh-uia-copy' },
                 h('span', { className: 'dsh-uia-label' }, '应用持久化授权'),
@@ -908,23 +1058,60 @@ window.__ModuleLoader__.load({
 
         cfg === null ? null : h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-head' },
-            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '启动参数（只读）'),
-            h('span', { className: 'dsh-uia-meta' }, summary?.running === true ? '控制中' : '待命')),
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '运行与能力状态'),
+            h('div', { className: 'dsh-uia-act-bar' },
+              h('button', {
+                type: 'button',
+                className: 'dsh-uia-btn',
+                title: '检查本地 OCR/WGC 助手、官方授权服务、急停服务与数据目录',
+                onClick: () => void onRunDoctor(),
+              }, '环境自检'),
+              h('span', { className: 'dsh-uia-meta' },
+                (summary?.halted === true || summary?.killed === true)
+                  ? '已急停锁定'
+                  : (summary?.running === true || summary?.busy === true ? '控制中' : '待命')),
+              (summary?.running === true || summary?.busy === true)
+                ? h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-del',
+                    title: '立即中止在途操控并锁定，直到你点击“恢复操控”',
+                    onClick: () => void onKillRun(),
+                  }, '立即停止本轮')
+                : ((summary?.killed === true || summary?.halted === true)
+                  ? h('button', {
+                      type: 'button',
+                      className: 'dsh-uia-btn',
+                      title: '解除急停锁定，恢复桌面操控',
+                      onClick: () => void onResumeRun(),
+                    }, '恢复操控')
+                  : null))),
           h('div', { className: 'dsh-uia-kv' },
             h('div', { className: 'dsh-uia-stat' },
               h('span', { className: 'dsh-uia-k' }, '监听'),
               h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`)),
             h('div', { className: 'dsh-uia-stat' },
-              h('span', { className: 'dsh-uia-k' }, '只读'),
-              h('span', { className: 'dsh-uia-v' }, cfg.readOnly ? '开（仅观察）' : '关（可控制）')),
+              h('span', { className: 'dsh-uia-k' }, '能力就绪'),
+              h('span', { className: 'dsh-uia-v' }, capabilityText)),
             h('div', { className: 'dsh-uia-stat' },
-              h('span', { className: 'dsh-uia-k' }, '租约'),
-              h('span', { className: 'dsh-uia-v' }, humanMs(cfg.leaseMs))),
+              h('span', { className: 'dsh-uia-k' }, '视觉与指示层'),
+              h('span', { className: 'dsh-uia-v' },
+                `OCR ${summary?.visionStatus?.ocrRunning ? '运行中' : (summary?.visionStatus?.ocrAvailable === false ? '不可用' : '空闲待命')}${(summary?.indicatorScreens ?? 0) > 0 ? ` · ${summary.indicatorScreens} 块屏` : ''}`)),
             h('div', { className: 'dsh-uia-stat' },
-              h('span', { className: 'dsh-uia-k' }, '空转'),
-              h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs))))),
+              h('span', { className: 'dsh-uia-k' }, '租约 / 空转'),
+              h('span', { className: 'dsh-uia-v' }, `${humanMs(cfg.leaseMs)} / ${humanMs(cfg.idleMs)}`)))),
 
-        notice === '' ? null : h('div', { className: 'dsh-uia-ok' }, notice),
+        cfgNotice === '' ? null : h('div', { className: 'dsh-uia-ok' }, cfgNotice),
+        doctorReport === null ? null : h('div', { className: doctorReport.ok ? 'dsh-uia-ok' : 'dsh-uia-warn' },
+          h('b', null, `环境自检：${doctorReport.checks.filter((c) => c.ok).length}/${doctorReport.checks.length} 项通过`),
+          h('ul', { style: { margin: '6px 0 0 0', paddingLeft: '18px' } },
+            doctorReport.checks.map((c) => h('li', { key: c.name }, `${c.ok ? '✓' : (c.optional ? '○' : '✗')} ${c.name}${c.detail ? ` — ${c.detail}` : ''}`)))),
+        auditTail.length === 0 ? null : h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '最近操作审计')),
+          h('div', { className: 'dsh-uia-card' },
+            auditTail.slice(-8).reverse().map((entry, i) => h('div', { key: `${entry.at}-${i}`, className: 'dsh-uia-row' },
+              h('span', { className: 'dsh-uia-note' },
+                `${entry.method} · ${entry.decision}${entry.application?.name ? ` · ${entry.application.name}` : ''}${entry.code ? ` · ${entry.code}` : ''}${entry.windowId ? ` · 窗口 ${entry.windowId}` : ''}`))))),
         error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
         failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
     }
@@ -941,12 +1128,30 @@ window.__ModuleLoader__.load({
       const [notice, setNotice] = react.useState('');
       const [expanded, setExpanded] = react.useState(null);
       const [editing, setEditing] = react.useState(null);
+      const [query, setQuery] = react.useState('');
+      const [noteForm, setNoteForm] = react.useState(null);
       const fileRef = react.useRef(null);
-      const recipeList = Array.isArray(summary?.recipes) ? summary.recipes : [];
-      const noteGroups = Array.isArray(summary?.notes) ? summary.notes : [];
+      const rawRecipes = Array.isArray(summary?.recipes) ? summary.recipes : [];
+      const rawNotes = Array.isArray(summary?.notes) ? summary.notes : [];
+      const q = query.trim().toLowerCase();
+      const recipeList = q
+        ? rawRecipes.filter((r) => [r.name, r.app, r.description, r.code]
+          .some((s) => String(s ?? '').toLowerCase().includes(q)))
+        : rawRecipes;
+      const noteGroups = q
+        ? rawNotes
+          .map((g) => {
+            const appMatch = String(g.app ?? '').toLowerCase().includes(q);
+            const lines = appMatch
+              ? (g.notes ?? [])
+              : (g.notes ?? []).filter((line) => String(line ?? '').toLowerCase().includes(q));
+            return { ...g, notes: lines };
+          })
+          .filter((g) => (g.notes ?? []).length > 0)
+        : rawNotes;
       const notesTotal = typeof summary?.notesCount === 'number'
         ? summary.notesCount
-        : noteGroups.reduce((acc, g) => acc + (Array.isArray(g.notes) ? g.notes.length : 0), 0);
+        : rawNotes.reduce((acc, g) => acc + (Array.isArray(g.notes) ? g.notes.length : 0), 0);
 
       const onDeleteRecipe = async (name) => {
         setFailed('');
@@ -1013,6 +1218,20 @@ window.__ModuleLoader__.load({
           setFailed(String(cause?.message ?? cause));
         }
       };
+      const onSaveNote = async () => {
+        if (!noteForm) return;
+        setFailed('');
+        setNotice('');
+        try {
+          const outcome = await send({ kind: 'save_note', app: noteForm.app, note: noteForm.note });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '保存笔记失败');
+          setNoteForm(null);
+          setNotice(`已添加「${outcome?.app ?? noteForm.app}」应用笔记`);
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
       const onDeleteNote = async (app, index) => {
         setFailed('');
         setNotice('');
@@ -1026,17 +1245,24 @@ window.__ModuleLoader__.load({
       };
 
       return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}配方与笔记` },
+        h('input', {
+          type: 'text',
+          className: 'dsh-uia-input',
+          value: query,
+          placeholder: '搜索配方或应用笔记（应用名 / 名称 / 内容）',
+          onChange: (e) => setQuery(e.target.value),
+        }),
         h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-head' },
             h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '自动化配方库'),
-            h('span', { className: 'dsh-uia-meta' }, `${recipeList.length} 个配方`)),
+            h('span', { className: 'dsh-uia-meta' }, q ? `${recipeList.length}/${rawRecipes.length} 个` : `${rawRecipes.length} 个配方`)),
           h('div', { className: 'dsh-uia-card' },
             h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
               h('div', { className: 'dsh-uia-item-top' },
                 h('div', { className: 'dsh-uia-copy' },
                   h('span', { className: 'dsh-uia-note' }, recipeList.length === 0
                     ? '暂无已保存配方（可导入 JSON，或在操控成功后让模型沉淀为可复用配方）'
-                    : '点击配方名展开代码；支持行内编辑 {{param}} 参数模板与 JSON 批量导入导出')),
+                    : '点击配方名展开代码；支持 {{param}} / {{param|json}} / {{param|str}} 参数模板、版本历史与 JSON 批量导入导出')),
                 h('div', { className: 'dsh-uia-act-bar' },
                   h('input', {
                     ref: fileRef,
@@ -1074,6 +1300,8 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'dsh-uia-row-title' },
                           h('span', null, `${open ? '▾ ' : '▸ '}${r.name}`),
                           r.app ? h('span', { className: 'dsh-uia-tag' }, r.app) : null,
+                          r.version ? h('span', { className: 'dsh-uia-tag' }, `v${r.version}`) : null,
+                          Number(r.useCount) > 0 ? h('span', { className: 'dsh-uia-tag' }, `已用 ${r.useCount} 次`) : null,
                           pList.map((p) => h('span', { key: p, className: 'dsh-uia-tag' }, `{{${p}}}`))),
                         r.description ? h('span', { className: 'dsh-uia-row-desc', title: r.description }, r.description) : null),
                       h('div', { className: 'dsh-uia-act-bar' },
@@ -1145,10 +1373,46 @@ window.__ModuleLoader__.load({
             h('span', { className: 'dsh-uia-meta' }, `${notesTotal} 条笔记`)),
           h('div', { className: 'dsh-uia-card' },
             h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
-              h('div', { className: 'dsh-uia-copy' },
-                h('span', { className: 'dsh-uia-note' }, noteGroups.length === 0
-                  ? '暂无应用笔记（模型可通过 computer_note 记住各应用快捷键与避坑要点，下次自动回注）'
-                  : '按应用持久化存储并自动回注到系统提示词中，支持逐条删除或按应用清空')),
+              h('div', { className: 'dsh-uia-item-top' },
+                h('div', { className: 'dsh-uia-copy' },
+                  h('span', { className: 'dsh-uia-note' }, noteGroups.length === 0
+                    ? (q ? '未找到匹配的应用笔记' : '暂无应用笔记（模型可通过 computer_note 记住各应用快捷键与避坑要点，或手动新增）')
+                    : '按应用持久化存储并自动回注到系统提示词中，支持手动新增、逐条删除或清空')),
+                h('div', { className: 'dsh-uia-act-bar' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    title: '手动为指定应用添加一条经验笔记',
+                    onClick: () => setNoteForm(noteForm ? null : { app: '', note: '' }),
+                  }, noteForm ? '收起' : '+ 新增笔记'))),
+              noteForm ? h('div', { className: 'dsh-uia-form' },
+                h('div', { className: 'dsh-uia-form-row' },
+                  h('input', {
+                    type: 'text',
+                    className: 'dsh-uia-input dsh-uia-input-half',
+                    value: noteForm.app,
+                    placeholder: '应用名（如 WeChat、Excel）',
+                    onChange: (e) => setNoteForm({ ...noteForm, app: e.target.value }),
+                  }),
+                  h('input', {
+                    type: 'text',
+                    className: 'dsh-uia-input dsh-uia-input-half',
+                    value: noteForm.note,
+                    placeholder: '快捷键 / 避坑要点（最多 240 字）',
+                    onChange: (e) => setNoteForm({ ...noteForm, note: e.target.value }),
+                  })),
+                h('div', { className: 'dsh-uia-act-bar', style: { justifyContent: 'flex-end' } },
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    onClick: () => setNoteForm(null),
+                  }, '取消'),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    'data-on': 'true',
+                    onClick: () => void onSaveNote(),
+                  }, '保存笔记'))) : null,
               noteGroups.length === 0 ? null : h('div', { className: 'dsh-uia-list' },
                 noteGroups.map((g) => h('div', { key: g.slug || g.app, className: 'dsh-uia-row', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
                   h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },

@@ -222,28 +222,33 @@ try {
     assert.equal(s1.notesCount, 1);
     assert.equal(s1.recipesCount, 1);
     assert.equal(s1.winAnim, true);
+    const writeHeaders = {
+      'content-type': 'application/json',
+      'x-dsh-cua': '1',
+      'x-dsh-cua-token': s1.apiToken,
+    };
 
     const rev = await fetch(`${baseUrl}/api/action`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-dsh-cua': '1' },
+      headers: writeHeaders,
       body: JSON.stringify({ kind: 'revoke_grant', id: 'a'.repeat(64), decision: 'always_allow' }),
     });
     assert.equal(rev.status, 200);
     const animOff = await fetch(`${baseUrl}/api/action`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-dsh-cua': '1' },
+      headers: writeHeaders,
       body: JSON.stringify({ kind: 'anim', winAnim: false }),
     });
     assert.equal(animOff.status, 200);
     const saveRecRes = await (await fetch(`${baseUrl}/api/action`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-dsh-cua': '1' },
+      headers: writeHeaders,
       body: JSON.stringify({ kind: 'save_recipe', name: '面板编辑测试', app: 'Edge', description: 'inline save', code: 'await win.click({ x: 1, y: 2 });' }),
     })).json();
     assert.equal(saveRecRes.ok, true);
     const impRecRes = await (await fetch(`${baseUrl}/api/action`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-dsh-cua': '1' },
+      headers: writeHeaders,
       body: JSON.stringify({ kind: 'import_recipes', payload: { recipes: [{ name: '批量导入测试', app: 'Edge', code: 'await win.pressKey("enter");' }] } }),
     })).json();
     assert.equal(impRecRes.ok, true);
@@ -261,6 +266,7 @@ try {
   const ind = new CuaWorker({ script: IND_PS1 });
   try {
     const shown = await ind.call('show', {
+      targetHwnd: tw.hwnd,
       phase: 'acting',
       subtext: 'YuPing 实机测试',
       mode: 'background',
@@ -274,9 +280,15 @@ try {
     assert.equal(shown.visible, true, 'indicator failed to show');
     assert.equal(shown.foregroundMoved, false, 'indicator stole foreground focus!');
     assert.equal(shown.captureExcluded, true, 'WDA_EXCLUDEFROMCAPTURE not active');
+    assert.equal(shown.fitConverged, true, `overlay failed to flush-align with physical monitor: delta=${JSON.stringify(shown.fitDelta)}`);
+    const mb = shown.monitor?.bounds;
+    const wr = shown.windowRect;
+    assert(mb && wr, 'missing monitor.bounds or windowRect');
+    assert(Math.abs(wr.x - mb.x) <= 1 && Math.abs(wr.y - mb.y) <= 1 && Math.abs(wr.w - mb.w) <= 1 && Math.abs(wr.h - mb.h) <= 1,
+      `windowRect ${JSON.stringify(wr)} != monitor.bounds ${JSON.stringify(mb)}`);
     const stopped = await ind.call('phase', { phase: 'stopped', ring: true, pill: true, mist: true, captureExclude: true }, { timeoutMs: 8000 });
     assert.equal(stopped.phase, 'stopped');
-    console.log(`✅ 7. 桌面指示层真机点亮与收尾通过（hwnd=${shown.hwnd}, foregroundMoved=false, captureExcluded=true）`);
+    console.log(`✅ 7. 桌面指示层真机点亮、物理贴边与收尾通过（hwnd=${shown.hwnd}, dpi=${shown.dpi}, scale=${shown.scale}, monitor=${mb.x},${mb.y},${mb.w}x${mb.h}, fitDelta=${JSON.stringify(shown.fitDelta)}, foregroundMoved=false, captureExcluded=true）`);
   } finally {
     await ind.shutdown();
   }
