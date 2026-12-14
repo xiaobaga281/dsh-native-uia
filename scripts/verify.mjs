@@ -18,6 +18,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -291,6 +292,57 @@ await check('Dashboard 回环服务：/api/summary、CSRF 校验、外源拦截�
     assert.equal(store.pillOn, false);
   } finally {
     await dash.close();
+  }
+});
+
+// 8. System prompt template brace safety (must never emit {{var}} / }} in systemPrompt.section)
+await check('systemPrompt 段落不包含未注册双大括号模板变量（避免 unknown prompt variable 报错）', async () => {
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@deepseek-ai/dsh-tools') return { shortCircuit: true, url: 'dsh-stub://tools' };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'dsh-stub://tools') {
+        return { shortCircuit: true, format: 'module', source: 'export function defineTool(def) { return def; }' };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  let disposeTools;
+  try {
+    const { registerYupingTools, sanitizeSystemPromptText } = await import(`../src/yuping-tools.js?t=${Date.now()}`);
+    const sanitized = sanitizeSystemPromptText('a {{param}} {{{nested}}} b');
+    assert(!sanitized.includes('{{') && !sanitized.includes('}}'), `sanitizeSystemPromptText leaked braces: ${sanitized}`);
+
+    const sections = [];
+    const mockCtx = {
+      tools: { register: () => () => {} },
+      systemPrompt: {
+        section(sec) {
+          sections.push(sec);
+          return () => {};
+        },
+      },
+    };
+    const stubStore = { step: () => {} };
+    const stubVision = {};
+    const mockNotes = { promptSummary: () => '- App: try {{secret}} and {{{triple}}}' };
+    const mockRecipes = { promptSummary: () => '- "Demo" [App]: uses {{contact}} / {{{raw}}}' };
+    disposeTools = registerYupingTools(mockCtx, {
+      vision: stubVision,
+      store: stubStore,
+      notes: mockNotes,
+      recipes: mockRecipes,
+    });
+    const sec = sections.find((s) => s.name === 'computer-use:yuping-enhancements');
+    assert(sec, 'missing computer-use:yuping-enhancements prompt section');
+    const rendered = sec.text();
+    assert(!rendered.includes('{{'), `systemPrompt text still contains "{{": ${rendered}`);
+    assert(!rendered.includes('}}'), `systemPrompt text still contains "}}": ${rendered}`);
+  } finally {
+    try { disposeTools?.(); } catch { }
+    hook.deregister();
   }
 });
 

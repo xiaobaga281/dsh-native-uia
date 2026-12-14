@@ -12,6 +12,17 @@ function text(value) {
 }
 
 /**
+ * DSH `systemPrompt` renders `{{var}}` as template variables and throws on unknown names
+ * (such as recipe syntax examples or user-saved app notes). Separate adjacent braces so no
+ * `{{` or `}}` sequence can survive in dynamic system prompt text.
+ */
+export function sanitizeSystemPromptText(value) {
+  return String(value)
+    .replace(/\{+/g, (m) => (m.length > 1 ? [...m].join(' ') : m))
+    .replace(/\}+/g, (m) => (m.length > 1 ? [...m].join(' ') : m));
+}
+
+/**
  * Registers 御屏's four pure-gain tools on top of the embedded official CUA kernel:
  *   1. `computer_parse`: background WGC capture + memory-direct WinRT HD OCR (zero temp files).
  *   2. `computer_annotate`: background WGC capture + real Set-of-Mark `#1..#N` box drawing on PNG.
@@ -180,13 +191,13 @@ export function registerYupingTools(ctx, { vision, store, activity, notes, recip
         'YuPing enhancements on top of native Computer Use:',
         '(1) Sparse-UIA Auto-OCR & Set-of-Mark: When getAccessibilityTree() returns < 5 lines (Canvas, Electron, custom-drawn UI, games), WinRT OCR px & 0..999 relative coordinates are automatically appended in-place to the tree to save a round-trip. You can also call computer_parse(windowId, query) for targeted OCR search or computer_annotate(windowId) for a numbered Set-of-Mark PNG.',
         '(2) Confirm-on-risk guard: High-risk operations (shutdown/lock, Alt+F4, Shift+Delete, shell launch, destructive commands) trigger a user confirmation card ("允许本次操作" / "本会话允许此类操作" / "拒绝" + custom feedback passthrough) instead of failing silently.',
-        '(3) App Notes & Semi-Auto Parameterized Recipes: Use computer_note to save/recall app-specific shortcuts & quirks across sessions. Whenever a repeatable multi-step cua_run_code workflow succeeds for the user, proactively save (or offer to save) a parameterized recipe via computer_recipe with {{param}} placeholders for variable inputs so future runs execute in one step.',
+        '(3) App Notes & Semi-Auto Parameterized Recipes: Use computer_note to save/recall app-specific shortcuts & quirks across sessions. Whenever a repeatable multi-step cua_run_code workflow succeeds for the user, proactively save (or offer to save) a parameterized recipe via computer_recipe using double-brace placeholders (see computer_recipe tool schema) for variable inputs so future runs execute in one step.',
       ];
       const summary = notes?.promptSummary?.(6);
       if (summary) base.push(`Saved cross-session app notes:\n${summary}`);
       const recSummary = recipes?.promptSummary?.(8);
       if (recSummary) base.push(`Saved reusable cua_run_code recipes (call computer_recipe action="get" to retrieve):\n${recSummary}`);
-      return base.join('\n');
+      return sanitizeSystemPromptText(base.join('\n'));
     },
   });
   if (typeof unregisterPrompt === 'function') disposers.push(unregisterPrompt);
