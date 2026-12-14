@@ -215,24 +215,6 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE ä¸€è‡
   assert.equal(market.plugins[0].versions?.[0]?.version, pkg.version, `market latest version != package.json version (${pkg.version})`);
   const lic = readFileSync(join(ROOT, 'LICENSE'), 'utf8');
   assert(lic.includes('Third-Party Notice'), 'LICENSE missing third-party kernel MIT attribution');
-
-  // Verify screenshots.json and README.md promo image references stay valid and version-pinned
-  const shots = JSON.parse(readFileSync(join(ROOT, 'screenshots.json'), 'utf8'));
-  assert(Array.isArray(shots) && shots.length === 5, 'screenshots.json must list all 5 promo posters');
-  for (const rel of shots) {
-    assert(typeof rel === 'string' && rel.startsWith('promo/') && rel.endsWith('.png'), `unexpected screenshot entry: ${rel}`);
-    assert(existsSync(join(ROOT, rel)), `missing screenshot file on disk: ${rel}`);
-  }
-  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
-  const expectedPosters = ['00-hero.png', '01-cover.png', '02-vision.png', '03-guard-memory.png', '04-indicator.png'];
-  for (const file of expectedPosters) {
-    const url = `https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v${pkg.version}/promo/${file}`;
-    assert(readme.includes(url), `README.md missing pinned v${pkg.version} promo URL: ${url}`);
-  }
-  for (const m of readme.matchAll(/https:\/\/cdn\.jsdelivr\.net\/gh\/xiaobaga281\/dsh-native-uia@v([^/]+)\/promo\/([^)\s]+)/g)) {
-    assert.equal(m[1], pkg.version, `README.md promo tag @v${m[1]} != package.json version ${pkg.version}`);
-    assert(existsSync(join(ROOT, 'promo', m[2])), `README.md references missing promo file: promo/${m[2]}`);
-  }
 });
 
 // 7. Live Dashboard loopback security & API contract

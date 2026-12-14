@@ -1,20 +1,20 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.9.1**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.9.2**），零重复实现、职责边界清晰：
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.1/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/00-hero.png)
 
 ### 宣传图：视觉、守卫与指示层
 
 | 看清每一个自绘界面 | 高危必拦，经验常驻 |
 |---|---|
 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，支持 `#1..#N` 真画框 Set-of-Mark。 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验自动沉淀为跨会话笔记与 `{{param}}` 配方。 |
-| ![视觉增强](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.1/promo/02-vision.png) | ![守卫与记忆](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.1/promo/03-guard-memory.png) |
+| ![视觉增强](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/02-vision.png) | ![守卫与记忆](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/03-guard-memory.png) |
 
 | 172 × 44 的呼吸 | 封面 · 纯增益架构 |
 |---|---|
 | 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.1` CUA 内核与宿主能力复用的 `v0.9.0` 架构总览。 |
-| ![指示层与控制](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.1/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.1/promo/01-cover.png) |
+| ![指示层与控制](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/01-cover.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
