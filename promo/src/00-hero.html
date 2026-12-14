@@ -1,71 +1,218 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<title>御屏 · 00 Hero</title>
-<link rel="stylesheet" href="poster.css">
-<style>
-  .hero-left{position:absolute;left:120px;top:206px;width:640px;z-index:12}
-  .hero-left .display{font-size:192px;margin-top:18px}
-  .hero-left .lede{font-size:32px;line-height:1.55;margin:28px 0 0;width:600px}
-  .hero-left .tagrow{margin-top:34px}
-  .hero-left .tag{font-size:15px}
-  .hero-right{position:absolute;left:772px;top:174px;width:708px;height:468px;z-index:9}
-  .hero-right .screen{position:absolute;inset:0}
-  .hero-right .screen .ring{border-radius:38px}
-  .hero-right .screen .ring.blur{border-radius:46px}
-  .hero-right .screen .surface{border-radius:30px;inset:9px}
-  .hero-right .screen .surface:after{background:
-    linear-gradient(90deg,transparent 0 6%,rgba(214,220,228,.04) 6% 6.1%,transparent 6.1% 100%),
-    repeating-linear-gradient(0deg,transparent 0 42px,rgba(214,220,228,.045) 42px 43px,transparent 43px 86px)}
-  .hero-right .screen .ui{grid-template-columns:22% 1fr;top:10%}
-  .hero-right .screen .ui .main{padding:16px 24px 0}
-  .hero-right .screen .ui .row{height:38px}
-  .hero-capsule{position:absolute;left:148px;top:166px;z-index:12;--u:2.4}
-  .hero-caption{position:absolute;left:148px;top:286px;z-index:13;display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:11px;letter-spacing:.07em;color:rgba(214,222,233,.40)}
-  .hero-caption:before{content:'';width:32px;height:1px;background:rgba(214,222,233,.26)}
-  .hero-caption b{font-weight:400;color:rgba(214,222,233,.62)}
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>御屏 · 00 Hero (v0.9.0)</title>
+  <link rel="stylesheet" href="poster.css">
+  <style>
+    .hero-left { position: absolute; left: 120px; top: 158px; width: 630px; z-index: 12; }
+    .hero-left .display { font-size: 168px; margin-top: 16px; letter-spacing: -0.025em; }
+    .hero-left .lede { font-size: 28px; line-height: 1.52; margin: 22px 0 0; width: 600px; color: rgba(235, 241, 248, 0.84); }
+    .hero-left .tagrow { margin-top: 26px; }
 
-  .strip{position:absolute;left:120px;right:120px;top:676px;z-index:12;display:grid;grid-template-columns:repeat(3,1fr);gap:48px}
-  .strip .item{border-top:1px solid rgba(214,222,233,.16);padding-top:14px}
-  .strip .n{font-family:var(--mono);font-size:11px;letter-spacing:.16em;color:rgba(214,222,233,.32)}
-  .strip b{display:block;font-family:var(--serif);font-size:25px;font-weight:700;color:rgba(243,246,250,.90);margin-top:8px}
-  .strip em{display:block;font-family:var(--mono);font-style:normal;font-size:11.5px;line-height:1.55;color:rgba(214,222,233,.38);margin-top:5px}
-</style></head>
-<body><div class="poster wide">
-  <div class="bg studio"></div><div class="veil cover"></div><div class="grain"></div><div class="scan"></div>
+    .hero-right { position: absolute; left: 778px; top: 152px; width: 702px; height: 454px; z-index: 9; }
+    .hero-right .screen { position: absolute; inset: 0; }
+    .hero-right .screen .ui {
+      position: absolute; left: 12px; right: 12px; top: 56px; bottom: 12px;
+      display: grid; grid-template-columns: 164px 1fr; z-index: 2;
+    }
+    .hero-right .ui .side {
+      border-right: 1px solid rgba(214, 222, 233, 0.08);
+      padding: 18px 16px;
+      display: flex; flex-direction: column; gap: 11px;
+    }
+    .hero-right .ui .nav-item {
+      height: 26px; border-radius: 7px;
+      background: rgba(214, 222, 233, 0.045);
+      border: 1px solid rgba(214, 222, 233, 0.06);
+      display: flex; align-items: center; padding: 0 10px;
+      font-family: var(--mono); font-size: 10px; color: rgba(214, 222, 233, 0.42);
+    }
+    .hero-right .ui .nav-item.active {
+      background: rgba(84, 236, 231, 0.09);
+      border-color: rgba(84, 236, 231, 0.28);
+      color: #A8FAF6;
+    }
+    .hero-right .ui .main { padding: 20px 26px; position: relative; }
+    .hero-right .ui .top-status {
+      display: flex; align-items: center; justify-content: space-between;
+      margin-bottom: 18px;
+    }
+    .hero-right .ui .searchbox {
+      width: 248px; height: 34px; border-radius: 8px;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid rgba(214, 222, 233, 0.14);
+      display: flex; align-items: center; padding: 0 12px;
+      font-size: 12px; color: rgba(220, 228, 238, 0.60);
+    }
+    .hero-right .ui .cards {
+      display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px;
+      margin-top: 12px;
+    }
+    .hero-right .ui .mockcard {
+      height: 86px; border-radius: 10px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid rgba(214, 222, 233, 0.09);
+      padding: 12px 14px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .hero-right .ui .mockcard span {
+      display: block; height: 7px; border-radius: 3px;
+      background: rgba(214, 222, 233, 0.13);
+    }
+    .hero-right .ui .mockcard span.w60 { width: 60%; }
+    .hero-right .ui .mockcard span.w40 { width: 42%; background: rgba(214, 222, 233, 0.08); }
+    .hero-right .ui .actionbtn {
+      position: absolute; right: 26px; bottom: 26px;
+      height: 36px; padding: 0 18px; border-radius: 9px;
+      background: linear-gradient(135deg, rgba(84, 236, 231, 0.22), rgba(101, 142, 255, 0.22));
+      border: 1px solid rgba(84, 236, 231, 0.45);
+      display: flex; align-items: center;
+      font-size: 13px; font-weight: 500; color: #E4FFFE;
+    }
 
-  <div class="topbar"><span class="brandline"><b class="pkg">dsh-native-uia</b><span class="slash">/</span><span class="kicker">NATIVE COMPUTER USE</span></span><span class="page">README / HERO</span></div>
-  <div class="rule"></div>
+    /* Set-of-Mark overlays inside the hero screen */
+    .som-box {
+      position: absolute;
+      border: 1.5px solid var(--cyan);
+      border-radius: 9px;
+      box-shadow: 0 0 14px rgba(84, 236, 231, 0.22);
+      pointer-events: none;
+    }
+    .som-box.amber {
+      border-color: var(--amber);
+      box-shadow: 0 0 14px rgba(245, 184, 65, 0.20);
+    }
+    .som-tag {
+      position: absolute; top: -11px; left: -2px;
+      font-family: var(--mono); font-size: 10px; font-weight: 700;
+      padding: 1px 6px; border-radius: 4px;
+      background: var(--cyan); color: #05080C;
+    }
+    .som-box.amber .som-tag { background: var(--amber); }
 
-  <div class="hero-left">
-    <div class="eyebrow">WINDOWS 10 / 11 · DSH DESKTOP</div>
-    <h1 class="display h1">御屏</h1>
-    <p class="lede">让纯文本模型，<br>看懂并操控 Windows 桌面。</p>
-    <div class="tagrow"><span class="tag">UIA 控件树</span><span class="tag">后台投递</span><span class="tag">批次校验</span></div>
-  </div>
+    .som-1 { left: 22px; top: 16px; width: 256px; height: 42px; }
+    .som-2 { left: 22px; top: 76px; width: 230px; height: 94px; }
+    .som-3 { right: 22px; bottom: 22px; width: 120px; height: 44px; }
 
-  <div class="hero-right">
-    <div class="screen">
-      <div class="ring blur"></div><div class="ring"></div>
-      <div class="surface"><span class="dot"></span>
-        <div class="ui"><div class="side"></div><div class="main">
-          <div class="bar"></div>
-          <div class="row"><i></i><span></span></div>
-          <div class="row active"><i></i><span></span></div>
-          <div class="row"><i></i><span></span></div>
-          <div class="row short"><i></i><span></span></div>
-          <div class="row"><i></i><span></span></div>
-        </div></div>
+    .gpu-badge {
+      position: absolute; right: 24px; top: 12px; z-index: 6;
+    }
+    .hero-capsule { position: absolute; left: 152px; top: 156px; z-index: 12; --u: 2.35; }
+    .hero-caption {
+      position: absolute; left: 152px; top: 274px; z-index: 13;
+      display: flex; align-items: center; gap: 10px;
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
+      color: rgba(214, 222, 233, 0.56);
+      background: rgba(6, 8, 12, 0.72);
+      padding: 4px 10px; border-radius: 6px;
+      border: 1px solid rgba(214, 222, 233, 0.14);
+    }
+    .hero-caption b { font-weight: 500; color: #A6FAF6; }
+
+    .strip {
+      position: absolute; left: 120px; right: 120px; top: 648px; z-index: 12;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 44px;
+    }
+    .strip .item { border-top: 1px solid rgba(214, 222, 233, 0.18); padding-top: 14px; }
+    .strip .n { font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; color: rgba(84, 236, 231, 0.74); }
+    .strip b { display: block; font-family: var(--serif); font-size: 24px; font-weight: 700; color: rgba(243, 246, 250, 0.94); margin-top: 7px; }
+    .strip em { display: block; font-family: var(--sans); font-style: normal; font-size: 13px; line-height: 1.55; color: rgba(214, 222, 233, 0.54); margin-top: 5px; }
+  </style>
+</head>
+<body>
+  <div class="poster wide">
+    <div class="bg obsidian"></div>
+    <div class="veil cover"></div>
+    <div class="grain"></div>
+    <div class="scan"></div>
+
+    <div class="topbar">
+      <span class="brandline">
+        <img class="iconmark" src="../../icon.svg" alt="">
+        <b class="pkg">dsh-native-uia</b>
+        <span class="slash">/</span>
+        <span class="kicker">WINDOWS COMPUTER USE</span>
+      </span>
+      <span class="page">0.9.0 / HERO</span>
+    </div>
+    <div class="rule"></div>
+
+    <div class="hero-left">
+      <div class="eyebrow">WINDOWS 10 / 11 · DEEPSEEK HARNESS</div>
+      <h1 class="display h1">御屏</h1>
+      <p class="lede">官方内核纯增益，让 Windows 操控<br>更清晰、更可控、更有记忆。</p>
+      <div class="tagrow">
+        <span class="tag accent">内置官方内核</span>
+        <span class="tag">WinRT OCR &amp; SoM</span>
+        <span class="tag">高危确认卡</span>
+        <span class="tag">跨会话配方库</span>
       </div>
     </div>
-    <div class="capsule hero-capsule"><span class="mist"></span><span class="mist near"></span><div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div><span class="brand">DSH</span><span class="state">正在操控电脑</span></div>
-    <div class="hero-caption"><b>172 × 44 DIP</b> · fixed shell</div>
-  </div>
 
-  <div class="strip">
-    <div class="item"><div class="n">01 / OBSERVE</div><b>先读控件树</b><em>UI Automation tree<br>pixels only as fallback</em></div>
-    <div class="item"><div class="n">02 / DISPATCH</div><b>后台投递</b><em>no mouse move<br>no focus steal</em></div>
-    <div class="item"><div class="n">03 / VERIFY</div><b>一批一验</b><em>prepare → commit<br>→ read back → recipe</em></div>
-  </div>
+    <div class="hero-right">
+      <div class="screen">
+        <div class="ring blur"></div>
+        <div class="ring"></div>
+        <div class="surface">
+          <span class="dot"></span>
+          <div class="pill-badge gpu-badge"><i></i>60FPS GPU CAST · D3D12</div>
+          <div class="ui">
+            <div class="side">
+              <div class="nav-item active">桌面概览</div>
+              <div class="nav-item">窗口列表</div>
+              <div class="nav-item">应用笔记</div>
+              <div class="nav-item">配方模板</div>
+            </div>
+            <div class="main">
+              <div class="top-status">
+                <div class="searchbox">筛选控件 / OCR 文本…</div>
+              </div>
+              <div class="cards">
+                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
+                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
+                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
+                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
+              </div>
+              <div class="actionbtn">确认执行</div>
+              <div class="som-box som-1"><span class="som-tag">#1 OCR</span></div>
+              <div class="som-box amber som-2"><span class="som-tag">#2 UIA</span></div>
+              <div class="som-box som-3"><span class="som-tag">#3 点击</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
 
-  <div class="footer"><div><b>dsh-native-uia</b><span class="ver">0.8.1 / MIT</span></div><div class="r">23 TOOLS &nbsp;·&nbsp; 104 GATES</div></div>
-</div></body></html>
+      <div class="capsule hero-capsule">
+        <span class="mist"></span><span class="mist near"></span>
+        <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
+        <span class="brand">DSH</span><span class="state">正在操控电脑</span>
+      </div>
+      <div class="hero-caption"><b>172 × 44 DIP</b> · WDA_EXCLUDEFROMCAPTURE</div>
+    </div>
+
+    <div class="strip">
+      <div class="item">
+        <div class="n">01 / PURE GAIN KERNEL</div>
+        <b>内置内核 · 零重复</b>
+        <em>内嵌官方 0.3.0-rc.1 内核；直接复用宿主 60fps 实时投屏与 D3D12 动效</em>
+      </div>
+      <div class="item">
+        <div class="n">02 / AUTO OCR + SOM</div>
+        <b>自绘界面看得清</b>
+        <em>稀疏 UIA 控件树自动融合 WGC + WinRT 内存直传 OCR，支持 #1..#N 真画框标注</em>
+      </div>
+      <div class="item">
+        <div class="n">03 / GUARD + MEMORY</div>
+        <b>高危必拦 · 经验常驻</b>
+        <em>高危确认卡支持自定义意见原文回传；跨会话笔记与 {{param}} 配方一键复用</em>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div><b>dsh-native-uia</b><span class="ver">v0.9.0 / MIT</span></div>
+      <div class="r">PURE SUPERSET · ZERO DUPLICATION</div>
+    </div>
+  </div>
+</body>
+</html>

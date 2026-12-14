@@ -1,8 +1,8 @@
 {
   "name": "dsh-native-uia",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "displayName": "御屏",
-  "description": "以 Windows UI Automation 控件树为主观测通道的桌面操控插件：纯文本模型即可操控桌面，后台投递动作（不动鼠标、不抢焦点），一次调用批量执行并逐步校验，成功批次自动存为可回放配方。",
+  "description": "Windows 电脑操控增强插件：基于内置官方原生操控内核，叠加本地高清 OCR 与 Set-of-Mark 标注、高危操作确认卡、跨会话笔记与配方库，以及可独立开关的鲸鱼胶囊、屏边氛围光、GPU 实时投屏与全局 Esc 急停。",
   "type": "module",
   "icon": "./icon.svg",
   "main": "./src/index.js",
@@ -14,6 +14,7 @@
   },
   "files": [
     "src",
+    "kernel",
     "worker",
     "client",
     "market",
@@ -26,13 +27,13 @@
   ],
   "scripts": {
     "check": "node scripts/verify.mjs",
-    "verify:config": "node scripts/verify-config.mjs",
-    "test:permission": "node --experimental-loader ./scripts/lib/dsh-tools-stub.mjs ./scripts/regression-permission.mjs",
-    "test:latch": "node scripts/regression-halt-latch.mjs",
+    "test:guard": "node scripts/regression-guard.mjs",
+    "test:lease": "node scripts/check-lease.mjs",
+    "test:live": "node scripts/test-real-machine.mjs",
+    "smoke:kernel": "node scripts/smoke-kernel.mjs",
     "install-plugin": "node scripts/install.mjs install",
     "uninstall-plugin": "node scripts/install.mjs remove",
-    "status": "node scripts/install.mjs status",
-    "worker:ping": "node scripts/smoke.mjs"
+    "status": "node scripts/install.mjs status"
   },
   "keywords": [
     "deepseek-harness",
@@ -69,7 +70,25 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "*",
-    "@deepseek-ai/dsh-tools": "*"
+    "@deepseek-ai/dsh-agent": "*",
+    "@deepseek-ai/dsh-app-cast": "*",
+    "@deepseek-ai/dsh-atomic-write": "*",
+    "@deepseek-ai/dsh-attachment": "*",
+    "@deepseek-ai/dsh-brand": "*",
+    "@deepseek-ai/dsh-cua": "*",
+    "@deepseek-ai/dsh-cua-animations": "*",
+    "@deepseek-ai/dsh-error": "*",
+    "@deepseek-ai/dsh-frame-forwarding": "*",
+    "@deepseek-ai/dsh-llm": "*",
+    "@deepseek-ai/dsh-native-command": "*",
+    "@deepseek-ai/dsh-ptc-runtime-node": "*",
+    "@deepseek-ai/dsh-scope": "*",
+    "@deepseek-ai/dsh-storage-domain": "*",
+    "@deepseek-ai/dsh-tool-registry-ptc": "*",
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/dsh-typert-protocol": "*",
+    "@deepseek-ai/dsh-user-questions": "*",
+    "@deepseek-ai/schemastery": "*"
   },
   "engines": {
     "node": ">=18.0.0"

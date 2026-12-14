@@ -1,13 +1,12 @@
-﻿# ps-stdio.ps1 -- stdio JSON framing helpers shared verbatim by the two resident
-# PowerShell processes: uia-worker.ps1 (the UIA worker) and indicator-server.ps1
-# (the overlay indicator).
+﻿# ps-stdio.ps1 -- stdio JSON framing helpers dot-sourced by indicator-server.ps1
+# (the desktop overlay indicator).
 #
 # Each host loads this file at the top of its framing/io section:
 #   . (Join-Path $PSScriptRoot 'ps-stdio.ps1')
 # Dot-sourcing keeps the caller's scope, so the functions below run against the
 # host's script scope and the $script:escCache initialised below lands there.
-# (scripts/regression-worker.ps1 loads these functions by AST extraction instead,
-# which skips top-level assignments, so it initialises $script:escCache itself.)
+# (Tests may also load these functions by AST extraction, which skips top-level
+# assignments, so those callers initialise $script:escCache themselves.)
 #
 # HOST-AGNOSTIC RULE: none of these functions may reference $script:W, $script:S
 # or any other host-owned variable. A dot-sourced function body resolves $script:

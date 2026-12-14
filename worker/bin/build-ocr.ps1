@@ -1,4 +1,4 @@
-# Rebuild ocr.exe from ocr.cs -- the WinRT OCR shim the PowerShell worker runs as a resident
+# Rebuild ocr.exe from ocr.cs -- the WinRT OCR shim src/vision-daemon.js runs as a resident
 # stdio child (--daemon) or single-shot CLI.
 #
 # Uses stock Windows 10/11 C:\Windows\System32\WinMetadata\Windows.*.winmd (or SDK Windows.winmd

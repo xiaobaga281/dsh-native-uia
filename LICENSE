@@ -19,3 +19,13 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+Third-Party Notice (`kernel/`):
+This package embeds runtime modules and binaries from DeepSeek Harness Computer Use
+(`@deepseek-ai/dsh-computer-use`, `@deepseek-ai/dsh-cua`, `@deepseek-ai/dsh-cua-windows`,
+v0.3.0-rc.1), licensed under the MIT License (Copyright DeepSeek), and the Zod v4 ESM
+runtime (`kernel/zod/`), licensed under the MIT License (Copyright Colin McDonnell).
+Full upstream MIT license texts are preserved in `kernel/computer-use/LICENSE`,
+`kernel/cua/LICENSE`, `kernel/cua-windows/LICENSE`, and `kernel/zod/LICENSE`.

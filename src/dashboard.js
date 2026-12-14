@@ -1,24 +1,11 @@
 import { createServer } from 'node:http';
 
-/**
- * A custom header makes the browser send a preflight before the POST, and the preflight only
- * succeeds for the panel's own origin. It is a CSRF marker, not a secret.
- */
 const API_HEADER = 'x-dsh-cua';
-
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-/**
- * The panel lives in the app renderer (the plugin's own detail page), whose origin is not this
- * loopback port, so every read it makes is a cross-origin fetch. Reflecting only that origin
- * (file:// renders as "null", Electron custom schemes are non-http) keeps an ordinary website
- * from reading window titles and logs out of the loopback service. A loopback page is allowed
- * because it can only be served by something already running on this machine.
- */
 function panelOrigin(origin) {
   if (origin === undefined || origin === '') return null;
   if (origin === 'null') return 'null';
-  // app://, file:// and other app-scheme origins cannot be forged by a website. http(s) can.
   if (!/^https?:\/\//i.test(origin)) return origin;
   try {
     return LOOPBACK_HOSTS.has(new URL(origin).hostname) ? origin : false;
@@ -48,19 +35,17 @@ function json(res, code, body, cors = corsHeaders(null)) {
 }
 
 /**
- * The loopback state service the plugin-page panel polls. It serves two reads and one write and
- * nothing else: the full snapshot stays available for diagnostics, the summary is what the panel
- * draws, and every state change a person can make from it goes through /api/action.
+ * Loopback HTTP service backing the 御屏 plugin settings panel (`client/client.js`).
  */
 export class Dashboard {
-  constructor({ host, port, store, policy, commands, config }) {
+  constructor({ host, port, store, policy, commands, config, summaryExtra }) {
     this.host = host;
     this.port = port;
     this.store = store;
     this.policy = policy;
     this.commands = commands;
-    /** Facts the plugin page reports but cannot change there (bind, read-only, timeouts). */
     this.config = config;
+    this.summaryExtra = summaryExtra;
     this.server = createServer((req, res) => void this.#handle(req, res));
   }
 
@@ -79,11 +64,6 @@ export class Dashboard {
     });
   }
 
-  /**
-   * A loopback bind can still be reached through a DNS name that resolves to 127.0.0.1 (DNS
-   * rebinding). The Host header is the only place that name appears, so reject everything that is
-   * not the address the service was asked to bind.
-   */
   #hostAllowed(req) {
     if (this.host !== '127.0.0.1' && this.host !== 'localhost' && this.host !== '::1') return true;
     const bound = this.server.address();
@@ -123,7 +103,8 @@ export class Dashboard {
         return;
       }
       if (url.pathname === '/api/summary') {
-        json(res, 200, { ...this.store.summary(), config: this.config?.() ?? null }, cors);
+        const extra = typeof this.summaryExtra === 'function' ? await this.summaryExtra() : null;
+        json(res, 200, { ...this.store.summary(), ...(extra ?? {}), config: this.config?.() ?? null }, cors);
         return;
       }
       if (url.pathname === '/api/action' && req.method === 'POST') {
@@ -152,8 +133,6 @@ export class Dashboard {
   close() {
     if (this.server.listening) {
       this.server.close();
-      // Panel polling uses keep-alive sockets; without this the host process can sit in shutdown
-      // until they idle out.
       this.server.closeAllConnections?.();
     }
     this.url = null;

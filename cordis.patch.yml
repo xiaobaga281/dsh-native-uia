@@ -1,10 +1,23 @@
-# dsh-native-uia —— 一行组件。
+# dsh-native-uia —— 御屏全量纯增益组合。
 #
-# 这一行是本包自己的 Host 半侧：桌面操控工具、本机状态服务与屏幕指示层。挂上它，
-# 本包才会被 client-module 扫描器发现（`dsh.client` 从 Loader 行挂载的那个包的
-# 清单里读，且行必须是包名本身，不能是子路径），浏览器半侧因此随它一起下发，
-# 面板作为 `plugins.bundle.config` 配置块渲染在本包自己的详情页上，不单独占一行。
+# - ui-cua: 复用 DSH 宿主共享的官方 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、
+#   授权结果浮层提示、会话侧栏活动图标）与偏好服务；御屏设置页通过 configEditor 实时同步。
+# - native-uia: 内置官方 MIT dsh-cua-windows 内核 + 御屏高危确认守卫/只读/Esc 急停 + WGC/WinRT
+#   内存直传 OCR & 真 Set-of-Mark 画框 + 跨会话应用笔记与配方库 + 御屏鲸鱼胶囊与氛围光指示层。
+# - frame-forwarding & app-cast: 60fps Electron GPU 零拷贝实时投屏与右侧栏停靠（受御屏实时小屏开关控制）。
+# - cua-animations: Direct3D12 目标窗高亮边框与点击落点波纹（受御屏窗口动效开关控制）。
 
 - insert:
+    - id: ui-cua
+      name: '@deepseek-ai/dsh-cua'
     - id: native-uia
       name: 'dsh-native-uia'
+      inject: [cuaInputPreference]
+    - id: frame-forwarding
+      name: '@deepseek-ai/dsh-frame-forwarding'
+    - id: app-cast
+      name: '@deepseek-ai/dsh-app-cast'
+      inject: [cuaPreviewPreference]
+    - id: cua-animations
+      name: '@deepseek-ai/dsh-cua-animations'
+      inject: [cuaAnimationPreference]

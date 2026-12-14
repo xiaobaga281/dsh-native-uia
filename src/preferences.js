@@ -1,0 +1,84 @@
+/**
+ * Single preference bridge between 御屏's settings (`Store`) and the official `ui-cua`
+ * (`@deepseek-ai/dsh-cua`) host preferences (`cuaInputPreference`, `cuaPreviewPreference`,
+ * `cuaAnimationPreference`).
+ *
+ * - In DSH Desktop (`ui-cua` mounted first via `cordis.patch.yml`): edits `ui-cua`'s volatile
+ *   profile config through `configEditor` — zero duplicate Cordis service registration.
+ * - In standalone/test contexts (where `ui-cua` is absent): registers lightweight local fallback
+ *   services via `ctx.provide(...)` so every consumer still works identically.
+ */
+export function createPreferenceBridge(ctx, store, optional) {
+  const channels = {};
+
+  function bindChannel(serviceName, configField, getBlocked, registerable) {
+    const listeners = new Set();
+    const consumers = new Set();
+    if (typeof ctx.provide === 'function' && !optional(serviceName)) {
+      const impl = {
+        blocked: { get: getBlocked },
+        onChange: (listener) => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+        ...(registerable
+          ? {
+            register: () => {
+              const token = Symbol(serviceName);
+              consumers.add(token);
+              return () => { consumers.delete(token); };
+            },
+            available: () => consumers.size > 0,
+          }
+          : {}),
+      };
+      ctx.provide(serviceName, impl);
+    }
+    channels[configField] = { serviceName, getBlocked, listeners, consumers };
+  }
+
+  bindChannel('cuaInputPreference', 'blockSystemInput', () => store.pointerMode !== 'foreground', false);
+  bindChannel('cuaPreviewPreference', 'blockPreview', () => store.livePreview !== true, true);
+  bindChannel('cuaAnimationPreference', 'blockAnimations', () => store.winAnimOn !== true, true);
+
+  async function editUiCua(patch) {
+    const editor = optional('configEditor');
+    if (!editor || typeof editor.entries !== 'function' || typeof editor.edit !== 'function') return false;
+    const entry = editor.entries().find((e) => e?.options?.id === 'ui-cua');
+    if (!entry) return false;
+    try {
+      await editor.edit(entry, (current) => ({ ...(current ?? {}), ...patch }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function notify(configField) {
+    const ch = channels[configField];
+    if (!ch) return;
+    for (const fn of ch.listeners) { try { fn(); } catch { } }
+    void editUiCua({ [configField]: ch.getBlocked() });
+  }
+
+  function syncAll() {
+    const patch = {};
+    for (const [field, ch] of Object.entries(channels)) patch[field] = ch.getBlocked();
+    return editUiCua(patch);
+  }
+
+  function available(configField) {
+    const ch = channels[configField];
+    if (!ch) return false;
+    return optional(ch.serviceName)?.available?.() === true || ch.consumers.size > 0;
+  }
+
+  return {
+    notifyInput: () => notify('blockSystemInput'),
+    notifyPreview: () => notify('blockPreview'),
+    notifyAnim: () => notify('blockAnimations'),
+    syncAll,
+    gpuCastAvailable: () => available('blockPreview'),
+    winAnimAvailable: () => available('blockAnimations'),
+  };
+}

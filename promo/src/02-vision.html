@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>御屏 · 02 Vision (v0.9.0)</title>
+  <link rel="stylesheet" href="poster.css">
+  <style>
+    .head { position: absolute; left: 120px; right: 120px; top: 152px; z-index: 12; }
+    .head .display { margin-top: 18px; font-size: 86px; }
+    .head .lede { font-size: 27px; line-height: 1.5; margin: 18px 0 0; max-width: 1120px; color: rgba(226, 234, 244, 0.80); }
+
+    .stage {
+      position: absolute; left: 120px; right: 120px; top: 416px; height: 740px; z-index: 10;
+      display: grid; grid-template-columns: 380px 260px 1fr; gap: 30px; align-items: stretch;
+    }
+
+    .card {
+      padding: 28px; display: flex; flex-direction: column;
+      background: linear-gradient(180deg, rgba(16, 20, 27, 0.88), rgba(9, 11, 16, 0.94));
+      border: 1px solid rgba(214, 222, 233, 0.15);
+      border-radius: 20px;
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+      position: relative;
+    }
+    .card-kicker {
+      font-family: var(--mono); font-size: 12px; letter-spacing: 0.14em;
+      color: rgba(214, 222, 233, 0.46); margin-bottom: 10px;
+    }
+    .card-kicker.cyan { color: rgba(84, 236, 231, 0.84); }
+    .card-title { font-family: var(--serif); font-size: 28px; font-weight: 700; color: #F5F8FC; margin-bottom: 16px; }
+
+    /* Left card: Sparse UIA terminal snippet */
+    .codebox {
+      background: rgba(5, 7, 10, 0.85);
+      border: 1px solid rgba(214, 222, 233, 0.12);
+      border-radius: 12px; padding: 18px 18px;
+      font-family: var(--mono); font-size: 13.5px; line-height: 1.7;
+      color: rgba(214, 222, 233, 0.72);
+    }
+    .codebox .dim { color: rgba(214, 222, 233, 0.36); }
+    .codebox .warn { color: #F7C266; }
+    .codebox .ok { color: var(--cyan); }
+    .rule-note {
+      margin-top: 22px; padding: 16px 18px; border-radius: 12px;
+      background: rgba(245, 184, 65, 0.07);
+      border: 1px solid rgba(245, 184, 65, 0.25);
+      font-size: 14px; line-height: 1.65; color: rgba(246, 226, 184, 0.86);
+    }
+    .skip-note {
+      margin-top: auto; padding-top: 16px;
+      border-top: 1px solid rgba(214, 222, 233, 0.10);
+      font-family: var(--mono); font-size: 12px; line-height: 1.65;
+      color: rgba(214, 222, 233, 0.46);
+    }
+
+    /* Middle column: Daemon pipeline */
+    .pipe {
+      display: flex; flex-direction: column; justify-content: center; gap: 18px;
+      position: relative;
+    }
+    .pipe-step {
+      padding: 18px 18px; border-radius: 16px;
+      background: rgba(14, 18, 24, 0.90);
+      border: 1px solid rgba(84, 236, 231, 0.26);
+      box-shadow: 0 0 28px rgba(84, 236, 231, 0.07);
+    }
+    .pipe-step .tag-s {
+      font-family: var(--mono); font-size: 11px; letter-spacing: 0.12em;
+      color: var(--cyan); margin-bottom: 6px;
+    }
+    .pipe-step b { display: block; font-family: var(--mono); font-size: 16px; color: #F4F7FB; }
+    .pipe-step span { display: block; margin-top: 6px; font-size: 13px; line-height: 1.5; color: rgba(214, 222, 233, 0.62); }
+    .pipe-arrow {
+      text-align: center; font-family: var(--mono); font-size: 12px;
+      color: rgba(84, 236, 231, 0.72); letter-spacing: 0.08em;
+    }
+
+    /* Right card: Set-of-Mark window + fused coordinate table */
+    .som-preview {
+      height: 356px; border-radius: 14px;
+      background: linear-gradient(180deg, #10141D, #080A0F);
+      border: 1px solid rgba(214, 222, 233, 0.18);
+      position: relative; overflow: hidden;
+    }
+    .som-winbar {
+      height: 40px; padding: 0 16px;
+      border-bottom: 1px solid rgba(214, 222, 233, 0.10);
+      display: flex; align-items: center; justify-content: space-between;
+      font-family: var(--mono); font-size: 12px; color: rgba(214, 222, 233, 0.62);
+    }
+    .som-body { padding: 22px 24px; position: relative; height: 316px; }
+    .ui-search {
+      width: 300px; height: 42px; border-radius: 9px;
+      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(214, 222, 233, 0.16);
+      display: flex; align-items: center; padding: 0 14px;
+      font-size: 15px; color: rgba(240, 244, 250, 0.78);
+    }
+    .ui-sync {
+      position: absolute; right: 24px; top: 22px;
+      height: 42px; padding: 0 16px; border-radius: 9px;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(214, 222, 233, 0.14);
+      display: flex; align-items: center; font-size: 14px; color: rgba(214, 222, 233, 0.74);
+    }
+    .ui-panel {
+      margin-top: 26px; height: 124px; border-radius: 12px;
+      background: rgba(255, 255, 255, 0.025); border: 1px solid rgba(214, 222, 233, 0.09);
+      padding: 18px 20px; display: flex; flex-direction: column; justify-content: center; gap: 10px;
+      font-size: 15px; color: rgba(214, 222, 233, 0.64);
+    }
+    .ui-actions {
+      position: absolute; right: 24px; bottom: 24px; display: flex; gap: 24px;
+    }
+    .ui-btn {
+      height: 42px; min-width: 112px; padding: 0 18px; border-radius: 9px;
+      display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 500;
+    }
+    .ui-btn.sec { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(214, 222, 233, 0.16); color: #DCE5F0; }
+    .ui-btn.pri { background: rgba(84, 236, 231, 0.18); border: 1px solid rgba(84, 236, 231, 0.45); color: #E2FFFE; }
+
+    /* Drawn Set-of-Mark GDI+ style boxes */
+    .markbox { position: absolute; border: 2px solid; border-radius: 8px; }
+    .markbox b {
+      position: absolute; top: -13px; left: -2px;
+      font-family: var(--mono); font-size: 12px; font-weight: 700;
+      padding: 1px 7px; border-radius: 4px; color: #05080B;
+    }
+    .mb1 { left: 18px; top: 16px; width: 312px; height: 54px; border-color: #54ECE7; }
+    .mb1 b { background: #54ECE7; }
+    .mb2 { right: 18px; top: 16px; width: 124px; height: 54px; border-color: #658EFF; }
+    .mb2 b { background: #658EFF; }
+    .mb3 { right: 154px; bottom: 18px; width: 124px; height: 54px; border-color: #F5B841; }
+    .mb3 b { background: #F5B841; }
+    .mb4 { right: 18px; bottom: 18px; width: 124px; height: 54px; border-color: #FF5B5D; }
+    .mb4 b { background: #FF5B5D; color: #fff; }
+
+    .ocr-rows {
+      margin-top: 20px;
+      background: rgba(5, 7, 10, 0.78);
+      border: 1px solid rgba(214, 222, 233, 0.12);
+      border-radius: 12px; padding: 14px 18px;
+      font-family: var(--mono); font-size: 13px; line-height: 1.75;
+      color: rgba(224, 233, 244, 0.82);
+    }
+    .ocr-rows .hdr { color: var(--cyan); font-weight: 600; margin-bottom: 4px; }
+    .ocr-rows span.xy { color: rgba(214, 222, 233, 0.48); float: right; }
+
+    .spec {
+      position: absolute; left: 120px; right: 120px; top: 1220px; z-index: 12;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 48px;
+    }
+    .spec .item { border-top: 1px solid rgba(214, 222, 233, 0.18); padding-top: 20px; }
+    .spec .n { font-family: var(--mono); font-size: 13px; letter-spacing: 0.14em; color: rgba(84, 236, 231, 0.78); margin-bottom: 12px; }
+    .spec b { display: block; font-family: var(--serif); font-size: 30px; font-weight: 700; color: #F3F6FA; margin-bottom: 10px; }
+    .spec em { display: block; font-family: var(--sans); font-style: normal; font-size: 15px; line-height: 1.68; color: rgba(214, 222, 233, 0.58); }
+  </style>
+</head>
+<body>
+  <div class="poster square">
+    <div class="bg titanium"></div>
+    <div class="veil diagram"></div>
+    <div class="grain"></div>
+    <div class="scan"></div>
+
+    <div class="topbar">
+      <span class="brandline">
+        <img class="iconmark" src="../../icon.svg" alt="">
+        <b class="pkg">dsh-native-uia</b>
+        <span class="slash">/</span>
+        <span class="kicker">LOCAL VISION 01</span>
+      </span>
+      <span class="page">02 — 04</span>
+    </div>
+    <div class="rule"></div>
+
+    <div class="head">
+      <div class="eyebrow">WGC DAEMON + WINRT OCR + SET-OF-MARK</div>
+      <h2 class="display h2">看清每一个自绘界面</h2>
+      <p class="lede">当 UIA 控件树稀疏时，内核后置钩子自动唤醒本地 WinRT OCR 并融合屏幕坐标，省去一轮盲区试探。</p>
+    </div>
+
+    <div class="stage">
+      <!-- Left: Sparse UIA Detection -->
+      <div class="card">
+        <div class="card-kicker">01 / AFTER-DISPATCH HOOK</div>
+        <div class="card-title">识别稀疏控件树</div>
+        <div class="codebox">
+          <div class="dim">// getState(hwnd=6752688)</div>
+          <div>Window "自绘工作台"</div>
+          <div>&nbsp;&nbsp;Pane "Chrome_RenderWidget"</div>
+          <div class="warn">&nbsp;&nbsp;↳ 非空节点行数: 2 (&lt; 5)</div>
+          <div class="ok">&nbsp;&nbsp;↳ 触发自动 OCR 融合…</div>
+        </div>
+        <div class="rule-note">
+          自研游戏面板、Electron / WebView 与 Canvas 画布常仅暴露 1~3 行壳节点，纯 UIA 无法定位内部按钮。
+        </div>
+        <div class="skip-note">
+          稠密控件树（≥ 5 行）与 showDiff 增量帧自动跳过 OCR，保持原生零额外耗时。
+        </div>
+      </div>
+
+      <!-- Center: Memory-Direct Daemon Pipeline -->
+      <div class="pipe">
+        <div class="pipe-step">
+          <div class="tag-s">CAPTURE DAEMON</div>
+          <b>wgc.exe --daemon</b>
+          <span>WGC GPU 后台采帧，失败自动降级 PrintWindow，零焦点抢占</span>
+        </div>
+        <div class="pipe-arrow">▼ &nbsp;B64 内存通道（无磁盘临时文件）</div>
+        <div class="pipe-step">
+          <div class="tag-s">WINRT + GDI+ PAINTER</div>
+          <b>ocr.exe --daemon</b>
+          <span>按行输出中文/英文/数字坐标，支持 SOM 真画框标注 PNG</span>
+        </div>
+        <div class="pipe-arrow">▼ &nbsp;结果注入 result.tree</div>
+        <div class="pipe-step" style="border-color: rgba(214, 222, 233, 0.24);">
+          <div class="tag-s" style="color: rgba(214,222,233,0.72);">MEDIUM IL STAGING</div>
+          <b>~/.dsh/native-uia/bin/</b>
+          <span>自动同步至正常中权限目录，绕开 Low IL UIPI 跨进程拦截</span>
+        </div>
+      </div>
+
+      <!-- Right: Set-of-Mark + Grounded Output -->
+      <div class="card">
+        <div class="card-kicker cyan">02 / GROUNDED OUTPUT</div>
+        <div class="card-title">坐标融合与真画框 SoM</div>
+        <div class="som-preview">
+          <div class="som-winbar">
+            <span>自绘工作台 · 818×409</span>
+            <span>WGC 686ms + OCR 323ms</span>
+          </div>
+          <div class="som-body">
+            <div class="ui-search">搜索应用与配方…</div>
+            <div class="ui-sync">同步状态</div>
+            <div class="ui-panel">
+              <div>检测到未暴露 UIA 节点的自绘表单区域</div>
+              <div style="font-family:var(--mono);font-size:12px;color:rgba(84,236,231,0.72)"># WinRT OCR 已标定 4 个可点击文本中心</div>
+            </div>
+            <div class="ui-actions">
+              <div class="ui-btn sec">导出配置</div>
+              <div class="ui-btn pri">确认保存</div>
+            </div>
+
+            <div class="markbox mb1"><b>#1</b></div>
+            <div class="markbox mb2"><b>#2</b></div>
+            <div class="markbox mb3"><b>#3</b></div>
+            <div class="markbox mb4"><b>#4</b></div>
+          </div>
+        </div>
+
+        <div class="ocr-rows">
+          <div class="hdr">[WinRT OCR 补充（UIA 控件树稀疏，以下为本地屏幕坐标）]</div>
+          <div>#1 "搜索应用与配方…" <span class="xy">@ (198, 84) [44..352, 62..106]</span></div>
+          <div>#2 "同步状态" <span class="xy">@ (692, 84) [636..748, 62..106]</span></div>
+          <div>#3 "导出配置" <span class="xy">@ (548, 326) [494..602, 304..348]</span></div>
+          <div>#4 "确认保存" <span class="xy">@ (696, 326) [638..754, 304..348]</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="spec">
+      <div class="item">
+        <div class="n">01 / AUTO FUSION</div>
+        <b>稀疏树自动补全</b>
+        <em>getState() 返回不足 5 行时自动附加 WinRT OCR 行级文本与中心坐标，不耗费多模态识图成本。</em>
+      </div>
+      <div class="item">
+        <div class="n">02 / COMPUTER_PARSE</div>
+        <b>关键词精准过滤</b>
+        <em>显式调用 computer_parse 并传入 query，可在长列表中直取目标文字坐标，全部推理 100% 本地离线完成。</em>
+      </div>
+      <div class="item">
+        <div class="n">03 / COMPUTER_ANNOTATE</div>
+        <b>真画框 SoM 标注图</b>
+        <em>computer_annotate 调用 GDI+ 将 #1..#N 编号彩色边框实绘到截屏 PNG，供视觉模型对照点击。</em>
+      </div>
+    </div>
+
+    <div class="footer">
+      <div><b>dsh-native-uia</b><span class="ver">v0.9.0 / MIT</span></div>
+      <div class="r">WGC + WINRT OCR · 100% LOCAL</div>
+    </div>
+  </div>
+</body>
+</html>

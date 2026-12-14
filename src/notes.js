@@ -1,83 +1,102 @@
-/**
- * Per-application notes: the one thing a stateless model cannot keep between runs. A finished task
- * can leave one short line ("this app's UIA tree is empty, drive it with computer_parse"), and the
- * next run sees it when it meets the same application again.
- *
- * Storage is one JSON file per app under <dataDir>/notes, because a single shared file turns two
- * concurrent runs into a last-writer-wins race. Reads are best-effort: a broken or missing file
- * produces no hint rather than failing an observation.
- */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const MAX_NOTES = 5;
+const MAX_NOTES_PER_APP = 12;
+const MAX_NOTE_LEN = 240;
 
-/**
- * App names come from the worker (a process name like "mspaint"), but the model may pass anything.
- * Only a conservative charset reaches the filesystem: no separators, no dots, no spaces.
- * @param {string} app
- */
-export function appKey(app) {
-  const key = String(app ?? '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '');
-  return key.slice(0, 40);
+function slugOf(app) {
+  const clean = String(app ?? '').trim().toLowerCase().replace(/\.exe$/i, '').replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '_').replace(/^_+|_+$/g, '');
+  return clean.slice(0, 64);
 }
 
-function fileOf(dir, key) {
-  return join(dir, 'notes', `${key}.json`);
+function sanitizeNote(text) {
+  return String(text ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_LEN);
 }
 
 /**
- * @param {string} dir - dataDir
- * @param {string} app - raw app name
- * @param {string} note - one line
- * @returns {{saved: boolean, app: string, count: number, reason?: string}}
+ * Lightweight cross-session per-app experience notes store (`~/.dsh/native-uia/notes/<app>.json`).
+ * Preserves one of original 御屏's most valuable advantages over stock CUA: remembered app quirks
+ * and shortcuts are automatically surfaced in future sessions.
  */
-export function saveNote(dir, app, note) {
-  const key = appKey(app);
-  const text = String(note ?? '').trim().slice(0, 300);
-  if (key === '') return { saved: false, app: '', count: 0, reason: 'app 名字不可用' };
-  if (text === '') return { saved: false, app: key, count: 0, reason: 'note 是空的' };
-  const file = fileOf(dir, key);
-  let list = [];
-  try {
-    const old = JSON.parse(readFileSync(file, 'utf8'));
-    if (Array.isArray(old?.notes)) list = old.notes;
-  } catch { /* first note for this app */ }
-  // Newest first, and the same sentence is not stored twice: a repeated run of the same task must
-  // not push the useful older lines out of the cap.
-  list = [{ text, at: new Date().toISOString() }, ...list.filter((n) => n?.text !== text)].slice(0, MAX_NOTES);
-  try {
-    mkdirSync(join(dir, 'notes'), { recursive: true });
-    writeFileSync(file, JSON.stringify({ app: key, notes: list }, null, 2));
-    return { saved: true, app: key, count: list.length };
-  } catch (error) {
-    return { saved: false, app: key, count: list.length, reason: String(error?.message ?? error) };
+export class AppNotes {
+  constructor(dataDir) {
+    this.dir = join(dataDir, 'notes');
+    try { mkdirSync(this.dir, { recursive: true }); } catch { }
   }
-}
 
-/**
- * @param {string} dir - dataDir
- * @param {string} app - raw app name
- * @returns {string[]} newest first, empty when nothing is known
- */
-export function notesFor(dir, app) {
-  const key = appKey(app);
-  if (key === '') return [];
-  try {
-    const parsed = JSON.parse(readFileSync(fileOf(dir, key), 'utf8'));
-    return Array.isArray(parsed?.notes) ? parsed.notes.map((n) => String(n?.text ?? '')).filter(Boolean) : [];
-  } catch {
-    return [];
+  #file(slug) {
+    return join(this.dir, `${slug}.json`);
   }
-}
 
-/**
- * A one-line hint for an observation, or '' when this app has nothing recorded.
- * @param {string} dir - dataDir
- * @param {string} app
- */
-export function noteHint(dir, app) {
-  const list = notesFor(dir, app);
-  if (list.length === 0) return '';
-  return `\n笔记（${appKey(app)}）：${list.map((t) => `「${t}」`).join(' ')}`;
+  #read(slug) {
+    const f = this.#file(slug);
+    if (!existsSync(f)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(f, 'utf8'));
+      if (parsed && Array.isArray(parsed.notes)) return parsed;
+    } catch { }
+    return null;
+  }
+
+  save(app, rawNote) {
+    const slug = slugOf(app);
+    if (!slug) return { ok: false, error: 'app 名称不能为空' };
+    const note = sanitizeNote(rawNote);
+    if (!note) return { ok: false, error: 'note 内容不能为空' };
+    const prev = this.#read(slug) ?? { app: String(app).trim(), slug, notes: [], updatedAt: 0 };
+    const dedup = prev.notes.filter((n) => n.toLowerCase() !== note.toLowerCase());
+    dedup.push(note);
+    while (dedup.length > MAX_NOTES_PER_APP) dedup.shift();
+    const next = { app: String(app).trim() || prev.app, slug, notes: dedup, updatedAt: Date.now() };
+    writeFileSync(this.#file(slug), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
+    return { ok: true, app: next.app, slug, note, count: dedup.length };
+  }
+
+  get(app) {
+    const slug = slugOf(app);
+    if (!slug) return [];
+    return this.#read(slug)?.notes ?? [];
+  }
+
+  remove(app, oneBasedIndex) {
+    const slug = slugOf(app);
+    if (!slug) return { ok: false, error: 'app 名称不能为空' };
+    const prev = this.#read(slug);
+    if (!prev) return { ok: true, app: String(app).trim(), count: 0 };
+    if (oneBasedIndex === undefined || oneBasedIndex === null) {
+      try { unlinkSync(this.#file(slug)); } catch { }
+      return { ok: true, app: prev.app, count: 0 };
+    }
+    const idx = Number(oneBasedIndex) - 1;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= prev.notes.length) {
+      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.notes.length}）` };
+    }
+    prev.notes.splice(idx, 1);
+    if (prev.notes.length === 0) {
+      try { unlinkSync(this.#file(slug)); } catch { }
+      return { ok: true, app: prev.app, count: 0 };
+    }
+    prev.updatedAt = Date.now();
+    writeFileSync(this.#file(slug), `${JSON.stringify(prev, null, 2)}\n`, 'utf8');
+    return { ok: true, app: prev.app, count: prev.notes.length };
+  }
+
+  listAll() {
+    if (!existsSync(this.dir)) return [];
+    const out = [];
+    for (const name of readdirSync(this.dir)) {
+      if (!name.endsWith('.json')) continue;
+      const slug = name.slice(0, -5);
+      const entry = this.#read(slug);
+      if (entry && entry.notes.length > 0) out.push(entry);
+    }
+    out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+    return out;
+  }
+
+  promptSummary(maxApps = 6) {
+    const all = this.listAll().slice(0, maxApps);
+    if (all.length === 0) return '';
+    return all.map((e) => `- ${e.app}: ${e.notes.slice(-4).join(' ; ')}`).join('\n');
+  }
 }

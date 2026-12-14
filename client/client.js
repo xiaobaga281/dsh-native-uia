@@ -10,6 +10,7 @@ window.__ModuleLoader__.load({
     const react = require('react');
 
     const PKG = 'dsh-native-uia';
+    const ROW_KEY = 'dsh-native-uia#native-uia';
     /** The page header carries this title; the settings region names itself from the same word. */
     const PANEL_TITLE = '御屏';
     const SERVICE = 'http://127.0.0.1:3099';
@@ -326,6 +327,11 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-pill-state{position:relative;z-index:1;justify-self:end;font-size:13px;font-weight:400;line-height:18px;opacity:.74;white-space:nowrap}'
       // Theme swatch pills
       + '.dsh-uia-sw-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+      + '.dsh-uia-ctrl-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}'
+      + '.dsh-uia-dim{opacity:.46;transition:opacity 160ms ease}'
+      + '.dsh-uia-pill-off{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;height:44px;padding:0 14px;border-radius:9999px;corner-shape:round !important;border:1px dashed rgba(148,163,184,.36);font-size:11px;line-height:16px;user-select:none}'
+      + '.dsh-uia-stage[data-surface=dark] .dsh-uia-pill-off{color:rgba(214,221,230,.64);background:rgba(255,255,255,.03)}'
+      + '.dsh-uia-stage[data-surface=paper] .dsh-uia-pill-off{color:rgba(56,64,76,.64);background:rgba(15,23,36,.03)}'
       + '.dsh-uia-sw-btn{display:inline-flex;align-items:center;gap:7px;padding:4px 10px 4px 6px;border-radius:999px;corner-shape:round !important;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:16px;cursor:pointer;transition:border-color 140ms ease,color 140ms ease,background-color 140ms ease,opacity 140ms ease}'
       + '.dsh-uia-sw-btn:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}'
       + '.dsh-uia-sw-btn[data-on=true]{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-brand-primary);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent)}'
@@ -354,7 +360,24 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-stat{display:flex;flex-direction:column;gap:2px;padding:8px 11px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 38%,var(--dsw-alias-bg-layer-1))}'
       + '.dsh-uia-k{color:var(--dsw-alias-label-tertiary);font-size:11px;line-height:15px}'
       + '.dsh-uia-v{color:var(--dsw-alias-label-primary);font-size:12px;line-height:17px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-      + '.dsh-uia-warn{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:18px}';
+      + '.dsh-uia-warn{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-state-warn-primary) 10%,transparent);color:var(--dsw-alias-state-warn-primary);font-size:12px;line-height:18px}'
+      + '.dsh-uia-list{display:flex;flex-direction:column;gap:6px;margin-top:4px}'
+      + '.dsh-uia-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 10px;border-radius:7px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 75%,transparent);background:color-mix(in srgb,var(--dsw-alias-interactive-bg-hover) 32%,transparent)}'
+      + '.dsh-uia-row-main{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}'
+      + '.dsh-uia-row-title{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:500;color:var(--dsw-alias-label-primary);min-width:0}'
+      + '.dsh-uia-row-desc{font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '.dsh-uia-del{flex-shrink:0;font:inherit;font-size:11px;line-height:16px;padding:2px 8px;border-radius:5px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer;transition:border-color 120ms ease,color 120ms ease,background-color 120ms ease}'
+      + '.dsh-uia-del:hover{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,rgb(239,68,68)) 55%,var(--dsw-alias-border-l2));color:var(--dsw-alias-state-error-primary,rgb(239,68,68));background:color-mix(in srgb,var(--dsw-alias-state-error-primary,rgb(239,68,68)) 8%,transparent)}'
+      + '.dsh-uia-code{margin:6px 0 0;padding:8px 10px;border-radius:6px;border:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 70%,transparent);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 60%,transparent);color:var(--dsw-alias-label-secondary);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}'
+      + '.dsh-uia-note-line{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 0;font-size:12px;line-height:17px;color:var(--dsw-alias-label-secondary)}'
+      + '.dsh-uia-note-line+.dsh-uia-note-line{border-top:1px dashed color-mix(in srgb,var(--dsw-alias-border-l2) 55%,transparent)}'
+      + '.dsh-uia-act-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}'
+      + '.dsh-uia-form{display:flex;flex-direction:column;gap:6px;margin-top:6px;padding-top:6px;border-top:1px solid color-mix(in srgb,var(--dsw-alias-border-l2) 55%,transparent)}'
+      + '.dsh-uia-form-row{display:flex;gap:6px;flex-wrap:wrap}'
+      + '.dsh-uia-input,.dsh-uia-textarea{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:17px}'
+      + '.dsh-uia-input-half{flex:1;min-width:120px}'
+      + '.dsh-uia-textarea{min-height:96px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px}'
+      + '.dsh-uia-ok{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent);color:var(--dsw-alias-brand-primary);font-size:12px;line-height:18px}';
 
     const tagId = 'dsh-native-uia-ui/detail.css';
     if (typeof document !== 'undefined') {
@@ -373,9 +396,9 @@ window.__ModuleLoader__.load({
     const h = react.createElement;
 
     const MODES = [
-      { id: 'background', label: '后台', hint: '不动鼠标、不抢焦点，通过原生 UIA 模式投递' },
-      { id: 'auto', label: '自动', hint: '优先 UIA 后台投递，控件不支持时自动择路' },
-      { id: 'foreground', label: '前台', hint: '移动真实鼠标点击目标，可见每一步轨迹' },
+      { id: 'background', label: '后台', hint: '默认仅后台投递，禁止接管系统键鼠、不抢焦点' },
+      { id: 'auto', label: '自动', hint: '优先后台投递，默认阻止系统键鼠接管以保护当前焦点' },
+      { id: 'foreground', label: '前台', hint: '允许内核按需接管系统键鼠前台操作，可见真实轨迹' },
     ];
 
     /**
@@ -528,6 +551,8 @@ window.__ModuleLoader__.load({
     function CapsulePreview(props) {
       const theme = props.theme;
       const styleId = props.styleId;
+      const ringOn = props.ringOn !== false;
+      const pillOn = props.pillOn !== false;
       const mistOn = props.mistOn;
       const [phase, setPhase] = react.useState('acting');
       const ended = phase === 'ended';
@@ -595,26 +620,29 @@ window.__ModuleLoader__.load({
       return h('div', { className: 'dsh-uia-stage', 'data-surface': inverse ? 'paper' : 'dark' },
         h('div', {
           className: 'dsh-uia-stage-ring dsh-uia-stage-ring-act',
-          'data-on': !ended ? 'true' : undefined,
+          'data-on': ringOn && !ended ? 'true' : undefined,
           style: { boxShadow: actingRingShadow },
         }),
         h('div', {
           className: 'dsh-uia-stage-ring dsh-uia-stage-ring-end',
-          'data-on': ended ? 'true' : undefined,
+          'data-on': ringOn && ended ? 'true' : undefined,
           style: { boxShadow: endedRingShadow },
         }),
-        h('div', {
-          className: 'dsh-uia-pill',
-          'aria-hidden': 'true',
-          style: { background: hairline, boxShadow: pillBloom },
-        },
-          h('div', { className: 'dsh-uia-pill-inner', style: { background: shellBg, color: fg } },
-            h('div', { className: 'dsh-uia-pill-floor', 'data-on': mistOn ? 'true' : undefined },
-              renderToneSheet(false, !ended),
-              renderToneSheet(true, ended)),
-            markNode,
-            h('span', { className: 'dsh-uia-pill-brand' }, 'DSH'),
-            h('span', { className: 'dsh-uia-pill-state' }, ended ? '已停止' : '正在操控电脑'))),
+        pillOn
+          ? h('div', {
+              className: 'dsh-uia-pill',
+              'aria-hidden': 'true',
+              style: { background: hairline, boxShadow: pillBloom },
+            },
+              h('div', { className: 'dsh-uia-pill-inner', style: { background: shellBg, color: fg } },
+                h('div', { className: 'dsh-uia-pill-floor', 'data-on': mistOn ? 'true' : undefined },
+                  renderToneSheet(false, !ended),
+                  renderToneSheet(true, ended)),
+                markNode,
+                h('span', { className: 'dsh-uia-pill-brand' }, 'DSH'),
+                h('span', { className: 'dsh-uia-pill-state' }, ended ? '已停止' : '正在操控电脑')))
+          : h('div', { className: 'dsh-uia-pill-off' },
+              ringOn ? '胶囊已关闭 · 仅显示屏幕边缘氛围光' : '胶囊与氛围光均已关闭 · 仍支持实时小屏与 Esc 终止'),
         h('div', { className: 'dsh-uia-stage-bar' },
           h('span', { className: 'dsh-uia-stage-hint' }, '1:1 桌面胶囊预览 · 真实运行按 Esc 随时终止'),
           h('div', { className: 'dsh-uia-phase-sw', role: 'group', 'aria-label': '预览状态' },
@@ -693,15 +721,34 @@ window.__ModuleLoader__.load({
       const onMode = (next) => void commit('pointerMode', next, { kind: 'mode', mode: next });
       const onTheme = (next) => void commit('theme', next, { kind: 'theme', theme: next });
       const onStyle = (next) => void commit('style', next, { kind: 'style', style: next });
+      const ringOn = summary?.ring !== false;
+      const onRing = (next) => void commit('ring', next, { kind: 'ring', ring: next });
+      const pillOn = summary?.pill !== false;
+      const onPill = (next) => void commit('pill', next, { kind: 'pill', pill: next });
       const mistOn = summary?.mist !== false;
       const onMist = (next) => void commit('mist', next, { kind: 'mist', mist: next });
       const captureOn = summary?.captureExclude !== false;
       const onCapture = (next) => void commit('captureExclude', next, { kind: 'capture', captureExclude: next });
+      const previewOn = summary?.livePreview !== false;
+      const onPreview = (next) => void commit('livePreview', next, { kind: 'preview', livePreview: next });
+      const winAnimOn = summary?.winAnim !== false;
+      const onWinAnim = (next) => void commit('winAnim', next, { kind: 'anim', winAnim: next });
+      const appGrants = Array.isArray(summary?.appGrants) ? summary.appGrants : [];
+      const onRevokeGrant = async (g) => {
+        setFailed('');
+        try {
+          const outcome = await send({ kind: 'revoke_grant', id: g.id, name: g.name, decision: g.decision });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '撤销失败');
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
 
       const lookSummary = [
-        activeTheme?.name ?? '',
-        activeStyle?.name ?? '',
-        mistOn ? '薄云开' : '薄云关',
+        ringOn ? (activeTheme?.name ?? '氛围光开') : '氛围光关',
+        pillOn ? (activeStyle?.name ?? '胶囊开') : '胶囊关',
+        pillOn ? (mistOn ? '薄云开' : '薄云关') : '',
       ].filter(Boolean).join(' · ');
 
       return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}设置` },
@@ -709,54 +756,71 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-uia-head' },
             h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
             lookSummary === '' ? null : h('span', { className: 'dsh-uia-meta' }, lookSummary)),
-          h(CapsulePreview, { theme: activeTheme, styleId, mistOn }),
+          h(CapsulePreview, { theme: activeTheme, styleId, ringOn, pillOn, mistOn }),
           h('div', { className: 'dsh-uia-card' },
             themes.length === 0 ? null : h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
               h('div', { className: 'dsh-uia-item-top' },
                 h('div', { className: 'dsh-uia-copy' },
                   h('span', { className: 'dsh-uia-label' }, '氛围光'),
-                  h('span', { className: 'dsh-uia-note' }, '屏幕边缘运行柔光色板，即时作用于当前悬浮层')),
-                h('div', { className: 'dsh-uia-sw-row' },
-                  themes.map((t) => h('button', {
-                    key: t.id,
-                    type: 'button',
-                    className: 'dsh-uia-sw-btn',
-                    'data-on': themeId === t.id ? 'true' : undefined,
-                    'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
-                    'aria-label': `氛围光：${t.name}`,
-                    'aria-pressed': themeId === t.id ? 'true' : 'false',
-                    title: t.name,
-                    onClick: () => onTheme(t.id),
-                  },
-                    h('span', {
-                      className: 'dsh-uia-sw',
-                      style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
-                    }),
-                    h('span', null, t.name))))),
+                  h('span', { className: 'dsh-uia-note' }, ringOn ? '屏幕边缘运行柔光色板，即时作用于当前悬浮层' : '屏幕边缘氛围光已关闭，运行期间不点亮屏边光环')),
+                h('div', { className: 'dsh-uia-ctrl-row' },
+                  h('div', { className: ringOn ? 'dsh-uia-sw-row' : 'dsh-uia-sw-row dsh-uia-dim' },
+                    themes.map((t) => h('button', {
+                      key: t.id,
+                      type: 'button',
+                      className: 'dsh-uia-sw-btn',
+                      'data-on': themeId === t.id ? 'true' : undefined,
+                      'data-pending': pending === 'theme' && themeId === t.id ? 'true' : undefined,
+                      'aria-label': `氛围光：${t.name}`,
+                      'aria-pressed': themeId === t.id ? 'true' : 'false',
+                      title: t.name,
+                      onClick: () => onTheme(t.id),
+                    },
+                      h('span', {
+                        className: 'dsh-uia-sw',
+                        style: { background: `linear-gradient(135deg, ${t.ringFrom}, ${t.ringTo})` },
+                      }),
+                      h('span', null, t.name)))),
+                  h(PillSwitch, {
+                    on: ringOn,
+                    pending: pending === 'ring',
+                    title: ringOn ? '屏幕边缘氛围光已开启，点击关闭' : '屏幕边缘氛围光已关闭，点击开启',
+                    onClick: () => onRing(!ringOn),
+                  }))),
               activeTheme === null ? null : h('div', {
                 className: 'dsh-uia-atmo',
                 title: activeTheme.name,
-                style: { background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)` },
+                style: {
+                  background: `linear-gradient(90deg, transparent, ${activeTheme.ringFrom}, ${activeTheme.ringTo}, transparent)`,
+                  opacity: ringOn ? 0.88 : 0.16,
+                },
               })),
             styles.length === 0 ? null : h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
                 h('span', { className: 'dsh-uia-label' }, '胶囊'),
-                h('span', { className: 'dsh-uia-note' }, activeStyle?.hint ?? '切换顶部控制胶囊外观形态')),
-              h('div', { className: 'dsh-uia-seg', role: 'group', 'aria-label': '胶囊样式' },
-                styles.map((s) => h('button', {
-                  key: s.id,
-                  type: 'button',
-                  className: 'dsh-uia-btn',
-                  'data-on': styleId === s.id ? 'true' : undefined,
-                  'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
-                  'aria-pressed': styleId === s.id ? 'true' : 'false',
-                  title: s.hint,
-                  onClick: () => onStyle(s.id),
-                }, s.name)))),
+                h('span', { className: 'dsh-uia-note' }, pillOn ? (activeStyle?.hint ?? '切换顶部控制胶囊外观形态') : '顶部控制胶囊已关闭，操控期间不在屏幕顶部显示')),
+              h('div', { className: 'dsh-uia-ctrl-row' },
+                h('div', { className: pillOn ? 'dsh-uia-seg' : 'dsh-uia-seg dsh-uia-dim', role: 'group', 'aria-label': '胶囊样式' },
+                  styles.map((s) => h('button', {
+                    key: s.id,
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    'data-on': styleId === s.id ? 'true' : undefined,
+                    'data-pending': pending === 'style' && styleId === s.id ? 'true' : undefined,
+                    'aria-pressed': styleId === s.id ? 'true' : 'false',
+                    title: s.hint,
+                    onClick: () => onStyle(s.id),
+                  }, s.name))),
+                h(PillSwitch, {
+                  on: pillOn,
+                  pending: pending === 'pill',
+                  title: pillOn ? '顶部控制胶囊已开启，点击关闭' : '顶部控制胶囊已关闭，点击开启',
+                  onClick: () => onPill(!pillOn),
+                }))),
             h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
                 h('span', { className: 'dsh-uia-label' }, '薄云'),
-                h('span', { className: 'dsh-uia-note' }, mistOn ? '底缘柔丝流岚装饰雾开启中' : '底缘装饰雾已关闭，胶囊纯色呈现')),
+                h('span', { className: 'dsh-uia-note' }, !pillOn ? '胶囊已关闭，重新开启胶囊后生效' : (mistOn ? '底缘柔丝流岚装饰雾开启中' : '底缘装饰雾已关闭，胶囊纯色呈现'))),
               h(PillSwitch, {
                 on: mistOn,
                 pending: pending === 'mist',
@@ -773,11 +837,11 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-uia-title-row' },
                   h('span', {
                     className: 'dsh-uia-label',
-                    title: '只影响 computer_act 与批次的元素动作；computer_click / computer_type 的 ref 路径仍按各自默认',
-                  }, '元素动作投递'),
-                  h('span', { className: 'dsh-uia-tag' }, '仅元素动作与批次')),
+                    title: '实时同步到内置官方操控内核的 cuaInputPreference：后台/自动阻止系统键鼠接管，前台允许系统键鼠接管',
+                  }, '操控模式'),
+                  h('span', { className: 'dsh-uia-tag' }, '即时同步内核')),
                 h('span', { className: 'dsh-uia-note' }, activeMode.hint)),
-              h('div', { className: 'dsh-uia-seg', role: 'group', 'aria-label': '元素动作投递方式' },
+              h('div', { className: 'dsh-uia-seg', role: 'group', 'aria-label': '桌面操控模式' },
                 MODES.map((m) => h('button', {
                   key: m.id,
                   type: 'button',
@@ -792,15 +856,55 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dsh-uia-copy' },
                 h('span', {
                   className: 'dsh-uia-label',
-                  title: '开：胶囊和屏边氛围光仍显示在物理屏幕上，但截屏/录屏拍不到；关：录屏可见，computer_capture 会在截图瞬间临时隐藏它',
+                  title: '开：胶囊和屏边氛围光仍显示在物理屏幕上，但截屏/录屏拍不到；关：录屏可见',
                 }, '截屏排除'),
-                h('span', { className: 'dsh-uia-note' }, captureOn ? '录屏不可见（仅物理屏幕显示）' : '录屏可见（截屏采样瞬间临时隐藏）')),
+                h('span', { className: 'dsh-uia-note' }, captureOn ? '录屏不可见（仅物理屏幕显示）' : '录屏可见（WDA 截屏排除已关闭）')),
               h(PillSwitch, {
                 on: captureOn,
                 pending: pending === 'captureExclude',
                 title: captureOn ? '截屏排除已开启，点击关闭' : '截屏排除已关闭，点击开启',
                 onClick: () => onCapture(!captureOn),
-              })))),
+              })),
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', {
+                  className: 'dsh-uia-label',
+                  title: '开：通过 DSH 内置 GPU App-Cast 实时投屏后台窗口（60fps 零拷贝，支持悬浮拖拽与右侧栏停靠，零外部窗残影）',
+                }, '实时小屏'),
+                h('span', { className: 'dsh-uia-note' }, previewOn
+                  ? 'GPU 零拷贝实时投屏（60fps、支持右侧栏停靠、零外部窗残影）'
+                  : '已关闭（仅显示顶部控制胶囊与边缘氛围光）')),
+              h(PillSwitch, {
+                on: previewOn,
+                pending: pending === 'livePreview',
+                title: previewOn ? '实时小屏已开启，点击关闭' : '实时小屏已关闭，点击开启',
+                onClick: () => onPreview(!previewOn),
+              })),
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', {
+                  className: 'dsh-uia-label',
+                  title: '控制官方 Direct3D12 窗口级动效（目标窗高亮边框 + 点击落点指针波纹），可与御屏顶部胶囊和屏边氛围光自由搭配',
+                }, '逐窗与点击动效'),
+                h('span', { className: 'dsh-uia-note' }, winAnimOn ? '完整动效：目标窗高亮边框 + 点击落点指针波纹' : '低动态模式：仅静态轻量提示，跳过过渡动画')),
+              h(PillSwitch, {
+                on: winAnimOn,
+                pending: pending === 'winAnim',
+                title: winAnimOn ? '逐窗与点击动效已开启，点击切换低动态模式' : '逐窗与点击动效已切为低动态模式，点击开启完整动效',
+                onClick: () => onWinAnim(!winAnimOn),
+              })),
+            appGrants.length === 0 ? null : h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', { className: 'dsh-uia-label' }, '应用持久化授权'),
+                h('span', { className: 'dsh-uia-note' }, '已记住「始终允许 / 始终拒绝」的应用，点击即可撤销并恢复弹窗确认')),
+              h('div', { className: 'dsh-uia-sw-row' },
+                appGrants.map((g) => h('button', {
+                  key: `${g.id}:${g.decision}`,
+                  type: 'button',
+                  className: 'dsh-uia-btn',
+                  title: `点击撤销 ${g.name} 的${g.decision === 'always_allow' ? '始终允许' : '始终拒绝'}决策`,
+                  onClick: () => void onRevokeGrant(g),
+                }, `${g.name}（${g.decision === 'always_allow' ? '始终允许' : '始终拒绝'} · 撤销）`)))))),
 
         cfg === null ? null : h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-head' },
@@ -820,6 +924,254 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dsh-uia-k' }, '空转'),
               h('span', { className: 'dsh-uia-v' }, humanMs(cfg.idleMs))))),
 
+        notice === '' ? null : h('div', { className: 'dsh-uia-ok' }, notice),
+        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
+        failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
+    }
+
+    /**
+     * Component-level panel registered on `plugins.row.config` (`dsh-native-uia#native-uia`),
+     * matching `dsh-goal-iteration`'s pattern: clicking the `native-uia` component row title in
+     * the plugin details page opens the dedicated Recipe Library & App Notes manager without
+     * cluttering the main bundle configuration panel.
+     */
+    function RecipeNotesPanel() {
+      const { summary, error, refresh } = useSummary(true);
+      const [failed, setFailed] = react.useState('');
+      const [notice, setNotice] = react.useState('');
+      const [expanded, setExpanded] = react.useState(null);
+      const [editing, setEditing] = react.useState(null);
+      const fileRef = react.useRef(null);
+      const recipeList = Array.isArray(summary?.recipes) ? summary.recipes : [];
+      const noteGroups = Array.isArray(summary?.notes) ? summary.notes : [];
+      const notesTotal = typeof summary?.notesCount === 'number'
+        ? summary.notesCount
+        : noteGroups.reduce((acc, g) => acc + (Array.isArray(g.notes) ? g.notes.length : 0), 0);
+
+      const onDeleteRecipe = async (name) => {
+        setFailed('');
+        setNotice('');
+        try {
+          const outcome = await send({ kind: 'delete_recipe', name });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '删除配方失败');
+          if (editing?.previousName === name) setEditing(null);
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onSaveRecipe = async () => {
+        if (!editing) return;
+        setFailed('');
+        setNotice('');
+        try {
+          const outcome = await send({ kind: 'save_recipe', ...editing });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '保存配方失败');
+          setEditing(null);
+          setNotice(`已保存配方「${outcome?.recipe?.name ?? editing.name}」`);
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onExportRecipes = () => {
+        if (recipeList.length === 0 || typeof document === 'undefined') return;
+        const payload = {
+          format: 'yuping-recipes-v1',
+          exportedAt: Date.now(),
+          recipes: recipeList.map((r) => ({
+            name: r.name,
+            app: r.app || '',
+            description: r.description || '',
+            code: r.code || '',
+          })),
+        };
+        const blob = new Blob([`${JSON.stringify(payload, null, 2)}\n`], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'yuping-recipes.json';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setNotice(`已导出 ${recipeList.length} 个配方到 yuping-recipes.json`);
+      };
+      const onImportFile = async (e) => {
+        const file = e.target?.files?.[0];
+        if (e.target) e.target.value = '';
+        if (!file) return;
+        setFailed('');
+        setNotice('');
+        try {
+          const parsed = JSON.parse(await file.text());
+          const outcome = await send({ kind: 'import_recipes', payload: parsed });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '导入失败');
+          setNotice(`已导入 ${outcome.imported ?? 0} 个配方${outcome.skipped ? `（跳过 ${outcome.skipped} 个）` : ''}`);
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+      const onDeleteNote = async (app, index) => {
+        setFailed('');
+        setNotice('');
+        try {
+          const outcome = await send({ kind: 'delete_note', app, ...(index !== undefined ? { index } : {}) });
+          if (outcome?.ok === false) throw new Error(outcome.error ?? '删除笔记失败');
+          refresh();
+        } catch (cause) {
+          setFailed(String(cause?.message ?? cause));
+        }
+      };
+
+      return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}配方与笔记` },
+        h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '自动化配方库'),
+            h('span', { className: 'dsh-uia-meta' }, `${recipeList.length} 个配方`)),
+          h('div', { className: 'dsh-uia-card' },
+            h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
+              h('div', { className: 'dsh-uia-item-top' },
+                h('div', { className: 'dsh-uia-copy' },
+                  h('span', { className: 'dsh-uia-note' }, recipeList.length === 0
+                    ? '暂无已保存配方（可导入 JSON，或在操控成功后让模型沉淀为可复用配方）'
+                    : '点击配方名展开代码；支持行内编辑 {{param}} 参数模板与 JSON 批量导入导出')),
+                h('div', { className: 'dsh-uia-act-bar' },
+                  h('input', {
+                    ref: fileRef,
+                    type: 'file',
+                    accept: '.json,application/json',
+                    style: { display: 'none' },
+                    onChange: (e) => void onImportFile(e),
+                  }),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    title: '从 yuping-recipes.json 导入配方',
+                    onClick: () => fileRef.current?.click(),
+                  }, '导入 JSON'),
+                  h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-btn',
+                    disabled: recipeList.length === 0,
+                    title: '导出全部配方为 JSON 文件',
+                    onClick: onExportRecipes,
+                  }, '导出 JSON'))),
+              recipeList.length === 0 ? null : h('div', { className: 'dsh-uia-list' },
+                recipeList.map((r) => {
+                  const key = r.slug || r.name;
+                  const open = expanded === key;
+                  const isEditing = editing?.previousName === r.name;
+                  const pList = Array.isArray(r.params) ? r.params : [];
+                  return h('div', { key, className: 'dsh-uia-row', style: { flexDirection: 'column', alignItems: 'stretch' } },
+                    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
+                      h('div', {
+                        className: 'dsh-uia-row-main',
+                        style: { cursor: r.code ? 'pointer' : 'default' },
+                        onClick: () => { if (r.code) setExpanded(open ? null : key); },
+                      },
+                        h('div', { className: 'dsh-uia-row-title' },
+                          h('span', null, `${open ? '▾ ' : '▸ '}${r.name}`),
+                          r.app ? h('span', { className: 'dsh-uia-tag' }, r.app) : null,
+                          pList.map((p) => h('span', { key: p, className: 'dsh-uia-tag' }, `{{${p}}}`))),
+                        r.description ? h('span', { className: 'dsh-uia-row-desc', title: r.description }, r.description) : null),
+                      h('div', { className: 'dsh-uia-act-bar' },
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-uia-btn',
+                          title: `编辑配方 ${r.name}`,
+                          onClick: () => setEditing(isEditing ? null : {
+                            previousName: r.name,
+                            name: r.name,
+                            app: r.app || '',
+                            description: r.description || '',
+                            code: r.code || '',
+                          }),
+                        }, isEditing ? '收起' : '编辑'),
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-uia-del',
+                          title: `删除配方 ${r.name}`,
+                          onClick: () => void onDeleteRecipe(r.name),
+                        }, '删除'))),
+                    isEditing ? h('div', { className: 'dsh-uia-form' },
+                      h('div', { className: 'dsh-uia-form-row' },
+                        h('input', {
+                          type: 'text',
+                          className: 'dsh-uia-input dsh-uia-input-half',
+                          value: editing.name,
+                          placeholder: '配方名称',
+                          onChange: (e) => setEditing({ ...editing, name: e.target.value }),
+                        }),
+                        h('input', {
+                          type: 'text',
+                          className: 'dsh-uia-input dsh-uia-input-half',
+                          value: editing.app,
+                          placeholder: '适用应用（如 WeChat）',
+                          onChange: (e) => setEditing({ ...editing, app: e.target.value }),
+                        })),
+                      h('input', {
+                        type: 'text',
+                        className: 'dsh-uia-input',
+                        value: editing.description,
+                        placeholder: '简短说明',
+                        onChange: (e) => setEditing({ ...editing, description: e.target.value }),
+                      }),
+                      h('textarea', {
+                        className: 'dsh-uia-textarea',
+                        value: editing.code,
+                        placeholder: 'cua_run_code 脚本代码（可用 {{param}} 占位）',
+                        onChange: (e) => setEditing({ ...editing, code: e.target.value }),
+                      }),
+                      h('div', { className: 'dsh-uia-act-bar', style: { justifyContent: 'flex-end' } },
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-uia-btn',
+                          onClick: () => setEditing(null),
+                        }, '取消'),
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-uia-btn',
+                          'data-on': 'true',
+                          onClick: () => void onSaveRecipe(),
+                        }, '保存'))) : null,
+                    !isEditing && open && r.code ? h('pre', { className: 'dsh-uia-code' }, r.code) : null);
+                }))))),
+
+        h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '应用经验笔记'),
+            h('span', { className: 'dsh-uia-meta' }, `${notesTotal} 条笔记`)),
+          h('div', { className: 'dsh-uia-card' },
+            h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('span', { className: 'dsh-uia-note' }, noteGroups.length === 0
+                  ? '暂无应用笔记（模型可通过 computer_note 记住各应用快捷键与避坑要点，下次自动回注）'
+                  : '按应用持久化存储并自动回注到系统提示词中，支持逐条删除或按应用清空')),
+              noteGroups.length === 0 ? null : h('div', { className: 'dsh-uia-list' },
+                noteGroups.map((g) => h('div', { key: g.slug || g.app, className: 'dsh-uia-row', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
+                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
+                    h('div', { className: 'dsh-uia-row-title' },
+                      h('span', null, g.app),
+                      h('span', { className: 'dsh-uia-tag' }, `${(g.notes ?? []).length} 条`)),
+                    h('button', {
+                      type: 'button',
+                      className: 'dsh-uia-del',
+                      title: `清空 ${g.app} 的全部笔记`,
+                      onClick: () => void onDeleteNote(g.app),
+                    }, '清空')),
+                  h('div', null,
+                    (g.notes ?? []).map((line, i) => h('div', { key: `${g.slug}-${i}`, className: 'dsh-uia-note-line' },
+                      h('span', null, `${i + 1}. ${line}`),
+                      h('button', {
+                        type: 'button',
+                        className: 'dsh-uia-del',
+                        title: '删除此条笔记',
+                        onClick: () => void onDeleteNote(g.app, i + 1),
+                      }, '×')))))))))),
+
+        notice === '' ? null : h('div', { className: 'dsh-uia-ok' }, notice),
         error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
         failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
     }
@@ -832,6 +1184,10 @@ window.__ModuleLoader__.load({
         key: PKG,
         order: 40,
       }, ConfigPanel));
+      ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
+        name: 'plugins.row.config',
+        key: ROW_KEY,
+      }, RecipeNotesPanel));
     }
 
     exports.apply = apply;

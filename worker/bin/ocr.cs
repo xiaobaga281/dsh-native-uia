@@ -133,7 +133,53 @@ class OcrTool {
     }
   }
 
-  static string RunOcrBytes(byte[] rawData, string langReq, int upscale) {
+  struct LineBox {
+    public string Text;
+    public int X, Y, W, H;
+  }
+
+  static void DrawSetOfMark(byte[] pngBytes, List<LineBox> lines, string outPath) {
+    using (var msIn = new MemoryStream(pngBytes))
+    using (var src = Image.FromStream(msIn))
+    using (var bmp = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb)) {
+      using (var g = Graphics.FromImage(bmp)) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.DrawImage(src, 0, 0, src.Width, src.Height);
+
+        Color[] palette = new Color[] {
+          Color.FromArgb(230, 239, 68, 68),
+          Color.FromArgb(230, 249, 115, 22),
+          Color.FromArgb(230, 14, 165, 233),
+          Color.FromArgb(230, 16, 185, 129),
+          Color.FromArgb(230, 168, 85, 247),
+        };
+        using (var font = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point))
+        using (var whiteBrush = new SolidBrush(Color.White)) {
+          int cap = Math.Min(lines.Count, 80);
+          for (int i = 0; i < cap; i++) {
+            LineBox lb = lines[i];
+            Color col = palette[i % palette.Length];
+            using (var pen = new Pen(col, 1.8f))
+            using (var badgeBrush = new SolidBrush(col)) {
+              g.DrawRectangle(pen, lb.X, lb.Y, lb.W, lb.H);
+              string tag = "#" + (i + 1).ToString();
+              SizeF sz = g.MeasureString(tag, font);
+              int bw = (int)Math.Ceiling(sz.Width) + 4;
+              int bh = (int)Math.Ceiling(sz.Height);
+              int bx = Math.Max(0, Math.Min(src.Width - bw, lb.X));
+              int by = lb.Y >= bh ? (lb.Y - bh) : Math.Min(src.Height - bh, lb.Y);
+              g.FillRectangle(badgeBrush, bx, by, bw, bh);
+              g.DrawString(tag, font, whiteBrush, bx + 2, by);
+            }
+          }
+        }
+      }
+      bmp.Save(outPath, ImageFormat.Png);
+    }
+  }
+
+  static string RunOcrBytes(byte[] rawData, string langReq, int upscale, string somOutPath) {
     if (rawData == null || rawData.Length == 0) return "{\"ok\":false,\"error\":\"empty image\"}";
     OcrEngine eng = GetEngine(langReq);
     if (eng == null) return "{\"ok\":false,\"error\":\"no engine\"}";
@@ -152,7 +198,10 @@ class OcrTool {
       using (var bmp = WaitOp(dec.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied))) {
         var res = WaitOp(eng.RecognizeAsync(bmp));
         var words = new List<string>();
+        var linesJson = new List<string>();
+        var lineBoxes = new List<LineBox>();
         foreach (var line in res.Lines) {
+          int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
           foreach (var w in line.Words) {
             var r = w.BoundingRect;
             int rx = (int)Math.Round(r.X / effScale);
@@ -161,12 +210,31 @@ class OcrTool {
             int rh = Math.Max(1, (int)Math.Round(r.Height / effScale));
             words.Add("{\"t\":\"" + J(w.Text) + "\",\"x\":" + rx +
               ",\"y\":" + ry + ",\"w\":" + rw + ",\"h\":" + rh + "}");
+            if (rx < minX) minX = rx;
+            if (ry < minY) minY = ry;
+            if (rx + rw > maxX) maxX = rx + rw;
+            if (ry + rh > maxY) maxY = ry + rh;
           }
+          string lt = (line.Text ?? "").Trim();
+          if (lt.Length > 0 && minX <= maxX && minY <= maxY) {
+            int lw = Math.Max(1, maxX - minX);
+            int lh = Math.Max(1, maxY - minY);
+            lineBoxes.Add(new LineBox { Text = lt, X = minX, Y = minY, W = lw, H = lh });
+            linesJson.Add("{\"text\":\"" + J(lt) + "\",\"x\":" + minX +
+              ",\"y\":" + minY + ",\"w\":" + lw + ",\"h\":" + lh + "}");
+          }
+        }
+        bool annotated = false;
+        if (!string.IsNullOrEmpty(somOutPath)) {
+          DrawSetOfMark(rawData, lineBoxes, somOutPath);
+          annotated = true;
         }
         string langTag = eng.RecognizerLanguage != null ? eng.RecognizerLanguage.LanguageTag : "";
         return "{\"ok\":true,\"lang\":\"" + J(langTag) + "\",\"scale\":" +
           effScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
-          ",\"text\":\"" + J(res.Text) + "\",\"words\":[" +
+          ",\"annotated\":" + (annotated ? "true" : "false") +
+          ",\"text\":\"" + J(res.Text) + "\",\"lines\":[" +
+          string.Join(",", linesJson.ToArray()) + "],\"words\":[" +
           string.Join(",", words.ToArray()) + "]}";
       }
     }
@@ -184,7 +252,10 @@ class OcrTool {
       if (line.Length == 0) continue;
       if (line == "QUIT") break;
       try {
-        // Protocol: B64|<lang>|<upscale>|<base64Png>  or  FILE|<lang>|<upscale>|<path>
+        // Protocol:
+        //   B64|<lang>|<upscale>|<base64Png>
+        //   FILE|<lang>|<upscale>|<path>
+        //   SOM|<lang>|<upscale>|<outPath>|<base64Png>
         int p1 = line.IndexOf('|');
         int p2 = p1 >= 0 ? line.IndexOf('|', p1 + 1) : -1;
         int p3 = p2 >= 0 ? line.IndexOf('|', p2 + 1) : -1;
@@ -199,10 +270,22 @@ class OcrTool {
         int.TryParse(line.Substring(p2 + 1, p3 - p2 - 1), out upscale);
         string payload = line.Substring(p3 + 1);
         byte[] bytes;
-        if (mode == "B64") bytes = Convert.FromBase64String(payload);
-        else if (mode == "FILE") bytes = File.ReadAllBytes(payload);
-        else { Console.WriteLine("{\"ok\":false,\"error\":\"unknown mode\"}"); Console.Out.Flush(); continue; }
-        Console.WriteLine(RunOcrBytes(bytes, lang, upscale));
+        string somOut = null;
+        if (mode == "B64") {
+          bytes = Convert.FromBase64String(payload);
+        } else if (mode == "FILE") {
+          bytes = File.ReadAllBytes(payload);
+        } else if (mode == "SOM") {
+          int p4 = payload.IndexOf('|');
+          if (p4 < 0) { Console.WriteLine("{\"ok\":false,\"error\":\"bad SOM protocol line\"}"); Console.Out.Flush(); continue; }
+          somOut = payload.Substring(0, p4);
+          bytes = Convert.FromBase64String(payload.Substring(p4 + 1));
+        } else {
+          Console.WriteLine("{\"ok\":false,\"error\":\"unknown mode\"}");
+          Console.Out.Flush();
+          continue;
+        }
+        Console.WriteLine(RunOcrBytes(bytes, lang, upscale, somOut));
       } catch (Exception e) {
         Console.WriteLine("{\"ok\":false,\"error\":\"" + J(e.GetType().Name + ": " + e.Message) + "\"}");
       }
@@ -221,7 +304,7 @@ class OcrTool {
       int upscale = 1;
       if (args.Length >= 3) int.TryParse(args[2], out upscale);
       byte[] data = File.ReadAllBytes(path);
-      string json = RunOcrBytes(data, lang, upscale);
+      string json = RunOcrBytes(data, lang, upscale, null);
       Console.WriteLine(json);
       return json.Contains("\"ok\":true") ? 0 : 3;
     } catch (Exception e) {

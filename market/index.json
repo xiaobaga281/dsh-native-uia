@@ -5,7 +5,7 @@
     "zh": "御屏 Native UIA"
   },
   "description": {
-    "en": "Windows UI Automation computer-use for DeepSeek Harness.",
+    "en": "Enhanced Windows Computer Use plugin for DeepSeek Harness.",
     "zh": "给 DeepSeek Harness 的 Windows 原生 computer-use 插件。"
   },
   "metadata": {
@@ -42,12 +42,12 @@
     {
       "name": "dsh-native-uia",
       "title": {
-        "en": "Native UIA",
+        "en": "Yuping",
         "zh": "御屏"
       },
       "description": {
-        "en": "Reads the Windows UI Automation tree instead of pixels: text-only models can inspect controls, act in the background without moving the mouse, verify each batch, and replay successful runs as recipes.",
-        "zh": "以 Windows UI Automation 控件树为主观测通道：纯文本模型即可看懂并操控桌面，动作后台投递、批量执行并逐步校验，成功批次自动存为可回放配方。"
+        "en": "Enhanced Windows Computer Use built on the embedded native CUA kernel: adds local WinRT OCR & Set-of-Mark grounding, confirm-on-risk safety cards, cross-session app notes & recipes, GPU live casting, customizable desktop capsule/ambient ring, and global Esc stop.",
+        "zh": "Windows 电脑操控增强插件：基于内置官方原生操控内核，叠加本地高清 OCR 与 Set-of-Mark 标注、高危操作确认卡、跨会话笔记与配方库，以及可独立开关的鲸鱼胶囊、屏边氛围光、GPU 实时投屏与全局 Esc 急停。"
       },
       "icon": "icon.svg",
       "author": "xiaobaga281",
@@ -64,6 +64,13 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.9.0",
+          "publishTimestamp": 1797231052,
+          "source": {
+            "type": "npm"
+          }
+        },
         {
           "version": "0.8.2",
           "publishTimestamp": 1796637131,

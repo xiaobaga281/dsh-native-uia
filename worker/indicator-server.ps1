@@ -1,4 +1,4 @@
-# indicator-server.ps1 -- resident screen-overlay indicator for the Yuping desktop-control plugin.
+﻿# indicator-server.ps1 -- resident screen-overlay indicator for the Yuping desktop-control plugin.
 #
 # WHAT IT PAINTS
 #   One WPF window over ONE monitor only: a glowing ring inside that monitor's edges plus a
@@ -22,8 +22,8 @@
 #   a test of the FONT, not of this file.
 #
 # COORDINATE SPACE
-#   The process makes itself PER_MONITOR_AWARE_V2 (the same call uia-worker.ps1 makes, and that is
-#   the process which produces the target-window rects) so every rect crossing this pipe is
+#   The process makes itself PER_MONITOR_AWARE_V2 (matching dsh-cua-windows.exe / physical
+#   screen rects) so every rect crossing this pipe is
 #   PHYSICAL PIXELS. WPF lays out in DIPs, so incoming bounds are divided by (monitorDpi/96) on the
 #   way in and the window's real GetWindowRect is reported back in physical pixels for audit.
 #
@@ -66,7 +66,7 @@ $CFG = [ordered]@{
   haloPx    = EnvInt 'DSH_INDICATOR_HALO_PX' 16       # cursor-halo radius in PHYSICAL pixels
   haloOn    = EnvInt 'DSH_INDICATOR_HALO_ON' 1        # follow the pointer with an outline glow in the acting phase
   pillTopPx = EnvInt 'DSH_INDICATOR_PILL_TOP_PX' 24   # pill gap from monitor top, physical px
-  dpiAware  = EnvInt 'DSH_INDICATOR_DPI_AWARE' 1      # 1 = PerMonitorV2 (match uia-worker)
+  dpiAware  = EnvInt 'DSH_INDICATOR_DPI_AWARE' 1      # 1 = PerMonitorV2
   pumpMs    = EnvInt 'DSH_INDICATOR_PUMP_MS' 250      # idle input pump; arrivals wake the dispatcher directly
   renderHook= EnvInt 'DSH_INDICATOR_RENDER_HOOK' 0     # 1 = also subscribe CompositionTarget.Rendering (measured: it forces ~55 Hz full-surface compositing)
   stoppedMs = EnvInt 'DSH_INDICATOR_STOPPED_MS' 1200  # phase stopped -> auto hide delay
@@ -193,6 +193,28 @@ public static class IndNative {
     } catch { return null; }
   }
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(uint dwDesiredAccess, bool bInheritHandle, int dwProcessId);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern bool CloseHandle(IntPtr hObject);
+  [DllImport("kernel32.dll", SetLastError = true)] public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+  static bool g_parentWatchStarted = false;
+  public static bool StartParentWatchdog(int parentPid) {
+    if (parentPid <= 0 || g_parentWatchStarted) return false;
+    g_parentWatchStarted = true;
+    try {
+      IntPtr hParent = OpenProcess(0x00100000u, false, parentPid);
+      if (hParent == IntPtr.Zero) return false;
+      System.Threading.Thread th = new System.Threading.Thread(delegate() {
+        try { WaitForSingleObject(hParent, 0xFFFFFFFFu); } catch { }
+        finally { try { CloseHandle(hParent); } catch { } }
+        try { Environment.Exit(0); } catch { }
+      });
+      th.IsBackground = true;
+      th.Start();
+      return true;
+    } catch { return false; }
+  }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   // Keep the overlay visible to the person while keeping it out of every DWM capture surface.
   // WDA_EXCLUDEFROMCAPTURE is Windows 10 2004+; older systems fall back to the phase-hidden path.
@@ -748,6 +770,10 @@ $script:S = [ordered]@{
   mistNear        = $null
   mistNearB       = $null
   mistFloor       = $null
+  # Whether the screen-edge ambient ring and top-centre control pill are drawn. Both default on
+  # and join the layout key so toggling either rebuilds the tree cleanly and skips skipped layers.
+  ringOn          = $true
+  pillOn          = $true
   # Whether the thin smoke at the lip is drawn. Decoration only, so it is the person's switch; it
   # is part of the look, which is why it joins the layout key rather than being applied in place.
   mistOn          = $true
@@ -815,8 +841,8 @@ try {
   [Console]::OutputEncoding = $script:utf8NoBom
 } catch { }
 
-# Esc/JsonOf/OneLine/Err/ArgOf/IntArg/StrArg/BoolArg/Dict/Split-Err are shared verbatim
-# with uia-worker.ps1 via ps-stdio.ps1 (the escaping contract is documented there).
+# Esc/JsonOf/OneLine/Err/ArgOf/IntArg/StrArg/BoolArg/Dict/Split-Err are provided by
+# ps-stdio.ps1 (the escaping contract is documented there).
 # Send-Ok/Send-Err stay here: they write $script:S.stats and decorate results with
 # exStyles/palette (Add-Ex below), which are indicator-owned contracts.
 . (Join-Path $PSScriptRoot 'ps-stdio.ps1')
@@ -1234,7 +1260,7 @@ function Position-Halo {
   if (-not $script:nativeLoaded) { return }
   $mb = $script:S.monitorBounds
   $ph = $script:PH[$script:S.phase]; if ($null -eq $ph) { $ph = $script:PH['acting'] }
-  if ($null -ne $mb -and [int]$CFG.haloOn -eq 1 -and [string]$script:S.phase -eq 'acting' -and [string]$script:S.mode -in @('foreground', 'auto')) {
+  if ($null -ne $mb -and [int]$CFG.haloOn -eq 1 -and [string]$script:S.phase -eq 'acting' -and [string]$script:S.mode -eq 'foreground') {
     $c = [IndNative]::CursorXY()
     if ($c[0] -lt 0) { if ($script:S.haloOn) { $script:S.haloOn = $false; foreach ($it in $script:S.halo.items) { $it.Opacity = 0.0 } }; return }
     Update-HaloGlow $ph
@@ -2152,7 +2178,7 @@ function Update-PhaseLook {
   # after a short stagger (40 ms into stopped so Brand Black clears before crimson rises, preventing
   # dark+red muddiness; 20 ms back into acting). When hidden (pre-show repaint), snap cleanly with
   # zero leftover red frame.
-  if ($null -ne $script:S.ringImg) {
+  if ($script:S.ringOn -and $null -ne $script:S.ringImg) {
     $fresh = New-RingTexture $W $H $T $ph
     if ($null -ne $fresh) {
       $script:S.ringXfadeGen += 1
@@ -2267,7 +2293,7 @@ function Update-PhaseLook {
   }
   # Recolour the inner-floor mist in place (acting silver <-> stopped warm-red) with cached frozen
   # brushes so the stopped state stays cohesive with zero visual-tree rebuild.
-  if ($script:S.mistOn) {
+  if ($script:S.mistOn -and $script:S.pillOn) {
     Update-PillFloorPhase ($script:S.pillStyle -eq 'inverse') ([string]$script:S.phase)
   }
   # Keep appliedAlpha continuous across a live phase crossfade so Update-Pulse's slew limiter
@@ -2294,10 +2320,12 @@ function Render-Layout {
   # The smoke flag IS part of the key: turning it on or off changes which children the tree has, so
   # it is a structural change and has to rebuild. It is a rare, deliberate act (a click on the plugin
   # page), not something that happens per action, so it does not reintroduce the per-action flash.
-  $layoutKey = ([string]$script:S.pillStyle) + '|' + ([string]$script:S.lookVersion) + '|' + ([string]$script:S.mistOn) + '|' + ([string]$m.x) + ',' + ([string]$m.y) + ',' + ([string]$m.w) + ',' + ([string]$m.h) + '|' + ([string]([Math]::Round($sc, 3)))
-  if ($script:S.built -and $null -ne $script:S.pill -and $script:S.layoutKey -eq $layoutKey) {
-    Update-PillText
-    Position-Pill
+  $layoutKey = ([string]$script:S.pillStyle) + '|' + ([string]$script:S.lookVersion) + '|' + ([string]$script:S.mistOn) + '|' + ([string]$script:S.ringOn) + '|' + ([string]$script:S.pillOn) + '|' + ([string]$m.x) + ',' + ([string]$m.y) + ',' + ([string]$m.w) + ',' + ([string]$m.h) + '|' + ([string]([Math]::Round($sc, 3)))
+  if ($script:S.built -and (-not $script:S.pillOn -or $null -ne $script:S.pill) -and (-not $script:S.ringOn -or $null -ne $script:S.ringImg) -and $script:S.layoutKey -eq $layoutKey) {
+    if ($script:S.pillOn) {
+      Update-PillText
+      Position-Pill
+    }
     return $true
   }
   $script:S.layoutKey = $layoutKey
@@ -2306,35 +2334,48 @@ function Render-Layout {
   $ph = $script:PH[$script:S.phase]
   if ($null -eq $ph) { $ph = $script:PH['acting'] }
   Clear-Canvas
-  $ring = Build-Ring $W $H $T $ph
-  foreach ($b in $ring.bloom) { [void]$script:S.canvas.Children.Add($b) }
-  foreach ($b in $ring.bars) { [void]$script:S.canvas.Children.Add($b) }
-  $script:S.ring = $ring.bars.ToArray()
-  $script:S.bloom = $ring.bloom.ToArray()
-  $p = Build-Pill $ph
-  [void]$script:S.canvas.Children.Add($p.border)
-  $script:S.pill = $p.border
-  $script:S.pillText = $p.text
-  $script:S.pillSub = $p.sub
-  $script:S.pillOrb = $p.orb
-  $script:S.pillOrbScale = $p.orbScale
-  $script:S.pillBars = @($p.bars)
-  $script:S.mistAnchor = $p.mistAnchor
-  $script:S.mistFar = $p.mistFar
-  $script:S.mistNear = $p.mistNear
-  $script:S.mistNearB = $p.mistNearB
-  $script:S.mistFloor = $p.mistFloor
-  $script:S.pillScale = $p.scale
-  $script:S.pillBrandRun = $p.brandRun
-  $script:S.pillRestRun = $p.restRun
+  if ($script:S.ringOn) {
+    $ring = Build-Ring $W $H $T $ph
+    foreach ($b in $ring.bloom) { [void]$script:S.canvas.Children.Add($b) }
+    foreach ($b in $ring.bars) { [void]$script:S.canvas.Children.Add($b) }
+    $script:S.ring = $ring.bars.ToArray()
+    $script:S.bloom = $ring.bloom.ToArray()
+  } else {
+    $script:S.ring = @()
+    $script:S.bloom = @()
+    $script:S.ringPhase = [string]$script:S.phase
+  }
+  if ($script:S.pillOn) {
+    $p = Build-Pill $ph
+    [void]$script:S.canvas.Children.Add($p.border)
+    $script:S.pill = $p.border
+    $script:S.pillText = $p.text
+    $script:S.pillSub = $p.sub
+    $script:S.pillOrb = $p.orb
+    $script:S.pillOrbScale = $p.orbScale
+    $script:S.pillBars = @($p.bars)
+    $script:S.mistAnchor = $p.mistAnchor
+    $script:S.mistFar = $p.mistFar
+    $script:S.mistNear = $p.mistNear
+    $script:S.mistNearB = $p.mistNearB
+    $script:S.mistFloor = $p.mistFloor
+    $script:S.pillScale = $p.scale
+    $script:S.pillBrandRun = $p.brandRun
+    $script:S.pillRestRun = $p.restRun
+  } else {
+    $script:S.pillX = 0; $script:S.pillY = 0; $script:S.pillW = 0; $script:S.pillH = 0
+    $script:S.pillDipX = 0.0; $script:S.pillDipY = 0.0; $script:S.pillDipW = 0.0
+  }
   $halo = Build-Halo $ph $sc
   foreach ($it in $halo.items) { [void]$script:S.canvas.Children.Add($it) }
   $script:S.halo = $halo
   $script:S.haloOn = $false
-  Update-PillText
-  Start-PillIntro
-  Start-PillOrb ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'orb')
-  Start-PillBars ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'wave')
+  if ($script:S.pillOn) {
+    Update-PillText
+    Start-PillIntro
+    Start-PillOrb ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'orb')
+    Start-PillBars ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'wave')
+  }
   Position-Halo
   return $true
 }
@@ -3023,9 +3064,9 @@ function Cmd-Show($A) {
   # The panel's persisted choice arrives on every show, so a renderer respawn (which starts from
   # the env default) is brought back to it before the first frame is captured.
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
-  # The delivery mode decides whether the cursor halo may be drawn: only when 御屏 actually drives
-  # the physical pointer (foreground, or auto which may fall back to it). In background the pointer
-  # stays the user's own, so a halo there would follow their hand and misreport the action.
+  # The delivery mode decides whether the cursor halo may be drawn: strictly ONLY when an actual
+  # physical pointer operation is in flight (`mode -eq 'foreground'`). In background / auto / idle /
+  # settle phases the pointer belongs to the user, so the halo must stay off.
   $script:S.mode = (StrArg $A 'mode' 'background')
   Cancel-SoftHide ($phase -eq 'hidden')
   $fgBefore = (Get-Fg)
@@ -3114,6 +3155,8 @@ function Cmd-Beat($A) {
   if ($null -ne $sb) { $script:S.subtext = [string]$sb }
   $md = ArgOf $A 'mode'
   if ($null -ne $md) { $script:S.mode = [string]$md }
+  $md = ArgOf $A 'mode'
+  if ($null -ne $md) { $script:S.mode = [string]$md; Position-Halo }
   Cancel-SoftHide $false
   # A beat has to leave the capsule genuinely ON SCREEN, not merely "text updated".
   #
@@ -3165,6 +3208,8 @@ function Cmd-Phase($A) {
   else { $script:S.textOverride = '' }   # a phase change shows the phase's own wording
   $sb = ArgOf $A 'subtext'
   if ($null -ne $sb) { $script:S.subtext = [string]$sb }
+  $md = ArgOf $A 'mode'
+  if ($null -ne $md) { $script:S.mode = [string]$md }
   $hwndBefore = [Int64]$script:S.hwnd
   $wasVisible = [bool]$script:S.visible
   $autoHide = $null
@@ -3184,6 +3229,7 @@ function Cmd-Phase($A) {
       Show-Overlay $mm | Out-Null
     }
     Set-PhaseInPlace $phase
+    Position-Halo
     if ($phase -eq 'stopped') { Schedule-StoppedHide }
     Start-RenderLoop
   }
@@ -3341,6 +3387,16 @@ function Invoke-Request($line) {
       # against "true" and pinned the flag to false.
       $wantMist = BoolArg $A 'mist' ([bool]$script:S.mistOn)
       if ($wantMist -ne [bool]$script:S.mistOn) { $script:S.mistOn = $wantMist; $lookDirty = $true }
+    }
+    $ringArg = ArgOf $A 'ring'
+    if ($null -ne $ringArg) {
+      $wantRing = BoolArg $A 'ring' ([bool]$script:S.ringOn)
+      if ($wantRing -ne [bool]$script:S.ringOn) { $script:S.ringOn = $wantRing; $lookDirty = $true }
+    }
+    $pillArg = ArgOf $A 'pill'
+    if ($null -ne $pillArg) {
+      $wantPill = BoolArg $A 'pill' ([bool]$script:S.pillOn)
+      if ($wantPill -ne [bool]$script:S.pillOn) { $script:S.pillOn = $wantPill; $lookDirty = $true }
     }
     if ($lookDirty -and $script:S.built) {
       $script:S.lookVersion += 1
@@ -3509,6 +3565,10 @@ function Warm-Window {
 }
 
 Warm-Window
+
+if ($script:nativeLoaded -and $env:DSH_PARENT_PID -match '^\d+$') {
+  try { [void][IndNative]::StartParentWatchdog([int]$env:DSH_PARENT_PID) } catch { }
+}
 
 Start-StdinReader
 Log ('listening on stdin (pid ' + $PID + ', ps ' + $PSVersionTable.PSVersion + ', apt ' +

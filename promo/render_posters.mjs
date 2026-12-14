@@ -1,19 +1,22 @@
-// 御屏 · dsh-native-uia — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
-//   node promo/render_posters.mjs            重烤丝状薄云素材并重出全部五张宣传图
-//   node promo/render_posters.mjs 04-indicator  只重出指定的一张
+// 御屏 · dsh-native-uia (v0.9.0) — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
+//   node promo/render_posters.mjs            重新生成 SVG/薄云/噪点资源并渲染全部 5 张宣传图
+//   node promo/render_posters.mjs 04-indicator 只重出指定的一张
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, rmSync } from 'node:fs';
-import { deflateSync } from 'node:zlib';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateSync } from 'node:zlib';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '..');
 const ASSETS = path.join(HERE, 'assets');
 const EDGE = process.env.EDGE_BIN || 'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe';
-const ALL = ['00-hero', '01-cover', '02-tree', '03-batch', '04-indicator'];
+const ALL = ['00-hero', '01-cover', '02-vision', '03-guard-memory', '04-indicator'];
 const want = process.argv.slice(2).length ? process.argv.slice(2) : ALL;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+mkdirSync(ASSETS, { recursive: true });
 
 // ---- Zero-dep PNG writer + 1:1 port of IndSmoke (worker/indicator-server.ps1) ----
 const CRC_TABLE = new Uint32Array(256);
@@ -45,19 +48,120 @@ function encodeRgbaPng(w, h, rgba) {
   ihdr[9] = 6; // RGBA
   const raw = Buffer.alloc((w * 4 + 1) * h);
   for (let y = 0; y < h; y += 1) {
-    raw[y * (w * 4 + 1)] = 0; // filter None
+    raw[y * (w * 4 + 1)] = 0;
     rgba.copy(raw, y * (w * 4 + 1) + 1, y * w * 4, (y + 1) * w * 4);
   }
   const idat = deflateSync(raw, { level: 9 });
   return Buffer.concat([sig, pngChunk('IHDR', ihdr), pngChunk('IDAT', idat), pngChunk('IEND', Buffer.alloc(0))]);
 }
+
+function nextRand(st) {
+  st.v = (st.v + 0x6D2B79F5) >>> 0;
+  let t = Math.imul(st.v ^ (st.v >>> 15), 1 | st.v) >>> 0;
+  t = ((t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t) >>> 0;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+}
+
+function generateWhaleSvgs() {
+  const d = readFileSync(path.join(ROOT, 'worker', 'assets', 'dsh-whale.path'), 'utf8').trim();
+  const buildSvg = (stops) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="144.4 10.6 25.2 19.2" width="252" height="192">
+<defs>
+<linearGradient id="g" x1="0" y1="0" x2="0.92" y2="1">
+${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('\n')}
+</linearGradient>
+</defs>
+<path d="${d}" fill="url(#g)"/>
+</svg>\n`;
+
+  writeFileSync(path.join(ASSETS, 'whale-silver.svg'), buildSvg([
+    ['0.00', '#FCFDFF'],
+    ['0.26', '#E2E8F0'],
+    ['0.52', '#BEC9D6'],
+    ['0.76', '#929EAD'],
+    ['1.00', '#687482'],
+  ]), 'utf8');
+
+  writeFileSync(path.join(ASSETS, 'whale-ink.svg'), buildSvg([
+    ['0.00', '#1E2126'],
+    ['0.26', '#2C3139'],
+    ['0.52', '#4A525D'],
+    ['0.76', '#747D89'],
+    ['1.00', '#9EA6B0'],
+  ]), 'utf8');
+}
+
+function generateGrainPng(file, size = 512, seed = 20261214) {
+  const st = { v: seed >>> 0 };
+  const rgba = Buffer.alloc(size * size * 4);
+  for (let i = 0; i < size * size; i += 1) {
+    const v = Math.floor(nextRand(st) * 256);
+    const a = Math.floor(nextRand(st) * 23);
+    rgba[i * 4] = v;
+    rgba[i * 4 + 1] = v;
+    rgba[i * 4 + 2] = v;
+    rgba[i * 4 + 3] = a;
+  }
+  writeFileSync(path.join(ASSETS, file), encodeRgbaPng(size, size, rgba));
+}
+
+function ensureStudioBackdrops() {
+  // High-craft procedural dark studio textures when external AI backdrop files are not provided
+  const obsidianPath = path.join(ASSETS, 'bg-obsidian.png');
+  if (!existsSync(obsidianPath)) {
+    const w = 1600, h = 900;
+    const st = { v: 90125 };
+    const rgba = Buffer.alloc(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      const ny = y / h;
+      for (let x = 0; x < w; x += 1) {
+        const nx = x / w;
+        const dx1 = nx - 0.72, dy1 = ny - 0.32;
+        const rimCyan = Math.exp(-(dx1 * dx1 * 3.4 + dy1 * dy1 * 4.8));
+        const dx2 = nx - 0.30, dy2 = ny - 0.72;
+        const rimSilver = Math.exp(-(dx2 * dx2 * 2.6 + dy2 * dy2 * 3.8));
+        const sweep = Math.exp(-Math.pow((nx * 0.52 - ny * 0.85 + 0.14) * 3.2, 2)) * 0.35;
+        const micro = (nextRand(st) - 0.5) * 3.2;
+        const vig = 1 - Math.min(0.65, ((nx - 0.5) * (nx - 0.5) + (ny - 0.5) * (ny - 0.5)) * 1.15);
+        const r = Math.max(4, Math.min(255, Math.round((7 + rimCyan * 14 + rimSilver * 14 + sweep * 12) * vig + micro)));
+        const g = Math.max(5, Math.min(255, Math.round((9 + rimCyan * 28 + rimSilver * 17 + sweep * 16) * vig + micro)));
+        const b = Math.max(7, Math.min(255, Math.round((13 + rimCyan * 34 + rimSilver * 22 + sweep * 24) * vig + micro)));
+        const idx = (y * w + x) * 4;
+        rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = 255;
+      }
+    }
+    writeFileSync(obsidianPath, encodeRgbaPng(w, h, rgba));
+  }
+
+  const titaniumPath = path.join(ASSETS, 'bg-titanium.png');
+  if (!existsSync(titaniumPath)) {
+    const w = 1024, h = 1024;
+    const st = { v: 44109 };
+    const rgba = Buffer.alloc(w * h * 4);
+    const rowWave = new Float32Array(h);
+    for (let y = 0; y < h; y += 1) {
+      rowWave[y] = (nextRand(st) - 0.5) * 4.2 + Math.sin(y * 0.31) * 1.4 + Math.cos(y * 0.083) * 2.0;
+    }
+    for (let y = 0; y < h; y += 1) {
+      const ny = y / h;
+      const rw = rowWave[y];
+      for (let x = 0; x < w; x += 1) {
+        const nx = x / w;
+        const sweep = Math.exp(-Math.pow((nx * 0.72 + ny * 0.54 - 0.64) * 2.1, 2));
+        const vig = 1 - Math.min(0.72, ((nx - 0.5) * (nx - 0.5) + (ny - 0.5) * (ny - 0.5)) * 1.35);
+        const jitter = (nextRand(st) - 0.5) * 2.2;
+        const base = (8 + sweep * 22) * vig + rw * (0.45 + sweep * 0.55) + jitter;
+        const idx = (y * w + x) * 4;
+        rgba[idx] = Math.max(4, Math.min(255, Math.round(base * 0.90)));
+        rgba[idx + 1] = Math.max(5, Math.min(255, Math.round(base * 0.98)));
+        rgba[idx + 2] = Math.max(7, Math.min(255, Math.round(base * 1.14)));
+        rgba[idx + 3] = 255;
+      }
+    }
+    writeFileSync(titaniumPath, encodeRgbaPng(w, h, rgba));
+  }
+}
+
 function bakeSilkMistPng(file, w, h, seed, cellsX, cellsY, octaves, warpX, warpY, shear, ridgeMix, ridgePow, cut, gamma, peak, densPow, bottomFloor, rgb) {
-  const nextRand = (st) => {
-    st.v = (st.v + 0x6D2B79F5) >>> 0;
-    let t = Math.imul(st.v ^ (st.v >>> 15), 1 | st.v) >>> 0;
-    t = ((t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t) >>> 0;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
   const buildOcts = (sd, cx, cy, octs, gain) => {
     const arr = [];
     const st = { v: sd >>> 0 };
@@ -192,14 +296,15 @@ function bakeSilkMistPng(file, w, h, seed, cellsX, cellsY, octaves, warpX, warpY
   writeFileSync(path.join(ASSETS, file), encodeRgbaPng(w, h, rgba));
 }
 
-// Re-bake Silk Drift mist assets matching indicator-server.ps1 / client/client.js before shooting.
+generateWhaleSvgs();
+generateGrainPng('grain.png');
+ensureStudioBackdrops();
 bakeSilkMistPng('mist-far.png', 512, 96, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 0.85, 1.65, 0.16, [216, 230, 248]);
 bakeSilkMistPng('mist-near.png', 512, 96, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 0.78, 1.75, 0.06, [242, 248, 255]);
 bakeSilkMistPng('mist-hero-far.png', 1024, 192, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 0.88, 1.65, 0.16, [216, 230, 248]);
 bakeSilkMistPng('mist-hero-near.png', 1024, 192, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 0.80, 1.75, 0.06, [242, 248, 255]);
-console.log('baked Silk Drift mist assets');
+console.log('generated SVG, grain & Silk Drift mist assets');
 
-// 版式 → 画布尺寸（与 src/poster.css 的 .poster / .square / .wide 对应）
 function sizeOf(html) {
   const m = html.match(/class="poster([^"]*)"/);
   const cls = m ? m[1] : '';
@@ -211,20 +316,31 @@ function sizeOf(html) {
 const port = 9300 + Math.floor(Math.random() * 600);
 const userDir = path.join(tmpdir(), 'dsh-promo-edge-' + Date.now());
 const proc = spawn(EDGE, [
-  '--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${userDir}`,
-  '--hide-scrollbars', '--mute-audio', '--no-first-run', '--disable-extensions',
-  '--force-device-scale-factor=1', '--window-size=1600,2000', 'about:blank'
+  '--headless=new',
+  `--remote-debugging-port=${port}`,
+  `--user-data-dir=${userDir}`,
+  '--hide-scrollbars',
+  '--mute-audio',
+  '--no-first-run',
+  '--disable-extensions',
+  '--force-device-scale-factor=1',
+  '--window-size=1600,1600',
+  'about:blank',
 ], { stdio: 'ignore' });
 
 let target = null;
-for (let i = 0; i < 80 && !target; i++) {
+for (let i = 0; i < 30 && !target; i++) {
   await sleep(250);
   try {
-    const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+    const res = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: AbortSignal.timeout(2000) });
+    const list = await res.json();
     target = list.find((t) => t.type === 'page');
-  } catch { /* 浏览器还没起来 */ }
+  } catch { /* wait for browser */ }
 }
-if (!target) { proc.kill(); throw new Error('无头浏览器没有起来'); }
+if (!target) {
+  proc.kill();
+  throw new Error('headless Edge did not start');
+}
 
 const ws = new WebSocket(target.webSocketDebuggerUrl);
 await new Promise((res, rej) => { ws.addEventListener('open', res); ws.addEventListener('error', rej); });
@@ -255,16 +371,16 @@ try {
     for (let i = 0; i < 120; i++) {
       const r = await send('Runtime.evaluate', {
         expression: 'document.readyState === "complete" && document.fonts.status === "loaded" && Array.from(document.images).every(i => i.complete)',
-        returnByValue: true
+        returnByValue: true,
       });
       if (r.result && r.result.value === true) break;
       await sleep(200);
     }
-    await sleep(400);
+    await sleep(350);
     const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
     const out = path.join(HERE, name + '.png');
     writeFileSync(out, Buffer.from(shot.data, 'base64'));
-    console.log('poster', out, `${w}x${h}`);
+    console.log('rendered', out, `${w}x${h}`);
   }
 } finally {
   try { ws.close(); } catch { /* ignore */ }
