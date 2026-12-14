@@ -44,7 +44,8 @@ export function createPreferenceBridge(ctx, store, optional) {
   async function editUiCua(patch) {
     const editor = optional('configEditor');
     if (!editor || typeof editor.entries !== 'function' || typeof editor.edit !== 'function') return false;
-    const entry = editor.entries().find((e) => e?.options?.id === 'ui-cua');
+    const rows = editor.entries();
+    const entry = rows.find((e) => e?.options?.id === 'ui-cua');
     if (!entry) return false;
     try {
       await editor.edit(entry, (current) => ({ ...(current ?? {}), ...patch }));

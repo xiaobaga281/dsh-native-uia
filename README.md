@@ -1,25 +1,25 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.9.2**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.9.3**），零重复实现、职责边界清晰：
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.3/promo/00-hero.png)
 
 ### 宣传图：视觉、守卫与指示层
 
 | 看清每一个自绘界面 | 高危必拦，经验常驻 |
 |---|---|
 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，支持 `#1..#N` 真画框 Set-of-Mark。 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验自动沉淀为跨会话笔记与 `{{param}}` 配方。 |
-| ![视觉增强](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/02-vision.png) | ![守卫与记忆](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/03-guard-memory.png) |
+| ![视觉增强](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.3/promo/02-vision.png) | ![守卫与记忆](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.3/promo/03-guard-memory.png) |
 
 | 172 × 44 的呼吸 | 封面 · 纯增益架构 |
 |---|---|
 | 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.1` CUA 内核与宿主能力复用的 `v0.9.0` 架构总览。 |
-| ![指示层与控制](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.2/promo/01-cover.png) |
+| ![指示层与控制](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.3/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.9.3/promo/01-cover.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
 - **内核层（`kernel/`）**：内嵌 MIT 许可的官方 `dsh-computer-use` / `dsh-cua` / `dsh-cua-windows`（`0.3.0-rc.1`，含预编译 `dsh-cua-windows.exe` 与 `zod` 纯 ESM 运行时），并叠加内核级增益：`beforeDispatch` 守卫、`afterDispatch` 稀疏 UIA 树自动融合 OCR，以及授权卡「输入你的答案」自定义意见原文回传模型。
-- **宿主复用层（`cordis.patch.yml`）**：直接复用 DSH 宿主内置的 `ui-cua`（聊天流折叠动作行、带应用图标专用授权卡、授权轻提示、会话侧栏图标）、`frame-forwarding` + `app-cast`（60fps GPU 零拷贝实时投屏与右侧栏停靠）和 `cua-animations`（Direct3D12 逐窗高亮与点击落点波纹），**绝不重复造轮子**。
+- **宿主复用层（`cordis.patch.yml`）**：直接复用 DSH 宿主内置的 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、授权轻提示、会话侧栏图标）、`app-cast`（60fps GPU 零拷贝实时投屏与右侧栏停靠，传输层复用宿主已挂载的 `frame-forwarding` 行）和 `cua-animations`（Direct3D12 逐窗高亮与点击落点波纹），**绝不重复造轮子**。御屏只声明自己真正需要的那一份：宿主已提供的行（如 `frame-forwarding`）不再重复插入——重复插入会变成第二个同模块实例、重复注册服务导致启用失败，同时会被 DSH 判定成"别的配置仍在使用本组合包"而拒绝卸载。宿主没提供传输层时（office 组合包是 DSH 的可选组合包，新 profile 默认没有），御屏在运行时自己挂一份并随卸载一起释放。
 - **纯增益扩展层（`src/` + `worker/bin/`）**：
   - `guard.js`：只读观察模式（`READ_ONLY_MODE`）+ `Esc` 1.5s 急停闩锁（`HALTED_BY_USER`）+ 高危操作弹窗确认卡（含自定义意见回传）；
   - `vision-daemon.js` + `yuping-tools.js`：常驻 `wgc.exe --daemon`（含 `PrintWindow` 自动降级）+ `ocr.exe --daemon`，当 `getState()` 返回稀疏控件树（`< 5` 行）时**自动附带 WinRT OCR 坐标摘要**（省一轮 LLM 往返），并提供显式 `computer_parse` 与真画框 `computer_annotate`（Set-of-Mark `#1..#N` 标注 PNG）；
@@ -30,7 +30,7 @@
 
 ```text
 dsh-native-uia/
-├── cordis.patch.yml          # 声明式组装：ui-cua + native-uia + frame-forwarding + app-cast + cua-animations
+├── cordis.patch.yml          # 声明式组装：ui-cua + native-uia + app-cast + cua-animations（frame-forwarding 复用宿主已挂载行）
 ├── src/
 │   ├── index.js              # 极简组装入口（生命周期、内核挂载、事件桥接、Esc 看门狗）
 │   ├── preferences.js        # 统一偏好桥（将御屏设置实时同步到 ui-cua，无重复服务注册）
