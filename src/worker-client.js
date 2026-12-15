@@ -1,7 +1,8 @@
-import { spawn } from 'node:child_process';
+import { LineProcess } from './line-process.js';
 
 const POWERSHELL = 'powershell.exe';
 const NOISE_LIMIT = 32;
+const STDERR_TAIL = 8000;
 
 export class WorkerDeadError extends Error {
   constructor(detail) {
@@ -23,53 +24,67 @@ export class WorkerCommandError extends Error {
 /**
  * Line-delimited JSON-RPC client for the desktop overlay process (`worker/indicator-server.ps1`).
  * Spawns lazily on first call and self-heals on unexpected exits.
+ *
+ * The pipe plumbing (spawn / line framing / generation guard / teardown) is shared with
+ * `LineDaemon` through `LineProcess`; the id-keyed request multiplexer (pending map, per-request
+ * timeout, error mapping, noise accounting) stays here.
  */
 export class CuaWorker {
   id = 0;
   epoch = 0;
   noiseLines = 0;
-  proc = null;
   pending = new Map();
-  buffer = '';
-  stderrTail = '';
   stats = { started: 0, requests: 0, timeouts: 0, noise: 0 };
 
-  constructor({ script, onEvent, logger }) {
+  constructor({ script, onEvent, logger, spawnImpl }) {
     this.scriptPath = script;
-    this.onEvent = onEvent ?? (() => {});
-    this.log = logger ?? (() => {});
+    this.onEvent = onEvent ?? (() => { });
+    this.log = logger ?? (() => { });
+    this.transport = new LineProcess({
+      spawnImpl,
+      stderrLimit: STDERR_TAIL,
+      onLine: (msg) => this.#onReply(msg),
+      onNoise: (line) => this.#onNoise(line),
+      onExit: (kind, info) => this.#onExit(kind, info),
+    });
+  }
+
+  /** Child process of the current worker generation (`null` when stopped). */
+  get proc() {
+    return this.transport.proc;
+  }
+
+  /** Unconsumed stdout tail of the current generation. */
+  get buffer() {
+    return this.transport.buffer;
+  }
+
+  /** Retained stderr tail of the current generation, quoted in `WorkerDeadError` details. */
+  get stderrTail() {
+    return this.transport.stderrTail;
   }
 
   get running() {
-    return this.proc !== null && this.proc.exitCode === null && !this.proc.killed;
+    return this.transport.running;
   }
 
   start() {
     if (this.running || !this.scriptPath) return;
-    this.stderrTail = '';
-    this.buffer = '';
-    const proc = spawn(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath], {
+    const proc = this.transport.start(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       env: { ...process.env, DSH_PARENT_PID: String(process.pid) },
     });
-    this.proc = proc;
+    if (proc === null) return;
     this.stats.started += 1;
     this.epoch += 1;
-    proc.stdout.setEncoding('utf8');
-    proc.stderr.setEncoding('utf8');
-    proc.stdout.on('data', (chunk) => this.#onStdout(chunk));
-    proc.stderr.on('data', (chunk) => {
-      this.stderrTail = (this.stderrTail + chunk).slice(-8000);
-    });
-    proc.on('exit', (code, signal) => this.#onExit(proc, `exit ${code ?? signal}`));
-    proc.on('error', (error) => this.#onExit(proc, `spawn error ${error.message}`));
     this.onEvent('worker', { epoch: this.epoch, started: true });
   }
 
-  #onExit(proc, reason) {
-    if (this.proc !== proc) return;
-    this.proc = null;
+  #onExit(kind, info) {
+    const reason = kind === 'error'
+      ? `spawn error ${info.error?.message ?? info.error}`
+      : `exit ${info.code ?? info.signal}`;
     const stderr = this.stderrTail.trim();
     const detail = stderr === '' ? reason : `${reason}; stderr: ${stderr.slice(-600)}`;
     for (const [, entry] of this.pending) {
@@ -80,29 +95,19 @@ export class CuaWorker {
     this.onEvent('worker', { epoch: this.epoch, started: false, reason: detail });
   }
 
-  #onStdout(chunk) {
-    this.buffer += chunk;
-    let nl;
-    while ((nl = this.buffer.indexOf('\n')) >= 0) {
-      const line = this.buffer.slice(0, nl).trim();
-      this.buffer = this.buffer.slice(nl + 1);
-      if (line === '') continue;
-      let msg;
-      try {
-        msg = JSON.parse(line);
-      } catch {
-        this.noiseLines += 1;
-        this.stats.noise += 1;
-        if (this.noiseLines <= NOISE_LIMIT) this.log(`indicator emitted non-JSON line: ${line.slice(0, 160)}`);
-        continue;
-      }
-      const entry = this.pending.get(msg.id);
-      if (entry === undefined) continue;
-      this.pending.delete(msg.id);
-      clearTimeout(entry.timer);
-      if (msg.ok === true) entry.resolve(msg.result);
-      else entry.reject(new WorkerCommandError(msg.error ?? 'indicator error', msg.code ?? 'worker_error', msg));
-    }
+  #onReply(msg) {
+    const entry = this.pending.get(msg.id);
+    if (entry === undefined) return;
+    this.pending.delete(msg.id);
+    clearTimeout(entry.timer);
+    if (msg.ok === true) entry.resolve(msg.result);
+    else entry.reject(new WorkerCommandError(msg.error ?? 'indicator error', msg.code ?? 'worker_error', msg));
+  }
+
+  #onNoise(line) {
+    this.noiseLines += 1;
+    this.stats.noise += 1;
+    if (this.noiseLines <= NOISE_LIMIT) this.log(`indicator emitted non-JSON line: ${line.slice(0, 160)}`);
   }
 
   async call(cmd, args = {}, { timeoutMs = 10000 } = {}) {
@@ -118,25 +123,22 @@ export class CuaWorker {
       }, timeoutMs);
       timer.unref?.();
       this.pending.set(id, { resolve, reject, timer, cmd });
-      const proc = this.proc;
-      if (proc === null || proc.stdin === null || proc.stdin.destroyed) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        reject(new WorkerDeadError('indicator stdin is closed'));
-        return;
-      }
-      try {
-        proc.stdin.write(`${line}\n`, (error) => {
-          if (error !== null && error !== undefined) {
-            clearTimeout(timer);
-            this.pending.delete(id);
-            reject(new WorkerDeadError(`stdin write failed: ${error.message}`));
-          }
-        });
-      } catch (error) {
+      const failWrite = (error) => {
         clearTimeout(timer);
         this.pending.delete(id);
         reject(new WorkerDeadError(`stdin write failed: ${error?.message ?? error}`));
+      };
+      let dispatched;
+      try {
+        dispatched = this.transport.writeLine(line, failWrite);
+      } catch (error) {
+        failWrite(error);
+        return;
+      }
+      if (!dispatched) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new WorkerDeadError('indicator stdin is closed'));
       }
     });
   }

@@ -6,6 +6,7 @@ import ComputerUseRegistry from '../kernel/computer-use/lib/index.js';
 import * as cuaWindows from '../kernel/cua-windows/lib/index.js';
 import { THEMES, STYLES, DEFAULT_THEME, DEFAULT_STYLE, themeOf, styleOf, paletteOf } from './themes.js';
 import { Store } from './state.js';
+import { SessionRegistry } from './session-registry.js';
 import { OBSERVE_METHODS, POLICY, confirmHighRisk, clearSessionApprovals } from './guard.js';
 import { Dashboard, listenDashboardWithRetry } from './dashboard.js';
 import { ActivityWindow, composeSubtext } from './activity-window.js';
@@ -17,6 +18,7 @@ import { AppNotes } from './notes.js';
 import { RecipeLibrary } from './recipes.js';
 import { AuditLog } from './audit.js';
 import { buildDoctorReport } from './doctor.js';
+import { readAppGrants, invalidateAppIconCache } from './application-grants.js';
 
 export const name = 'dsh-native-uia';
 export const inject = ['tools', 'systemPrompt', 'subprocess', 'agents'];
@@ -174,61 +176,51 @@ export function apply(ctx, config = {}) {
   const notes = new AppNotes(dataDir);
   const recipes = new RecipeLibrary(dataDir);
   const audit = new AuditLog(dataDir);
+  const appIconCache = {};
 
-  // Per-agent recent raw UIA snapshots. Only used as optional context for computer_find; the
+  // One registry owns session targets, active turns/agents, the current session and the per-agent
+  // recent raw UIA snapshots. The snapshots are only optional context for computer_find; the
   // model-facing source of truth remains the official getState result it already received.
-  const sessionStates = new Map();
-  const sessionTargets = new Map();
-  const activeTurns = new Set();
-  const rememberState = (agentId, request, result) => {
-    if (!agentId || !result || typeof result.tree !== 'string') return;
-    const windowId = String(result.windowId ?? request?.params?.windowId ?? result.focusedWindowId ?? '');
-    if (!windowId) return;
-    let states = sessionStates.get(agentId);
-    if (!states) {
-      states = new Map();
-      sessionStates.set(agentId, states);
-    }
-    states.delete(windowId);
-    states.set(windowId, { tree: result.tree, ts: Date.now() });
-    while (states.size > 8) {
-      const oldest = states.keys().next().value;
-      if (oldest === undefined) break;
-      states.delete(oldest);
-    }
-    while (sessionStates.size > 64) {
-      const oldest = sessionStates.keys().next().value;
-      if (oldest === undefined) break;
-      sessionStates.delete(oldest);
-    }
-  };
+  // `registry.stateCache` is the Map handed to registerYupingTools as `stateCache`.
+  const registry = new SessionRegistry({
+    setTarget: (target) => store.setTarget(target),
+  });
 
-  // Emergency stop latch enforced at the kernel beforeDispatch choke point and by aborting
-  // in-flight CUA operations. It stays latched until the user explicitly clicks "恢复操控" or
-  // the plugin is disposed. Turn boundaries and timers must never release a safety stop.
-  let halted = false;
-  const activeAgents = new Set();
+  // Short Esc / panel stop latch: Esc cancels the current run and briefly rejects queued calls
+  // at the kernel beforeDispatch choke point. It auto-clears, so a later control attempt goes
+  // through the normal authorization flow again instead of requiring a manual resume.
+  const HALT_LATCH_MS = 1500;
+  let haltUntil = 0;
+  let haltTimer = null;
 
   const releaseActivePrograms = () => {
     const programs = optional('cuaPrograms');
     const agents = optional('agents');
     if (programs && typeof programs.release === 'function' && agents && typeof agents.get === 'function') {
-      for (const sid of [...activeAgents]) {
+      for (const sid of [...registry.activeAgents]) {
         const ag = agents.get(sid);
         if (ag) void programs.release(ag).catch(() => {});
       }
     }
-    activeAgents.clear();
+    registry.activeAgents.clear();
   };
 
   const clearHalt = () => {
-    halted = false;
+    haltUntil = 0;
+    if (haltTimer !== null) clearTimeout(haltTimer);
+    haltTimer = null;
     store.setKilled(false);
   };
 
   const triggerHalt = () => {
-    halted = true;
+    haltUntil = Date.now() + HALT_LATCH_MS;
     store.setKilled(true);
+    if (haltTimer !== null) clearTimeout(haltTimer);
+    haltTimer = setTimeout(() => {
+      haltTimer = null;
+      if (Date.now() >= haltUntil) store.setKilled(false);
+    }, HALT_LATCH_MS + 50);
+    haltTimer.unref?.();
     releaseActivePrograms();
     const emergency = optional('cuaEmergency');
     if (emergency && typeof emergency.abortAll === 'function') {
@@ -256,10 +248,10 @@ export function apply(ctx, config = {}) {
           signal: exec?.signal,
           logger,
           readOnly: store.readOnly === true,
-          halted,
+          haltUntil,
           customKeywords: store.customKeywords,
           customApps: store.customApps,
-          targetApp: sessionTargets.get(String(exec?.agent?.id ?? ''))?.appName ?? store.target?.appName ?? '',
+          targetApp: registry.sessionTargets.get(String(exec?.agent?.id ?? ''))?.appName ?? store.target?.appName ?? '',
           application: exec?.application ?? null,
         });
         if (!isObserve) {
@@ -281,7 +273,7 @@ export function apply(ctx, config = {}) {
         && request?.params?.showDiff !== true
         && result?.truncated !== true
         && exec?.agent?.id) {
-        rememberState(exec.agent.id, request, result);
+        registry.rememberState(exec.agent.id, request, result);
       }
       return enrichSparseState(vision, request, result, { logger });
     });
@@ -430,6 +422,7 @@ export function apply(ctx, config = {}) {
             return { ok: false, error: '当前内核不支持撤销授权' };
           }
           logger(`已撤销应用持久化授权：${body?.name || id.slice(0, 12)}`);
+          invalidateAppIconCache(appIconCache);
           return { ok: true };
         } catch (error) {
           return { ok: false, error: String(error?.message ?? error) };
@@ -481,13 +474,8 @@ export function apply(ctx, config = {}) {
         triggerHalt();
         disarmIdle();
         await activity.end({ reason: '已从插件面板终止' });
-        logger('已从插件面板中止在途操控并锁定（需点击“恢复操控”解除）', 'warn');
+        logger('已从插件面板中止本轮操控', 'warn');
         return { ok: true };
-      }
-      if (kind === 'resume') {
-        clearHalt();
-        logger('已解除急停锁定，恢复桌面操控');
-        return { ok: true, halted: false, killed: false };
       }
       if (kind === 'doctor') {
         const report = await buildDoctorReport({ dataDir, vision, store, prefs, optional });
@@ -552,19 +540,31 @@ export function apply(ctx, config = {}) {
       defaultTheme: DEFAULT_THEME,
       defaultStyle: DEFAULT_STYLE,
     }),
-    summaryExtra: async () => {
+    summaryExtra: async (include = new Set()) => {
       const allNotes = notes.listAll();
       const allRecipes = recipes.list();
+      const wanted = include instanceof Set ? include : new Set();
       const extra = {
-        halted: halted === true,
         gpuCastAvailable: prefs.gpuCastAvailable(),
         winAnimAvailable: prefs.winAnimAvailable(),
         visionStatus: vision.status(),
         auditTail: audit.tail(20),
         notesCount: allNotes.reduce((acc, e) => acc + e.notes.length, 0),
         recipesCount: allRecipes.length,
-        notes: allNotes.slice(0, 20).map((e) => ({ app: e.app, slug: e.slug, notes: e.notes })),
-        recipes: allRecipes.slice(0, 30).map((r) => ({
+        appGrants: [],
+        appGrantsPersistent: false,
+        appGrantsAvailable: false,
+        appGrantsError: null,
+        appIcons: {},
+        appIconsError: null,
+      };
+      // The heavy half of this payload (recipe code is ~16 KB per entry) is opt-in: only the
+      // `native-uia` row panel asks for it, the bundle config panel polls the light document.
+      if (wanted.has('notes')) {
+        extra.notes = allNotes.slice(0, 20).map((e) => ({ app: e.app, slug: e.slug, notes: e.notes }));
+      }
+      if (wanted.has('recipes')) {
+        extra.recipes = allRecipes.slice(0, 30).map((r) => ({
           name: r.name,
           slug: r.slug,
           app: r.app,
@@ -576,17 +576,18 @@ export function apply(ctx, config = {}) {
           historyCount: Array.isArray(r.history) ? r.history.length : 0,
           code: r.code.slice(0, 16000),
           updatedAt: r.updatedAt,
-        })),
-        appGrants: [],
-      };
+        }));
+      }
       const cuaAccess = optional('cuaAccess');
       if (cuaAccess && typeof cuaAccess.applications === 'function') {
         try {
-          const st = await cuaAccess.applications();
-          extra.appGrants = [
-            ...(st?.allowedApps ?? []).map((a) => ({ id: a.id, name: a.name || a.id.slice(0, 10), decision: 'always_allow' })),
-            ...(st?.blockedApps ?? []).map((a) => ({ id: a.id, name: a.name || a.id.slice(0, 10), decision: 'always_deny' })),
-          ];
+          const state = await readAppGrants(cuaAccess, appIconCache);
+          extra.appGrants = state.appGrants;
+          extra.appGrantsPersistent = state.appGrantsPersistent;
+          extra.appIcons = state.appIcons;
+          extra.appGrantsAvailable = state.available;
+          extra.appGrantsError = state.error ?? null;
+          extra.appIconsError = state.iconError ?? null;
         } catch { /* best-effort */ }
       }
       return extra;
@@ -600,7 +601,7 @@ export function apply(ctx, config = {}) {
     notes,
     recipes,
     dataDir,
-    stateCache: sessionStates,
+    stateCache: registry.stateCache,
     audit,
   });
 
@@ -668,11 +669,10 @@ export function apply(ctx, config = {}) {
     // Bridge official CUA kernel lifecycle events -> 御屏 desktop overlay.
     const offEvents = [];
     let inflightOps = 0;
-    let currentSessionId = null;
     let settleAfterInflight = false;
     const settleIfIdle = (fromTurnBoundary = false) => {
       if (fromTurnBoundary) settleAfterInflight = true;
-      if (activeTurns.size !== 0 || inflightOps !== 0 || !settleAfterInflight) return;
+      if (registry.activeTurns.size !== 0 || inflightOps !== 0 || !settleAfterInflight) return;
       settleAfterInflight = false;
       if (store.running !== true) return;
       disarmIdle();
@@ -688,41 +688,13 @@ export function apply(ctx, config = {}) {
           ?? event?.sessionId
           ?? '',
     );
-    const showSessionTarget = (sid) => {
-      const target = sessionTargets.get(sid);
-      if (target) store.setTarget(target);
-    };
     if (typeof ctx.on === 'function') {
       const offSubmit = ctx.on('cua/operation-submit', (ev) => {
         const method = String(ev?.method ?? '');
         const target = ev?.target;
-        const rawSid = ev?.sessionId;
-        const sid = String(rawSid ?? '__global__');
-        if (rawSid) activeAgents.add(rawSid);
-        let sessionTarget = sessionTargets.get(sid) ?? { windowId: '', hwnd: 0, appName: '', title: '' };
-        if (target?.windowId !== undefined && target.windowId !== '') {
-          const hwnd = Number(target.windowId);
-          sessionTarget = {
-            windowId: String(target.windowId),
-            hwnd: Number.isFinite(hwnd) ? hwnd : 0,
-            appName: String(target.appName ?? sessionTarget.appName ?? ''),
-            title: String(target.appName ?? sessionTarget.title ?? ''),
-          };
-          sessionTargets.set(sid, sessionTarget);
-          currentSessionId = sid;
-          store.setTarget(sessionTarget);
-        } else if (target?.appName) {
-          sessionTarget = {
-            ...sessionTarget,
-            appName: String(target.appName),
-            title: String(target.appName),
-          };
-          sessionTargets.set(sid, sessionTarget);
-          if (currentSessionId === null || currentSessionId === sid) {
-            currentSessionId = sid;
-            store.setTarget(sessionTarget);
-          }
-        }
+        // Target bookkeeping, active-agent tracking and "who is current" all live in the registry;
+        // the store is updated at the exact same moments as before via the injected setTarget.
+        const { sid, sessionTarget } = registry.beginOperation({ rawSid: ev?.sessionId, target });
         touchIdle();
         const isObserve = OBSERVE_METHODS.has(method);
         if (!isObserve) vision.invalidateCache(target?.windowId);
@@ -736,19 +708,7 @@ export function apply(ctx, config = {}) {
           store.busy = true;
           activity.claim();
           Promise.resolve(ev?.finished).then((res) => {
-            if (res && typeof res === 'object' && res.windowId) {
-              const hwnd = Number(res.windowId);
-              const previous = sessionTargets.get(sid) ?? sessionTarget;
-              const nextTarget = {
-                ...previous,
-                windowId: String(res.windowId),
-                hwnd: Number.isFinite(hwnd) ? hwnd : 0,
-                appName: String(target?.appName ?? previous.appName ?? ''),
-                title: String(target?.appName ?? previous.title ?? ''),
-              };
-              sessionTargets.set(sid, nextTarget);
-              if (currentSessionId === sid) store.setTarget(nextTarget);
-            }
+            registry.recordOperationResult(sid, target, res, sessionTarget);
           }).catch(() => {}).finally(() => {
             inflightOps = Math.max(0, inflightOps - 1);
             if (inflightOps === 0) {
@@ -767,20 +727,13 @@ export function apply(ctx, config = {}) {
         const sid = sessionIdFrom(_session, event);
         if (sid === '') return;
         if (type === 'turn/start') {
-          activeTurns.add(sid);
-          if (currentSessionId === null && sessionTargets.has(sid)) {
-            currentSessionId = sid;
-            showSessionTarget(sid);
-          }
+          const shown = registry.startTurn(sid);
+          if (shown) store.setTarget(shown);
           if (activity.active && activity.phase === 'holding') void activity.resume();
         }
         if (type === 'turn/end') {
-          activeTurns.delete(sid);
-          if (currentSessionId === sid) {
-            const nextSid = [...activeTurns].reverse().find((id) => sessionTargets.has(id));
-            currentSessionId = nextSid ?? null;
-            if (nextSid) showSessionTarget(nextSid);
-          }
+          const shown = registry.endTurn(sid);
+          if (shown) store.setTarget(shown);
           settleIfIdle(true);
         }
       });
@@ -789,16 +742,10 @@ export function apply(ctx, config = {}) {
       const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
         if (agent) {
           const sid = String(agent.id ?? '');
-          activeAgents.delete(sid);
-          clearSessionApprovals(agent);
-          sessionStates.delete(sid);
-          sessionTargets.delete(sid);
-          activeTurns.delete(sid);
-          if (currentSessionId === sid) {
-            const nextSid = [...activeTurns].reverse().find((id) => sessionTargets.has(id));
-            currentSessionId = nextSid ?? null;
-            if (nextSid) showSessionTarget(nextSid);
-          }
+          // clearSessionApprovals runs at the same point as before: right after the agent leaves
+          // activeAgents and before its snapshots/targets/turns are deleted.
+          const shown = registry.disposeAgent(sid, { beforeForget: () => clearSessionApprovals(agent) });
+          if (shown) store.setTarget(shown);
           settleIfIdle(true);
         }
       });
@@ -818,7 +765,7 @@ export function apply(ctx, config = {}) {
             triggerHalt();
             disarmIdle();
             void activity.end({ reason: '用户按下 Esc' });
-            logger('检测到 Esc：已中止在途操控并锁定，直到你点击“恢复操控”', 'warn');
+            logger('检测到 Esc：已中止本轮操控', 'warn');
           }
         })
         .catch(() => {})

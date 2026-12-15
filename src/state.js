@@ -144,26 +144,35 @@ export class Store {
     return true;
   }
 
+  // Single source for the session-level fields shared by `snapshot().session` and `summary()`.
+  // Keeping one builder prevents the two views from drifting apart (e.g. the missing `winAnim`).
+  #sessionView() {
+    return {
+      running: this.running === true,
+      busy: this.busy === true,
+      killed: this.killed,
+      readOnly: this.readOnly === true,
+      customKeywords: [...this.customKeywords],
+      customApps: [...this.customApps],
+      indicatorScreens: this.indicatorScreens,
+      pointerMode: this.pointerMode,
+      theme: this.themeId,
+      style: this.styleId,
+      ring: this.ringOn === true,
+      pill: this.pillOn === true,
+      mist: this.mistOn === true,
+      captureExclude: this.captureExclude === true,
+      livePreview: this.livePreview === true,
+      winAnim: this.winAnimOn === true,
+      target: this.#targetView(),
+    };
+  }
+
   snapshot(policy) {
     const c = this.counters;
     return {
       session: {
-        busy: this.busy === true,
-        running: this.running === true,
-        killed: this.killed,
-        readOnly: this.readOnly === true,
-        customKeywords: [...this.customKeywords],
-        customApps: [...this.customApps],
-        indicatorScreens: this.indicatorScreens,
-        pointerMode: this.pointerMode,
-        theme: this.themeId,
-        style: this.styleId,
-        ring: this.ringOn === true,
-        pill: this.pillOn === true,
-        mist: this.mistOn === true,
-        captureExclude: this.captureExclude === true,
-        livePreview: this.livePreview === true,
-        target: this.#targetView(),
+        ...this.#sessionView(),
         policy,
         stats: {
           stepsRun: c.stepsRun,
@@ -186,23 +195,7 @@ export class Store {
   summary() {
     const last = this.steps[this.steps.length - 1] ?? null;
     return {
-      running: this.running === true,
-      busy: this.busy === true,
-      killed: this.killed,
-      readOnly: this.readOnly === true,
-      customKeywords: [...this.customKeywords],
-      customApps: [...this.customApps],
-      indicatorScreens: this.indicatorScreens,
-      pointerMode: this.pointerMode,
-      theme: this.themeId,
-      style: this.styleId,
-      ring: this.ringOn === true,
-      pill: this.pillOn === true,
-      mist: this.mistOn === true,
-      captureExclude: this.captureExclude === true,
-      livePreview: this.livePreview === true,
-      winAnim: this.winAnimOn === true,
-      target: this.#targetView(),
+      ...this.#sessionView(),
       steps: this.counters.stepsRun,
       lastStep: last === null ? null : { label: last.label ?? '', status: last.status ?? '' },
       log: this.log.slice(-3).map((l) => ({ at: new Date(l.at).toISOString().slice(11, 19), level: l.level, text: l.text })),

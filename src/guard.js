@@ -287,7 +287,7 @@ export function clearSessionApprovals(agentOrId) {
 
 /**
  * Ask the user to confirm a high-risk CUA operation via `ctx.get('userQuestions')`,
- * and enforce `readOnly` observation mode and the Esc/panel halt latch at the dispatch choke point.
+ * and enforce `readOnly` observation mode and the short Esc/panel stop latch at the dispatch choke point.
  * Returns true if allowed; throws a coded Error if refused/blocked.
  */
 export async function confirmHighRisk(ctx, request, {
@@ -295,7 +295,6 @@ export async function confirmHighRisk(ctx, request, {
   signal,
   logger,
   readOnly = false,
-  halted = false,
   haltUntil = 0,
   customKeywords = [],
   customApps = [],
@@ -315,8 +314,8 @@ export async function confirmHighRisk(ctx, request, {
     err.code = 'READ_ONLY_MODE';
     throw err;
   }
-  if ((halted === true || haltUntil > Date.now()) && !isObserve) {
-    const msg = `电脑操控处于急停锁定，已拦截桌面操作「${method}」。请等待用户在插件面板点击“恢复操控”后再试。`;
+  if (haltUntil > Date.now() && !isObserve) {
+    const msg = `用户刚按下 Esc / 终止控制，已拦截正在排队的桌面操作「${method}」。请等待用户下一条指令。`;
     logger?.(msg, 'warn');
     const err = new Error(`HALTED_BY_USER: ${msg}`);
     err.code = 'HALTED_BY_USER';

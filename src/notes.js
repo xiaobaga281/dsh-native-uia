@@ -1,14 +1,13 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { containsSensitiveText } from './redaction.js';
+import { slugOf as slugify, NOTE_SLUG_MAX_LEN } from './slug.js';
 
 const MAX_NOTES_PER_APP = 12;
 const MAX_NOTE_LEN = 240;
 
-function slugOf(app) {
-  const clean = String(app ?? '').trim().toLowerCase().replace(/\.exe$/i, '').replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '_').replace(/^_+|_+$/g, '');
-  return clean.slice(0, 64);
-}
+/** Notes keep their historical 64-char clamp and drop a trailing `.exe` before sanitizing. */
+const slugOf = (app) => slugify(app, { stripExe: true, maxLength: NOTE_SLUG_MAX_LEN });
 
 function sanitizeNote(text) {
   return String(text ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_LEN);

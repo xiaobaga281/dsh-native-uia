@@ -55,7 +55,7 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   add('实时预览可用', prefs?.gpuCastAvailable?.() === true, 'app-cast（可选）', true);
   add('窗口动效可用', prefs?.winAnimAvailable?.() === true, 'cua-animations（可选）', true);
   add('当前模式', true, store?.readOnly === true ? '只读观察（仅观察）' : '完整操控（受守卫约束）');
-  add('急停状态', true, store?.killed === true ? '已锁定，需点击恢复操控' : '正常');
+  add('急停状态', true, store?.killed === true ? '已中止本轮操控' : '正常');
 
   const failed = checks.filter((item) => !item.ok && !item.optional);
   const warnings = checks.filter((item) => !item.ok && item.optional);

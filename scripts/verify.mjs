@@ -17,14 +17,16 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { Dashboard, listenDashboardWithRetry } from '../src/dashboard.js';
 import { POLICY } from '../src/guard.js';
 import { Store } from '../src/state.js';
+import { readAppGrants, invalidateAppIconCache } from '../src/application-grants.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const failures = [];
@@ -51,6 +53,34 @@ function walkFiles(dir, ext) {
     else if (full.endsWith(ext)) out.push(full);
   }
   return out;
+}
+
+let toolsImportSeq = 0;
+
+/**
+ * Import src/yuping-tools.js with `@deepseek-ai/dsh-tools` stubbed (the same shim the system
+ * prompt check below uses). Dynamic import keeps verify.mjs loadable without installed host deps.
+ */
+async function withToolsModule(fn) {
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@deepseek-ai/dsh-tools') return { shortCircuit: true, url: 'dsh-stub://tools' };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'dsh-stub://tools') {
+        return { shortCircuit: true, format: 'module', source: 'export function defineTool(def) { return def; }' };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    toolsImportSeq += 1;
+    const mod = await import(`../src/yuping-tools.js?verify=${toolsImportSeq}-${Date.now()}`);
+    return await fn(mod);
+  } finally {
+    hook.deregister();
+  }
 }
 
 console.log('=== 御屏 · dsh-native-uia 验收闸门 ===\n');
@@ -196,7 +226,7 @@ await check('client/client.js 仅 require("react")，主面板与组件行面板
   assert(src.includes('function CapsulePreview'), 'missing 1:1 CapsulePreview');
   assert(src.includes('revoke_grant'), 'missing official cuaAccess grant revocation UI in client.js');
   assert(src.includes('delete_recipe') && src.includes('save_recipe') && src.includes('import_recipes') && src.includes('delete_note') && src.includes('save_note'), 'missing full notes & recipes management UI in client.js');
-  assert(src.includes('read_only') && src.includes('custom_guard') && src.includes('resume'), 'missing runtime readOnly/customGuard/resume controls in client.js');
+  assert(src.includes('read_only') && src.includes('custom_guard') && src.includes("kind: 'kill'"), 'missing runtime readOnly/customGuard/stop controls in client.js');
   assert(!src.includes('元素动作投递'), 'stale legacy mode label left in client.js');
   const iLook = src.indexOf("'外观'");
   const iBehave = src.indexOf("'行为'");
@@ -336,6 +366,119 @@ await check('Dashboard 回环服务：/api/summary、Origin/令牌校验、外�
   }
 });
 
+// 7a. The detail page polls one endpoint from two panels: base fields always, notes/recipes on demand.
+await check('/api/summary 按需返回：include 白名单、默认轻量且 notesCount/recipesCount 常驻', async () => {
+  const store = new Store();
+  store.running = true;
+  const received = [];
+  const dash = new Dashboard({
+    host: '127.0.0.1',
+    port: 0,
+    store,
+    policy: POLICY,
+    token: 'test-token-0123456789abcdef',
+    config: () => ({ host: '127.0.0.1', port: 0 }),
+    summaryExtra: async (include) => {
+      assert.equal(include instanceof Set, true, 'summaryExtra must receive the parsed include Set');
+      received.push([...include].sort());
+      const notes = [{ app: 'Notepad', slug: 'Notepad', notes: ['demo'] }];
+      const recipes = [{ name: 'demo', slug: 'demo', code: 'return 1;', params: [], useCount: 0, lastUsedAt: 0, updatedAt: '2026-01-01T00:00:00.000Z' }];
+      return {
+        notesCount: 1,
+        recipesCount: 1,
+        visionStatus: { ok: true },
+        appGrants: [],
+        ...(include.has('notes') ? { notes } : {}),
+        ...(include.has('recipes') ? { recipes } : {}),
+      };
+    },
+    commands: { async action() { return { ok: true }; } },
+  });
+  const base = await dash.listen();
+  try {
+    const read = async (path) => {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 200, `${path} must answer 200`);
+      assert.equal(res.headers.get('cache-control'), 'no-store', 'summary must stay no-store');
+      return res.json();
+    };
+
+    const plain = await read('/api/summary');
+    assert.deepEqual(received.at(-1), [], '默认请求必须把空集合传给 summaryExtra');
+    assert.equal(plain.notesCount, 1, 'notesCount 必须始终返回');
+    assert.equal(plain.recipesCount, 1, 'recipesCount 必须始终返回');
+    assert.equal('notes' in plain, false, '默认响应不得包含 notes');
+    assert.equal('recipes' in plain, false, '默认响应不得包含 recipes');
+
+    const notesOnly = await read('/api/summary?include=notes');
+    assert.deepEqual(received.at(-1), ['notes']);
+    assert.equal(Array.isArray(notesOnly.notes), true, 'include=notes 必须返回 notes');
+    assert.equal('recipes' in notesOnly, false, 'include=notes 不得顺带返回 recipes');
+
+    const both = await read('/api/summary?include=notes,recipes');
+    assert.deepEqual(received.at(-1), ['notes', 'recipes']);
+    assert.equal(Array.isArray(both.notes) && Array.isArray(both.recipes), true, '完整请求必须返回两段载荷');
+    assert.equal(both.notesCount, 1);
+    assert.equal(both.recipesCount, 1);
+
+    // Repeated params, mixed case and surrounding whitespace collapse into the same whitelist set.
+    const repeated = await read('/api/summary?include=Recipes&include=%20NOTES%20');
+    assert.deepEqual(received.at(-1), ['notes', 'recipes'], '重复参数/大小写/空白都必须规范化');
+    assert.equal(Array.isArray(repeated.notes) && Array.isArray(repeated.recipes), true);
+
+    // Unknown keys are ignored instead of leaking into summaryExtra.
+    const unknown = await read('/api/summary?include=unknown,notesCount');
+    assert.deepEqual(received.at(-1), [], '未知 include 键必须被忽略');
+    assert.equal('notes' in unknown, false);
+    assert.equal('recipes' in unknown, false);
+
+    // An empty value behaves like no request at all.
+    const empty = await read('/api/summary?include=');
+    assert.deepEqual(received.at(-1), []);
+    assert.equal('notes' in empty, false);
+  } finally {
+    await dash.close();
+  }
+
+  // Legacy zero-argument summaryExtra mocks must not break because one more argument is passed.
+  const legacyStore = new Store();
+  const legacy = new Dashboard({
+    host: '127.0.0.1',
+    port: 0,
+    store: legacyStore,
+    policy: POLICY,
+    config: () => ({}),
+    summaryExtra: async () => ({ gpuCastAvailable: true }),
+    commands: { async action() { return { ok: true }; } },
+  });
+  const legacyBase = await legacy.listen();
+  try {
+    const res = await fetch(`${legacyBase}/api/summary?include=notes,recipes`);
+    assert.equal(res.status, 200, '无参 summaryExtra 在带 include 请求下仍须 200');
+    const body = await res.json();
+    assert.equal(body.gpuCastAvailable, true, '无参 summaryExtra 的返回值仍须合并');
+  } finally {
+    await legacy.close();
+  }
+
+  const dashSrc = readFileSync(join(ROOT, 'src/dashboard.js'), 'utf8');
+  assert(dashSrc.includes("const SUMMARY_INCLUDE_KEYS = ['notes', 'recipes']"), 'dashboard 必须声明 include 白名单');
+  assert(dashSrc.includes('await this.summaryExtra(include)'), 'dashboard 必须把解析后的集合传给 summaryExtra');
+
+  // The plugin's own summaryExtra must keep the heavy payload opt-in without changing its shape,
+  // caps (20 app notes / 30 recipes) or the 16 000-character recipe-code truncation.
+  const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
+  const extraAt = indexSrc.indexOf('summaryExtra: async (include = new Set()) =>');
+  assert(extraAt > 0, 'src/index.js summaryExtra 必须接受 include 集合');
+  const extraBody = indexSrc.slice(extraAt, indexSrc.indexOf('\n    },\n', extraAt));
+  assert(extraBody.includes("wanted.has('notes')") && extraBody.includes("wanted.has('recipes')"), 'notes/recipes 必须分别按 include 挂载');
+  assert(extraBody.includes('notesCount') && extraBody.includes('recipesCount'), 'notesCount/recipesCount 必须始终返回');
+  assert(extraBody.includes('allNotes.slice(0, 20)'), 'notes 上限必须保持 20 个应用');
+  assert(extraBody.includes('allRecipes.slice(0, 30)'), 'recipes 上限必须保持 30 条');
+  assert(extraBody.includes('code: r.code.slice(0, 16000)'), '配方代码截断必须保持 16000');
+  assert(extraBody.includes('appGrants') && extraBody.includes('appIcons') && extraBody.includes('auditTail'), '基础字段必须仍然常驻');
+});
+
 await check('Dashboard 端口短暂占用后自动重试（DSH 快速重启场景）', async () => {
   const { createServer } = await import('node:http');
   const blocker = createServer((_req, res) => { res.statusCode = 503; res.end('busy'); });
@@ -395,9 +538,529 @@ await check('工具面与治理契约：computer_find / computer_wait / 配方�
   const clientSrc = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
   assert(clientSrc.includes('环境自检'), 'missing doctor button in client');
   assert(clientSrc.includes('最近操作审计'), 'missing audit tail section in client');
+  assert(clientSrc.includes('已保存的应用权限'), 'missing saved application permissions section in client');
+  assert(clientSrc.includes('暂无已保存的应用权限'), 'missing empty state for saved application permissions in client');
+  const grantsSrc = readFileSync(join(ROOT, 'src/application-grants.js'), 'utf8');
+  assert(grantsSrc.includes('readAppGrants'), 'missing cuaAccess grant reader');
   const recipesSrc = readFileSync(join(ROOT, 'src/recipes.js'), 'utf8');
   assert(recipesSrc.includes("mode === 'json'") && recipesSrc.includes("mode === 'str'"), 'missing safe template modes');
   assert(recipesSrc.includes('rollback('), 'missing recipe rollback');
+});
+
+await check('computer_find 缓存口径：fresh 参数、1440 对齐与命中年龄提示（含无 ageMs 兼容）', async () => {
+  const src = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  assert(src.includes("fresh: { type: 'boolean'"), 'computer_find must declare the optional fresh boolean parameter');
+  await withToolsModule(async ({ findCaptureOptions, cacheHintFromResult, FIND_MAX_DIM, registerYupingTools }) => {
+    assert.equal(FIND_MAX_DIM, 1440, 'computer_find maxDim must align with sparse-UIA auto OCR (1440)');
+    assert.deepEqual(findCaptureOptions(undefined), { maxDim: 1440, useCache: true });
+    assert.deepEqual(findCaptureOptions(false), { maxDim: 1440, useCache: true });
+    assert.deepEqual(findCaptureOptions('false'), { maxDim: 1440, useCache: true });
+    assert.deepEqual(findCaptureOptions(true), { maxDim: 1440, useCache: false });
+    assert.deepEqual(findCaptureOptions('true'), { maxDim: 1440, useCache: false });
+    const hit = cacheHintFromResult({ cached: true, ageMs: 321 });
+    assert(hit.includes('缓存命中') && hit.includes('数据年龄约 321 ms'), `cache hint should include age: ${hit}`);
+    const noAge = cacheHintFromResult({ cached: true });
+    assert(noAge.includes('缓存命中') && !noAge.includes('NaN') && !noAge.includes('undefined'), `cache hint without ageMs must stay clean: ${noAge}`);
+    const miss = cacheHintFromResult({ cached: false, ageMs: 0 });
+    assert(!miss.includes('缓存命中'), `a miss must not be reported as a cache hit: ${miss}`);
+    assert(cacheHintFromResult(undefined).includes('未命中'), 'a result without a cached flag is treated as a miss');
+
+    // Behavioral: call the registered computer_find tool against a mocked VisionDaemon.
+    const defs = {};
+    const findCalls = [];
+    const cap = { method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: 'png', ms: 2 };
+    const ocr = { ok: true, lines: [{ text: 'Hello', x: 10, y: 10, w: 60, h: 20, cx: 40, cy: 20 }], ms: 3 };
+    const mockVision = {
+      captureAndOcr: async (hwnd, opts) => {
+        findCalls.push({ hwnd, opts });
+        return opts.useCache === true
+          ? { ok: true, cap, ocr, cached: true, ageMs: 123 }
+          : { ok: true, cap, ocr, cached: false, ageMs: 0 };
+      },
+    };
+    const mockCtx = {
+      get: (name) => (name === 'cuaAccess'
+        ? {
+          authorizeWindowRead: async (sid, handle, windowId) => (
+            sid === 's1' && handle === 'h' && windowId === '42' ? { id: 'app', name: 'Notepad' } : undefined
+          ),
+        }
+        : undefined),
+      tools: { register: (def) => { defs[def.name] = def; return () => {}; } },
+    };
+    const dataDir = mkdtempSync(join(tmpdir(), 'yuping-verify-find-'));
+    const dispose = registerYupingTools(mockCtx, { vision: mockVision, store: { step: () => {} }, dataDir });
+    try {
+      assert.equal(defs.computer_find.parameters.fresh?.type, 'boolean', 'fresh parameter missing from registered tool');
+      const execution = { agent: { id: 's1' } };
+      const first = await defs.computer_find.execute({ appHandle: 'h', windowId: '42', query: 'Hello' }, execution);
+      assert.equal(findCalls.length, 1);
+      assert.equal(findCalls[0].opts.maxDim, 1440, 'default find capture must use maxDim 1440');
+      assert.equal(findCalls[0].opts.useCache, true, 'default find must reuse the VisionDaemon short-TTL cache');
+      assert(first.includes('缓存命中') && first.includes('数据年龄约 123 ms'), `default find output must report the cache hit and age: ${first}`);
+      const second = await defs.computer_find.execute({ appHandle: 'h', windowId: '42', query: 'Hello', fresh: true }, execution);
+      assert.equal(findCalls.length, 2);
+      assert.equal(findCalls[1].opts.maxDim, 1440);
+      assert.equal(findCalls[1].opts.useCache, false, 'fresh:true must force useCache:false');
+      assert(!second.includes('缓存命中') && second.includes('未命中'), `fresh find must not claim a cache hit: ${second}`);
+      assert(second.includes('Hello'), 'fresh find must still return OCR matches');
+    } finally {
+      dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+await check('等待链路辅助函数：可中止 sleep 清理监听、剩余预算钳制与 pollMs 边界', async () => {
+  const src = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  assert(src.includes('pollMs: { ...INT'), 'computer_parse must declare pollMs');
+  assert(!src.includes('setTimeout(r, 400)'), 'legacy fixed 400ms waitText poll must be gone');
+  await withToolsModule(async ({ sleepAbortable, clampRoundTimeoutMs, waitSleepMs, pollIntervalMs, WAIT_CANCELLED_TEXT }) => {
+    assert(WAIT_CANCELLED_TEXT.includes('取消'), 'cancellation message must be explicit');
+    // Real AbortController: abort interrupts a long sleep promptly and an aborted signal never waits.
+    const controller = new AbortController();
+    let t0 = Date.now();
+    const pending = sleepAbortable(5000, controller.signal);
+    setTimeout(() => controller.abort(), 30);
+    await pending;
+    assert(Date.now() - t0 < 1500, 'abort must interrupt sleep promptly');
+    t0 = Date.now();
+    await sleepAbortable(5000, controller.signal);
+    assert(Date.now() - t0 < 100, 'an already-aborted signal must resolve immediately');
+    // Listener cleanup on both the timeout and abort paths (counting fake signal).
+    const makeSignal = () => {
+      const listeners = new Set();
+      return {
+        aborted: false,
+        listeners,
+        addEventListener(type, fn) { if (type === 'abort') listeners.add(fn); },
+        removeEventListener(type, fn) { if (type === 'abort') listeners.delete(fn); },
+        fire() { this.aborted = true; for (const fn of [...listeners]) fn(); },
+      };
+    };
+    const timed = makeSignal();
+    t0 = Date.now();
+    await sleepAbortable(10, timed);
+    assert.equal(timed.listeners.size, 0, 'timeout path must remove the abort listener');
+    assert(Date.now() - t0 >= 5, 'sleep without abort must still wait for its delay');
+    const aborted = makeSignal();
+    const p = sleepAbortable(5000, aborted);
+    aborted.fire();
+    await p;
+    assert.equal(aborted.listeners.size, 0, 'abort path must remove the abort listener');
+    // Deadline clamps: min(remaining, default), at least a 200ms positive floor, 0 when exhausted.
+    assert.equal(clampRoundTimeoutMs(500, 8000), 500);
+    assert.equal(clampRoundTimeoutMs(20000, 8000), 8000);
+    assert.equal(clampRoundTimeoutMs(500, 15000), 500);
+    assert.equal(clampRoundTimeoutMs(50, 8000), 200, 'tiny remaining budgets get the 200ms positive floor');
+    assert.equal(clampRoundTimeoutMs(0, 8000), 0);
+    assert.equal(clampRoundTimeoutMs(-10, 8000), 0);
+    assert.equal(waitSleepMs(350, 1000), 350);
+    assert.equal(waitSleepMs(350, 120), 120);
+    assert.equal(waitSleepMs(350, 0), 0);
+    assert.equal(pollIntervalMs(undefined), 250);
+    assert.equal(pollIntervalMs(100), 100);
+    assert.equal(pollIntervalMs(1), 100);
+    assert.equal(pollIntervalMs(999999), 2000);
+    assert.equal(pollIntervalMs('bogus'), 250);
+    assert.equal(pollIntervalMs(333.6), 334);
+    // The polling shell now lives once in src/vision-wait.js; the same loop contracts (abort
+    // check, remaining-budget math, clamped round timeouts, interruptible sleep) must hold there.
+    const waitSrc = readFileSync(join(ROOT, 'src/vision-wait.js'), 'utf8');
+    for (const needle of [
+      'if (signal?.aborted) return WAIT_CANCELLED_TEXT;',
+      'const remaining = budgetMs - (Date.now() - started);',
+      'const captureTimeoutMs = clampRoundTimeoutMs(remaining, captureCapMs);',
+      'const ocrTimeoutMs = clampRoundTimeoutMs(remaining, ocrCapMs);',
+      'await sleepAbortable(waitSleepMs(intervalMs, budgetMs - (Date.now() - started)), signal);',
+    ]) assert(waitSrc.includes(needle), `missing shared wait-loop contract: ${needle}`);
+  });
+});
+
+await check('工具行为：等待可中止、轮询超时钳制、成功/命中后失效缓存与 pollMs 轮询', async () => {
+  await withToolsModule(async ({ registerYupingTools, WAIT_CANCELLED_TEXT }) => {
+    const defs = {};
+    const captureCalls = [];
+    const ocrCalls = [];
+    const invalidated = [];
+    let frames = ['same'];
+    let lineQueue = [[{ text: 'Loading', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }]];
+    const vision = {
+      captureWindow: async (hwnd, opts) => {
+        captureCalls.push({ hwnd, ...opts });
+        const pngBase64 = frames.length > 1 ? frames.shift() : frames[0];
+        return { ok: true, method: 'wgc', width: 1000, height: 500, imageWidth: 1000, imageHeight: 500, pngBase64, ms: 1 };
+      },
+      ocrBase64: async (png, opts) => {
+        ocrCalls.push({ png, ...opts });
+        const lines = lineQueue.length > 1 ? lineQueue.shift() : lineQueue[0];
+        return { ok: true, lines, ms: 1 };
+      },
+      invalidateCache: (hwnd) => { invalidated.push(hwnd); },
+    };
+    const mockCtx = {
+      get: (name) => (name === 'cuaAccess'
+        ? {
+          authorizeWindowRead: async (sid, handle, windowId) => (
+            sid === 's1' && handle === 'h' && windowId === '42' ? { id: 'app', name: 'Notepad' } : undefined
+          ),
+        }
+        : undefined),
+      tools: { register: (def) => { defs[def.name] = def; return () => {}; } },
+    };
+    const dataDir = mkdtempSync(join(tmpdir(), 'yuping-verify-wait-'));
+    const dispose = registerYupingTools(mockCtx, { vision, store: { step: () => {} }, dataDir });
+    const reset = () => {
+      captureCalls.length = 0;
+      ocrCalls.length = 0;
+      invalidated.length = 0;
+    };
+    try {
+      const execution = { agent: { id: 's1' } };
+      // 1) until=changed success invalidates the cached OCR frame and clamps capture timeouts.
+      reset();
+      frames = ['frame-a', 'frame-b'];
+      let t0 = Date.now();
+      const changed = await defs.computer_wait.execute({
+        appHandle: 'h', windowId: '42', until: 'changed', timeoutMs: 500, intervalMs: 100,
+      }, execution);
+      assert(changed.includes('画面已发生变化'), `changed wait must succeed: ${changed}`);
+      assert.deepEqual(invalidated, [42], 'changed success must invalidate the cached frame for this hwnd');
+      assert.equal(captureCalls.length, 2, 'changed wait should capture the baseline then the changed frame');
+      for (const call of captureCalls) {
+        assert(call.timeoutMs <= 500 && call.timeoutMs >= 200, `capture timeout must be clamped to the remaining budget: ${call.timeoutMs}`);
+      }
+      assert(Date.now() - t0 < 1500, 'a 500ms changed wait must not be stretched by defaults');
+
+      // 2) until=text success invalidates cache and clamps both capture and OCR timeouts.
+      reset();
+      frames = ['frame-text'];
+      lineQueue = [[{ text: 'Done', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }]];
+      const found = await defs.computer_wait.execute({
+        appHandle: 'h', windowId: '42', until: 'text', text: 'Done', timeoutMs: 500, intervalMs: 100,
+      }, execution);
+      assert(found.includes('已检测到文字 "Done"'), `text wait must succeed: ${found}`);
+      assert.deepEqual(invalidated, [42], 'text wait success must invalidate the cached frame');
+      assert(captureCalls.length === 1 && captureCalls[0].timeoutMs <= 500 && captureCalls[0].timeoutMs >= 200, 'text wait capture timeout clamp');
+      assert(ocrCalls.length === 1 && ocrCalls[0].timeoutMs <= 500 && ocrCalls[0].timeoutMs >= 200, 'text wait OCR timeout clamp');
+
+      // 3) AbortSignal interrupts computer_wait while sleeping (no timeout/success misreport, no cache invalidation).
+      reset();
+      frames = ['static'];
+      lineQueue = [[{ text: 'Loading', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }]];
+      const waitAbort = new AbortController();
+      setTimeout(() => waitAbort.abort(), 80);
+      t0 = Date.now();
+      const cancelledWait = await defs.computer_wait.execute({
+        appHandle: 'h', windowId: '42', until: 'text', text: 'Never', timeoutMs: 5000, intervalMs: 1000,
+      }, { ...execution, signal: waitAbort.signal });
+      const abortMs = Date.now() - t0;
+      assert(cancelledWait.includes(WAIT_CANCELLED_TEXT), `aborted wait must report cancellation: ${cancelledWait}`);
+      assert(!cancelledWait.includes('超时') && !cancelledWait.includes('已检测到'), 'aborted wait must not be reported as timeout or success');
+      assert(abortMs < 2000, `abort must interrupt the wait promptly, took ${abortMs}ms`);
+      assert.deepEqual(invalidated, [], 'a cancelled wait must not invalidate the cache as if it succeeded');
+      const callsAfterAbort = captureCalls.length;
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(captureCalls.length, callsAfterAbort, 'no further captures may happen after abort');
+
+      // 4) computer_parse(waitText): pollMs replaces the old fixed 400ms interval and hit invalidates cache.
+      reset();
+      frames = ['round-1', 'round-2'];
+      lineQueue = [
+        [{ text: 'Loading', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }],
+        [{ text: 'Target', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }],
+      ];
+      t0 = Date.now();
+      const parsed = await defs.computer_parse.execute({
+        appHandle: 'h', windowId: '42', waitText: 'Target', waitTimeoutMs: 2500, pollMs: 100,
+      }, execution);
+      const pollElapsed = Date.now() - t0;
+      assert(parsed.includes('已检测到文字 "Target"'), `waitText must hit: ${parsed}`);
+      assert(pollElapsed >= 85, `waitText should honour pollMs=100 (slept ${pollElapsed}ms)`);
+      assert(pollElapsed < 350, `waitText pollMs=100 must not use the legacy 400ms interval (took ${pollElapsed}ms)`);
+      assert.deepEqual(invalidated, [42], 'waitText hit must invalidate the cached frame');
+
+      // 5) computer_parse(waitText) abort mid-sleep.
+      reset();
+      frames = ['static'];
+      lineQueue = [[{ text: 'Loading', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }]];
+      const parseAbort = new AbortController();
+      setTimeout(() => parseAbort.abort(), 80);
+      t0 = Date.now();
+      const cancelledParse = await defs.computer_parse.execute({
+        appHandle: 'h', windowId: '42', waitText: 'Never', waitTimeoutMs: 5000,
+      }, { ...execution, signal: parseAbort.signal });
+      assert(cancelledParse.includes(WAIT_CANCELLED_TEXT), `aborted waitText must report cancellation: ${cancelledParse}`);
+      assert(!cancelledParse.includes('等待超时'), 'aborted waitText must not be reported as timeout');
+      assert(Date.now() - t0 < 2000, 'abort must interrupt waitText polling promptly');
+      assert.deepEqual(invalidated, [], 'a cancelled waitText must not invalidate the cache');
+
+      // 6) computer_parse(waitText) honours its overall deadline (existing timeout output) with clamped rounds.
+      reset();
+      frames = ['static'];
+      lineQueue = [[{ text: 'Loading', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }]];
+      t0 = Date.now();
+      const timedOut = await defs.computer_parse.execute({
+        appHandle: 'h', windowId: '42', waitText: 'Never', waitTimeoutMs: 500, pollMs: 100,
+      }, execution);
+      const timeoutElapsed = Date.now() - t0;
+      assert(timedOut.includes('等待超时'), `waitText must time out with the existing message: ${timedOut}`);
+      assert(timeoutElapsed < 1800, `a 500ms waitText timeout must stay near its budget (took ${timeoutElapsed}ms)`);
+      for (const call of captureCalls) {
+        assert(call.timeoutMs <= 500 && call.timeoutMs >= 200, `waitText capture timeout must be clamped: ${call.timeoutMs}`);
+      }
+      for (const call of ocrCalls) {
+        assert(call.timeoutMs <= 500 && call.timeoutMs >= 200, `waitText OCR timeout must be clamped: ${call.timeoutMs}`);
+      }
+      assert.deepEqual(invalidated, [], 'a timed-out waitText must not invalidate the cache');
+    } finally {
+      dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});
+
+await check('等待引擎收敛：两工具共用单一 runVisionWait 循环，每轮授权复查、超时钳制与中止行为不变', async () => {
+  const toolsSrc = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  const waitSrc = readFileSync(join(ROOT, 'src/vision-wait.js'), 'utf8');
+  const waitMod = await import('../src/vision-wait.js');
+  // 1) Structure: the shared engine owns the only polling loop and inter-poll sleep; both tools
+  //    delegate to it and yuping-tools re-exports the helper names existing callers rely on.
+  assert(waitSrc.includes('export async function runVisionWait'), 'vision-wait.js must export runVisionWait');
+  for (const decl of ['const WAIT_CANCELLED_TEXT', 'function sleepAbortable', 'function clampRoundTimeoutMs', 'function waitSleepMs', 'function pollIntervalMs']) {
+    assert(waitSrc.includes(`export ${decl}`), `${decl} must live in vision-wait.js`);
+  }
+  assert.equal((waitSrc.match(/await sleepAbortable\(waitSleepMs\(/g) ?? []).length, 1, 'shared engine must own the only polling sleep');
+  assert.equal((toolsSrc.match(/sleepAbortable\(waitSleepMs\(/g) ?? []).length, 0, 'yuping-tools must not duplicate the polling sleep');
+  assert.equal((waitSrc.match(/while \(true\)/g) ?? []).length, 1, 'shared engine must own the single polling loop');
+  assert.equal((toolsSrc.match(/while \(true\)/g) ?? []).length, 0, 'yuping-tools must not keep its own wait loop');
+  assert.equal((toolsSrc.match(/runVisionWait\(/g) ?? []).length, 2, 'computer_parse(waitText) and computer_wait must both delegate to runVisionWait');
+  await withToolsModule(async (mod) => {
+    for (const name of ['sleepAbortable', 'clampRoundTimeoutMs', 'waitSleepMs', 'pollIntervalMs', 'WAIT_CANCELLED_TEXT']) {
+      assert.equal(mod[name], waitMod[name], `yuping-tools must re-export ${name} from vision-wait.js`);
+    }
+  });
+
+  // 2) Behavior with stubs (no native helper): per-round authorize, clamped timeouts, timeout output.
+  {
+    const t0 = Date.now();
+    const rounds = [];
+    let authorizeCalls = 0;
+    const result = await waitMod.runVisionWait({
+      budgetMs: 300,
+      intervalMs: 40,
+      authorize: async () => { authorizeCalls += 1; return { ok: true }; },
+      poll: async ({ captureTimeoutMs, ocrTimeoutMs, remainingMs, attempts }) => {
+        rounds.push({ captureTimeoutMs, ocrTimeoutMs, remainingMs, attempts });
+        return { ok: true };
+      },
+      onStep: () => ({ done: false }),
+      onTimeout: ({ attempts }) => `timeout:${attempts}`,
+    });
+    const elapsed = Date.now() - t0;
+    assert(result.startsWith('timeout:'), `engine must return the tool timeout output: ${result}`);
+    assert(rounds.length >= 2 && authorizeCalls === rounds.length, 'authorize must run once per polling round');
+    assert.deepEqual(rounds.map((r) => r.attempts), rounds.map((_, i) => i + 1), 'attempts must increment once per round');
+    for (const round of rounds) {
+      assert(round.remainingMs <= 300, `every poll must receive the remaining budget: ${round.remainingMs}`);
+      assert(round.captureTimeoutMs <= 300 && round.captureTimeoutMs >= 200, `capture timeout must be clamped to the budget: ${round.captureTimeoutMs}`);
+      assert(round.ocrTimeoutMs <= 300 && round.ocrTimeoutMs >= 200, `OCR timeout must be clamped to the budget: ${round.ocrTimeoutMs}`);
+    }
+    assert(elapsed >= 250 && elapsed < 1500, `engine must respect its overall budget (took ${elapsed}ms)`);
+    assert.equal(result, `timeout:${rounds.length}`, 'timeout output must receive the final attempt count');
+  }
+
+  // 3) Authorization is re-checked each round: a revoked grant ends the wait before any capture.
+  {
+    let authCalls = 0;
+    let polls = 0;
+    const result = await waitMod.runVisionWait({
+      budgetMs: 2000,
+      intervalMs: 10,
+      authorize: async () => (++authCalls === 1 ? { ok: true } : { ok: false, error: 'revoked' }),
+      poll: async () => { polls += 1; return {}; },
+      onStep: () => ({ done: false }),
+      onTimeout: () => 'timeout',
+    });
+    assert.equal(result, 'revoked', 'authorize error must end the wait with its own error text');
+    assert.equal(authCalls, 2, 'authorize must be re-checked every round');
+    assert.equal(polls, 1, 'no capture/OCR round may run after authorization is revoked');
+  }
+
+  // 4) Abort during the inter-poll sleep wins over timeout or success and stops further polling.
+  {
+    const controller = new AbortController();
+    let polls = 0;
+    setTimeout(() => controller.abort(), 40);
+    const t0 = Date.now();
+    const result = await waitMod.runVisionWait({
+      budgetMs: 5000,
+      intervalMs: 5000,
+      signal: controller.signal,
+      authorize: async () => ({ ok: true }),
+      poll: async () => { polls += 1; return {}; },
+      onStep: () => ({ done: false }),
+      onTimeout: () => 'timeout',
+    });
+    assert.equal(result, waitMod.WAIT_CANCELLED_TEXT, 'aborted wait must return the cancellation text');
+    assert.equal(polls, 1, 'abort during sleep must not trigger another poll');
+    assert(Date.now() - t0 < 1500, 'abort must interrupt the inter-poll sleep promptly');
+  }
+
+  // 5) A tool step that reports done returns its value; an abort during that step still cancels.
+  {
+    const done = await waitMod.runVisionWait({
+      budgetMs: 2000,
+      intervalMs: 10,
+      authorize: async () => ({ ok: true }),
+      poll: async () => ({ ok: true }),
+      onStep: () => ({ done: true, value: 'hit' }),
+      onTimeout: () => 'timeout',
+    });
+    assert.equal(done, 'hit', 'onStep done must return its value unchanged');
+    const controller = new AbortController();
+    const aborted = await waitMod.runVisionWait({
+      budgetMs: 2000,
+      intervalMs: 10,
+      signal: controller.signal,
+      authorize: async () => ({ ok: true }),
+      poll: async () => { controller.abort(); return { ok: true }; },
+      onStep: () => { throw new Error('onStep must not run after an aborted poll round'); },
+      onTimeout: () => 'timeout',
+    });
+    assert.equal(aborted, waitMod.WAIT_CANCELLED_TEXT, 'abort landing during the polled round must win over its outcome');
+  }
+});
+
+await check('已保存的应用权限读取：官方 cuaAccess 决策、图标缓存与空状态', async () => {
+  let iconCalls = 0;
+  let appCalls = 0;
+  const mockAccess = {
+    applications: async () => {
+      appCalls += 1;
+      return {
+        allowedApps: [{ id: 'a'.repeat(64), name: 'Notepad', executablePath: 'C:\\Windows\\notepad.exe' }],
+        blockedApps: [{ id: 'b'.repeat(64), name: 'cmd', iconPath: 'C:\\Windows\\System32\\cmd.exe' }],
+        persistentAvailable: true,
+      };
+    },
+    applicationIcons: async () => {
+      iconCalls += 1;
+      return {
+        'C:\\Windows\\notepad.exe': 'data:image/png;base64,AAAA',
+        'C:\\Windows\\System32\\cmd.exe': 'data:image/png;base64,BBBB',
+      };
+    },
+  };
+  const cache = {};
+  const first = await readAppGrants(mockAccess, cache);
+  assert.equal(first.available, true);
+  assert.equal(first.appGrantsPersistent, true);
+  assert.deepEqual(first.appGrants.map((g) => `${g.name}:${g.decision}`), ['Notepad:always_allow', 'cmd:always_deny']);
+  assert.equal(first.appGrants[0].iconTarget, 'C:\\Windows\\notepad.exe');
+  assert.equal(first.appGrants[1].iconTarget, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(Object.keys(first.appIcons).length, 2);
+  assert.equal(iconCalls, 1);
+  const second = await readAppGrants(mockAccess, cache);
+  assert.equal(second.appGrants.length, 2);
+  assert.equal(appCalls, 2, 'decision status is always read fresh');
+  assert.equal(iconCalls, 1, 'icons should reuse the short-lived cache');
+  invalidateAppIconCache(cache);
+  await readAppGrants(mockAccess, cache);
+  assert.equal(iconCalls, 2, 'revoking a grant must invalidate the icon cache');
+  const empty = await readAppGrants({ applications: async () => ({ allowedApps: [], blockedApps: [], persistentAvailable: true }) }, {});
+  assert.deepEqual(empty.appGrants, []);
+  const missing = await readAppGrants(undefined, {});
+  assert.equal(missing.available, false);
+});
+
+await check('应用权限读取失败与临时拒绝区分：图标失败不缓存、状态错误可见、session deny 不显示为始终拒绝', async () => {
+  let iconCalls = 0;
+  let iconFails = true;
+  const failingIcons = {
+    applications: async () => ({
+      allowedApps: [{ id: 'a'.repeat(64), name: 'Notepad', executablePath: 'C:\\Windows\\notepad.exe' }],
+      blockedApps: [],
+      persistentAvailable: true,
+    }),
+    applicationIcons: async () => {
+      iconCalls += 1;
+      if (iconFails) throw new Error('helper busy');
+      return { 'C:\\Windows\\notepad.exe': 'data:image/png;base64,AAAA' };
+    },
+  };
+  const cache = {};
+  const firstTry = await readAppGrants(failingIcons, cache);
+  assert.equal(firstTry.iconError, 'helper busy');
+  assert.deepEqual(firstTry.appIcons, {});
+  assert.equal(cache.at, undefined, 'failed icon lookup must not be cached');
+  iconFails = false;
+  const secondTry = await readAppGrants(failingIcons, cache);
+  assert.equal(iconCalls, 2, 'failed icon lookup must retry on the next read');
+  assert.equal(secondTry.iconError, null);
+  assert.deepEqual(secondTry.appIcons, { 'C:\\Windows\\notepad.exe': 'data:image/png;base64,AAAA' });
+
+  const failingStatus = {
+    applications: async () => { throw new Error('access store unavailable'); },
+    applicationIcons: async () => ({}),
+  };
+  const broken = await readAppGrants(failingStatus, {});
+  assert.equal(broken.available, true);
+  assert.match(broken.error ?? '', /access store unavailable/);
+  assert.deepEqual(broken.appGrants, []);
+
+  const mixed = {
+    applications: async () => ({
+      allowedApps: [],
+      blockedApps: [
+        { id: 'b'.repeat(64), name: 'cmd', executablePath: 'C:\\Windows\\System32\\cmd.exe' },
+        { id: 'c'.repeat(64), name: 'calc', executablePath: 'C:\\Windows\\System32\\calc.exe' },
+      ],
+      deniedSessions: [{ id: 'c'.repeat(64), name: 'calc', executablePath: 'C:\\Windows\\System32\\calc.exe', sessionId: 'sess-temp' }],
+      persistentAvailable: true,
+    }),
+    applicationIcons: async () => ({}),
+  };
+  const split = await readAppGrants(mixed, {});
+  assert.deepEqual(
+    split.appGrants.map((g) => `${g.name}:${g.decision}`),
+    ['cmd:always_deny', 'calc:session_deny'],
+    'session deny must be separated from persistent always-deny',
+  );
+  assert.equal(split.appGrants[1].sessionId, 'sess-temp');
+  // Two Sessions refusing the same app must stay as two distinct rows (distinct React keys).
+  const dualSession = {
+    applications: async () => ({
+      allowedApps: [],
+      blockedApps: [{ id: 'd'.repeat(64), name: 'calc', executablePath: 'C:\\Windows\\System32\\calc.exe' }],
+      deniedSessions: [
+        { id: 'd'.repeat(64), name: 'calc', executablePath: 'C:\\Windows\\System32\\calc.exe', sessionId: 's1' },
+        { id: 'd'.repeat(64), name: 'calc', executablePath: 'C:\\Windows\\System32\\calc.exe', sessionId: 's2' },
+      ],
+      persistentAvailable: true,
+    }),
+    applicationIcons: async () => ({}),
+  };
+  const dual = await readAppGrants(dualSession, {});
+  assert.deepEqual(dual.appGrants.map((g) => `${g.decision}:${g.sessionId}`), ['session_deny:s1', 'session_deny:s2']);
+  const clientSrc = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+  assert(clientSrc.includes('当前会话临时拒绝'), 'client must label session denials as temporary');
+  assert(clientSrc.includes('无法读取应用授权'), 'client must surface authorization read failures');
+  assert(clientSrc.includes('g.sessionId ?? \'\''), 'session-denied rows must use a session-scoped React key');
+});
+
+await check('Esc 是“取消本轮操控”：只有短闩锁，没有持久恢复浮层', () => {
+  const src = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+  assert(!src.includes('HaltResumeOverlay'), 'the resume overlay must be gone');
+  assert(!src.includes("send({ kind: 'resume' })"), 'the resume action must be gone from the client');
+  assert(!src.includes('已急停锁定'), 'the persistent halt label must be gone');
+  const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
+  assert(!indexSrc.includes("kind === 'resume'"), 'the resume command must be removed');
+  assert(indexSrc.includes('HALT_LATCH_MS = 1500'), 'Esc must only arm the short stop latch');
+  assert(indexSrc.includes('haltUntil'), 'guard must receive the short latch deadline');
+  const guardSrc = readFileSync(join(ROOT, 'src/guard.js'), 'utf8');
+  assert(guardSrc.includes('haltUntil > Date.now()'), 'guard must use the expiring latch');
+  assert(guardSrc.includes('请等待用户下一条指令'), 'halt error must describe a cancel, not a manual resume');
 });
 
 // 8. System prompt template brace safety (must never emit {{var}} / }} in systemPrompt.section)
@@ -450,6 +1113,224 @@ await check('systemPrompt 段落不包含未注册双大括号模板变量（避
     hook.deregister();
   }
 });
+
+await check('slug 去重：notes/recipes 共用 src/slug.js，去 .exe、64/72 截断与空输入拒绝逐项保持旧语义', async () => {
+  const slugSrc = readFileSync(join(ROOT, 'src/slug.js'), 'utf8');
+  const notesSrc = readFileSync(join(ROOT, 'src/notes.js'), 'utf8');
+  const recipesSrc = readFileSync(join(ROOT, 'src/recipes.js'), 'utf8');
+  // 结构：两份本地副本必须消失，两个 store 都引用唯一实现。
+  assert(!notesSrc.includes('function slugOf'), 'notes.js must not keep its local slugOf copy');
+  assert(!recipesSrc.includes('function slugOf'), 'recipes.js must not keep its local slugOf copy');
+  assert(notesSrc.includes("from './slug.js'"), 'notes.js must import the shared slug helper');
+  assert(recipesSrc.includes("from './slug.js'"), 'recipes.js must import the shared slug helper');
+  assert.equal((slugSrc.match(/export function slugOf/g) ?? []).length, 1, 'slug.js must export exactly one slugOf');
+
+  const { slugOf, SLUG_MAX_LEN, NOTE_SLUG_MAX_LEN } = await import('../src/slug.js');
+  assert.equal(SLUG_MAX_LEN, 72, 'recipes clamp stays 72');
+  assert.equal(NOTE_SLUG_MAX_LEN, 64, 'notes clamp stays 64');
+  // 文档化旧语义（字面量写死）：notes 先 trim/lowercase 再去尾部 .exe，recipes 不去 .exe。
+  assert.equal(slugOf('  Notepad.EXE ', { stripExe: true }), 'notepad');
+  assert.equal(slugOf('  Notepad.EXE '), 'notepad_exe');
+  assert.equal(slugOf('WeChat.exe', { stripExe: true }), 'wechat');
+  // 两种模式共用同一 sanitize：[a-z0-9\u4e00-\u9fa5_-] 之外的连续字符变 "_"，再削首尾 "_"。
+  assert.equal(slugOf('  导出 报表 (v2)!  '), '导出_报表_v2');
+  assert.equal(slugOf('My Great App.exe', { stripExe: true }), 'my_great_app');
+  assert.equal(slugOf('_app_'), 'app');
+  // 旧规则只削首尾下划线，不削连字符。
+  assert.equal(slugOf('--edge--'), '--edge--');
+  assert.equal(slugOf(null), '');
+  assert.equal(slugOf('   '), '');
+  assert.equal(slugOf('x'.repeat(80)).length, 72);
+  assert.equal(slugOf('x'.repeat(80), { stripExe: true, maxLength: NOTE_SLUG_MAX_LEN }).length, 64);
+
+  const dir = mkdtempSync(join(tmpdir(), 'yuping-slug-'));
+  try {
+    const { AppNotes } = await import('../src/notes.js');
+    const { RecipeLibrary } = await import('../src/recipes.js');
+
+    // notes：以 "Notepad.exe" 保存后，"Notepad"/"notepad" 命中的是同一个文件。
+    const notes = new AppNotes(dir);
+    const saved = notes.save('Notepad.exe', 'Ctrl+S 保存');
+    assert.equal(saved.ok, true, `notes.save failed: ${saved.error}`);
+    assert.equal(saved.slug, 'notepad');
+    assert.deepEqual(notes.get('Notepad'), ['Ctrl+S 保存']);
+    assert.deepEqual(notes.get('notepad'), ['Ctrl+S 保存']);
+    assert.deepEqual(notes.get('NOTEPAD.EXE'), ['Ctrl+S 保存']);
+    assert.deepEqual(notes.get(''), [], 'an empty app name must not resolve to a stored note');
+    assert.equal(notes.save('', 'x').error, 'app 名称不能为空');
+    assert.equal(notes.save('   ', 'x').ok, false);
+
+    // recipes：空格/标点/中文名与旧规则一致，长名截断在 72。
+    const recipes = new RecipeLibrary(dir);
+    const rc = recipes.save({ name: '  导出 报表 (v2)!  ', app: 'Excel', code: 'return 1;' });
+    assert.equal(rc.ok, true, `recipes.save failed: ${rc.error}`);
+    assert.equal(rc.recipe.slug, '导出_报表_v2');
+    assert.equal(rc.recipe.name, '导出 报表 (v2)!');
+    assert.equal(recipes.get('导出 报表 (v2)!').recipe.slug, '导出_报表_v2');
+    const longRecipe = recipes.save({ name: 'y'.repeat(80), code: 'return 2;' });
+    assert.equal(longRecipe.recipe.slug.length, 72);
+    assert.equal(longRecipe.recipe.slug, 'y'.repeat(72));
+    assert.equal(recipes.save({ name: '', code: 'x' }).error, '配方名称不能为空');
+    assert.equal(recipes.save({ name: 'ok', code: '' }).ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await check('client 单一 summary 拉取：useSummary 与 refreshApiToken 共用 pullSummaryData，令牌/错误文案/403 重试不变', () => {
+  const src = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+  const endpointHits = (src.match(/\$\{SERVICE\}\/api\/summary`/g) ?? []).length;
+  assert.equal(endpointHits, 1, `the summary URL must be built at exactly one call site, found ${endpointHits}`);
+
+  const helperAt = src.indexOf('async function pullSummaryData(');
+  assert(helperAt > 0, 'missing shared pullSummaryData helper');
+  assert.equal((src.match(/async function pullSummaryData\(/g) ?? []).length, 1, 'duplicate pullSummaryData helper');
+  const helperBody = src.slice(helperAt, src.indexOf('\n    }\n', helperAt));
+  assert(helperBody.includes('`${SERVICE}/api/summary`'), 'helper must own the summary fetch URL');
+  assert.equal((helperBody.match(/fetch\(/g) ?? []).length, 1, 'helper must own the only summary fetch');
+  assert(helperBody.includes("cache: 'no-store'"), 'helper must keep the no-store cache policy');
+  assert(helperBody.includes('throw new Error(`HTTP ${res.status}`)'), 'helper must keep the HTTP status error');
+  assert(helperBody.includes('typeof data.apiToken === \'string\' && data.apiToken.length > 0'), 'token adoption rule must stay');
+
+  const useSummaryAt = src.indexOf('function useSummary(enabled, options = {})');
+  const refreshAt = src.indexOf('async function refreshApiToken(');
+  const postActionAt = src.indexOf('async function postAction(');
+  assert(useSummaryAt > helperAt && refreshAt > useSummaryAt && postActionAt > refreshAt, 'unexpected client function order');
+  const useSummaryBody = src.slice(useSummaryAt, refreshAt);
+  const refreshBody = src.slice(refreshAt, postActionAt);
+  assert(useSummaryBody.includes('await pullSummaryData({ include: includeKey })'), 'useSummary must poll through the shared helper and forward its include request');
+  assert(refreshBody.includes('await pullSummaryData()'), 'refreshApiToken must read through the shared helper');
+  assert(!useSummaryBody.includes('fetch('), 'useSummary must not fetch the summary itself');
+  assert(!refreshBody.includes('fetch('), 'refreshApiToken must not fetch the summary itself');
+  assert(refreshBody.includes('return apiToken'), 'refreshApiToken must still return the adopted token');
+  assert(useSummaryBody.includes('本机状态接口未响应：插件正在加载，或 127.0.0.1:3099 被另一个 DSH 实例占用'), 'poll failure copy must stay');
+  assert(useSummaryBody.includes('document.visibilityState === \'hidden\' ? POLL_MS * 4 : POLL_MS'), 'poll interval / visibility rule must stay');
+  assert(useSummaryBody.includes('seq === genRef.current'), 'stale-poll guard must stay');
+
+  const sendBody = src.slice(src.indexOf('async function send(body)'), src.indexOf('function humanMs('));
+  assert(sendBody.includes('res.status === 403'), 'send must keep the 403 refresh-and-retry path');
+  assert.equal((sendBody.match(/refreshApiToken\(/g) ?? []).length, 2, 'send must refresh the token on the empty and 403 paths');
+  assert(src.includes("'content-type': 'application/json'") && src.includes('[API_TOKEN_HEADER]: token'), 'request headers must stay');
+});
+
+await check('详情页两个面板按需取数：include 查询串唯一构造，ConfigPanel 轻量、RecipeNotesPanel 取全量', () => {
+  const src = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+
+  const helperAt = src.indexOf('async function pullSummaryData(');
+  assert(helperAt > 0, 'missing pullSummaryData(options) helper');
+  const helperBody = src.slice(helperAt, src.indexOf('\n    }\n', helperAt));
+  assert(helperBody.includes("const query = keys.length === 0 ? '' : `?include=${keys.join(',')}`"), 'include 查询串必须只在 pullSummaryData 内构造一次');
+  assert.equal((helperBody.match(/include=/g) ?? []).length, 1, 'summary 查询串只能有一处 include 拼接');
+  assert(src.includes('function summaryIncludeKeys(include)'), 'missing include normalization helper');
+  assert(src.includes("if (key !== '' && keys.includes(key) === false) keys.push(key);"), 'include 键必须去空、去重且保序');
+
+  const hookAt = src.indexOf('function useSummary(enabled, options = {})');
+  assert(hookAt > 0, 'useSummary 必须接受第二参数 options');
+  const hookBody = src.slice(hookAt, src.indexOf('async function refreshApiToken(', hookAt));
+  assert(hookBody.includes('const includeKey = summaryIncludeKeys(options?.include).join(\',\');'), 'useSummary 必须把 include 折叠成稳定键');
+  assert(hookBody.includes('}, [enabled, includeKey]);'), '轮询 effect 必须以 includeKey 为依赖，避免数组字面量反复重置');
+
+  const configAt = src.indexOf('function ConfigPanel()');
+  const rowAt = src.indexOf('function RecipeNotesPanel()');
+  assert(configAt > 0 && rowAt > configAt, 'unexpected panel order');
+  const configBody = src.slice(configAt, rowAt);
+  const rowBody = src.slice(rowAt, src.indexOf('\n    function ', rowAt + 1));
+  assert(configBody.includes('useSummary(true)'), 'ConfigPanel 必须保持不传 include（轻量基础字段）');
+  assert(!/useSummary\(true,\s*\{/.test(configBody), 'ConfigPanel 不得请求 notes/recipes');
+  assert(!configBody.includes('summary?.notes') && !configBody.includes('summary?.recipes'), 'ConfigPanel 不得依赖 summary.notes/recipes');
+  assert(rowBody.includes("useSummary(true, { include: ['notes', 'recipes'] })"), 'RecipeNotesPanel 必须按需请求 notes 与 recipes');
+  assert(rowBody.includes('summary?.recipes') && rowBody.includes('summary?.notes'), 'RecipeNotesPanel 仍是完整载荷的唯一使用方');
+});
+
+await check('详情页两面板共用请求反馈脚手架：usePanelFeedback / PanelFeedback 各定义一次，两个面板都使用且不再各写横幅', () => {
+  const src = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+
+  assert.equal((src.match(/function usePanelFeedback\(/g) ?? []).length, 1, 'usePanelFeedback 必须只有一处定义');
+  assert.equal((src.match(/function PanelFeedback\(/g) ?? []).length, 1, 'PanelFeedback 必须只有一处定义');
+  assert.equal((src.match(/String\(cause\?\.message \?\? cause\)/g) ?? []).length, 1, '错误文本提取必须收敛到 usePanelFeedback.run 一处（各操作不再自带 catch）');
+
+  const hookAt = src.indexOf('function usePanelFeedback(');
+  assert(hookAt > 0, 'missing usePanelFeedback hook');
+  const hookBody = src.slice(hookAt, src.indexOf('\n    }\n', hookAt));
+  assert(hookBody.includes('const clear = () => {'), 'usePanelFeedback 必须提供 clear()');
+  assert(hookBody.includes('const run = async (action, options = {}) => {'), 'usePanelFeedback 必须提供 run(action, options)');
+  assert(hookBody.includes("failure = '操作被拒绝'"), 'run 必须保留默认失败兜底文案');
+  assert(hookBody.includes('keepNotice = false'), 'run 必须支持 keepNotice');
+  assert(hookBody.includes('if (outcome?.ok === false) throw new Error(outcome.error ?? failure);'), 'run 必须把 ok:false 统一转为失败');
+  assert(hookBody.includes('return { failed, notice, error: networkError, setFailed, setNotice, clear, run };'), 'usePanelFeedback 必须返回统一状态与操作');
+
+  const feedbackAt = src.indexOf('function PanelFeedback(');
+  assert(feedbackAt > 0, 'missing PanelFeedback banner component');
+  const feedbackBody = src.slice(feedbackAt, src.indexOf('\n    }\n', feedbackAt));
+  assert(feedbackBody.includes("className: 'dsh-uia-ok'"), 'PanelFeedback 必须保留成功横幅');
+  assert(feedbackBody.includes("className: 'dsh-uia-warn'"), 'PanelFeedback 必须保留失败/错误横幅');
+  assert(feedbackBody.includes('未生效：${failed}'), 'PanelFeedback 必须保留「未生效：」前缀');
+  // 两个横幅模板只允许留在 PanelFeedback 里；面板不得再各自写一份（这正是漂移的来源）。
+  assert.equal((src.match(/未生效：\$\{failed\}/g) ?? []).length, 1, '「未生效：」横幅模板不得在面板内重复');
+  assert.equal((src.match(/className: 'dsh-uia-ok'/g) ?? []).length, 1, 'dsh-uia-ok 横幅模板不得在面板内重复');
+
+  const configAt = src.indexOf('function ConfigPanel()');
+  const rowAt = src.indexOf('function RecipeNotesPanel()');
+  assert(configAt > 0 && rowAt > configAt, 'unexpected panel order');
+  const configBody = src.slice(configAt, rowAt);
+  const rowBody = src.slice(rowAt, src.indexOf('\n    function ', rowAt + 1));
+  for (const [label, body] of [['ConfigPanel', configBody], ['RecipeNotesPanel', rowBody]]) {
+    assert(body.includes('usePanelFeedback('), `${label} 必须使用 usePanelFeedback`);
+    assert(body.includes('h(PanelFeedback,'), `${label} 必须用 PanelFeedback 渲染横幅`);
+    assert(!body.includes('const [failed, setFailed]'), `${label} 不得再自建 failed 状态`);
+    assert(!body.includes('const [notice, setNotice]'), `${label} 不得再自建 notice 状态`);
+    assert(!body.includes('未生效'), `${label} 不得再手写「未生效：」横幅`);
+    assert(!body.includes("className: 'dsh-uia-ok'"), `${label} 不得再手写成功横幅`);
+    assert(!body.includes('String(cause?.message ?? cause)'), `${label} 不得再自带 try/catch 错误转换`);
+  }
+  assert(!src.includes('setCfgNotice'), '旧的 cfgNotice 内联状态必须彻底移除');
+  assert(!configBody.includes('cfgNotice'), 'ConfigPanel 不得保留 cfgNotice 残留');
+
+  // 关键写操作与成功/失败文案逐字保留：收敛的是脚手架，不是行为。
+  for (const kind of ['save_recipe', 'delete_recipe', 'import_recipes', 'save_note', 'delete_note', 'custom_guard', 'read_only', 'kill', 'revoke_grant']) {
+    assert(src.includes(`kind: '${kind}'`), `缺少 ${kind} 的 send 调用`);
+  }
+  const copy = [
+    '已中止在途操控，可随时重新发起',
+    '已撤销始终允许',
+    '已撤销始终拒绝',
+    '后续选择该应用时将再次询问。',
+    '已保存自定义守卫（敏感词 ',
+    '已导出 ',
+    '已导入 ',
+    '已保存配方「',
+    '已添加「',
+    '撤销失败',
+    '保存失败',
+    '终止失败',
+    '自检失败',
+    '删除配方失败',
+    '保存配方失败',
+    '导入失败',
+    '保存笔记失败',
+    '删除笔记失败',
+  ];
+  for (const line of copy) {
+    assert(src.includes(line), `成功/失败文案丢失：${line}`);
+  }
+});
+
+await check('插件介绍强调「与官方操控插件二择一」：包描述/README/市场索引/补丁注释/设置页均有互斥提示', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert(pkg.description.includes('二择一'), 'package.json description 必须写明二择一');
+  assert(pkg.description.includes('@deepseek-ai/dsh-cua'), 'package.json description 必须点名官方 CUA 插件');
+  const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
+  assert(readme.includes('与官方操控插件二择一'), 'README 开头必须醒目说明二择一');
+  assert(readme.includes('请勿再同时启用官方'), 'README 必须给出明确禁止同时启用的表述');
+  const market = JSON.parse(readFileSync(join(ROOT, 'market/index.json'), 'utf8'));
+  assert(market.description.zh.includes('二择一'), '市场索引中文描述必须说明二择一');
+  assert(market.description.en.toLowerCase().includes('mutually exclusive'), '市场索引英文描述必须说明 mutual exclusion');
+  const patch = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
+  assert(patch.includes('二择一'), 'cordis.patch.yml 必须注明与官方 CUA 二择一');
+  const clientSrc = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
+  assert(clientSrc.includes('与官方操控插件二择一'), '设置页顶部必须提示与官方插件互斥');
+});
+
 
 console.log(`\n结果：${passed} 项通过，${failures.length} 项失败`);
 if (failures.length > 0) process.exit(1);

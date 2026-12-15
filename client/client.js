@@ -380,6 +380,17 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-input-half{flex:1;min-width:120px}'
       + '.dsh-uia-textarea{min-height:96px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px}'
       + '.dsh-uia-ok{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent);color:var(--dsw-alias-brand-primary);font-size:12px;line-height:18px}';
+      + '.dsh-uia-approval-list{display:flex;flex-direction:column;gap:6px}'
+      + '.dsh-uia-approval-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 72%,var(--dsw-alias-interactive-bg-hover) 28%)}'
+      + '.dsh-uia-approval-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;border-radius:6px;background:var(--dsw-alias-interactive-bg-hover);overflow:hidden}'
+      + '.dsh-uia-approval-icon img{display:block;width:20px;height:20px;object-fit:contain}'
+      + '.dsh-uia-approval-fallback{display:block;width:12px;height:12px;border-radius:3px;border:1px solid var(--dsw-alias-label-tertiary);opacity:.55}'
+      + '.dsh-uia-approval-copy{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}'
+      + '.dsh-uia-approval-name{color:var(--dsw-alias-label-primary);font-size:12px;font-weight:500;line-height:17px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+      + '.dsh-uia-approval-kind{font-size:10px;line-height:14px;color:var(--dsw-alias-label-tertiary)}'
+      + '.dsh-uia-approval-kind[data-allow=true]{color:var(--dsw-alias-brand-primary)}'
+      + '.dsh-uia-approval-kind[data-allow=false]{color:var(--dsw-alias-state-warn-primary)}'
+      + '.dsh-uia-approval-empty{padding:2px 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}';
 
     const tagId = 'dsh-native-uia-ui/detail.css';
     if (typeof document !== 'undefined') {
@@ -398,11 +409,47 @@ window.__ModuleLoader__.load({
     const h = react.createElement;
 
     /**
-     * Poll the loopback service while the panel is on screen. The service answers a 400-byte
-     * summary; there is no stream because the panel does not need one, and an EventSource would
+     * Normalize an `include` request (array or comma-separated string) into a lowercase,
+     * de-duplicated, order-stable key list, so both panels build the same query string.
+     */
+    function summaryIncludeKeys(include) {
+      const raw = Array.isArray(include) ? include : String(include ?? '').split(',');
+      const keys = [];
+      for (const value of raw) {
+        const key = String(value ?? '').trim().toLowerCase();
+        if (key !== '' && keys.includes(key) === false) keys.push(key);
+      }
+      return keys;
+    }
+
+    /**
+     * The single reader of the loopback summary endpoint. The panel poll and the write path both
+     * go through here, so the URL, the `no-store` cache policy and the token-adoption rule exist
+     * once. The base fields are cheap and always answered; the heavy `notes` / `recipes` payload is
+     * only appended to the query when the caller asks for it, so the bundle config panel keeps
+     * polling the light document while the row panel pays for the recipe code.
+     * Non-2xx responses throw `HTTP <status>`; each caller decides how to report that.
+     */
+    async function pullSummaryData(options = {}) {
+      const keys = summaryIncludeKeys(options?.include);
+      const query = keys.length === 0 ? '' : `?include=${keys.join(',')}`;
+      const res = await fetch(`${SERVICE}/api/summary` + query, { cache: 'no-store' });
+      if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (typeof data.apiToken === 'string' && data.apiToken.length > 0) apiToken = data.apiToken;
+      return data;
+    }
+
+    /**
+     * Poll the loopback service while the panel is on screen. The base summary is a few hundred
+     * bytes and `options.include` adds the heavy `notes` / `recipes` payload only for the panel that
+     * renders it; there is no stream because a panel does not need one, and an EventSource would
      * keep a socket open for a page nobody is looking at once they leave it.
      */
-    function useSummary(enabled) {
+    function useSummary(enabled, options = {}) {
+      // Snapshot the include request as a primitive: callers pass a fresh array literal, and using
+      // the array itself as an effect dependency would re-arm the poll on every render.
+      const includeKey = summaryIncludeKeys(options?.include).join(',');
       const [summary, setSummary] = react.useState(null);
       const [error, setError] = react.useState('');
       const pullRef = react.useRef(null);
@@ -416,10 +463,7 @@ window.__ModuleLoader__.load({
         const pull = async () => {
           const seq = genRef.current;
           try {
-            const res = await fetch(`${SERVICE}/api/summary`, { cache: 'no-store' });
-            if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
-            if (typeof data.apiToken === 'string' && data.apiToken.length > 0) apiToken = data.apiToken;
+            const data = await pullSummaryData({ include: includeKey });
             if (alive && seq === genRef.current) {
               setSummary(data);
               setError('');
@@ -443,7 +487,7 @@ window.__ModuleLoader__.load({
           if (timer !== null) clearTimeout(timer);
           document.removeEventListener('visibilitychange', onVisible);
         };
-      }, [enabled]);
+      }, [enabled, includeKey]);
       const apply = (patch) => {
         genRef.current += 1;
         setSummary((prev) => (prev === null ? prev : { ...prev, ...patch }));
@@ -455,11 +499,62 @@ window.__ModuleLoader__.load({
       return { summary, error, apply, refresh };
     }
 
+    /**
+     * The request-feedback state machine both detail-page panels used to hand-roll: clear the
+     * previous banner, await one action, then show either the success line or the failure line.
+     * Keeping it in one hook stops the two panels from drifting (one prefixing its errors, the
+     * other not). The summary poll's network error is folded in so a panel can hand one object
+     * straight to `PanelFeedback` instead of threading three separate strings through its markup.
+     */
+    function usePanelFeedback(networkError = '') {
+      const [failed, setFailed] = react.useState('');
+      const [notice, setNotice] = react.useState('');
+      /** Start a new attempt from a clean slate: no stale success line, no stale failure line. */
+      const clear = () => {
+        setFailed('');
+        setNotice('');
+      };
+      /**
+       * Run one write and report it. `action` is awaited, and a resolved `{ ok: false }` becomes a
+       * rejection so the server's own sentence wins; `failure` is the verbatim fallback sentence
+       * each operation used before. `success` is either the sentence or a builder over the
+       * outcome, `after` runs the operation's follow-up (local state + refresh), `onFail` undoes an
+       * optimistic patch. Returns the outcome, or null when the attempt failed.
+       */
+      const run = async (action, options = {}) => {
+        const { failure = '操作被拒绝', success, after, onFail, keepNotice = false } = options ?? {};
+        setFailed('');
+        if (keepNotice !== true) setNotice('');
+        try {
+          const outcome = await action();
+          if (outcome?.ok === false) throw new Error(outcome.error ?? failure);
+          const line = typeof success === 'function' ? success(outcome) : success;
+          if (typeof line === 'string' && line !== '') setNotice(line);
+          if (typeof after === 'function') after(outcome);
+          return outcome;
+        } catch (cause) {
+          if (typeof onFail === 'function') onFail(cause);
+          setFailed(String(cause?.message ?? cause));
+          return null;
+        }
+      };
+      return { failed, notice, error: networkError, setFailed, setNotice, clear, run };
+    }
+
+    /**
+     * The one banner stack for both detail-page panels: the success line, the optional network
+     * error from the summary poll, then the "did not take effect" failure line. Class names and
+     * copy are byte-identical to the two hand-written copies this replaces.
+     */
+    function PanelFeedback({ notice = '', error = '', failed = '' }) {
+      return h(react.Fragment, null,
+        notice === '' ? null : h('div', { className: 'dsh-uia-ok' }, notice),
+        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
+        failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
+    }
+
     async function refreshApiToken() {
-      const res = await fetch(`${SERVICE}/api/summary`, { cache: 'no-store' });
-      if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (typeof data.apiToken === 'string' && data.apiToken.length > 0) apiToken = data.apiToken;
+      await pullSummaryData();
       return apiToken;
     }
 
@@ -714,10 +809,10 @@ window.__ModuleLoader__.load({
       const activeTheme = themes.find((t) => t.id === themeId) ?? null;
       const activeStyle = styles.find((s) => s.id === styleId) ?? null;
       const allowSysInput = mode === 'foreground';
+      /** Shared feedback scaffold: one success/failure/network-error state for this panel. */
+      const fb = usePanelFeedback(error);
 
       const [pending, setPending] = react.useState(null);
-      const [failed, setFailed] = react.useState('');
-      const [cfgNotice, setCfgNotice] = react.useState('');
       const [doctorReport, setDoctorReport] = react.useState(null);
       const [guardOpen, setGuardOpen] = react.useState(false);
       const [kwInput, setKwInput] = react.useState('');
@@ -727,22 +822,15 @@ window.__ModuleLoader__.load({
         const before = summary?.[field];
         if (value === before) return;
         const seq = ++commitSeqRef.current;
-        setFailed('');
-        setCfgNotice('');
         setPending(field);
         apply({ [field]: value });
-        try {
-          const outcome = await send(body);
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '操作被拒绝');
-          // Pull once now: the optimistic value is already right, and this makes the rest of the
-          // summary (config facts, killed/running) agree without waiting for the next tick.
-          refresh();
-        } catch (cause) {
-          apply({ [field]: before });
-          setFailed(String(cause?.message ?? cause));
-        } finally {
-          if (seq === commitSeqRef.current) setPending(null);
-        }
+        // Pull once after the write: the optimistic value is already right, and this makes the rest
+        // of the summary (config facts, killed/running) agree without waiting for the next tick.
+        await fb.run(() => send(body), {
+          after: refresh,
+          onFail: () => apply({ [field]: before }),
+        });
+        if (seq === commitSeqRef.current) setPending(null);
       };
 
       const onMode = (next) => void commit('pointerMode', next, { kind: 'mode', mode: next });
@@ -765,6 +853,11 @@ window.__ModuleLoader__.load({
       const customKeywords = Array.isArray(summary?.customKeywords) ? summary.customKeywords : [];
       const customApps = Array.isArray(summary?.customApps) ? summary.customApps : [];
       const appGrants = Array.isArray(summary?.appGrants) ? summary.appGrants : [];
+      const appIcons = summary?.appIcons && typeof summary.appIcons === 'object' ? summary.appIcons : {};
+      const appGrantsPersistent = summary?.appGrantsPersistent === true;
+      const appGrantsAvailable = summary?.appGrantsAvailable !== false;
+      const appGrantsError = typeof summary?.appGrantsError === 'string' && summary.appGrantsError ? summary.appGrantsError : '';
+      const appIconsError = typeof summary?.appIconsError === 'string' && summary.appIconsError ? summary.appIconsError : '';
       const auditTail = Array.isArray(summary?.auditTail) ? summary.auditTail : [];
       const capabilityBits = [
         { label: '投屏', ok: summary?.gpuCastAvailable ?? cfg?.gpuCastAvailable },
@@ -775,15 +868,37 @@ window.__ModuleLoader__.load({
         ? '投屏、动效、OCR 均可用'
         : capabilityBits.map((item) => `${item.label}${item.ok ? '可用' : '不可用'}`).join(' · ');
       const onRevokeGrant = async (g) => {
-        setFailed('');
-        setCfgNotice('');
-        try {
-          const outcome = await send({ kind: 'revoke_grant', id: g.id, name: g.name, decision: g.decision });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '撤销失败');
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'revoke_grant', id: g.id, name: g.name, decision: g.decision }), {
+          failure: '撤销失败',
+          success: () => {
+            const actionLabel = g.decision === 'always_allow' ? '已撤销始终允许' : '已撤销始终拒绝';
+            return `${actionLabel}：${g.name}。后续选择该应用时将再次询问。`;
+          },
+          after: refresh,
+        });
+      };
+      const renderAppGrant = (g) => {
+        const iconSrc = g.iconTarget ? appIcons[g.iconTarget] : '';
+        const isAllow = g.decision === 'always_allow';
+        const isSession = g.decision === 'session_deny';
+        // One app can be denied by several live Sessions; scope the key by sessionId so React
+        // does not collapse those rows into one.
+        return h('div', { key: `${g.id}:${g.decision}:${g.sessionId ?? ''}`, className: 'dsh-uia-approval-row' },
+          h('span', { className: 'dsh-uia-approval-icon' },
+            iconSrc
+              ? h('img', { src: iconSrc, alt: '', width: 20, height: 20, draggable: false })
+              : h('span', { className: 'dsh-uia-approval-fallback', 'aria-hidden': 'true' })),
+          h('div', { className: 'dsh-uia-approval-copy' },
+            h('span', { className: 'dsh-uia-approval-name' }, g.name),
+            h('span', { className: 'dsh-uia-approval-kind', 'data-allow': isAllow ? 'true' : 'false' },
+              isAllow ? '始终允许' : (isSession ? '当前会话临时拒绝' : '始终拒绝'))),
+          isSession ? null : h('button', {
+            type: 'button',
+            className: 'dsh-uia-btn',
+            disabled: !appGrantsPersistent && isAllow,
+            title: isAllow ? `撤销 ${g.name} 的始终允许，后续将再次询问` : `清除 ${g.name} 的始终拒绝，后续将再次询问`,
+            onClick: () => void onRevokeGrant(g),
+          }, '再次询问'));
       };
       const onToggleGuardEditor = () => {
         if (!guardOpen) {
@@ -793,52 +908,27 @@ window.__ModuleLoader__.load({
         setGuardOpen(!guardOpen);
       };
       const onSaveCustomGuard = async () => {
-        setFailed('');
-        setCfgNotice('');
-        try {
-          const outcome = await send({ kind: 'custom_guard', keywords: kwInput, apps: appInput });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '保存失败');
-          setGuardOpen(false);
-          setCfgNotice(`已保存自定义守卫（敏感词 ${outcome.customKeywords?.length ?? 0} 个，敏感应用 ${outcome.customApps?.length ?? 0} 个）`);
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'custom_guard', keywords: kwInput, apps: appInput }), {
+          failure: '保存失败',
+          success: (outcome) => `已保存自定义守卫（敏感词 ${outcome.customKeywords?.length ?? 0} 个，敏感应用 ${outcome.customApps?.length ?? 0} 个）`,
+          after: () => {
+            setGuardOpen(false);
+            refresh();
+          },
+        });
       };
       const onKillRun = async () => {
-        setFailed('');
-        setCfgNotice('');
-        try {
-          const outcome = await send({ kind: 'kill' });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '终止失败');
-          setCfgNotice('已中止在途操控并锁定；需要继续时请点击“恢复操控”');
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
-      };
-      const onResumeRun = async () => {
-        setFailed('');
-        setCfgNotice('');
-        try {
-          const outcome = await send({ kind: 'resume' });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '恢复失败');
-          setCfgNotice('已解除急停锁定，恢复桌面操控');
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'kill' }), {
+          failure: '终止失败',
+          success: '已中止在途操控，可随时重新发起',
+          after: refresh,
+        });
       };
       const onRunDoctor = async () => {
-        setFailed('');
-        setCfgNotice('');
-        try {
-          const outcome = await send({ kind: 'doctor' });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '自检失败');
-          setDoctorReport(outcome.report ?? null);
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'doctor' }), {
+          failure: '自检失败',
+          after: (outcome) => setDoctorReport(outcome.report ?? null),
+        });
       };
 
       const lookSummary = [
@@ -848,6 +938,10 @@ window.__ModuleLoader__.load({
       ].filter(Boolean).join(' · ');
 
       return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}设置` },
+        // Mutually exclusive with the official CUA plugin: both ship the same kernel and would
+        // register the `computerUse` service twice. Stated at the top so it is read first.
+        h('div', { className: 'dsh-uia-warn', role: 'note' },
+          '与官方操控插件二择一：御屏已内嵌同一份官方 CUA 内核，请勿同时启用官方 @deepseek-ai/dsh-cua（ui-cua），否则会重复注册操控服务导致启用失败。'),
         h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-head' },
             h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
@@ -1043,18 +1137,30 @@ window.__ModuleLoader__.load({
                     'data-on': 'true',
                     onClick: () => void onSaveCustomGuard(),
                   }, '保存规则'))) : null),
-            appGrants.length === 0 ? null : h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
+            h('div', { className: 'dsh-uia-item dsh-uia-item-col' },
               h('div', { className: 'dsh-uia-copy' },
-                h('span', { className: 'dsh-uia-label' }, '应用持久化授权'),
-                h('span', { className: 'dsh-uia-note' }, '已记住「始终允许 / 始终拒绝」的应用，点击即可撤销并恢复弹窗确认')),
-              h('div', { className: 'dsh-uia-sw-row' },
-                appGrants.map((g) => h('button', {
-                  key: `${g.id}:${g.decision}`,
+                h('div', { className: 'dsh-uia-title-row' },
+                  h('span', { className: 'dsh-uia-label' }, '已保存的应用权限'),
+                  h('span', { className: 'dsh-uia-tag' }, appGrants.length > 0 ? `${appGrants.length} 个应用` : '暂无记录')),
+                h('span', { className: 'dsh-uia-note' }, appGrantsPersistent
+                  ? '官方 CUA 记住的「始终允许 / 始终拒绝」应用。点击「再次询问」撤销保存的决策，后续请求会重新弹窗确认'
+                  : (appGrantsAvailable
+                    ? '当前宿主未提供持久化存储；这里的授权仅对本次运行有效，仍可查看或清除已记录的决策'
+                    : '官方 CUA 授权服务尚未就绪，暂时无法读取已保存的应用权限'))),
+              appGrantsError !== '' ? h('div', { className: 'dsh-uia-warn', role: 'alert' },
+                `无法读取应用授权：${appGrantsError}`,
+                h('button', {
                   type: 'button',
                   className: 'dsh-uia-btn',
-                  title: `点击撤销 ${g.name} 的${g.decision === 'always_allow' ? '始终允许' : '始终拒绝'}决策`,
-                  onClick: () => void onRevokeGrant(g),
-                }, `${g.name}（${g.decision === 'always_allow' ? '始终允许' : '始终拒绝'} · 撤销）`)))))),
+                  style: { marginLeft: '8px' },
+                  onClick: refresh,
+                }, '重试')) : null,
+              appGrants.length === 0
+                ? h('div', { className: 'dsh-uia-approval-empty' },
+                  appGrantsError !== '' ? '应用授权读取失败，无法确认当前是否有已保存的权限。' : '暂无已保存的应用权限。')
+                : h('div', { className: 'dsh-uia-approval-list' }, appGrants.map(renderAppGrant)),
+              appIconsError !== '' && appGrants.length > 0 ? h('div', { className: 'dsh-uia-approval-empty' },
+                `应用图标暂时无法加载（${appIconsError}），将在下次刷新时重试。`) : null))),
 
         cfg === null ? null : h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-head' },
@@ -1067,24 +1173,15 @@ window.__ModuleLoader__.load({
                 onClick: () => void onRunDoctor(),
               }, '环境自检'),
               h('span', { className: 'dsh-uia-meta' },
-                (summary?.halted === true || summary?.killed === true)
-                  ? '已急停锁定'
-                  : (summary?.running === true || summary?.busy === true ? '控制中' : '待命')),
+                summary?.running === true || summary?.busy === true ? '控制中' : '待命'),
               (summary?.running === true || summary?.busy === true)
                 ? h('button', {
                     type: 'button',
                     className: 'dsh-uia-del',
-                    title: '立即中止在途操控并锁定，直到你点击“恢复操控”',
+                    title: '立即中止在途操控（不影响之后的重新发起）',
                     onClick: () => void onKillRun(),
                   }, '立即停止本轮')
-                : ((summary?.killed === true || summary?.halted === true)
-                  ? h('button', {
-                      type: 'button',
-                      className: 'dsh-uia-btn',
-                      title: '解除急停锁定，恢复桌面操控',
-                      onClick: () => void onResumeRun(),
-                    }, '恢复操控')
-                  : null))),
+                : null)),
           h('div', { className: 'dsh-uia-kv' },
             h('div', { className: 'dsh-uia-stat' },
               h('span', { className: 'dsh-uia-k' }, '监听'),
@@ -1100,7 +1197,9 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dsh-uia-k' }, '租约 / 空转'),
               h('span', { className: 'dsh-uia-v' }, `${humanMs(cfg.leaseMs)} / ${humanMs(cfg.idleMs)}`)))),
 
-        cfgNotice === '' ? null : h('div', { className: 'dsh-uia-ok' }, cfgNotice),
+        // The success line already sat here, above the self-check report and the audit block, so it
+        // stays here; only the network error and the failure line moved into the shared banner.
+        h(PanelFeedback, { notice: fb.notice }),
         doctorReport === null ? null : h('div', { className: doctorReport.ok ? 'dsh-uia-ok' : 'dsh-uia-warn' },
           h('b', null, `环境自检：${doctorReport.checks.filter((c) => c.ok).length}/${doctorReport.checks.length} 项通过`),
           h('ul', { style: { margin: '6px 0 0 0', paddingLeft: '18px' } },
@@ -1112,8 +1211,7 @@ window.__ModuleLoader__.load({
             auditTail.slice(-8).reverse().map((entry, i) => h('div', { key: `${entry.at}-${i}`, className: 'dsh-uia-row' },
               h('span', { className: 'dsh-uia-note' },
                 `${entry.method} · ${entry.decision}${entry.application?.name ? ` · ${entry.application.name}` : ''}${entry.code ? ` · ${entry.code}` : ''}${entry.windowId ? ` · 窗口 ${entry.windowId}` : ''}`))))),
-        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
-        failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
+        h(PanelFeedback, { error: fb.error, failed: fb.failed }));
     }
 
     /**
@@ -1123,9 +1221,11 @@ window.__ModuleLoader__.load({
      * cluttering the main bundle configuration panel.
      */
     function RecipeNotesPanel() {
-      const { summary, error, refresh } = useSummary(true);
-      const [failed, setFailed] = react.useState('');
-      const [notice, setNotice] = react.useState('');
+      // Only this panel needs the full payload: recipe code (truncated at 16 K per entry) is what
+      // makes `/api/summary` heavy, and the bundle config panel never reads it.
+      const { summary, error, refresh } = useSummary(true, { include: ['notes', 'recipes'] });
+      /** Same feedback scaffold as ConfigPanel: one success/failure/network-error state. */
+      const fb = usePanelFeedback(error);
       const [expanded, setExpanded] = react.useState(null);
       const [editing, setEditing] = react.useState(null);
       const [query, setQuery] = react.useState('');
@@ -1154,30 +1254,24 @@ window.__ModuleLoader__.load({
         : rawNotes.reduce((acc, g) => acc + (Array.isArray(g.notes) ? g.notes.length : 0), 0);
 
       const onDeleteRecipe = async (name) => {
-        setFailed('');
-        setNotice('');
-        try {
-          const outcome = await send({ kind: 'delete_recipe', name });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '删除配方失败');
-          if (editing?.previousName === name) setEditing(null);
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'delete_recipe', name }), {
+          failure: '删除配方失败',
+          after: () => {
+            if (editing?.previousName === name) setEditing(null);
+            refresh();
+          },
+        });
       };
       const onSaveRecipe = async () => {
         if (!editing) return;
-        setFailed('');
-        setNotice('');
-        try {
-          const outcome = await send({ kind: 'save_recipe', ...editing });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '保存配方失败');
-          setEditing(null);
-          setNotice(`已保存配方「${outcome?.recipe?.name ?? editing.name}」`);
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'save_recipe', ...editing }), {
+          failure: '保存配方失败',
+          success: (outcome) => `已保存配方「${outcome?.recipe?.name ?? editing.name}」`,
+          after: () => {
+            setEditing(null);
+            refresh();
+          },
+        });
       };
       const onExportRecipes = () => {
         if (recipeList.length === 0 || typeof document === 'undefined') return;
@@ -1200,48 +1294,37 @@ window.__ModuleLoader__.load({
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setNotice(`已导出 ${recipeList.length} 个配方到 yuping-recipes.json`);
+        fb.setNotice(`已导出 ${recipeList.length} 个配方到 yuping-recipes.json`);
       };
       const onImportFile = async (e) => {
         const file = e.target?.files?.[0];
         if (e.target) e.target.value = '';
         if (!file) return;
-        setFailed('');
-        setNotice('');
-        try {
+        await fb.run(async () => {
           const parsed = JSON.parse(await file.text());
-          const outcome = await send({ kind: 'import_recipes', payload: parsed });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '导入失败');
-          setNotice(`已导入 ${outcome.imported ?? 0} 个配方${outcome.skipped ? `（跳过 ${outcome.skipped} 个）` : ''}`);
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+          return send({ kind: 'import_recipes', payload: parsed });
+        }, {
+          failure: '导入失败',
+          success: (outcome) => `已导入 ${outcome.imported ?? 0} 个配方${outcome.skipped ? `（跳过 ${outcome.skipped} 个）` : ''}`,
+          after: refresh,
+        });
       };
       const onSaveNote = async () => {
         if (!noteForm) return;
-        setFailed('');
-        setNotice('');
-        try {
-          const outcome = await send({ kind: 'save_note', app: noteForm.app, note: noteForm.note });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '保存笔记失败');
-          setNoteForm(null);
-          setNotice(`已添加「${outcome?.app ?? noteForm.app}」应用笔记`);
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'save_note', app: noteForm.app, note: noteForm.note }), {
+          failure: '保存笔记失败',
+          success: (outcome) => `已添加「${outcome?.app ?? noteForm.app}」应用笔记`,
+          after: () => {
+            setNoteForm(null);
+            refresh();
+          },
+        });
       };
       const onDeleteNote = async (app, index) => {
-        setFailed('');
-        setNotice('');
-        try {
-          const outcome = await send({ kind: 'delete_note', app, ...(index !== undefined ? { index } : {}) });
-          if (outcome?.ok === false) throw new Error(outcome.error ?? '删除笔记失败');
-          refresh();
-        } catch (cause) {
-          setFailed(String(cause?.message ?? cause));
-        }
+        await fb.run(() => send({ kind: 'delete_note', app, ...(index !== undefined ? { index } : {}) }), {
+          failure: '删除笔记失败',
+          after: refresh,
+        });
       };
 
       return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}配方与笔记` },
@@ -1435,9 +1518,7 @@ window.__ModuleLoader__.load({
                         onClick: () => void onDeleteNote(g.app, i + 1),
                       }, '×')))))))))),
 
-        notice === '' ? null : h('div', { className: 'dsh-uia-ok' }, notice),
-        error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
-        failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
+        h(PanelFeedback, { notice: fb.notice, error: fb.error, failed: fb.failed }));
     }
 
     const inject = ['slots'];

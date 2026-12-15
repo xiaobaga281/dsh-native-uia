@@ -1,15 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { slugOf } from './slug.js';
 
 const DEFAULT_KEEP = 50;
 const MAX_CODE_LEN = 32 * 1024;
 const MAX_HISTORY = 5;
 const PARAM_RE = /\{\{\s*([a-zA-Z0-9_.-]+)\s*(?:\|\s*(json|str)\s*)?\}\}/g;
-
-function slugOf(name) {
-  const clean = String(name ?? '').trim().toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '_').replace(/^_+|_+$/g, '');
-  return clean.slice(0, 72);
-}
 
 export function extractParams(code) {
   const seen = new Set();

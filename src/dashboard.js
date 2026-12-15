@@ -4,6 +4,28 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 const API_HEADER = 'x-dsh-cua';
 const API_TOKEN_HEADER = 'x-dsh-cua-token';
 
+/**
+ * `/api/summary` always answers the cheap session fields and only adds the heavy `notes` /
+ * `recipes` payload when the caller names it in `?include=`. This whitelist is the whole contract:
+ * unknown keys are ignored instead of proxying arbitrary work into `summaryExtra`.
+ */
+const SUMMARY_INCLUDE_KEYS = ['notes', 'recipes'];
+
+/**
+ * Normalize `?include=notes,recipes` (comma separated, repeatable, any case) into a Set restricted
+ * to the whitelist, so a caller cannot ask for a field the endpoint does not define.
+ */
+function summaryInclude(searchParams) {
+  const include = new Set();
+  for (const value of searchParams.getAll('include')) {
+    for (const part of String(value).split(',')) {
+      const key = part.trim().toLowerCase();
+      if (SUMMARY_INCLUDE_KEYS.includes(key)) include.add(key);
+    }
+  }
+  return include;
+}
+
 function normalizeOrigin(value) {
   if (typeof value !== 'string' || value.trim() === '' || value.trim() === 'null') return null;
   const raw = value.trim();
@@ -137,7 +159,11 @@ export class Dashboard {
         return;
       }
       if (url.pathname === '/api/summary') {
-        const extra = typeof this.summaryExtra === 'function' ? await this.summaryExtra() : null;
+        // The two panels of this plugin's detail page poll the same endpoint: the bundle config
+        // panel only needs the base fields, while the `native-uia` row panel needs the recipe code.
+        // Passing the parsed set keeps the base document cheap and the heavy payload opt-in.
+        const include = summaryInclude(url.searchParams);
+        const extra = typeof this.summaryExtra === 'function' ? await this.summaryExtra(include) : null;
         json(res, 200, { ...this.store.summary(), ...(extra ?? {}), config: this.config?.() ?? null, apiToken: this.token }, cors);
         return;
       }

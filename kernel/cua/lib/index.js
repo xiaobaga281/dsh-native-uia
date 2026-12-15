@@ -1368,7 +1368,7 @@ var ApplicationAccess = class {
 	*/
 	async status() {
 		return this.options.store.withState(this.lifetime.signal, ({ state }) => {
-			const allowedApps = [], blockedApps = [];
+			const allowedApps = [], blockedApps = [], deniedSessions = [];
 			const seen = /* @__PURE__ */ new Set();
 			for (const key of Object.keys(state.applications)) {
 				const id = key;
@@ -1381,14 +1381,27 @@ var ApplicationAccess = class {
 					const saved = group.find(([, app]) => app.always)?.[1].always;
 					if (saved) allowedApps.push(saved);
 					else {
-						const denied = group.flatMap(([, app]) => Object.values(app.sessions)).find((session) => session.decision === "deny");
-						if (denied) blockedApps.push(denied.identity);
+						// Keep the official projection intact (official clients label blockedApps as
+						// "Persistent denials and revoked-session refusals"), and expose the scoped
+						// decisions separately so 御屏 can present temporary refusals without
+						// mislabelling them as durable "always deny" grants.
+						let denied = void 0;
+						for (const [, app] of group) {
+							for (const [sessionId, session] of Object.entries(app.sessions)) {
+								if (session.decision === "deny") {
+									deniedSessions.push({ ...session.identity, sessionId });
+									if (denied === void 0 && session.identity.id === id) denied = session.identity;
+								}
+							}
+						}
+						if (denied) blockedApps.push(denied);
 					}
 				}
 			}
 			return {
 				allowedApps,
 				blockedApps,
+				deniedSessions,
 				persistentAvailable: this.options.store.persistent
 			};
 		});

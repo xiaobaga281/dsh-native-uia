@@ -5,8 +5,8 @@
     "zh": "御屏 Native UIA"
   },
   "description": {
-    "en": "Enhanced Windows Computer Use plugin for DeepSeek Harness.",
-    "zh": "给 DeepSeek Harness 的 Windows 原生 computer-use 插件。"
+    "en": "Enhanced Windows Computer Use plugin for DeepSeek Harness. It embeds the same official CUA kernel, so enable it as a mutually exclusive alternative to the official dsh-cua plugin — never both.",
+    "zh": "给 DeepSeek Harness 的 Windows 原生 computer-use 增强插件；已内嵌官方同款 CUA 内核，与官方 dsh-cua 插件二择一，请勿同时启用。"
   },
   "metadata": {
     "categories": {
@@ -64,6 +64,13 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.9.6",
+          "publishTimestamp": 1797299562,
+          "source": {
+            "type": "npm"
+          }
+        },
         {
           "version": "0.9.5",
           "publishTimestamp": 1797258851,

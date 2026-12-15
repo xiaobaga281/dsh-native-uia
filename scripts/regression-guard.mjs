@@ -24,14 +24,20 @@ import { classifyKeys, classifyLaunch, classifyCuaRequest, confirmHighRisk, clea
 import { AppNotes } from '../src/notes.js';
 import { RecipeLibrary, extractParams, substitute } from '../src/recipes.js';
 import { VisionDaemon, LineDaemon, formatOcrRows, textMatchScore } from '../src/vision-daemon.js';
+import { CuaWorker, WorkerCommandError, WorkerDeadError } from '../src/worker-client.js';
 import { AuditLog } from '../src/audit.js';
 import { containsSensitiveText, redactSensitiveText } from '../src/redaction.js';
+import { Store } from '../src/state.js';
+import { SessionRegistry, MAX_STATES_PER_AGENT, MAX_STATE_AGENTS } from '../src/session-registry.js';
 
 /** In-process child-process stand-in for deterministic LineDaemon lifecycle tests. */
 function fakeProcessFactory() {
   const procs = [];
-  function spawnImpl() {
+  function spawnImpl(command, args, options) {
     const proc = new EventEmitter();
+    proc.command = command;
+    proc.args = args;
+    proc.options = options;
     proc.killed = false;
     proc.exitCode = null;
     proc.stdout = new PassThrough();
@@ -243,13 +249,13 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
 
   const dummyCtx = { get: () => undefined };
   await assert.rejects(
-    confirmHighRisk(dummyCtx, { method: 'click', params: { x: 1, y: 1 } }, { halted: true }),
+    confirmHighRisk(dummyCtx, { method: 'click', params: { x: 1, y: 1 } }, { haltUntil: Date.now() + 5000 }),
     (err) => err.code === 'HALTED_BY_USER',
   );
-  assert.equal(await confirmHighRisk(dummyCtx, { method: 'getApp', params: { id: 'cmd.exe' } }, { halted: true }), true);
+  assert.equal(await confirmHighRisk(dummyCtx, { method: 'getApp', params: { id: 'cmd.exe' } }, { haltUntil: Date.now() + 5000 }), true);
   await assert.rejects(
     confirmHighRisk(dummyCtx, { method: 'launchApp', params: { appHandle: 'opaque-handle' } }, {
-      halted: true,
+      haltUntil: Date.now() + 5000,
       application: { executablePath: 'C:\\Windows\\System32\\cmd.exe' },
     }),
     (err) => err.code === 'HALTED_BY_USER',
@@ -282,7 +288,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   assert.equal(await confirmHighRisk(customCtx, { method: 'click', params: { x: 10, y: 10 } }, { agent: agentCustom, customKeywords: ['转账'], customApps: ['alipay', 'wechat'], targetApp: 'Alipay' }), true);
   assert.equal(customPrompts, 3);
   clearSessionApprovals();
-  console.log('✅ 7. getApp 不误拦、halted 闩锁拦截、自定义敏感词与敏感应用（按条目隔离授权）');
+  console.log('✅ 7. getApp 不误拦、haltUntil 短闩锁拦截、自定义敏感词与敏感应用（按条目隔离授权）');
 }
 
 // 7b. Held modifiers are tracked across sendKeyEvent/pressKey; authoritative application wins
@@ -354,7 +360,10 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   const r1 = await vision.captureAndOcr(42, { useCache: true });
   const r2 = await vision.captureAndOcr(42, { useCache: true });
   assert.equal(r1.cached, false);
+  assert.equal(r1.ageMs, 0);
   assert.equal(r2.cached, true);
+  assert.equal(typeof r2.ageMs, 'number');
+  assert(r2.ageMs >= 0 && r2.ageMs <= 2000, `cache hit ageMs should be within TTL, got ${r2.ageMs}`);
   assert.equal(capCount, 1);
   assert.equal(ocrCount, 1);
   vision.invalidateCache(42);
@@ -369,6 +378,188 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   assert.equal(relFiltered.matchedCount, 1);
   assert(relFiltered.rows[0].includes('取消'));
 
+  // --- single-flight: same-parameter concurrent calls share one capture + OCR ---
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const okCap = (hwnd, maxDim) => ({
+    ok: true, method: 'wgc', hwnd, width: 1000, height: 500, imageWidth: 1000, imageHeight: 500,
+    pngBase64: `PNG-${hwnd}-${maxDim}`, ms: 12,
+  });
+  capCount = 0;
+  ocrCount = 0;
+  let captureGate = 25;
+  let ocrGate = 15;
+  vision.captureWindow = async (hwnd, { maxDim } = {}) => {
+    capCount += 1;
+    if (captureGate > 0) await sleep(captureGate);
+    return okCap(hwnd, maxDim);
+  };
+  vision.ocrBase64 = async (b64) => {
+    ocrCount += 1;
+    if (ocrGate > 0) await sleep(ocrGate);
+    return {
+      ok: true,
+      lang: 'auto',
+      lines: [{ text: String(b64), x: 10, y: 20, w: 100, h: 30, cx: 60, cy: 35 }],
+      ms: 7,
+    };
+  };
+  const [s1, s2, s3] = await Promise.all([
+    vision.captureAndOcr(77, { maxDim: 800, lang: ' auto ', upscale: 3 }),
+    vision.captureAndOcr('77', { maxDim: 800, lang: 'auto', upscale: 3, useCache: false }),
+    vision.captureAndOcr(77, { maxDim: 800, lang: 'auto', upscale: 3, useCache: true }),
+  ]);
+  assert.equal(capCount, 1, 'same-parameter concurrent calls must capture only once');
+  assert.equal(ocrCount, 1, 'same-parameter concurrent calls must OCR only once');
+  assert.equal(s1.ok && s2.ok && s3.ok, true);
+  assert.equal(s1.cached, false);
+  assert.equal(s1.ageMs, 0);
+  assert.deepEqual(s1, s2);
+  assert.deepEqual(s2, s3);
+  // Each caller receives its own clone; mutating one must not leak to siblings or the cache.
+  s1.cap.pngBase64 = 'MUTATED';
+  s1.ocr.lines[0].text = 'MUTATED';
+  assert.notEqual(s2.cap.pngBase64, 'MUTATED');
+  assert.notEqual(s2.ocr.lines[0].text, 'MUTATED');
+  const seeded = await vision.captureAndOcr(77, { maxDim: 800, lang: 'auto', upscale: 3, useCache: true });
+  assert.equal(seeded.cached, true);
+  assert.equal(seeded.cap.pngBase64, 'PNG-77-800');
+
+  // Different hwnd/maxDim/lang/upscale must each run their own capture + OCR.
+  const variants = [
+    [78, { maxDim: 800, lang: 'auto', upscale: 2 }],
+    [79, { maxDim: 800, lang: 'auto', upscale: 2 }],
+    [78, { maxDim: 900, lang: 'auto', upscale: 2 }],
+    [78, { maxDim: 800, lang: 'zh-Hans', upscale: 2 }],
+    [78, { maxDim: 800, lang: 'auto', upscale: 3 }],
+  ];
+  capCount = 0;
+  ocrCount = 0;
+  const variantResults = await Promise.all(variants.map(([h, opts]) => vision.captureAndOcr(h, opts)));
+  assert(variantResults.every((r) => r.ok && r.cached === false && r.ageMs === 0));
+  assert.equal(capCount, 5, 'different hwnd/maxDim/lang/upscale must not share a flight');
+  assert.equal(ocrCount, 5);
+
+  // A shared failure (returned error) settles every caller and is evicted so the next call reruns.
+  let failCapture = true;
+  capCount = 0;
+  ocrCount = 0;
+  vision.captureWindow = async (hwnd, { maxDim } = {}) => {
+    capCount += 1;
+    await sleep(20);
+    if (failCapture) return { ok: false, error: 'synthetic capture failure' };
+    return okCap(hwnd, maxDim);
+  };
+  vision.ocrBase64 = async (b64) => {
+    ocrCount += 1;
+    return {
+      ok: true,
+      lang: 'auto',
+      lines: [{ text: String(b64), x: 10, y: 20, w: 100, h: 30, cx: 60, cy: 35 }],
+      ms: 5,
+    };
+  };
+  const [f1, f2] = await Promise.all([
+    vision.captureAndOcr(80, { maxDim: 800, useCache: true }),
+    vision.captureAndOcr(80, { maxDim: 800, useCache: true }),
+  ]);
+  assert.equal(f1.ok, false);
+  assert.equal(f2.ok, false);
+  assert.equal(f1.stage, 'capture');
+  assert.equal(f1.error, 'synthetic capture failure');
+  assert.equal(capCount, 1);
+  assert.equal(ocrCount, 0);
+  failCapture = false;
+  const retried = await vision.captureAndOcr(80, { maxDim: 800, useCache: true });
+  assert.equal(retried.ok, true);
+  assert.equal(retried.cached, false);
+  assert.equal(capCount, 2, 'failed flight must be evicted so the next call executes again');
+  assert.equal(ocrCount, 1);
+
+  // A thrown failure is shared too, and must not wedge the in-flight table.
+  let throwCapture = true;
+  capCount = 0;
+  ocrCount = 0;
+  vision.captureWindow = async (hwnd, { maxDim } = {}) => {
+    capCount += 1;
+    await sleep(15);
+    if (throwCapture) throw new Error('synthetic thrown capture failure');
+    return okCap(hwnd, maxDim);
+  };
+  const thrown = await Promise.allSettled([
+    vision.captureAndOcr(81, { maxDim: 800, useCache: true }),
+    vision.captureAndOcr(81, { maxDim: 800, useCache: true }),
+  ]);
+  assert.deepEqual(thrown.map((r) => r.status), ['rejected', 'rejected']);
+  assert.match(String(thrown[0].reason?.message), /synthetic thrown capture failure/);
+  assert.equal(capCount, 1);
+  throwCapture = false;
+  const afterThrow = await vision.captureAndOcr(81, { maxDim: 800, useCache: true });
+  assert.equal(afterThrow.ok, true);
+  assert.equal(capCount, 2);
+  assert.equal(ocrCount, 1);
+
+  // Cache hit ageMs + reuse within TTL (including concurrent hits that bypass single-flight).
+  const cacheVision = new VisionDaemon({ cacheTtlMs: 600 });
+  let cacheCaps = 0;
+  let cacheOcrs = 0;
+  cacheVision.captureWindow = async (hwnd, { maxDim } = {}) => {
+    cacheCaps += 1;
+    return okCap(hwnd, maxDim);
+  };
+  cacheVision.ocrBase64 = async (b64) => {
+    cacheOcrs += 1;
+    return {
+      ok: true,
+      lang: 'auto',
+      lines: [{ text: String(b64), x: 10, y: 20, w: 100, h: 30, cx: 60, cy: 35 }],
+      ms: 6,
+    };
+  };
+  const c1 = await cacheVision.captureAndOcr(90, { maxDim: 640, useCache: true });
+  assert.equal(c1.cached, false);
+  assert.equal(c1.ageMs, 0);
+  await sleep(30);
+  const [c2a, c2b] = await Promise.all([
+    cacheVision.captureAndOcr(90, { maxDim: 640, useCache: true }),
+    cacheVision.captureAndOcr(90, { maxDim: 640, useCache: true }),
+  ]);
+  assert.equal(c2a.cached, true);
+  assert.equal(c2b.cached, true);
+  assert(c2a.ageMs >= 15 && c2a.ageMs <= 600, `expected cache hit ageMs in [15,600], got ${c2a.ageMs}`);
+  assert(c2b.ageMs >= c2a.ageMs);
+  assert.equal(cacheCaps, 1, 'cache hits must not re-capture');
+  assert.equal(cacheOcrs, 1, 'cache hits must not re-OCR');
+  await sleep(40);
+  const c3 = await cacheVision.captureAndOcr(90, { maxDim: 640, useCache: true });
+  assert.equal(c3.cached, true, 'cache entry must stay reusable within TTL after a hit');
+  assert(c3.ageMs >= c2a.ageMs);
+  assert.equal(cacheCaps, 1);
+  assert.equal(cacheOcrs, 1);
+  await sleep(650);
+  const c4 = await cacheVision.captureAndOcr(90, { maxDim: 640, useCache: true });
+  assert.equal(c4.cached, false, 'cache entry must expire after TTL');
+  assert.equal(c4.ageMs, 0);
+  assert.equal(cacheCaps, 2);
+  assert.equal(cacheOcrs, 2);
+  cacheVision.dispose();
+
+  // dispose() settles pending flights and empties the in-flight table.
+  const disposeVision = new VisionDaemon({ cacheTtlMs: 600 });
+  let disposeCaps = 0;
+  disposeVision.captureWindow = () => {
+    disposeCaps += 1;
+    return new Promise(() => { });
+  };
+  const dp1 = disposeVision.captureAndOcr(91, { maxDim: 640 });
+  const dp2 = disposeVision.captureAndOcr(91, { maxDim: 640 });
+  await sleep(5);
+  assert.equal(disposeCaps, 1);
+  disposeVision.dispose();
+  const disposed = await Promise.allSettled([dp1, dp2]);
+  assert.deepEqual(disposed.map((r) => r.status), ['rejected', 'rejected']);
+  assert.equal(disposed[0].reason?.code, 'VISION_DAEMON_DISPOSED');
+  assert.equal(disposeVision.inflight.size, 0, 'dispose must clear the in-flight table');
+
   // LineDaemon idle auto-reap with a deterministic in-process child.
   const idleFake = fakeProcessFactory();
   const ld = new LineDaemon(process.execPath, [], 'node-stub', (p) => JSON.stringify(p), {
@@ -379,6 +570,11 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   idleFake.procs[0].onWrite = () => setImmediate(() => idleFake.procs[0].stdout.write('{"ok":true}\n'));
   const callRes = await idleCall;
   assert.equal(callRes.ok, true);
+  assert.deepEqual(
+    idleFake.procs[0].options,
+    { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+    'LineDaemon spawn options must stay unchanged (piped stdio + windowsHide)',
+  );
   assert.equal(ld.running, true);
   await new Promise((r) => setTimeout(r, 320));
   assert.equal(ld.running, false, 'LineDaemon should auto-reap after idleTimeoutMs');
@@ -408,7 +604,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   raceLd.stop();
   clearInterval(keepAlive);
   vision.dispose();
-  console.log('✅ 8. VisionDaemon 帧缓存命中/失效、formatOcrRows 区域裁剪（像素/相对）、LineDaemon 空闲回收与超时代际隔离');
+  console.log('✅ 8. VisionDaemon 帧缓存命中/年龄/失效、同参并发合并（single-flight）与失败/dispose 清理、formatOcrRows 区域裁剪（像素/相对）、LineDaemon 空闲回收与超时代际隔离');
 }
 
 // 9. AppNotes & RecipeLibrary activeApp priority, missingParams & useCount, parseRegionSpec
@@ -625,6 +821,473 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   } finally {
     hook.deregister();
     rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+// 10. SessionRegistry: session target bookkeeping, turn/agent reselection, UIA snapshot cache,
+//     and the Store summary()/snapshot().session single source (including winAnim).
+{
+  // --- multi-session target switching + store.setTarget timing ---
+  const shown = [];
+  const registry = new SessionRegistry({ setTarget: (target) => shown.push(target) });
+
+  const first = registry.beginOperation({ rawSid: 'A', target: { windowId: 101, appName: 'Notepad' } });
+  assert.equal(first.sid, 'A');
+  assert.equal(registry.currentSessionId, 'A');
+  assert.equal(registry.activeAgents.has('A'), true);
+  assert.deepEqual(registry.sessionTargets.get('A'), { windowId: '101', hwnd: 101, appName: 'Notepad', title: 'Notepad' });
+  assert.equal(shown.length, 1, 'windowId branch must call setTarget once');
+  assert.deepEqual(shown[0], { windowId: '101', hwnd: 101, appName: 'Notepad', title: 'Notepad' });
+
+  const second = registry.beginOperation({ rawSid: 'B', target: { windowId: '202', appName: 'Chrome' } });
+  assert.equal(second.sid, 'B');
+  assert.equal(registry.currentSessionId, 'B', 'a windowId target from another session takes over currentSessionId');
+  assert.equal(shown.length, 2);
+  assert.deepEqual(shown[1], { windowId: '202', hwnd: 202, appName: 'Chrome', title: 'Chrome' });
+
+  // appName-only for a non-current session updates its target silently.
+  registry.beginOperation({ rawSid: 'C', target: { appName: 'WeChat' } });
+  assert.equal(registry.currentSessionId, 'B', 'appName-only target must not steal currentSessionId');
+  assert.equal(shown.length, 2, 'appName-only target for a non-current session must not call setTarget');
+  assert.deepEqual(registry.sessionTargets.get('C'), { windowId: '', hwnd: 0, appName: 'WeChat', title: 'WeChat' });
+
+  // appName-only for the current session keeps its windowId and re-shows the target.
+  registry.beginOperation({ rawSid: 'B', target: { appName: 'Edge' } });
+  assert.equal(registry.currentSessionId, 'B');
+  assert.equal(shown.length, 3);
+  assert.deepEqual(shown[2], { windowId: '202', hwnd: 202, appName: 'Edge', title: 'Edge' });
+
+  // A fresh registry (no current session) lets an appName-only target become current.
+  const freshShown = [];
+  const fresh = new SessionRegistry({ setTarget: (target) => freshShown.push(target) });
+  fresh.beginOperation({ rawSid: 'D', target: { appName: 'WeChat' } });
+  assert.equal(fresh.currentSessionId, 'D');
+  assert.equal(freshShown.length, 1);
+  assert.deepEqual(freshShown[0], { windowId: '', hwnd: 0, appName: 'WeChat', title: 'WeChat' });
+
+  // An operation without a raw session id is tracked under __global__ but never enters activeAgents.
+  fresh.beginOperation({ target: { windowId: 303, appName: 'Explorer' } });
+  assert.equal(fresh.currentSessionId, '__global__');
+  assert.equal(fresh.sessionTargets.has('__global__'), true);
+  assert.equal(fresh.activeAgents.has('__global__'), false);
+  assert.equal(fresh.activeAgents.size, 1);
+  // Empty windowId is treated as absent and falls through to the appName branch.
+  fresh.beginOperation({ rawSid: 'E', target: { windowId: '', appName: 'Calc' } });
+  assert.equal(fresh.currentSessionId, '__global__', 'empty windowId + appName must not switch a non-current session');
+  assert.equal(fresh.sessionTargets.get('E').appName, 'Calc');
+
+  // --- ev.finished.then result bookkeeping ---
+  const finShown = [];
+  const fin = new SessionRegistry({ setTarget: (target) => finShown.push(target) });
+  const finA = fin.beginOperation({ rawSid: 'A', target: { windowId: 10, appName: 'Notepad' } });
+  assert.equal(fin.recordOperationResult(finA.sid, { windowId: 10, appName: 'Notepad' }, { windowId: 77 }, finA.sessionTarget), true);
+  assert.equal(fin.currentSessionId, 'A');
+  assert.equal(finShown.length, 2, 'result windowId for the current session must call setTarget');
+  assert.deepEqual(finShown[1], { windowId: '77', hwnd: 77, appName: 'Notepad', title: 'Notepad' });
+  assert.equal(fin.beginOperation({ rawSid: 'B', target: { windowId: 20, appName: 'Chrome' } }).sid, 'B');
+  const finShowCount = finShown.length;
+  fin.recordOperationResult('A', { appName: 'Notepad' }, { windowId: 88 }, fin.sessionTargets.get('A'));
+  assert.equal(fin.currentSessionId, 'B');
+  assert.equal(finShown.length, finShowCount, 'result windowId for a non-current session must not call setTarget');
+  assert.deepEqual(fin.sessionTargets.get('A'), { windowId: '88', hwnd: 88, appName: 'Notepad', title: 'Notepad' });
+  const finBefore = JSON.stringify(fin.sessionTargets.get('A'));
+  assert.equal(fin.recordOperationResult('A', { appName: 'Notepad' }, { windowId: 0 }, fin.sessionTargets.get('A')), false);
+  assert.equal(fin.recordOperationResult('A', { appName: 'Notepad' }, null, fin.sessionTargets.get('A')), false);
+  assert.equal(JSON.stringify(fin.sessionTargets.get('A')), finBefore, 'falsy result.windowId must not change the target');
+  // The captured sessionTarget is the fallback when the session entry was removed while in flight.
+  const orphan = new SessionRegistry();
+  const orphanBegin = orphan.beginOperation({ rawSid: 'Z', target: {} });
+  orphan.sessionTargets.delete('Z');
+  assert.equal(orphan.recordOperationResult('Z', undefined, { windowId: 5 }, orphanBegin.sessionTarget), true);
+  assert.deepEqual(orphan.sessionTargets.get('Z'), { windowId: '5', hwnd: 5, appName: '', title: '' });
+
+  // --- turn/start + turn/end reselection (reverse order, no-target skipping, null current) ---
+  const turnShown = [];
+  const turn = new SessionRegistry({ setTarget: (target) => turnShown.push(target) });
+  turn.beginOperation({ rawSid: 'A', target: { windowId: 1, appName: 'AppA' } });
+  turn.beginOperation({ rawSid: 'B', target: { windowId: 2, appName: 'AppB' } });
+  turn.beginOperation({ rawSid: 'C', target: { windowId: 3, appName: 'AppC' } });
+  assert.equal(turn.currentSessionId, 'C');
+  const turnShowCount = turnShown.length;
+  assert.equal(turn.startTurn('A'), null, 'turn/start must not switch while another session is current');
+  assert.equal(turn.startTurn('B'), null);
+  assert.equal(turn.startTurn('C'), null);
+  assert.equal(turn.currentSessionId, 'C');
+  assert.deepEqual([...turn.activeTurns], ['A', 'B', 'C']);
+  assert.equal(turnShown.length, turnShowCount, 'turn methods return targets; the caller owns store.setTarget');
+
+  const afterC = turn.endTurn('C');
+  assert.equal(turn.currentSessionId, 'B', 'turn/end of the current session picks the last remaining active turn with a target');
+  assert.deepEqual(afterC, { windowId: '2', hwnd: 2, appName: 'AppB', title: 'AppB' });
+
+  assert.equal(turn.startTurn('NO_TARGET'), null, 'turn/start of a session without target must return null');
+  assert.equal(turn.currentSessionId, 'B');
+  const afterB = turn.endTurn('B');
+  assert.equal(turn.currentSessionId, 'A', 'reverse reselection must skip active turns without a target');
+  assert.deepEqual(afterB, { windowId: '1', hwnd: 1, appName: 'AppA', title: 'AppA' });
+
+  assert.equal(turn.endTurn('NO_TARGET'), null, 'ending a non-current turn leaves current untouched');
+  assert.equal(turn.currentSessionId, 'A');
+  assert.equal(turn.endTurn('A'), null, 'no remaining targeted turn: return null');
+  assert.equal(turn.currentSessionId, null, 'no remaining targeted turn: currentSessionId becomes null');
+
+  // turn/start switches only when current is null AND this session has a known target.
+  const resumed = turn.startTurn('A');
+  assert.deepEqual(resumed, { windowId: '1', hwnd: 1, appName: 'AppA', title: 'AppA' });
+  assert.equal(turn.currentSessionId, 'A');
+  assert.equal(turn.startTurn('UNKNOWN'), null, 'turn/start must not switch to a session without a target');
+  assert.equal(turn.currentSessionId, 'A');
+
+  // If the last active turns have no targets at all, ending the current one clears current.
+  const bare = new SessionRegistry();
+  bare.beginOperation({ rawSid: 'P', target: { windowId: 5, appName: 'P' } });
+  bare.startTurn('P');
+  bare.startTurn('Q');
+  assert.equal(bare.currentSessionId, 'P');
+  assert.equal(bare.endTurn('P'), null);
+  assert.equal(bare.currentSessionId, null);
+  assert.equal(bare.startTurn('Q'), null, 'turn/start must not switch to a target-less session');
+
+  // --- agent/disposed cleanup (order, activeAgents, reselection, target returned) ---
+  const disposeShown = [];
+  const reg = new SessionRegistry({ setTarget: (target) => disposeShown.push(target) });
+  reg.beginOperation({ rawSid: 'A', target: { windowId: 11, appName: 'AppA' } });
+  reg.beginOperation({ rawSid: 'B', target: { windowId: 22, appName: 'AppB' } });
+  reg.beginOperation({ rawSid: 'C', target: { windowId: 33, appName: 'AppC' } });
+  reg.rememberState('A', null, { tree: 'tree A', windowId: 11 });
+  reg.rememberState('B', null, { tree: 'tree B', windowId: 22 });
+  reg.startTurn('A');
+  reg.startTurn('B');
+  reg.startTurn('C');
+  assert.equal(reg.currentSessionId, 'C');
+  const disposeShowCount = disposeShown.length;
+
+  let order = null;
+  const disposedA = reg.disposeAgent('A', {
+    beforeForget: () => {
+      // Mirrors the original handler: activeAgents.delete → clearSessionApprovals → snapshots/targets/turns.
+      order = {
+        agentGone: reg.activeAgents.has('A') === false,
+        stateStillThere: reg.stateCache.has('A'),
+        targetStillThere: reg.sessionTargets.has('A'),
+      };
+    },
+  });
+  assert.deepEqual(order, { agentGone: true, stateStillThere: true, targetStillThere: true });
+  assert.equal(disposedA, null, 'disposing a non-current agent does not reselect');
+  assert.equal(reg.currentSessionId, 'C');
+  assert.equal(reg.activeAgents.has('A'), false);
+  assert.equal(reg.stateCache.has('A'), false);
+  assert.equal(reg.sessionTargets.has('A'), false);
+  assert.equal(reg.activeTurns.has('A'), false);
+  assert.equal(disposeShown.length, disposeShowCount, 'disposeAgent returns the target; the caller owns store.setTarget');
+  assert.deepEqual(reg.sessionTargets.get('B'), { windowId: '22', hwnd: 22, appName: 'AppB', title: 'AppB' });
+  assert.equal(reg.activeAgents.has('B') && reg.activeAgents.has('C'), true);
+
+  const disposedC = reg.disposeAgent('C');
+  assert.equal(reg.currentSessionId, 'B', 'disposing the current agent reselects the last remaining turn with a target');
+  assert.deepEqual(disposedC, { windowId: '22', hwnd: 22, appName: 'AppB', title: 'AppB' });
+  assert.equal(reg.stateCache.has('C'), false);
+  assert.equal(reg.sessionTargets.has('C'), false);
+  assert.equal(reg.activeTurns.has('C'), false);
+
+  const disposedB = reg.disposeAgent('B');
+  assert.equal(disposedB, null, 'no remaining active turn with a target: dispose returns null');
+  assert.equal(reg.currentSessionId, null);
+  assert.equal(reg.stateCache.size, 0);
+  assert.equal(reg.sessionTargets.size, 0);
+  assert.equal(reg.activeAgents.size, 0);
+  assert.equal(disposeShown.length, disposeShowCount);
+
+  // --- UIA snapshot cache: remember / 8-per-agent trim / LRU refresh / 64-agent trim / delete ---
+  {
+    const snap = new SessionRegistry();
+    assert(snap.stateCache instanceof Map, 'stateCache must expose the Map interface used by registerYupingTools');
+    assert.equal(snap.rememberState('', null, { tree: 'x', windowId: 1 }), false, 'missing agentId must be ignored');
+    assert.equal(snap.rememberState('A', null, { tree: 5, windowId: 1 }), false, 'non-string tree must be ignored');
+    assert.equal(snap.rememberState('A', null, { tree: 'x' }), false, 'missing windowId must be ignored');
+    assert.equal(snap.stateCache.size, 0);
+
+    // windowId resolution: result.windowId → request.params.windowId → result.focusedWindowId.
+    assert.equal(snap.rememberState('A', { params: { windowId: 42 } }, { tree: 'T1' }), true);
+    assert.equal(snap.stateCache.get('A').get('42').tree, 'T1');
+    assert.equal(snap.rememberState('A', { params: { windowId: 42 } }, { tree: 'T2', windowId: 43, focusedWindowId: 44 }), true);
+    assert.equal(snap.stateCache.get('A').has('43'), true);
+    assert.equal(snap.stateCache.get('A').has('42'), true, 'a different windowId must not overwrite the previous entry');
+    snap.rememberState('A', null, { tree: 'T3', focusedWindowId: 44 });
+    assert.equal(snap.stateCache.get('A').get('44').tree, 'T3');
+    assert.equal(typeof snap.stateCache.get('A').get('44').ts, 'number');
+
+    for (let i = 1; i <= 10; i += 1) snap.rememberState('A', null, { tree: `tree-${i}`, windowId: i });
+    const aStates = snap.stateCache.get('A');
+    assert.equal(MAX_STATES_PER_AGENT, 8);
+    assert.equal(aStates.size, 8, 'each agent keeps at most 8 window snapshots');
+    assert.equal(aStates.has('1'), false);
+    assert.equal(aStates.has('2'), false);
+    assert.equal(aStates.has('3'), true);
+    assert.equal(aStates.has('10'), true);
+    assert.equal(aStates.get('10').tree, 'tree-10');
+    assert.equal(aStates.get('10').ts > 0, true);
+
+    // Re-remembering an existing window refreshes it as the newest entry.
+    snap.rememberState('A', null, { tree: 'tree-3-new', windowId: 3 });
+    assert.equal([...aStates.keys()].at(-1), '3');
+    assert.equal(aStates.get('3').tree, 'tree-3-new');
+    assert.equal(aStates.size, 8);
+
+    const many = new SessionRegistry();
+    for (let i = 0; i < 65; i += 1) many.rememberState(`agent-${i}`, null, { tree: 't', windowId: i });
+    assert.equal(MAX_STATE_AGENTS, 64);
+    assert.equal(many.stateCache.size, 64, 'global snapshot cache keeps at most 64 agents');
+    assert.equal(many.stateCache.has('agent-0'), false, 'the oldest agent entry is evicted first');
+    assert.equal(many.stateCache.has('agent-64'), true);
+    assert.equal(many.deleteState('agent-1'), true);
+    assert.equal(many.stateCache.has('agent-1'), false);
+    assert.equal(many.deleteState('agent-1'), false);
+  }
+
+  // --- Store summary()/snapshot().session single source + winAnim consistency ---
+  {
+    const store = new Store();
+    store.setTarget({ windowId: 9, hwnd: 9, appName: 'Notepad', title: 'Untitled' });
+    store.setWinAnim(false);
+    let sum = store.summary();
+    let snap = store.snapshot({ mode: 'confirm-on-risk' });
+    assert.equal(sum.winAnim, false);
+    assert.equal(Object.hasOwn(snap.session, 'winAnim'), true, 'snapshot().session must expose winAnim');
+    assert.equal(snap.session.winAnim, false, 'snapshot().session.winAnim must match summary().winAnim');
+
+    store.setWinAnim(true);
+    sum = store.summary();
+    snap = store.snapshot({ mode: 'confirm-on-risk' });
+    assert.equal(sum.winAnim, true);
+    assert.equal(snap.session.winAnim, true);
+    assert.equal(JSON.parse(JSON.stringify(snap.session)).winAnim, true, '/api/state JSON must carry winAnim');
+
+    // Both views must agree on every session-level field (they now share one builder).
+    for (const key of [
+      'running', 'busy', 'killed', 'readOnly', 'customKeywords', 'customApps', 'indicatorScreens',
+      'pointerMode', 'theme', 'style', 'ring', 'pill', 'mist', 'captureExclude', 'livePreview', 'winAnim', 'target',
+    ]) {
+      assert.deepEqual(snap.session[key], sum[key], `summary() and snapshot().session drifted on "${key}"`);
+    }
+    assert.equal(snap.session.policy.mode, 'confirm-on-risk');
+    assert.deepEqual(Object.keys(snap.session.stats), ['stepsRun', 'actions', 'avgStepMs']);
+    assert.deepEqual(snap.steps, []);
+    assert.deepEqual(snap.log, []);
+    assert.deepEqual(Object.keys(sum).filter((k) => ['steps', 'lastStep', 'log'].includes(k)), ['steps', 'lastStep', 'log']);
+    assert.equal(sum.lastStep, null);
+  }
+
+  console.log('✅ 10. SessionRegistry 会话目标/活跃 turn/agent/当前会话收敛、turn 与 disposed 重选顺序、UIA 快照 8 窗/64 agent 缓存上限与删除、Store summary/snapshot 共用 session 视图（含 winAnim）');
+}
+
+// 11. CuaWorker 行协议传输层（worker/indicator-server.ps1）：懒启动、按 id 乱序匹配、
+//     单请求超时、exit 拒绝 pending（含 stderr 尾部）、自愈重启与代际隔离、噪声上限、onEvent 与 shutdown
+{
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** In-process PowerShell stand-in: records spawn args/env and lets the test drive replies. */
+  function workerProcessFactory() {
+    const procs = [];
+    function spawnImpl(command, args, options) {
+      const proc = new EventEmitter();
+      proc.command = command;
+      proc.args = args;
+      proc.options = options;
+      proc.killed = false;
+      proc.exitCode = null;
+      proc.writes = [];
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.stdin = new Writable({
+        write(chunk, _enc, cb) {
+          const text = chunk.toString();
+          proc.writes.push(text);
+          proc.onWrite?.(text);
+          cb();
+        },
+      });
+      proc.kill = (signal) => {
+        if (proc.exitCode !== null) return true;
+        proc.killed = true;
+        proc.exitCode = 0;
+        proc.killSignal = signal;
+        setTimeout(() => proc.emit('exit', 0), Math.max(0, proc.exitDelay ?? 0));
+        return true;
+      };
+      procs.push(proc);
+      return proc;
+    }
+    return { procs, spawnImpl };
+  }
+  const reply = (proc, payload) => proc.stdout.write(`${JSON.stringify(payload)}\n`);
+
+  // CuaWorker intentionally unrefs its request timers so they cannot keep a plugin alive.
+  // Hold the test process open while those timers are pending.
+  const keepAlive = setInterval(() => { }, 50);
+  try {
+    const fake = workerProcessFactory();
+    const events = [];
+    const logs = [];
+    const worker = new CuaWorker({
+      script: 'C:\\fake\\indicator-server.ps1',
+      spawnImpl: fake.spawnImpl,
+      onEvent: (kind, payload) => events.push({ kind, payload }),
+      logger: (line) => logs.push(line),
+    });
+
+    assert.equal(worker.running, false);
+    assert.equal(fake.procs.length, 0, 'CuaWorker must not spawn before the first call');
+
+    const first = worker.call('show', { phase: 'acting' }, { timeoutMs: 3000 });
+    const second = worker.call('beat', { n: 2 }, { timeoutMs: 3000 });
+    assert.equal(fake.procs.length, 1, 'the first call lazily spawns exactly one worker');
+    const proc = fake.procs[0];
+    assert.equal(proc.command, 'powershell.exe');
+    assert.deepEqual(proc.args.slice(0, 4), ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File']);
+    assert.deepEqual(proc.args.slice(4), ['C:\\fake\\indicator-server.ps1']);
+    assert.deepEqual(proc.options.stdio, ['pipe', 'pipe', 'pipe']);
+    assert.equal(proc.options.windowsHide, true);
+    assert.equal(proc.options.env.DSH_PARENT_PID, String(process.pid), 'worker env must keep DSH_PARENT_PID');
+    assert.equal(proc.writes.length, 2);
+    assert.deepEqual(JSON.parse(proc.writes[0]), { id: 1, cmd: 'show', args: { phase: 'acting' } });
+    assert.deepEqual(JSON.parse(proc.writes[1]), { id: 2, cmd: 'beat', args: { n: 2 } });
+    assert.equal(worker.pending.size, 2);
+    assert.deepEqual(events, [{ kind: 'worker', payload: { epoch: 1, started: true } }]);
+
+    // Non-JSON noise: counted on every line, logged at most NOISE_LIMIT (32) times.
+    for (let i = 0; i < 40; i += 1) proc.stdout.write(`AT EASE ${i}\n`);
+    await sleep(10);
+    assert.equal(worker.noiseLines, 40);
+    assert.equal(worker.stats.noise, 40);
+    assert.equal(logs.filter((line) => line.includes('non-JSON line')).length, 32, 'noise logging must cap at 32 lines');
+
+    // Replies are matched by id rather than arrival order and survive arbitrary chunk borders.
+    proc.stdout.write('{"id":2,"ok":true,"result":{"ok":true,"n":');
+    proc.stdout.write('2}}\n');
+    assert.deepEqual(await second, { ok: true, n: 2 });
+    assert.equal(worker.pending.size, 1);
+    reply(proc, { id: 1, ok: true, result: { ok: true, phase: 'acting' } });
+    assert.deepEqual(await first, { ok: true, phase: 'acting' });
+    assert.equal(worker.pending.size, 0);
+
+    // An error reply maps to WorkerCommandError with the payload's code/message/detail.
+    const failing = worker.call('nope', {}, { timeoutMs: 3000 });
+    const failingId = worker.id;
+    reply(proc, { id: failingId, ok: false, error: 'unknown command', code: 'unknown_cmd' });
+    await assert.rejects(failing, (err) => err instanceof WorkerCommandError
+      && err.code === 'unknown_cmd'
+      && err.message === 'unknown command'
+      && err.detail?.id === failingId);
+
+    // A per-request timeout rejects only that pending entry and never kills the worker.
+    const survivor = worker.call('ping', {}, { timeoutMs: 3000 });
+    const survivorId = worker.id;
+    const survivorRejectsNever = survivor.catch(() => 'unexpected');
+    const doomed = worker.call('slow', {}, { timeoutMs: 30 });
+    await assert.rejects(doomed, (err) => err instanceof WorkerCommandError
+      && err.code === 'timeout'
+      && err.message === '"slow" timed out after 30 ms');
+    assert.equal(worker.stats.timeouts, 1);
+    assert.equal(worker.pending.size, 1, 'a sibling request must not be rejected by another request timeout');
+    assert.equal(worker.running, true, 'a request timeout must not kill the worker');
+    reply(proc, { id: survivorId, ok: true, result: { ok: true } });
+    assert.deepEqual(await survivor, { ok: true });
+    assert.deepEqual(await survivorRejectsNever, { ok: true });
+
+    // exit rejects every pending request with WorkerDeadError and quotes the stderr tail.
+    proc.stderr.write('FATAL: indicator crashed\n');
+    await sleep(10);
+    const dying = worker.call('show', {}, { timeoutMs: 3000 });
+    proc.exitCode = 3;
+    proc.emit('exit', 3);
+    await assert.rejects(dying, (err) => err instanceof WorkerDeadError
+      && err.code === 'worker_dead'
+      && err.message.includes('exit 3')
+      && err.message.includes('FATAL: indicator crashed'));
+    assert.equal(worker.running, false);
+    assert.equal(worker.pending.size, 0, 'exit must reject every pending request');
+    const death = events.at(-1);
+    assert.equal(death.kind, 'worker');
+    assert.equal(death.payload.epoch, 1);
+    assert.equal(death.payload.started, false);
+    assert(death.payload.reason.includes('exit 3'));
+
+    // The next call self-heals into a new generation; the old generation's late stdout is inert.
+    const revived = worker.call('ping', {}, { timeoutMs: 3000 });
+    const revivedId = worker.id;
+    assert.equal(fake.procs.length, 2, 'the next call after an exit must spawn a fresh generation');
+    assert.equal(worker.epoch, 2);
+    assert.deepEqual(events.filter((e) => e.payload.started === true).map((e) => e.payload.epoch), [1, 2]);
+    proc.stdout.write(`${JSON.stringify({ id: revivedId, ok: true, result: { ok: true, gen: 1 } })}\n`);
+    await sleep(10);
+    assert.equal(worker.pending.size, 1, 'a stale generation reply must be dropped by the generation guard');
+    reply(fake.procs[1], { id: revivedId, ok: true, result: { ok: true, gen: 2 } });
+    assert.deepEqual(await revived, { ok: true, gen: 2 });
+    assert.equal(worker.stats.started, 2);
+    assert.equal(worker.stats.requests, 7);
+
+    // shutdown() on an idle worker returns without spawning anything.
+    const sf = workerProcessFactory();
+    const sEvents = [];
+    const sworker = new CuaWorker({
+      script: 'C:\\fake\\indicator-server.ps1',
+      spawnImpl: sf.spawnImpl,
+      onEvent: (kind, payload) => sEvents.push(payload),
+      logger: () => { },
+    });
+    await sworker.shutdown();
+    assert.equal(sf.procs.length, 0, 'shutdown on an idle worker must not spawn');
+
+    // A cooperative worker gets the shutdown command and exits on its own (no SIGTERM).
+    const inflight = sworker.call('show', {}, { timeoutMs: 2000 });
+    const inflightRejects = assert.rejects(inflight, (err) => err instanceof WorkerDeadError);
+    const sproc = sf.procs[0];
+    sproc.onWrite = (text) => {
+      const msg = JSON.parse(text);
+      if (msg.cmd !== 'shutdown') return;
+      setImmediate(() => {
+        reply(sproc, { id: msg.id, ok: true, result: { ok: true } });
+        setImmediate(() => {
+          sproc.exitCode = 0;
+          sproc.emit('exit', 0);
+        });
+      });
+    };
+    await sworker.shutdown();
+    assert.equal(sproc.killed, false, 'a cooperative shutdown must not need SIGTERM');
+    assert.equal(sworker.running, false);
+    await inflightRejects;
+    assert.equal(sproc.writes.length, 2);
+    assert.equal(JSON.parse(sproc.writes[1]).cmd, 'shutdown', 'shutdown must send the shutdown command first');
+    assert.equal(sEvents.at(-1).started, false);
+
+    // An unresponsive worker is escalated to SIGTERM once killMs elapses.
+    const kf = workerProcessFactory();
+    const kworker = new CuaWorker({
+      script: 'C:\\fake\\indicator-server.ps1',
+      spawnImpl: kf.spawnImpl,
+      onEvent: () => { },
+      logger: () => { },
+    });
+    const dangling = kworker.call('show', {}, { timeoutMs: 8000 });
+    const danglingRejects = assert.rejects(dangling, (err) => err instanceof WorkerDeadError);
+    const kproc = kf.procs[0];
+    kproc.onWrite = (text) => {
+      const msg = JSON.parse(text);
+      if (msg.cmd !== 'shutdown') return;
+      setImmediate(() => reply(kproc, { id: msg.id, ok: false, error: 'cannot shutdown yet', code: 'busy' }));
+    };
+    await kworker.shutdown({ killMs: 60 });
+    assert.equal(kproc.killed, true, 'killMs must escalate to SIGTERM');
+    assert.equal(kproc.killSignal, 'SIGTERM');
+    assert.equal(kworker.running, false);
+    await danglingRejects;
+
+    console.log('✅ 11. CuaWorker 行协议传输层：懒启动与参数/env、按 id 乱序匹配与分块、错误/超时映射、exit 拒绝 pending（含 stderr 尾部）、自愈重启与代际隔离、噪声上限、onEvent epoch、shutdown 协作退出与 SIGTERM 升级');
+  } finally {
+    clearInterval(keepAlive);
   }
 }
 

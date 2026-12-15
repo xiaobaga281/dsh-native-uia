@@ -1,8 +1,8 @@
-import { spawn } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LineProcess } from './line-process.js';
 
 const BIN_DIR = fileURLToPath(new URL('../worker/bin/', import.meta.url));
 const WGC_EXE = join(BIN_DIR, 'wgc.exe');
@@ -52,6 +52,30 @@ function resolveCacheTtlMs(explicitMs) {
 }
 
 /**
+ * Single-flight key for `captureAndOcr`. `useCache` is intentionally NOT part of the key:
+ * cache hits already return before joining a flight, while `useCache:false` callers share an
+ * in-flight fresh capture with identical window/parameters.
+ */
+function visionFlightKey(hwnd, maxDim, lang, upscale) {
+  const numeric = (value) => {
+    const n = Number(value);
+    return Number.isFinite(n) ? n : String(value);
+  };
+  return JSON.stringify([hwnd, numeric(maxDim), lang, numeric(upscale)]);
+}
+
+/** Each single-flight caller gets its own copy so one caller cannot mutate another's result/cache. */
+function cloneVisionResult(result) {
+  if (result === null || typeof result !== 'object') return result;
+  try {
+    if (typeof structuredClone === 'function') return structuredClone(result);
+  } catch {
+    // Fall through to the JSON copy for non-cloneable stub results.
+  }
+  return JSON.parse(JSON.stringify(result));
+}
+
+/**
  * Tiny line-delimited stdio daemon client for our precompiled native Windows vision helpers:
  *   - `wgc.exe --daemon`: Windows.Graphics.Capture background window capture (no focus theft)
  *   - `ocr.exe --daemon`: WinRT Media.Ocr memory-direct recognition & Set-of-Mark box drawing
@@ -62,13 +86,19 @@ export class LineDaemon {
     this.args = args;
     this.label = label;
     this.encode = encode;
-    this.spawnImpl = typeof spawnImpl === 'function' ? spawnImpl : spawn;
+    // Pipe plumbing is shared with `CuaWorker`; the serial handshake/queue state machine below
+    // (one request in flight, ready line first, idle reaping, timeout → stop + restart) stays here.
+    this.transport = new LineProcess({
+      spawnImpl,
+      stderrLimit: 0,
+      onLine: (line) => this.#onLine(line),
+      onExit: (kind, info) => this.#onExit(kind, info),
+    });
     this.idleTimeoutMs = resolveVisionIdleMs(idleTimeoutMs);
     this.idleTimer = null;
-    this.proc = null;
-    this.buf = '';
     this.readyPromise = null;
     this.startupReject = null;
+    this.handshake = null;
     this.queue = [];
     this.busy = false;
   }
@@ -77,8 +107,18 @@ export class LineDaemon {
     return process.platform === 'win32' && existsSync(this.exePath);
   }
 
+  /** Child process of the current daemon generation (`null` when stopped). */
+  get proc() {
+    return this.transport.proc;
+  }
+
+  /** Unconsumed stdout tail of the current generation. */
+  get buf() {
+    return this.transport.buffer;
+  }
+
   get running() {
-    return Boolean(this.proc && !this.proc.killed && this.proc.exitCode === null);
+    return this.transport.running;
   }
 
   #disarmIdle() {
@@ -100,91 +140,75 @@ export class LineDaemon {
 
   #ensureStarted() {
     this.#disarmIdle();
-    if (this.proc && !this.proc.killed && this.proc.exitCode === null) return this.readyPromise;
+    if (this.transport.running) return this.readyPromise;
     if (!this.available) return Promise.reject(new Error(`${this.label} helper not found: ${this.exePath}`));
-    this.buf = '';
     const launchExe = resolveRuntimeExe(this.exePath);
-    const proc = this.spawnImpl(launchExe, this.args, {
-      stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true,
+    const handshake = { settled: false, resolveReady: null, rejectReady: null, timer: null };
+    this.handshake = handshake;
+    this.readyPromise = new Promise((resolve, reject) => {
+      handshake.resolveReady = resolve;
+      handshake.rejectReady = reject;
     });
-    this.proc = proc;
-    let resolveReady;
-    let rejectReady;
-    let settled = false;
-    this.readyPromise = new Promise((res, rej) => {
-      resolveReady = res;
-      rejectReady = rej;
-    });
-    let startupTimer = null;
     this.startupReject = (error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(startupTimer);
-      rejectReady(error);
+      if (handshake.settled) return;
+      handshake.settled = true;
+      clearTimeout(handshake.timer);
+      handshake.rejectReady(error);
     };
-    startupTimer = setTimeout(() => {
-      if (!settled) {
-        const error = new Error(`${this.label} daemon ready timeout`);
-        this.startupReject?.(error);
-        this.startupReject = null;
-        this.stop(error);
-      }
-    }, 10000);
-    startupTimer.unref?.();
-
-    const failAll = (err) => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(startupTimer);
-        rejectReady(err);
-      }
+    try {
+      this.transport.start(launchExe, this.args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      this.handshake = null;
+      this.readyPromise = null;
       this.startupReject = null;
-      this.#rejectQueue(err);
-    };
-
-    proc.stdout.on('data', (chunk) => {
-      // A timed-out/stopped process can still flush data after a new generation started.
-      // Never let its bytes consume a request from the new queue or corrupt its buffer.
-      if (this.proc !== proc) return;
-      this.buf += chunk.toString('utf8');
-      let nl;
-      while ((nl = this.buf.indexOf('\n')) >= 0) {
-        const line = this.buf.slice(0, nl).trim();
-        this.buf = this.buf.slice(nl + 1);
-        if (!line) continue;
-        let parsed;
-        try { parsed = JSON.parse(line); } catch { continue; }
-        if (!settled) {
-          settled = true;
-          clearTimeout(startupTimer);
-          this.startupReject = null;
-          resolveReady(parsed);
-          continue;
-        }
-        const active = this.queue.shift();
-        if (active) {
-          clearTimeout(active.timer);
-          this.busy = false;
-          active.resolve(parsed);
-          this.#pump();
-          if (!this.busy && this.queue.length === 0) this.#armIdle();
-        }
-      }
-    });
-    proc.on('error', (err) => {
-      if (this.proc !== proc) return;
-      this.#disarmIdle();
-      this.proc = null;
-      failAll(err);
-    });
-    proc.on('exit', (code) => {
-      if (this.proc !== proc) return;
-      this.#disarmIdle();
-      this.proc = null;
-      failAll(new Error(`${this.label} daemon exited (${code ?? 'signal'})`));
-    });
+      throw error;
+    }
+    handshake.timer = setTimeout(() => {
+      if (handshake.settled) return;
+      const error = new Error(`${this.label} daemon ready timeout`);
+      this.startupReject?.(error);
+      this.startupReject = null;
+      this.stop(error);
+    }, 10000);
+    handshake.timer.unref?.();
     return this.readyPromise;
+  }
+
+  /** The first line of a generation completes its ready handshake; later lines answer the queue. */
+  #onLine(parsed) {
+    const handshake = this.handshake;
+    if (handshake !== null && !handshake.settled) {
+      handshake.settled = true;
+      clearTimeout(handshake.timer);
+      this.startupReject = null;
+      handshake.resolveReady(parsed);
+      return;
+    }
+    const active = this.queue.shift();
+    if (active !== undefined) {
+      clearTimeout(active.timer);
+      this.busy = false;
+      active.resolve(parsed);
+      this.#pump();
+      if (!this.busy && this.queue.length === 0) this.#armIdle();
+    }
+  }
+
+  /** A dead generation rejects the startup handshake and the whole queue. */
+  #onExit(kind, info) {
+    this.#disarmIdle();
+    this.#failAll(kind === 'error'
+      ? info.error
+      : new Error(`${this.label} daemon exited (${info.code ?? 'signal'})`));
+  }
+
+  #failAll(error) {
+    this.startupReject?.(error);
+    this.startupReject = null;
+    this.#rejectQueue(error);
   }
 
   #rejectQueue(error) {
@@ -197,12 +221,12 @@ export class LineDaemon {
   }
 
   #pump() {
-    if (this.busy || this.queue.length === 0 || !this.proc?.stdin?.writable) return;
+    if (this.busy || this.queue.length === 0 || !this.transport.stdinWritable) return;
     this.#disarmIdle();
     const next = this.queue[0];
     this.busy = true;
     try {
-      this.proc.stdin.write(`${this.encode(next.payload)}\n`);
+      this.transport.writeLine(this.encode(next.payload));
     } catch (err) {
       this.queue.shift();
       clearTimeout(next.timer);
@@ -232,20 +256,16 @@ export class LineDaemon {
 
   stop(error) {
     this.#disarmIdle();
-    const p = this.proc;
-    this.proc = null;
-    this.readyPromise = null;
-    this.buf = '';
     const rejection = error instanceof Error ? error : new Error(`${this.label} daemon stopped`);
+    // Retiring the generation first makes any late stdout/exit of that child inert.
+    this.transport.stop();
+    this.readyPromise = null;
     const rejectStartup = this.startupReject;
     this.startupReject = null;
+    this.handshake = null;
     if (rejectStartup) rejectStartup(rejection);
     this.#rejectQueue(rejection);
     this.busy = false;
-    if (p) {
-      try { p.stdin?.end(); } catch { }
-      try { p.kill(); } catch { }
-    }
   }
 }
 
@@ -284,6 +304,7 @@ export class VisionDaemon {
   constructor({ idleTimeoutMs, cacheTtlMs } = {}) {
     this.cacheTtlMs = resolveCacheTtlMs(cacheTtlMs);
     this.sparseCache = new Map();
+    this.inflight = new Map();
     this.wgc = new LineDaemon(WGC_EXE, ['--daemon'], 'wgc', (p) => `CAP|${p.hwnd}|${p.maxDim}|${p.timeoutMs}`, { idleTimeoutMs });
     this.ocr = new LineDaemon(OCR_EXE, ['--daemon'], 'ocr', (p) => {
       if (p.somOut) return `SOM|${p.lang}|${p.upscale}|${p.somOut}|${p.base64}`;
@@ -354,14 +375,47 @@ export class VisionDaemon {
     return { ...parseOcrLines(res), ms: Date.now() - t0 };
   }
 
-  async captureAndOcr(hwnd, {
-    maxDim = 1440,
-    lang = 'auto',
-    upscale = 2,
-    captureTimeoutMs = 4000,
-    ocrTimeoutMs = 6000,
-    useCache = false,
-  } = {}) {
+  /**
+   * Join the in-flight capture for `key`, or start it. The entry is removed in `finally`
+   * (success, returned failure, or thrown error). `dispose()` cancels every entry so awaiters
+   * reject instead of hanging, and the underlying run can no longer write to the cache.
+   */
+  #joinFlight(key, run) {
+    const existing = this.inflight.get(key);
+    if (existing) return existing.promise;
+    const state = { cancelled: false };
+    let cancelFlight;
+    const cancelled = new Promise((_, reject) => { cancelFlight = reject; });
+    // The cancellation branch may lose the race after the flight settled; never surface it.
+    cancelled.catch(() => { });
+    const promise = Promise.race([
+      Promise.resolve().then(() => run(state)),
+      cancelled,
+    ]).finally(() => {
+      if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key);
+    });
+    // Awaiters attach their own handlers; this only keeps an abandoned cancelled flight quiet.
+    promise.catch(() => { });
+    this.inflight.set(key, {
+      promise,
+      cancel: (error) => {
+        if (state.cancelled) return;
+        state.cancelled = true;
+        cancelFlight(error instanceof Error ? error : new Error('vision daemon disposed'));
+      },
+    });
+    return promise;
+  }
+
+  async captureAndOcr(hwnd, options = {}) {
+    const {
+      maxDim = 1440,
+      lang = 'auto',
+      upscale = 2,
+      captureTimeoutMs = 4000,
+      ocrTimeoutMs = 6000,
+      useCache = false,
+    } = options ?? {};
     const h = Number(hwnd);
     if (!Number.isFinite(h) || h <= 0) return { ok: false, stage: 'capture', error: 'invalid hwnd' };
     const effectiveLang = String(lang || 'auto').trim() || 'auto';
@@ -370,27 +424,40 @@ export class VisionDaemon {
       if (hit
         && hit.lang === effectiveLang
         && hit.maxDim === maxDim
-        && hit.upscale === upscale
-        && Date.now() - hit.at <= this.cacheTtlMs) {
-        return { ok: true, cap: hit.cap, ocr: hit.ocr, cached: true };
+        && hit.upscale === upscale) {
+        const ageMs = Date.now() - hit.at;
+        if (ageMs <= this.cacheTtlMs) {
+          return { ok: true, cap: hit.cap, ocr: hit.ocr, cached: true, ageMs };
+        }
       }
     }
-    const cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs });
-    if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
-    const ocr = await this.ocrBase64(cap.pngBase64, { lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs });
-    if (!ocr.ok) return { ok: false, stage: 'ocr', error: ocr.error, cap, ocr };
-    if (this.cacheTtlMs > 0) {
-      if (this.sparseCache.size >= 16) {
-        const oldest = this.sparseCache.keys().next().value;
-        if (oldest !== undefined) this.sparseCache.delete(oldest);
+    const key = visionFlightKey(h, maxDim, effectiveLang, upscale);
+    const result = await this.#joinFlight(key, async (state) => {
+      // dispose() may run between scheduling this flight and its first microtask.
+      if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+      const cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs });
+      if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
+      const ocr = await this.ocrBase64(cap.pngBase64, { lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs });
+      if (!ocr.ok) return { ok: false, stage: 'ocr', error: ocr.error, cap, ocr };
+      if (!state.cancelled && this.cacheTtlMs > 0) {
+        if (this.sparseCache.size >= 16) {
+          const oldest = this.sparseCache.keys().next().value;
+          if (oldest !== undefined) this.sparseCache.delete(oldest);
+        }
+        this.sparseCache.set(h, { at: Date.now(), lang: effectiveLang, maxDim, upscale, cap, ocr });
       }
-      this.sparseCache.set(h, { at: Date.now(), lang: effectiveLang, maxDim, upscale, cap, ocr });
-    }
-    return { ok: true, cap, ocr, cached: false };
+      return { ok: true, cap, ocr, cached: false, ageMs: 0 };
+    });
+    return cloneVisionResult(result);
   }
 
   dispose() {
     this.sparseCache.clear();
+    const flights = [...this.inflight.values()];
+    this.inflight.clear();
+    const error = new Error('vision daemon disposed');
+    error.code = 'VISION_DAEMON_DISPOSED';
+    for (const flight of flights) flight.cancel(error);
     this.wgc.stop();
     this.ocr.stop();
   }

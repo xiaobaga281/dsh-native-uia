@@ -1,5 +1,10 @@
 # dsh-native-uia —— 御屏全量纯增益组合。
 #
+# 【与官方操控插件二择一（互斥）】
+# 御屏已内嵌同一份官方 MIT dsh-cua-windows 内核（native-uia 行），请勿再同时启用官方
+# @deepseek-ai/dsh-cua（ui-cua）插件：两者会各注册一份 computerUse 操控服务与内核实例，
+# 造成重复注册、启用失败或操控行为不确定。官方 CUA 与御屏只能二选一。
+#
 # 复用宿主官方行 id（ui-cua / app-cast / cua-animations）：这些行在多数 profile 里由宿主自己提供，
 # 御屏再插一份会变成"两个同模块实例"——官方模块注册的服务（如 frameForwarding）会重复注册，
 # 启用直接失败。所以御屏只声明自己真正需要的那份，不重复声明。
