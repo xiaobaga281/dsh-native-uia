@@ -427,7 +427,7 @@ function createCuaObjects(call) {
 	const observed = /* @__PURE__ */ new Map();
 	function currentSnapshot(appHandle) {
 		const current = observed.get(appHandle);
-		if (current === void 0) throw new Error("Read getAccessibilityTree before using this surface");
+		if (current === void 0) throw new Error("Read getAccessibilityTree (or getState) before using element ids on this surface; alternatively use computer_find/computer_parse for OCR coordinates, or click by x,y.");
 		return current.snapshotId;
 	}
 	function coordinateParams(appHandle, windowId) {

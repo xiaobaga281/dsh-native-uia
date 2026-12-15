@@ -1,4 +1,5 @@
 import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +8,7 @@ import { LineProcess } from './line-process.js';
 const BIN_DIR = fileURLToPath(new URL('../worker/bin/', import.meta.url));
 const WGC_EXE = join(BIN_DIR, 'wgc.exe');
 const OCR_EXE = join(BIN_DIR, 'ocr.exe');
+const SCREEN_CAPTURE_SCRIPT = fileURLToPath(new URL('../worker/screen-capture.ps1', import.meta.url));
 const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
 
 /**
@@ -297,6 +299,25 @@ function parseOcrLines(res) {
 }
 
 /**
+ * `worker/screen-capture.ps1` prints exactly one compact JSON object on stdout. Tolerate a BOM or
+ * stray diagnostic lines by scanning from the end for the last parsable object.
+ */
+function parseScreenCaptureStdout(stdout) {
+  const lines = String(stdout ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i].replace(/^\uFEFF/, '');
+    if (!line.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object') return parsed;
+    } catch {
+      // Keep scanning: a warning line may still precede the real payload.
+    }
+  }
+  return null;
+}
+
+/**
  * Resident WGC + WinRT OCR / Set-of-Mark helper backing `computer_parse` and `computer_annotate`.
  * (Live window streaming is owned exclusively by `@deepseek-ai/dsh-app-cast` via GPU shared textures.)
  */
@@ -355,6 +376,78 @@ export class VisionDaemon {
       pngBase64: String(res.pngBase64),
       ms,
     };
+  }
+
+  /**
+   * One-shot full desktop / multi-monitor capture through `worker/screen-capture.ps1`.
+   * Unlike `captureWindow` (WGC, one window) this grabs the visible desktop composite — every
+   * display for `monitor: 'all'` — so it also contains whatever windows are layered on top.
+   * `outPath` is written by the helper itself; no PNG data crosses the pipe.
+   */
+  async screenCapture({ outPath, monitor = 'all', maxDim = 2560, timeoutMs = 20000 } = {}) {
+    const target = String(outPath ?? '').trim();
+    if (process.platform !== 'win32') return { ok: false, error: 'screen capture requires Windows' };
+    if (!target) return { ok: false, error: 'outPath is required' };
+    if (!existsSync(SCREEN_CAPTURE_SCRIPT)) {
+      return { ok: false, error: `screen capture helper not found: ${SCREEN_CAPTURE_SCRIPT}` };
+    }
+    const dim = Math.min(7680, Math.max(256, Math.round(Number(maxDim) || 2560)));
+    const monitorArg = String(monitor ?? '').trim() || 'all';
+    const budgetMs = Math.max(500, Math.round(Number(timeoutMs) || 20000));
+    const args = [
+      '-NoProfile',
+      '-ExecutionPolicy', 'Bypass',
+      '-File', SCREEN_CAPTURE_SCRIPT,
+      '-Out', target,
+      '-Monitor', monitorArg,
+      '-MaxDim', String(dim),
+    ];
+    const t0 = Date.now();
+    const result = await new Promise((resolve) => {
+      let child;
+      try {
+        child = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      } catch (error) {
+        resolve({ ok: false, error: `failed to launch powershell: ${error?.message ?? error}` });
+        return;
+      }
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      let timer = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        if (timer !== null) clearTimeout(timer);
+        resolve(value);
+      };
+      timer = setTimeout(() => {
+        try { child.kill(); } catch { }
+        finish({ ok: false, error: `screen capture timed out after ${budgetMs}ms` });
+      }, budgetMs);
+      timer.unref?.();
+      child.stdout?.setEncoding?.('utf8');
+      child.stderr?.setEncoding?.('utf8');
+      child.stdout?.on('data', (chunk) => { stdout += chunk; });
+      child.stderr?.on('data', (chunk) => { stderr += chunk; });
+      child.on('error', (error) => finish({ ok: false, error: `powershell failed: ${error?.message ?? error}` }));
+      child.on('close', (code) => {
+        const payload = parseScreenCaptureStdout(stdout);
+        if (payload) {
+          if (payload.ok === true) {
+            finish(payload);
+          } else {
+            finish({ ok: false, error: String(payload.error ?? `screen capture exited (${code ?? 'signal'})`) });
+          }
+          return;
+        }
+        const stderrTail = stderr.trim().split(/\r?\n/).filter(Boolean).slice(-1)[0];
+        finish({ ok: false, error: stderrTail || `screen capture exited (${code ?? 'signal'}) without JSON output` });
+      });
+    });
+    const ms = Date.now() - t0;
+    if (result.ok !== true) return { ok: false, error: result.error ?? 'screen capture failed', ms };
+    return { ...result, method: 'screen', ms };
   }
 
   async ocrBase64(pngBase64, { lang = 'auto', upscale = 2, timeoutMs = 15000 } = {}) {
