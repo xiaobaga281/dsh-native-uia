@@ -1,6 +1,6 @@
 {
   "name": "dsh-native-uia",
-  "version": "0.10.1",
+  "version": "0.10.3",
   "displayName": "御屏",
   "description": "Windows 电脑操控增强插件：基于内置官方原生操控内核，叠加本地高清 OCR 与 Set-of-Mark 标注、高危操作确认卡、跨会话笔记与配方库，以及可独立开关的鲸鱼胶囊、屏边氛围光、GPU 实时投屏与全局 Esc 急停。【二择一】御屏已内嵌官方同款 CUA 内核，请勿与官方 @deepseek-ai/dsh-cua 插件同时启用。",
   "type": "module",
@@ -26,16 +26,6 @@
     "README.md",
     "LICENSE"
   ],
-  "scripts": {
-    "check": "node scripts/verify.mjs",
-    "test:guard": "node scripts/regression-guard.mjs",
-    "test:lease": "node scripts/check-lease.mjs",
-    "test:live": "node scripts/test-real-machine.mjs",
-    "smoke:kernel": "node scripts/smoke-kernel.mjs",
-    "install-plugin": "node scripts/install.mjs install",
-    "uninstall-plugin": "node scripts/install.mjs remove",
-    "status": "node scripts/install.mjs status"
-  },
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -95,5 +85,16 @@
   "engines": {
     "node": ">=18.0.0",
     "dsh": "0.3.0-rc.2"
+  },
+  "scripts": {
+    "check": "node scripts/verify.mjs",
+    "test:guard": "node scripts/regression-guard.mjs",
+    "test:lease": "node scripts/check-lease.mjs",
+    "test:capture": "node scripts/capture-exclude.test.mjs",
+    "test:live": "node scripts/test-real-machine.mjs",
+    "smoke:kernel": "node scripts/smoke-kernel.mjs",
+    "install-plugin": "node scripts/install.mjs install",
+    "uninstall-plugin": "node scripts/install.mjs remove",
+    "status": "node scripts/install.mjs status"
   }
 }

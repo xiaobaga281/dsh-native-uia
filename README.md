@@ -1,26 +1,43 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.1**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.3**），零重复实现、职责边界清晰：
 
 > ⚠️ **与官方操控插件二择一（互斥）**：御屏已内嵌同一份官方 MIT `dsh-cua-windows` 内核，**请勿再同时启用官方 `@deepseek-ai/dsh-cua`（ui-cua）插件**。两者同时启用会重复注册 `computerUse` 操控服务与内核实例，导致插件启用失败或操控行为不确定。单装御屏即可获得官方全部能力与本插件全部增强；若你已在用官方 CUA，请先停用它再启用御屏。
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/00-hero.png)
 
 ### 宣传图：视觉、守卫与指示层
 
 | 看清每一个自绘界面 | 高危必拦，经验常驻 |
 |---|---|
 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，支持 `#1..#N` 真画框 Set-of-Mark。 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验自动沉淀为跨会话笔记与 `{{param}}` 配方。 |
-| ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/02-vision.png) | ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/03-guard-memory.png) |
+| ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/02-vision.png) | ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/03-guard-memory.png) |
 
 | 172 × 44 的呼吸 | 封面 · 纯增益架构 |
 |---|---|
-| 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.2` CUA 内核与宿主能力复用的 `v0.9.0` 架构总览。 |
-| ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/04-indicator.png) | ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/01-cover.png) |
+| 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.2` CUA 内核与宿主能力复用的 `v0.10.3` 架构总览。 |
+| ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/04-indicator.png) | ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/01-cover.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
 ## 更新日志
+
+### v0.10.3 · 截屏排除默认关闭，开启前新增确认弹窗
+
+- **默认值**：宿主状态、活动指示层与 PowerShell 指示器统一改为默认关闭截屏排除；只有显式设置 `DSH_INDICATOR_CAPTURE_EXCLUDE=1` 才默认启用，设置页中已保存的显式选择仍然有效。
+- **开启前确认**：点击关闭状态的「截屏排除」先弹出确认卡，提示「开启后氛围光和胶囊会短暂消失，随后会自动恢复显示」。取消、按 `Esc` 或点击遮罩都不会启用；点击「确认开启」才写入并生效。关闭时不再弹窗，直接生效。
+- **回归保护**：新增 `npm run test:capture`，覆盖默认值、命令透传、弹窗文案、取消路径、确认写入、关闭流程与键盘焦点；原 `test:lease`、`test:guard`、`verify` 全部通过。
+- **清理过时描述**：移除配置面板注释中早已不存在的设置数量/旧投递模式说明；修正 `03-guard-memory` 与 `04-indicator` 宣传图里仍写「Esc 持久锁定、需点击恢复操控」的旧文案，改为与现行为一致的 1.5 秒短闩锁自动解除。
+- **版本与宣传图**：npm 包与市场索引升级到 **0.10.3**；`promo/` 五张带版本标识的主图更新为 **v0.10.3**，README 当前版本引用与主图链接同步更新。`05-rounds.png` 与 `06-before-after.png` 是保留原始测量数据的历史性能对比图，不属于本次版本标识更新范围。
+
+### v0.10.2 · 修复共享宿主行导致的卸载失败（bundle-in-use）
+
+- 根因：DSH 卸载组合包时会检查仍有活跃条目与御屏声明的行 **id + name 同时相同**。御屏此前用宿主官方行 id 重新声明了 `ui-cua` / `app-cast` / `cua-animations`，而宿主 web-app 自己也提供了这些行，导致 `config.enabled=false` 时仍被误判为“别的配置仍在使用本组合包”，插件管理器拒绝卸载。
+- 修复：`cordis.patch.yml` 不再声明或覆盖 `ui-cua`，改由宿主 web-app 提供；`frame-forwarding` / `app-cast` / `cua-animations` 改用御屏自有行 id（`native-uia-frame-forwarding` / `native-uia-app-cast` / `native-uia-cua-animations`）挂载，同时用 `disabled: true` 覆盖关闭宿主同名行，保证同一模块始终只有一个活跃实例。
+- 保留功能：御屏自有行仍引用官方模块名，客户端半继续进入 DSH 启动清单，实时预览、右侧栏停靠和点击/窗口动效不丢失；已删除旧的运行时 `frame-forwarding` 临时挂载兜底，避免客户端半缺失。
+- 卸载恢复：卸载时御屏行先被禁用，`disabled` 覆盖随 bundle 一并消失，宿主行自动恢复；宿主行 id 与御屏行 id 不同，卸载校验不再误判。
+- 宣传图与市场截图版本标识更新为 **v0.10.2**，重新渲染 `promo/` 五张主图；README 图片链接改用 `v0.10.2` 标签。
+- 清理旧版运行时 `frame-forwarding` 临时挂载兜底与相关过时注释；`verify` 改为校验共享行的御屏自有 id、宿主行 `disabled` 覆盖与卸载安全性。
 
 ### v0.10.1 · 插件市场封面与截图元数据
 
@@ -71,16 +88,16 @@
 
 两轮优化对比（每轮都以自己的 v0.9.9 基线测量；同机同窗）：
 
-![御屏两轮优化对比：0.9.9 → 第一轮 → 第二轮](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/05-rounds.png)
+![御屏两轮优化对比：0.9.9 → 第一轮 → 第二轮](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/05-rounds.png)
 
 0.9.9 与 0.10.0 的直接对比（含质量闸门数据）：
 
-![御屏 0.9.9 → 0.10.0 对比](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/06-before-after.png)
+![御屏 0.9.9 → 0.10.0 对比](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/06-before-after.png)
 
 图源文件与生成脚本位于 `benchmark/`（`make-round-chart.mjs`、`make-final-chart.mjs`），原始数据在 `benchmark/results/`。
 
 - **内核层（`kernel/`）**：内嵌 MIT 许可的官方 `dsh-computer-use` / `dsh-cua` / `dsh-cua-windows`（`0.3.0-rc.2`，含预编译 `dsh-cua-windows.exe` 与 `zod` 纯 ESM 运行时），并叠加内核级增益：`beforeDispatch` 守卫、`afterDispatch` 稀疏 UIA 树自动融合 OCR、授权卡主观意见透传、应用授权窗口绑定与在途急停。内嵌副本相对上游的本地补丁记录在 `kernel/UPSTREAM.md`，并通过 `engines.dsh = 0.3.0-rc.2` 锁定兼容的宿主版本。
-- **宿主复用层（`cordis.patch.yml`）**：直接复用 DSH 宿主内置的 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、授权轻提示、会话侧栏图标）、`app-cast`（60fps GPU 零拷贝实时投屏与右侧栏停靠，传输层复用宿主已挂载的 `frame-forwarding` 行）和 `cua-animations`（Direct3D12 逐窗高亮与点击落点波纹），**绝不重复造轮子**。御屏只声明自己真正需要的那一份：宿主已提供的行（如 `frame-forwarding`）不再重复插入——重复插入会变成第二个同模块实例、重复注册服务导致启用失败，同时会被 DSH 判定成"别的配置仍在使用本组合包"而拒绝卸载。宿主没提供传输层时（office 组合包是 DSH 的可选组合包，新 profile 默认没有），御屏在运行时自己挂一份并随卸载一起释放。
+- **宿主复用层（`cordis.patch.yml`）**：直接复用 DSH 宿主内置的 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、授权轻提示、会话侧栏图标）、`frame-forwarding`（60fps GPU 零拷贝投屏传输层）、`app-cast`（实时投屏与右侧栏停靠）和 `cua-animations`（Direct3D12 逐窗高亮与点击落点波纹），**绝不重复造轮子**。`ui-cua` 由宿主 web-app 提供，御屏不再声明也不覆盖。`frame-forwarding` / `app-cast` / `cua-animations` 由御屏自有行 id 唯一挂载，宿主同名行用 `disabled: true` 覆盖关闭，因此不会产生第二个同模块实例，也不会被 DSH 卸载校验当成“别的配置仍在使用本组合包”；卸载后宿主行自动恢复。
 - **纯增益扩展层（`src/` + `worker/bin/`）**：
   - `guard.js`：只读观察模式（`READ_ONLY_MODE`）+ 全局 `Esc`/面板停止（中止在途调用并短暂拦截排队操作 `HALTED_BY_USER`，1.5 秒后自动失效，不设持久锁定）+ 高危操作弹窗确认卡（含自定义意见回传、held modifier 跨请求识别与请求级真实应用身份）；多会话各自保存目标与 turn，避免一个会话结束让另一个会话提前收尾；
   - `vision-daemon.js` + `yuping-tools.js`：常驻 `wgc.exe --daemon`（含 `PrintWindow` 自动降级）+ `ocr.exe --daemon`，当 `getState()` 返回稀疏控件树（`< 5` 行）时**自动附带 WinRT OCR 坐标摘要**（省一轮 LLM 往返），并提供显式 `computer_parse`、`computer_find`（UIA 快照 + 新鲜 OCR 排序定位）、`computer_wait`（文字出现/消失或画面变化，画面未变时跳过 OCR；默认轮询间隔 150ms，命中后把最新一帧写入短缓存，紧接着的 `computer_find` 直接复用不再重抓重 OCR；帧缓存 TTL 默认 3 秒，任何真实操作都会使其失效，可用 `DSH_NATIVE_UIA_OCR_CACHE_MS` 调整）、真画框 `computer_annotate`（Set-of-Mark `#1..#N` 标注 PNG）。这些显式工具都必须携带同一会话 `getApp` 得到的 `appHandle` 与该应用已观察的 `windowId`，沿用官方按应用授权；标注 PNG 只保留最新 24 张。另有 `computer_screen` 整屏/多显示器截图：`monitor=all` 抓所有显示器并集（支持负坐标原点），也可 `primary` 或单屏序号，可选 WinRT OCR 并把文字坐标换算成虚拟屏幕全局像素 `px` 与 0..999 相对坐标 `rel`，`screen-*.png` 只保留最新 12 张；注意它抓的是**当前可见桌面的合成画面**（包含覆盖在上的其它窗口），含敏感内容时需用户知情，按应用窗口取图仍请用 `computer_parse` / `computer_annotate`。整屏截图走常驻 PowerShell 助手（`screen-capture.ps1 -Daemon`：首次 `computer_screen` 才懒启动，空闲 60 秒自动回收，插件激活时不启动任何 PowerShell；助手起不来或中途崩溃会自动回退到原来的「每次一个 `powershell.exe`」一次性路径），首次约 0.6–0.9 秒（PowerShell 冷启动 + 首帧初始化），之后单次抓取约 100–150 毫秒。
@@ -91,13 +108,13 @@
     - `wgc.exe`：抓帧响应附带原生像素哈希（`hash`），并支持 `CAP|…|<expectedHash>` 与 `CAPHASH`。等待轮询把上一次的哈希随请求发送，画面未变时助手只回 `{unchanged:true,hash}`、**不编码 PNG、不 Base64**（实测未变帧约 30–60ms，对比整张抓图 170–230ms），`changed`/文字等待的每轮成本因此大幅下降；`hash` 同时作为 `computer_wait` 的同帧判断依据（旧助手没有该字段时自动退回 PNG sha1）。另有 `BitmapEncoder.BitmapTransform` 单遍编码缩放作为**可选**路径（`DSH_NATIVE_UIA_WGC_SCALE=winrt`）：抓图快 1.3–3 倍，但换插值（双三次→Fant）会让部分小字号行 OCR 文本变化（1600 行文本一致率 0.79、1440 为 0.57），所以**默认 `legacy` 保持与 0.9.9 逐字节一致、OCR 行文本一致率 1.0**；数据见 `benchmark/results/capture-parity.json`。
   - `notes.js` + `recipes.js`：跨会话每应用经验笔记（`computer_note`，自动回注系统提示）与半自动参数化 `cua_run_code` 配方库（`computer_recipe`），点击详情页 `native-uia` 组件标题即可打开专用管理面板，支持查看/编辑脚本、管理 `{{param}}` / `{{param|json}}` / `{{param|str}}` 参数模板、版本历史/回滚与 JSON 批量导入导出。笔记拒绝疑似密码/令牌/验证码；配方只保留最近 5 个历史版本。详情页两个面板共用 `/api/summary`：默认只返回轻量基础字段（含 `notesCount` / `recipesCount`），笔记与配方正文需 `?include=notes,recipes` 按需拉取，`plugins.bundle.config` 面板（`ConfigPanel`）只用基础字段。
   - `audit.js` + `redaction.js` + `doctor.js`：脱敏操作审计（`audit.jsonl`，文本参数只记录长度）、状态面板最近审计摘要，以及「环境自检」按钮（检查 Windows/WGC/OCR 助手、官方授权服务、在途急停服务和数据目录）。
-- **御屏外观与指示层（`client/client.js` + `worker/indicator-server.ps1`）**：设置页 1:1 胶囊预览 + 独立开关（氛围光 / 胶囊 / 薄云 / 截屏排除 / GPU 实时小屏 / 逐窗与点击动效），内置官方「已保存的应用权限」列表（应用图标、始终允许 / 始终拒绝 / 当前会话临时拒绝、「再次询问」撤销；读取失败会显示错误与重试，图标失败不缓存并在下次刷新重试），桌面顶部 172×44 DSH 鲸鱼控制胶囊 + 四边氛围光 + `WDA_EXCLUDEFROMCAPTURE` + 40ms 全局 `Esc` 中断本轮操控（不锁定，之后重新发起照常走授权流程）。
+- **御屏外观与指示层（`client/client.js` + `worker/indicator-server.ps1`）**：设置页 1:1 胶囊预览 + 独立开关（氛围光 / 胶囊 / 薄云 / 截屏排除 / GPU 实时小屏 / 逐窗与点击动效），内置官方「已保存的应用权限」列表（应用图标、始终允许 / 始终拒绝 / 当前会话临时拒绝、「再次询问」撤销；读取失败会显示错误与重试，图标失败不缓存并在下次刷新重试），桌面顶部 172×44 DSH 鲸鱼控制胶囊 + 四边氛围光 + 默认关闭的 `WDA_EXCLUDEFROMCAPTURE` 截屏排除（开启前弹窗提示「开启后氛围光和胶囊会短暂消失」，确认后才启用）+ 40ms 全局 `Esc` 中断本轮操控（不锁定，之后重新发起照常走授权流程）。
 
 ## 目录架构（单一职责、零重复）
 
 ```text
 dsh-native-uia/
-├── cordis.patch.yml          # 声明式组装：ui-cua + native-uia + app-cast + cua-animations（frame-forwarding 复用宿主已挂载行）
+├── cordis.patch.yml          # 声明式组装：native-uia + 御屏自有共享行（native-uia-*）；ui-cua 由宿主提供；宿主同名行用 disabled 覆盖关闭
 ├── locale/                   # 宿主插件清单的中英文标题与描述
 ├── src/
 │   ├── index.js              # 极简组装入口（生命周期、内核挂载、事件桥接、Esc 看门狗）

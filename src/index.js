@@ -162,7 +162,7 @@ export function apply(ctx, config = {}) {
     resolveRing: () => store.ringOn !== false,
     resolvePill: () => store.pillOn !== false,
     resolveMist: () => store.mistOn !== false,
-    resolveCaptureExclude: () => store.captureExclude !== false,
+    resolveCaptureExclude: () => store.captureExclude === true,
     leaseMs,
     canEnd: () => store.busy !== true,
     onState: (running) => {
@@ -605,35 +605,13 @@ export function apply(ctx, config = {}) {
     audit,
   });
 
-  // ---- 投屏传输层兜底：宿主没提供 frame-forwarding 时，御屏自己挂一份 ----
-  // app-cast（应用内 GPU 投屏）强依赖宿主的 frameForwarding 服务，而提供这行的
-  // office 组合包在 DSH 里是可选组合包（出厂模板默认不勾选），新 profile 可能没有。
-  // 补丁里不能声明这一行：声明了会被 DSH 卸载判定算成"别的配置仍在使用"，宿主已有时
-  // 还会变成第二个实例、重复注册服务导致启用失败。所以这里只在确认宿主既没有该服务、
-  // 也没有声明该模块时才挂，并且随御屏卸载一起释放。
+  // 投屏传输层、实时预览与窗口动效模块由 cordis.patch.yml 中的御屏自有行 id
+  // （native-uia-frame-forwarding / native-uia-app-cast / native-uia-cua-animations）挂载，
+  // 宿主同名行则被补丁 disabled 覆盖关闭。这样：
+  //   1. 客户端半仍在启动时进入 DSH 模块清单（实时小屏与动效不会被移除）；
+  //   2. 同一模块只有一个活跃实例；
+  //   3. 卸载时宿主行自动恢复，且行 id 与御屏声明不同，DSH 不会再误判 bundle-in-use。
   let lifecycleDisposed = false;
-  let frameForwardingFiber = null;
-  const ensureFrameForwarding = async () => {
-    const loader = optional('loader');
-    const root = loader?.ctx;
-    if (!loader || typeof loader.entries !== 'function' || typeof root?.plugin !== 'function') return;
-    const hostProvides = () => {
-      try {
-        if (optional('frameForwarding')) return true;
-        return [...loader.entries()].some((entry) => entry?.options?.name === '@deepseek-ai/dsh-frame-forwarding');
-      } catch {
-        return true; // 查不到就当宿主有：宁可不挂，也不重复注册服务
-      }
-    };
-    for (const delay of [0, 800, 2500]) {
-      if (delay > 0) await new Promise((resolve) => { setTimeout(resolve, delay); });
-      if (lifecycleDisposed || hostProvides()) return;
-    }
-    const mod = await import('@deepseek-ai/dsh-frame-forwarding');
-    if (lifecycleDisposed) return;
-    frameForwardingFiber = root.plugin(mod?.default ?? mod);
-    logger('宿主未提供 frame-forwarding：御屏已自行挂载投屏传输层');
-  };
 
   return ctx.effect(async () => {
     // A fast DSH restart can overlap the old process still releasing 3099. Retry in the
@@ -649,11 +627,6 @@ export function apply(ctx, config = {}) {
 
     // Push persisted 御屏 preferences to ui-cua once the profile finishes booting.
     void prefs.syncAll();
-
-    // 宿主没提供 frame-forwarding 时自行挂载传输层（已有则什么都不做）。
-    void ensureFrameForwarding().catch((error) => {
-      logger(`投屏传输层兜底未生效（宿主未提供 frame-forwarding 时投屏不可用）：${error?.message ?? error}`, 'warn');
-    });
 
     // Warm indicator process asynchronously without blocking plugin activation.
     if (process.platform === 'win32') {
@@ -776,10 +749,6 @@ export function apply(ctx, config = {}) {
     return async () => {
       lifecycleDisposed = true;
       clearHalt();
-      if (frameForwardingFiber) {
-        try { await frameForwardingFiber.dispose(); } catch { }
-        frameForwardingFiber = null;
-      }
       clearInterval(escTimer);
       disarmIdle();
       for (const off of offEvents) { try { off(); } catch { } }

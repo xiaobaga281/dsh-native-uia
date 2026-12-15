@@ -379,6 +379,14 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-input,.dsh-uia-textarea{box-sizing:border-box;width:100%;padding:5px 8px;border-radius:6px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:12px;line-height:17px}'
       + '.dsh-uia-input-half{flex:1;min-width:120px}'
       + '.dsh-uia-textarea{min-height:96px;resize:vertical;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:11px;line-height:16px}'
+      // Capture-exclusion opt-in confirmation (rendered in-page so the warning is visible even
+      // when the native overlay is momentarily hidden by DWM while the affinity changes).
+      + '.dsh-uia-modal-backdrop{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(2,6,23,.58);backdrop-filter:blur(3px)}'
+      + '.dsh-uia-modal{box-sizing:border-box;width:min(420px,100%);padding:18px 18px 15px;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);box-shadow:0 20px 56px rgba(0,0,0,.32)}'
+      + '.dsh-uia-modal-title{margin:0;color:var(--dsw-alias-label-primary);font-size:15px;font-weight:600;line-height:22px}'
+      + '.dsh-uia-modal-body{margin:8px 0 0;color:var(--dsw-alias-label-primary);font-size:13px;line-height:21px}'
+      + '.dsh-uia-modal-hint{margin:6px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}'
+      + '.dsh-uia-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}'
       + '.dsh-uia-ok{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent);color:var(--dsw-alias-brand-primary);font-size:12px;line-height:18px}';
       + '.dsh-uia-approval-list{display:flex;flex-direction:column;gap:6px}'
       + '.dsh-uia-approval-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 72%,var(--dsw-alias-interactive-bg-hover) 28%)}'
@@ -551,6 +559,73 @@ window.__ModuleLoader__.load({
         notice === '' ? null : h('div', { className: 'dsh-uia-ok' }, notice),
         error === '' ? null : h('div', { className: 'dsh-uia-warn' }, error),
         failed === '' ? null : h('div', { className: 'dsh-uia-warn' }, `未生效：${failed}`));
+    }
+
+    /**
+     * Confirmation shown before opting in to capture exclusion. It is an in-page modal (not a
+     * native alert) so the explanation stays visible while the overlay briefly disappears and
+     * the person can choose whether to continue.
+     */
+    function CaptureExcludeDialog({ open, onCancel, onConfirm }) {
+      const cancelRef = react.useRef(null);
+      const confirmRef = react.useRef(null);
+      react.useEffect(() => {
+        if (open !== true || typeof document === 'undefined') return undefined;
+        const previous = document.activeElement;
+        cancelRef.current?.focus();
+        const onKeyDown = (event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            onCancel();
+            return;
+          }
+          if (event.key !== 'Tab') return;
+          // Keep keyboard focus inside the two actions while the confirmation is open.
+          if (event.shiftKey && document.activeElement === cancelRef.current) {
+            event.preventDefault();
+            confirmRef.current?.focus();
+          } else if (!event.shiftKey && document.activeElement === confirmRef.current) {
+            event.preventDefault();
+            cancelRef.current?.focus();
+          }
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+          document.removeEventListener('keydown', onKeyDown);
+          if (previous && typeof previous.focus === 'function' && previous.isConnected !== false) previous.focus();
+        };
+      }, [open, onCancel]);
+      if (open !== true) return null;
+      return h('div', {
+        className: 'dsh-uia-modal-backdrop',
+        onMouseDown: (event) => { if (event.target === event.currentTarget) onCancel(); },
+      },
+        h('div', {
+          className: 'dsh-uia-modal',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-labelledby': 'dsh-uia-capture-title',
+          'aria-describedby': 'dsh-uia-capture-desc',
+        },
+          h('h3', { className: 'dsh-uia-modal-title', id: 'dsh-uia-capture-title' }, '开启截屏排除？'),
+          h('p', { className: 'dsh-uia-modal-body', id: 'dsh-uia-capture-desc' },
+            '开启后氛围光和胶囊会短暂消失，随后会自动恢复显示。'),
+          h('p', { className: 'dsh-uia-modal-hint' },
+            '开启期间它们仍会显示在物理屏幕上，但不会出现在截屏和录屏中。'),
+          h('div', { className: 'dsh-uia-modal-actions' },
+            h('button', {
+              ref: cancelRef,
+              type: 'button',
+              className: 'dsh-uia-btn',
+              onClick: onCancel,
+            }, '取消'),
+            h('button', {
+              ref: confirmRef,
+              type: 'button',
+              className: 'dsh-uia-btn',
+              'data-on': 'true',
+              onClick: onConfirm,
+            }, '确认开启'))));
     }
 
     async function refreshApiToken() {
@@ -793,10 +868,10 @@ window.__ModuleLoader__.load({
 
     /**
      * The bundle's config block. Rendered by the plugin page itself (keyed by package name), so it
-     * is the one place on the page that writes: element-action delivery, the ambient palette,
-     * capsule shape, mist and capture exclusion are the settings that can change at runtime, and all
-     * five persist to settings.json. Everything else here is a fact read back from the process --
-     * printing it as a disabled control would suggest it can be edited from here.
+     * is the one place on the page that writes. The controls below are the runtime-editable
+     * appearance and behavior settings, and each one persists to settings.json. Everything else
+     * here is a fact read back from the process -- printing it as a disabled control would suggest
+     * it can be edited from here.
      */
     function ConfigPanel() {
       const { summary, error, apply, refresh } = useSummary(true);
@@ -815,6 +890,7 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = react.useState(null);
       const [doctorReport, setDoctorReport] = react.useState(null);
       const [guardOpen, setGuardOpen] = react.useState(false);
+      const [captureDialogOpen, setCaptureDialogOpen] = react.useState(false);
       const [kwInput, setKwInput] = react.useState('');
       const [appInput, setAppInput] = react.useState('');
       const commitSeqRef = react.useRef(0);
@@ -842,8 +918,20 @@ window.__ModuleLoader__.load({
       const onPill = (next) => void commit('pill', next, { kind: 'pill', pill: next });
       const mistOn = summary?.mist !== false;
       const onMist = (next) => void commit('mist', next, { kind: 'mist', mist: next });
-      const captureOn = summary?.captureExclude !== false;
-      const onCapture = (next) => void commit('captureExclude', next, { kind: 'capture', captureExclude: next });
+      const captureOn = summary?.captureExclude === true;
+      const closeCaptureDialog = react.useCallback(() => setCaptureDialogOpen(false), []);
+      const onCapture = (next) => {
+        if (next === true) {
+          setCaptureDialogOpen(true);
+          return;
+        }
+        closeCaptureDialog();
+        void commit('captureExclude', false, { kind: 'capture', captureExclude: false });
+      };
+      const onConfirmCapture = () => {
+        closeCaptureDialog();
+        void commit('captureExclude', true, { kind: 'capture', captureExclude: true });
+      };
       const previewOn = summary?.livePreview !== false;
       const onPreview = (next) => void commit('livePreview', next, { kind: 'preview', livePreview: next });
       const winAnimOn = summary?.winAnim !== false;
@@ -1211,7 +1299,12 @@ window.__ModuleLoader__.load({
             auditTail.slice(-8).reverse().map((entry, i) => h('div', { key: `${entry.at}-${i}`, className: 'dsh-uia-row' },
               h('span', { className: 'dsh-uia-note' },
                 `${entry.method} · ${entry.decision}${entry.application?.name ? ` · ${entry.application.name}` : ''}${entry.code ? ` · ${entry.code}` : ''}${entry.windowId ? ` · 窗口 ${entry.windowId}` : ''}`))))),
-        h(PanelFeedback, { error: fb.error, failed: fb.failed }));
+        h(PanelFeedback, { error: fb.error, failed: fb.failed }),
+        h(CaptureExcludeDialog, {
+          open: captureDialogOpen,
+          onCancel: closeCaptureDialog,
+          onConfirm: onConfirmCapture,
+        }));
     }
 
     /**

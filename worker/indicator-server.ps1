@@ -68,7 +68,7 @@ $CFG = [ordered]@{
   pumpMs    = EnvInt 'DSH_INDICATOR_PUMP_MS' 250      # idle input pump; arrivals wake the dispatcher directly
   renderHook= EnvInt 'DSH_INDICATOR_RENDER_HOOK' 0     # 1 = also subscribe CompositionTarget.Rendering (measured: it forces ~55 Hz full-surface compositing)
   stoppedMs = EnvInt 'DSH_INDICATOR_STOPPED_MS' 1200  # phase stopped -> auto hide delay
-  captureExclude = EnvInt 'DSH_INDICATOR_CAPTURE_EXCLUDE' 1  # 1 = WDA_EXCLUDEFROMCAPTURE (Win10 2004+); 0 = legacy hide-during-capture
+  captureExclude = EnvInt 'DSH_INDICATOR_CAPTURE_EXCLUDE' 0  # 0 = legacy hide-during-capture (default); 1 = opt-in WDA_EXCLUDEFROMCAPTURE (Win10 2004+)
 }
 
 # ---------------------------------------------------------------- stderr log

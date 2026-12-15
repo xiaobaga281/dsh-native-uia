@@ -3,7 +3,7 @@
  * (`@deepseek-ai/dsh-cua`) host preferences (`cuaInputPreference`, `cuaPreviewPreference`,
  * `cuaAnimationPreference`).
  *
- * - In DSH Desktop (`ui-cua` mounted first via `cordis.patch.yml`): edits `ui-cua`'s volatile
+ * - In DSH Desktop (`ui-cua` provided by the host web-app, not re-declared by 御屏): edits `ui-cua`'s volatile
  *   profile config through `configEditor` — zero duplicate Cordis service registration.
  * - In standalone/test contexts (where `ui-cua` is absent): registers lightweight local fallback
  *   services via `ctx.provide(...)` so every consumer still works identically.

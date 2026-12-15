@@ -260,7 +260,7 @@ export class ActivityWindow {
         ring: this.resolveRing?.() !== false,
         pill: this.resolvePill?.() !== false,
         mist: this.resolveMist?.() !== false,
-        captureExclude: this.resolveCaptureExclude?.() !== false,
+        captureExclude: this.resolveCaptureExclude?.() === true,
       }
       : args;
     try {

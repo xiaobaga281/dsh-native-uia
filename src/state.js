@@ -25,7 +25,9 @@ export class Store {
   ringOn = process.env.DSH_INDICATOR_RING !== '0';
   pillOn = process.env.DSH_INDICATOR_PILL !== '0';
   mistOn = true;
-  captureExclude = process.env.DSH_INDICATOR_CAPTURE_EXCLUDE !== '0';
+  // Capture exclusion is opt-in: switching WDA_EXCLUDEFROMCAPTURE on makes the overlay briefly
+  // disappear while DWM applies the new affinity, so it must not be enabled by default.
+  captureExclude = process.env.DSH_INDICATOR_CAPTURE_EXCLUDE === '1';
   // In-app DSH GPU app-cast / fallback WGC floating live preview.
   livePreview = process.env.DSH_INDICATOR_LIVE_PREVIEW !== '0';
   // Official Direct3D12 per-window highlight & pointer click ripple animations (`dsh-cua-animations`).
