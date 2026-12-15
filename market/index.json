@@ -50,6 +50,14 @@
         "zh": "Windows 电脑操控增强插件：基于内置官方原生操控内核，叠加本地高清 OCR 与 Set-of-Mark 标注、高危操作确认卡、跨会话笔记与配方库，以及可独立开关的鲸鱼胶囊、屏边氛围光、GPU 实时投屏与全局 Esc 急停。"
       },
       "icon": "icon.svg",
+      "screenshots": [
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/01-cover.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/00-hero.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/02-vision.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/03-guard-memory.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/04-indicator.png"
+      ],
+      "listScreenshot": "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/01-cover.png",
       "author": "xiaobaga281",
       "homepage": "https://github.com/xiaobaga281/dsh-native-uia#readme",
       "repository": {
@@ -64,6 +72,13 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.10.1",
+          "publishTimestamp": 1797350358,
+          "source": {
+            "type": "npm"
+          }
+        },
         {
           "version": "0.10.0",
           "publishTimestamp": 1797348325,

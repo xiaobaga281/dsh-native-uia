@@ -1,26 +1,32 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.0**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.1**），零重复实现、职责边界清晰：
 
 > ⚠️ **与官方操控插件二择一（互斥）**：御屏已内嵌同一份官方 MIT `dsh-cua-windows` 内核，**请勿再同时启用官方 `@deepseek-ai/dsh-cua`（ui-cua）插件**。两者同时启用会重复注册 `computerUse` 操控服务与内核实例，导致插件启用失败或操控行为不确定。单装御屏即可获得官方全部能力与本插件全部增强；若你已在用官方 CUA，请先停用它再启用御屏。
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/00-hero.png)
 
 ### 宣传图：视觉、守卫与指示层
 
 | 看清每一个自绘界面 | 高危必拦，经验常驻 |
 |---|---|
 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，支持 `#1..#N` 真画框 Set-of-Mark。 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验自动沉淀为跨会话笔记与 `{{param}}` 配方。 |
-| ![视觉增强](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/02-vision.png) | ![守卫与记忆](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/03-guard-memory.png) |
+| ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/02-vision.png) | ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/03-guard-memory.png) |
 
 | 172 × 44 的呼吸 | 封面 · 纯增益架构 |
 |---|---|
 | 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.2` CUA 内核与宿主能力复用的 `v0.9.0` 架构总览。 |
-| ![指示层与控制](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/04-indicator.png) | ![封面](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/01-cover.png) |
+| ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/04-indicator.png) | ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/01-cover.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
 ## 更新日志
+
+### v0.10.1 · 插件市场封面与截图元数据
+
+- 补充市场卡片封面和截图数组，封面使用 `promo/01-cover.png`。
+- 宣传图 PNG 随 npm 包发布，渲染脚本和网页源稿保留在仓库。
+- README 图片改用 GitHub raw 直链，并补充 `dsh-plugin` 关键词。
 
 ### v0.10.0 · OCR 质量闸门、哈希抓帧与多模态图片回传
 
@@ -65,11 +71,11 @@
 
 两轮优化对比（每轮都以自己的 v0.9.9 基线测量；同机同窗）：
 
-![御屏两轮优化对比：0.9.9 → 第一轮 → 第二轮](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/05-rounds.png)
+![御屏两轮优化对比：0.9.9 → 第一轮 → 第二轮](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/05-rounds.png)
 
 0.9.9 与 0.10.0 的直接对比（含质量闸门数据）：
 
-![御屏 0.9.9 → 0.10.0 对比](https://cdn.jsdelivr.net/gh/xiaobaga281/dsh-native-uia@v0.10.0/promo/06-before-after.png)
+![御屏 0.9.9 → 0.10.0 对比](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.1/promo/06-before-after.png)
 
 图源文件与生成脚本位于 `benchmark/`（`make-round-chart.mjs`、`make-final-chart.mjs`），原始数据在 `benchmark/results/`。
 
@@ -149,7 +155,7 @@ dsh-native-uia/
 │   ├── hash-wait.test.mjs    # 原生哈希快速路径行为测试（expectedHash、unchanged、旧助手回退）
 │   └── install.mjs           # 注册/卸载到 DSH profiles
 ├── market/                   # DSH 插件市场索引
-└── promo/                    # README 宣传图渲染脚本、网页源稿与图片资源（不随 npm 包发布）
+└── promo/                    # 宣传图 PNG 随 npm 包发布；渲染脚本与网页源稿保留在仓库
 ```
 
 ## 验证命令
