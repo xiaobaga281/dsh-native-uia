@@ -1108,6 +1108,9 @@ await check('systemPrompt 段落不包含未注册双大括号模板变量（避
     const rendered = sec.text();
     assert(!rendered.includes('{{'), `systemPrompt text still contains "{{": ${rendered}`);
     assert(!rendered.includes('}}'), `systemPrompt text still contains "}}": ${rendered}`);
+    assert(rendered.includes('computer_screen('), 'system prompt must advertise the computer_screen tool');
+    assert(rendered.includes('VIRTUAL-SCREEN GLOBAL'), 'system prompt must explain computer_screen px coordinates');
+    assert(rendered.includes('desktop composite'), 'system prompt must warn computer_screen captures the whole visible desktop');
   } finally {
     try { disposeTools?.(); } catch { }
     hook.deregister();

@@ -415,15 +415,32 @@ export class VisionDaemon {
       let stderr = '';
       let settled = false;
       let timer = null;
+      let killTimer = null;
+      const cleanup = () => {
+        if (timer !== null) clearTimeout(timer);
+        if (killTimer !== null) clearTimeout(killTimer);
+        timer = null;
+        killTimer = null;
+        try { child.stdout?.removeAllListeners('data'); } catch { }
+        try { child.stderr?.removeAllListeners('data'); } catch { }
+      };
       const finish = (value) => {
         if (settled) return;
         settled = true;
-        if (timer !== null) clearTimeout(timer);
+        cleanup();
         resolve(value);
       };
       timer = setTimeout(() => {
+        // Kill first, then wait for the child to actually close before resolving. Resolving on
+        // the timeout itself would leave a PowerShell process (and its stdout pipe listeners)
+        // alive while it may still be finishing a slow CopyFromScreen.
+        timer = null;
         try { child.kill(); } catch { }
-        finish({ ok: false, error: `screen capture timed out after ${budgetMs}ms` });
+        killTimer = setTimeout(() => {
+          killTimer = null;
+          finish({ ok: false, error: `screen capture timed out after ${budgetMs}ms` });
+        }, 1500);
+        killTimer.unref?.();
       }, budgetMs);
       timer.unref?.();
       child.stdout?.setEncoding?.('utf8');
@@ -432,6 +449,12 @@ export class VisionDaemon {
       child.stderr?.on('data', (chunk) => { stderr += chunk; });
       child.on('error', (error) => finish({ ok: false, error: `powershell failed: ${error?.message ?? error}` }));
       child.on('close', (code) => {
+        if (timer === null && killTimer !== null) {
+          // The timeout fired and the child has now exited: report the timeout, not a stale
+          // success/JSON parse from a capture that already exceeded its budget.
+          finish({ ok: false, error: `screen capture timed out after ${budgetMs}ms` });
+          return;
+        }
         const payload = parseScreenCaptureStdout(stdout);
         if (payload) {
           if (payload.ok === true) {

@@ -1,4 +1,4 @@
-// 御屏 · dsh-native-uia (v0.9.8) — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
+// 御屏 · dsh-native-uia (v0.9.9) — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
 //   node promo/render_posters.mjs            重新生成 SVG/薄云/噪点资源并渲染全部 5 张宣传图
 //   node promo/render_posters.mjs 04-indicator 只重出指定的一张
 import { spawn } from 'node:child_process';
