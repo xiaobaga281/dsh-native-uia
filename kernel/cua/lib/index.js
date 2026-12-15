@@ -3865,7 +3865,10 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				let attachment = refs[0];
 				const original = attachment.originalDimensions ?? attachment;
 				if (original.width !== screenshot.pixelWidth || original.height !== screenshot.pixelHeight) throw new NativeError("NATIVE_PROTOCOL", "Native screenshot dimensions disagree with its decoded image");
-				const image = await stage("model image preparation", () => attachments.readImageRequest(attachment, target(attachment), signal));
+				// `target()` may be async: the route fallback wrapper resolves the model's image
+				// projection before use, so the promise must be awaited or the attachment store
+				// receives a thenable and rejects with "Image request width must be a positive integer".
+				const image = await stage("model image preparation", async () => attachments.readImageRequest(attachment, await target(attachment), signal));
 				signal.throwIfAborted();
 				if (image.width !== attachment.width || image.height !== attachment.height) {
 					attachment = await stage("image storage", () => attachments.saveImage({

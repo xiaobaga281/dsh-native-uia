@@ -1331,6 +1331,17 @@ await check('插件介绍强调「与官方操控插件二择一」：包描述/
   assert(clientSrc.includes('与官方操控插件二择一'), '设置页顶部必须提示与官方插件互斥');
 });
 
+await check('CUA 截图目标可异步解析：内核必须 await target(attachment) 再交给附件存储', () => {
+  const src = readFileSync(join(ROOT, 'kernel/cua/lib/index.js'), 'utf8');
+  const callSite = src.indexOf('attachments.readImageRequest(attachment');
+  assert(callSite > 0, 'missing screenshot model-image preparation call site');
+  const window = src.slice(Math.max(0, callSite - 400), callSite + 200);
+  assert(window.includes('await target(attachment)'), 'screenshot target promise must be awaited before readImageRequest (otherwise width is a thenable and the attachment store rejects it)');
+  // The route wrapper is intentionally async (fallback for adapters without image metadata).
+  assert(src.includes('target: async (image) => usableScreenshotTarget('), 'the screenshot target fallback wrapper must stay and may resolve asynchronously');
+});
+
+
 
 console.log(`\n结果：${passed} 项通过，${failures.length} 项失败`);
 if (failures.length > 0) process.exit(1);
