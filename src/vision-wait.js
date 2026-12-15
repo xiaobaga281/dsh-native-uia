@@ -74,9 +74,15 @@ export function waitSleepMs(intervalMs, remainingMs) {
   return Math.max(0, Math.min(interval, remaining));
 }
 
-/** Poll interval for computer_parse(waitText): integer ms, default 250, range 100..2000. */
+/**
+ * Poll interval for computer_parse(waitText): integer ms, default 150, range 100..2000.
+ *
+ * A round that finds a pixel-identical frame only pays one WGC grab + hash compare (OCR is
+ * skipped), so a short interval is cheap while directly cutting "condition met -> tool returns"
+ * latency by the same amount. 150ms keeps polling overhead modest on a 2560x1600 desktop.
+ */
 export function pollIntervalMs(raw) {
-  return boundedInt(raw, 250, 100, 2000);
+  return boundedInt(raw, 150, 100, 2000);
 }
 
 /**

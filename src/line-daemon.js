@@ -1,0 +1,314 @@
+/**
+ * Resident line-delimited stdio helper clients for 御屏's precompiled native Windows workers.
+ *
+ * This module owns the transport/queue/handshake machinery only:
+ *   - `LineDaemon`: one request at a time, ready line first, idle reaping, timeout -> stop+restart;
+ *   - `ScreenDaemon`: the same client for `powershell.exe -File worker/screen-capture.ps1 -Daemon`.
+ *
+ * `vision-daemon.js` composes these into `VisionDaemon` and re-exports both classes, so no caller
+ * has to know the transport lives in its own module.
+ */
+import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { LineProcess } from './line-process.js';
+
+export const SCREEN_CAPTURE_SCRIPT = fileURLToPath(new URL('../worker/screen-capture.ps1', import.meta.url));
+export const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
+
+/**
+ * Copy a precompiled helper into `~/.dsh/native-uia/bin/` when newer so it launches at normal
+ * Medium Integrity even if the plugin repo directory carries an inherited Low Mandatory Level
+ * (which would otherwise cause Windows UIPI to block WGC and PrintWindow with E_ACCESSDENIED).
+ */
+export function resolveRuntimeExe(srcPath) {
+  if (process.platform !== 'win32' || !existsSync(srcPath)) return srcPath;
+  try {
+    mkdirSync(RUNTIME_BIN_DIR, { recursive: true });
+    const dest = join(RUNTIME_BIN_DIR, basename(srcPath));
+    const srcSt = statSync(srcPath);
+    let needCopy = true;
+    if (existsSync(dest)) {
+      const dstSt = statSync(dest);
+      needCopy = dstSt.size !== srcSt.size || dstSt.mtimeMs < srcSt.mtimeMs;
+    }
+    if (needCopy) copyFileSync(srcPath, dest);
+    return dest;
+  } catch {
+    return srcPath;
+  }
+}
+
+export function resolveVisionIdleMs(explicitMs) {
+  if (explicitMs !== undefined) {
+    const n = Number(explicitMs);
+    return Number.isFinite(n) && n >= 0 ? n : 300000;
+  }
+  const raw = Number(process.env.DSH_NATIVE_UIA_VISION_IDLE_MS ?? 300000);
+  if (!Number.isFinite(raw)) return 300000;
+  if (raw <= 0) return 0;
+  return Math.max(10000, raw);
+}
+
+/**
+ * Full-desktop capture is not a hot path (a handful of calls per session), so its resident
+ * helper is reaped much sooner than the WGC/OCR daemons: one minute after the last screenshot it
+ * exits instead of idling as a ~80 MB `powershell.exe` with WinForms loaded.
+ * An explicit `DSH_NATIVE_UIA_VISION_IDLE_MS` still overrides both defaults.
+ */
+export function resolveScreenIdleMs(explicitMs) {
+  if (explicitMs !== undefined) return resolveVisionIdleMs(explicitMs);
+  if (process.env.DSH_NATIVE_UIA_VISION_IDLE_MS !== undefined) return resolveVisionIdleMs();
+  return 60000;
+}
+
+/**
+ * Tiny line-delimited stdio daemon client for our precompiled native Windows vision helpers:
+ *   - `wgc.exe --daemon`: Windows.Graphics.Capture background window capture (no focus theft)
+ *   - `ocr.exe --daemon`: WinRT Media.Ocr memory-direct recognition & Set-of-Mark box drawing
+ *   - `worker/screen-capture.ps1 -Daemon` (via `ScreenDaemon`): resident full-desktop capture
+ */
+export class LineDaemon {
+  constructor(exePath, args, label, encode, { idleTimeoutMs, spawnImpl, command = null, stage = true } = {}) {
+    this.exePath = exePath;
+    this.args = args;
+    this.label = label;
+    this.encode = encode;
+    // `command`/`stage` keep this client usable for a non-.exe helper: the resident screen
+    // capture helper spawns `powershell.exe -File worker/screen-capture.ps1 -Daemon`, which must
+    // not be staged into the Medium-Integrity runtime bin directory.
+    this.command = command ?? exePath;
+    this.stage = stage !== false;
+    // Pipe plumbing is shared with `CuaWorker`; the serial handshake/queue state machine below
+    // (one request in flight, ready line first, idle reaping, timeout → stop + restart) stays here.
+    this.transport = new LineProcess({
+      spawnImpl,
+      stderrLimit: 0,
+      onLine: (line) => this.#onLine(line),
+      onExit: (kind, info) => this.#onExit(kind, info),
+    });
+    this.idleTimeoutMs = resolveVisionIdleMs(idleTimeoutMs);
+    this.idleTimer = null;
+    this.readyPromise = null;
+    this.startupReject = null;
+    this.handshake = null;
+    this.queue = [];
+    this.busy = false;
+    // Non-fatal diagnostics: consecutive ready-handshake failures let a caller stop trying a
+    // resident helper that cannot start at all and use its one-shot fallback instead.
+    this.stats = { starts: 0, readies: 0, readyFailures: 0 };
+  }
+
+  get available() {
+    return process.platform === 'win32' && existsSync(this.exePath);
+  }
+
+  /** Child process of the current daemon generation (`null` when stopped). */
+  get proc() {
+    return this.transport.proc;
+  }
+
+  /** Unconsumed stdout tail of the current generation. */
+  get buf() {
+    return this.transport.buffer;
+  }
+
+  get running() {
+    return this.transport.running;
+  }
+
+  #disarmIdle() {
+    if (this.idleTimer !== null) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  #armIdle() {
+    this.#disarmIdle();
+    if (this.idleTimeoutMs <= 0 || this.busy || this.queue.length > 0 || !this.running) return;
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      if (!this.busy && this.queue.length === 0) this.stop();
+    }, this.idleTimeoutMs);
+    this.idleTimer.unref?.();
+  }
+
+  #ensureStarted() {
+    this.#disarmIdle();
+    if (this.transport.running) return this.readyPromise;
+    if (!this.available) return Promise.reject(new Error(`${this.label} helper not found: ${this.exePath}`));
+    const launchExe = this.stage ? resolveRuntimeExe(this.exePath) : this.command;
+    const handshake = { settled: false, resolveReady: null, rejectReady: null, timer: null };
+    this.handshake = handshake;
+    this.readyPromise = new Promise((resolve, reject) => {
+      handshake.resolveReady = resolve;
+      handshake.rejectReady = reject;
+    });
+    this.startupReject = (error) => {
+      if (handshake.settled) return;
+      handshake.settled = true;
+      // An explicit stop() (caller budget expiry, dispose, idle reap) says nothing about whether
+      // the helper itself can start, so it must not count towards disabling resident mode.
+      if (error?.code !== 'LINE_TIMEOUT' && error?.code !== 'LINE_STOPPED') this.stats.readyFailures += 1;
+      clearTimeout(handshake.timer);
+      handshake.rejectReady(error);
+    };
+    try {
+      this.transport.start(launchExe, this.args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+      });
+    } catch (error) {
+      this.handshake = null;
+      this.readyPromise = null;
+      this.startupReject = null;
+      throw error;
+    }
+    this.stats.starts += 1;
+    handshake.timer = setTimeout(() => {
+      if (handshake.settled) return;
+      const error = new Error(`${this.label} daemon ready timeout`);
+      this.startupReject?.(error);
+      this.startupReject = null;
+      this.stop(error);
+    }, 10000);
+    handshake.timer.unref?.();
+    return this.readyPromise;
+  }
+
+  /** The first line of a generation completes its ready handshake; later lines answer the queue. */
+  #onLine(parsed) {
+    const handshake = this.handshake;
+    if (handshake !== null && !handshake.settled) {
+      handshake.settled = true;
+      this.stats.readies += 1;
+      this.stats.readyFailures = 0;
+      clearTimeout(handshake.timer);
+      this.startupReject = null;
+      handshake.resolveReady(parsed);
+      return;
+    }
+    const active = this.queue.shift();
+    if (active !== undefined) {
+      clearTimeout(active.timer);
+      this.busy = false;
+      active.resolve(parsed);
+      this.#pump();
+      if (!this.busy && this.queue.length === 0) this.#armIdle();
+    }
+  }
+
+  /** A dead generation rejects the startup handshake and the whole queue. */
+  #onExit(kind, info) {
+    this.#disarmIdle();
+    this.#failAll(kind === 'error'
+      ? info.error
+      : new Error(`${this.label} daemon exited (${info.code ?? 'signal'})`));
+  }
+
+  #failAll(error) {
+    this.startupReject?.(error);
+    this.startupReject = null;
+    this.#rejectQueue(error);
+  }
+
+  #rejectQueue(error) {
+    while (this.queue.length > 0) {
+      const item = this.queue.shift();
+      clearTimeout(item.timer);
+      item.reject(error);
+    }
+    this.busy = false;
+  }
+
+  #pump() {
+    if (this.busy || this.queue.length === 0 || !this.transport.stdinWritable) return;
+    this.#disarmIdle();
+    const next = this.queue[0];
+    this.busy = true;
+    try {
+      this.transport.writeLine(this.encode(next.payload));
+    } catch (err) {
+      this.queue.shift();
+      clearTimeout(next.timer);
+      this.busy = false;
+      next.reject(err);
+      this.#pump();
+    }
+  }
+
+  async call(payload, timeoutMs = 10000) {
+    this.#disarmIdle();
+    await this.#ensureStarted();
+    return new Promise((resolve, reject) => {
+      const entry = { payload, resolve, reject, timer: null };
+      entry.timer = setTimeout(() => {
+        const idx = this.queue.indexOf(entry);
+        if (idx >= 0) this.queue.splice(idx, 1);
+        const error = new Error(`${this.label} timeout after ${timeoutMs}ms`);
+        error.code = 'LINE_TIMEOUT';
+        this.stop(error);
+        reject(error);
+      }, timeoutMs);
+      entry.timer.unref?.();
+      this.queue.push(entry);
+      this.#pump();
+    });
+  }
+
+  /** Start (idempotently) and resolve with the ready line of the current generation. */
+  async start() {
+    return this.#ensureStarted();
+  }
+
+  stop(error) {
+    this.#disarmIdle();
+    const rejection = error instanceof Error ? error : new Error(`${this.label} daemon stopped`);
+    if (typeof rejection.code !== 'string') rejection.code = 'LINE_STOPPED';
+    // Retiring the generation first makes any late stdout/exit of that child inert.
+    this.transport.stop();
+    this.readyPromise = null;
+    const rejectStartup = this.startupReject;
+    this.startupReject = null;
+    this.handshake = null;
+    if (rejectStartup) rejectStartup(rejection);
+    this.#rejectQueue(rejection);
+    this.busy = false;
+  }
+}
+
+/** `SCREEN|<base64(utf8 outPath)>|<monitor>|<maxDim>` — base64 keeps non-ASCII paths and `|` safe. */
+export function encodeScreenRequest(payload) {
+  const encodedPath = Buffer.from(String(payload?.outPath ?? ''), 'utf8').toString('base64');
+  return `SCREEN|${encodedPath}|${payload?.monitor ?? 'all'}|${payload?.maxDim ?? 2560}`;
+}
+
+/**
+ * Resident full-desktop capture helper: a single long-lived `powershell.exe -File
+ * screen-capture.ps1 -Daemon` that pays the PowerShell launch + WinForms + DPI setup cost once
+ * and then answers one capture per stdin line.
+ *
+ * Before this existed every `computer_screen` call spawned a fresh powershell (~250-300 ms of
+ * cold start out of ~640 ms total). The one-shot helper stays as the fallback path.
+ */
+export class ScreenDaemon extends LineDaemon {
+  constructor({ spawnImpl, scriptPath = SCREEN_CAPTURE_SCRIPT, idleTimeoutMs } = {}) {
+    super(
+      scriptPath,
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Daemon'],
+      'screen',
+      encodeScreenRequest,
+      { idleTimeoutMs: resolveScreenIdleMs(idleTimeoutMs), spawnImpl, command: 'powershell.exe', stage: false },
+    );
+  }
+
+  /** Ask the helper to leave its loop before the transport kills it, so no orphan is left. */
+  stop(error) {
+    if (this.running) {
+      try { this.transport.writeLine('QUIT'); } catch { }
+    }
+    super.stop(error);
+  }
+}

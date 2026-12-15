@@ -1,0 +1,2291 @@
+{
+  "generatedAt": "2026-12-15T14:36:27.609Z",
+  "node": "v24.15.0",
+  "platform": "win32",
+  "host": "DESKTOP-0Q1029R",
+  "settings": {
+    "modes": [
+      "legacy",
+      "winrt"
+    ],
+    "maxDims": [
+      1600,
+      1440,
+      960,
+      400,
+      4000
+    ],
+    "rounds": 5,
+    "warmup": 2,
+    "ocr": true
+  },
+  "target": {
+    "hwnd": 4982446,
+    "title": "provided via --hwnd",
+    "maxDims": [
+      1600,
+      1440,
+      960,
+      400,
+      4000
+    ],
+    "rounds": 5,
+    "warmup": 2
+  },
+  "binaries": {
+    "new": {
+      "path": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\worker\\bin\\wgc.exe",
+      "bytes": 24064,
+      "sha256": "ebb9447f0f6b1917",
+      "mtime": "2026-12-15T14:16:59.440Z"
+    },
+    "newStaged": {
+      "path": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-wgc-parity\\wgc-new.exe",
+      "bytes": 24064,
+      "sha256": "ebb9447f0f6b1917",
+      "mtime": "2026-12-15T14:16:59.440Z"
+    },
+    "old": {
+      "path": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-wgc-parity\\_raw\\wgc-98a3d74.exe",
+      "bytes": 18432,
+      "sha256": "2efa859c3b15fd32",
+      "mtime": "2026-12-15T14:36:27.711Z"
+    },
+    "oldStaged": {
+      "path": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-wgc-parity\\wgc-old.exe",
+      "bytes": 18432,
+      "sha256": "2efa859c3b15fd32",
+      "mtime": "2026-12-15T14:36:27.711Z"
+    },
+    "oldSource": "git 98a3d74:worker/bin/wgc.exe"
+  },
+  "staging": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-wgc-parity",
+  "modes": {
+    "legacy": {
+      "scaleMode": "legacy",
+      "cases": [
+        {
+          "maxDim": 1600,
+          "ok": true,
+          "method": "wgc",
+          "width": 1600,
+          "height": 1111,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "legacy",
+          "scaled": true,
+          "pngBytes": 130781,
+          "pngDims": [
+            1600,
+            1111
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 216,
+            "med": 265,
+            "max": 313,
+            "avg": 267
+          },
+          "samples": [
+            313,
+            216,
+            310,
+            232,
+            265
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 36411,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.87
+          }
+        },
+        {
+          "maxDim": 1440,
+          "ok": true,
+          "method": "wgc",
+          "width": 1440,
+          "height": 1000,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "legacy",
+          "scaled": true,
+          "pngBytes": 108711,
+          "pngDims": [
+            1440,
+            1000
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 188,
+            "med": 219,
+            "max": 279,
+            "avg": 233
+          },
+          "samples": [
+            219,
+            279,
+            188,
+            279,
+            202
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 29458,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 1.22
+          }
+        },
+        {
+          "maxDim": 960,
+          "ok": true,
+          "method": "wgc",
+          "width": 960,
+          "height": 666,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "legacy",
+          "scaled": true,
+          "pngBytes": 57322,
+          "pngDims": [
+            960,
+            666
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 140,
+            "med": 262,
+            "max": 295,
+            "avg": 227
+          },
+          "samples": [
+            264,
+            172,
+            262,
+            140,
+            295
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 13248,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.72
+          }
+        },
+        {
+          "maxDim": 400,
+          "ok": true,
+          "method": "wgc",
+          "width": 400,
+          "height": 277,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "legacy",
+          "scaled": true,
+          "pngBytes": 15037,
+          "pngDims": [
+            400,
+            277
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 155,
+            "med": 156,
+            "max": 232,
+            "avg": 186
+          },
+          "samples": [
+            155,
+            232,
+            155,
+            232,
+            156
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 2320,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 1,
+              "candidateLines": 1,
+              "strictMatchedLines": 1,
+              "recall": 1,
+              "fuzzyMatchedLines": 1,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 1.01
+          }
+        },
+        {
+          "maxDim": 4000,
+          "ok": true,
+          "method": "wgc",
+          "width": 1928,
+          "height": 1339,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "legacy",
+          "scaled": false,
+          "pngBytes": 154145,
+          "pngDims": [
+            1928,
+            1339
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 108,
+            "med": 184,
+            "max": 202,
+            "avg": 161
+          },
+          "samples": [
+            184,
+            124,
+            202,
+            108,
+            185
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 52992,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.6
+          }
+        }
+      ],
+      "protocol": {
+        "capHashField": "cf5583dee316553f",
+        "capWarmMs": {
+          "n": 5,
+          "min": 214,
+          "med": 233,
+          "max": 308,
+          "avg": 257
+        },
+        "caphashMs": {
+          "n": 5,
+          "min": 44,
+          "med": 139,
+          "max": 159,
+          "avg": 106
+        },
+        "caphashSameFrame": true,
+        "caphashPayloadKeys": [
+          "ok",
+          "hash",
+          "width",
+          "height",
+          "nativeWidth",
+          "nativeHeight"
+        ],
+        "unchangedMs": {
+          "n": 5,
+          "min": 47,
+          "med": 139,
+          "max": 140,
+          "avg": 106
+        },
+        "unchangedPayload": {
+          "ok": true,
+          "unchanged": true,
+          "hash": "cf5583dee316553f",
+          "width": 1928,
+          "height": 1339,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339
+        },
+        "unchangedHasNoPng": true,
+        "unchangedFlag": true,
+        "mismatch": {
+          "ms": 212,
+          "ok": true,
+          "hasPng": true,
+          "unchanged": false,
+          "hash": "cf5583dee316553f"
+        },
+        "emptyExpectedHash": {
+          "ok": true,
+          "hasPng": true,
+          "unchanged": false
+        },
+        "invalidHwnd": {
+          "ok": false,
+          "code": "window_not_found",
+          "error": "invalid hwnd"
+        },
+        "daemonAliveAfterError": true
+      },
+      "comparisons": {
+        "vsOld": [
+          {
+            "maxDim": 1600,
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 36411,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.87
+          },
+          {
+            "maxDim": 1440,
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 29458,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 1.22
+          },
+          {
+            "maxDim": 960,
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 13248,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.72
+          },
+          {
+            "maxDim": 400,
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 2320,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 1,
+              "candidateLines": 1,
+              "strictMatchedLines": 1,
+              "recall": 1,
+              "fuzzyMatchedLines": 1,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 1.01
+          },
+          {
+            "maxDim": 4000,
+            "source": "old",
+            "target": "legacy",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 52992,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.6
+          }
+        ],
+        "vsLegacy": null
+      }
+    },
+    "winrt": {
+      "scaleMode": "winrt",
+      "cases": [
+        {
+          "maxDim": 1600,
+          "ok": true,
+          "method": "wgc",
+          "width": 1600,
+          "height": 1111,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "winrt",
+          "scaled": true,
+          "pngBytes": 134331,
+          "pngDims": [
+            1600,
+            1111
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 109,
+            "med": 185,
+            "max": 188,
+            "avg": 156
+          },
+          "samples": [
+            185,
+            109,
+            188,
+            109,
+            187
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 36411,
+              "changedPixels": 1204,
+              "changedRatio": 3.31,
+              "meanAbsDiff": 0.41,
+              "maxAbsDiff": 49
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 11,
+              "recall": 0.79,
+              "fuzzyMatchedLines": 11,
+              "fuzzyRecall": 0.79,
+              "meanCenterDeltaPx": {
+                "x": 0.09,
+                "y": 0.18
+              }
+            },
+            "speedup": 1.24
+          }
+        },
+        {
+          "maxDim": 1440,
+          "ok": true,
+          "method": "wgc",
+          "width": 1440,
+          "height": 1000,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "winrt",
+          "scaled": true,
+          "pngBytes": 115307,
+          "pngDims": [
+            1440,
+            1000
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 107,
+            "med": 108,
+            "max": 185,
+            "avg": 138
+          },
+          "samples": [
+            108,
+            107,
+            185,
+            107,
+            185
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 29458,
+              "changedPixels": 1277,
+              "changedRatio": 4.33,
+              "meanAbsDiff": 0.49,
+              "maxAbsDiff": 48
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 8,
+              "recall": 0.57,
+              "fuzzyMatchedLines": 10,
+              "fuzzyRecall": 0.71,
+              "meanCenterDeltaPx": {
+                "x": 0.25,
+                "y": 0.25
+              }
+            },
+            "speedup": 2.47
+          }
+        },
+        {
+          "maxDim": 960,
+          "ok": true,
+          "method": "wgc",
+          "width": 960,
+          "height": 666,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "winrt",
+          "scaled": true,
+          "pngBytes": 59484,
+          "pngDims": [
+            960,
+            666
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 78,
+            "med": 92,
+            "max": 169,
+            "avg": 117
+          },
+          "samples": [
+            92,
+            154,
+            78,
+            169,
+            91
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 13248,
+              "changedPixels": 814,
+              "changedRatio": 6.14,
+              "meanAbsDiff": 0.56,
+              "maxAbsDiff": 43
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 13,
+              "strictMatchedLines": 5,
+              "recall": 0.36,
+              "fuzzyMatchedLines": 6,
+              "fuzzyRecall": 0.43,
+              "meanCenterDeltaPx": {
+                "x": 1.08,
+                "y": 0.17
+              }
+            },
+            "speedup": 2.04
+          }
+        },
+        {
+          "maxDim": 400,
+          "ok": true,
+          "method": "wgc",
+          "width": 400,
+          "height": 277,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "winrt",
+          "scaled": true,
+          "pngBytes": 14994,
+          "pngDims": [
+            400,
+            277
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 76,
+            "med": 153,
+            "max": 158,
+            "avg": 124
+          },
+          "samples": [
+            153,
+            76,
+            154,
+            77,
+            158
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 2320,
+              "changedPixels": 203,
+              "changedRatio": 8.75,
+              "meanAbsDiff": 0.64,
+              "maxAbsDiff": 40
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 1,
+              "candidateLines": 1,
+              "strictMatchedLines": 0,
+              "recall": 0,
+              "fuzzyMatchedLines": 0,
+              "fuzzyRecall": 0,
+              "meanCenterDeltaPx": null
+            },
+            "speedup": 1.03
+          }
+        },
+        {
+          "maxDim": 4000,
+          "ok": true,
+          "method": "wgc",
+          "width": 1928,
+          "height": 1339,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339,
+          "rect": {
+            "x": 131,
+            "y": 120,
+            "w": 1928,
+            "h": 1339
+          },
+          "hash": "cf5583dee316553f",
+          "scaleMode": "winrt",
+          "scaled": false,
+          "pngBytes": 154145,
+          "pngDims": [
+            1928,
+            1339
+          ],
+          "decodeError": null,
+          "error": null,
+          "ms": {
+            "n": 5,
+            "min": 99,
+            "med": 123,
+            "max": 200,
+            "avg": 144
+          },
+          "samples": [
+            123,
+            200,
+            109,
+            187,
+            99
+          ],
+          "parityVsOld": {
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 52992,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.89
+          }
+        }
+      ],
+      "protocol": {
+        "capHashField": "cf5583dee316553f",
+        "capWarmMs": {
+          "n": 5,
+          "min": 108,
+          "med": 184,
+          "max": 201,
+          "avg": 158
+        },
+        "caphashMs": {
+          "n": 5,
+          "min": 46,
+          "med": 63,
+          "max": 138,
+          "avg": 86
+        },
+        "caphashSameFrame": true,
+        "caphashPayloadKeys": [
+          "ok",
+          "hash",
+          "width",
+          "height",
+          "nativeWidth",
+          "nativeHeight"
+        ],
+        "unchangedMs": {
+          "n": 5,
+          "min": 47,
+          "med": 61,
+          "max": 140,
+          "avg": 84
+        },
+        "unchangedPayload": {
+          "ok": true,
+          "unchanged": true,
+          "hash": "cf5583dee316553f",
+          "width": 1928,
+          "height": 1339,
+          "nativeWidth": 1928,
+          "nativeHeight": 1339
+        },
+        "unchangedHasNoPng": true,
+        "unchangedFlag": true,
+        "mismatch": {
+          "ms": 180,
+          "ok": true,
+          "hasPng": true,
+          "unchanged": false,
+          "hash": "cf5583dee316553f"
+        },
+        "emptyExpectedHash": {
+          "ok": true,
+          "hasPng": true,
+          "unchanged": false
+        },
+        "invalidHwnd": {
+          "ok": false,
+          "code": "window_not_found",
+          "error": "invalid hwnd"
+        },
+        "daemonAliveAfterError": true
+      },
+      "comparisons": {
+        "vsOld": [
+          {
+            "maxDim": 1600,
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 36411,
+              "changedPixels": 1204,
+              "changedRatio": 3.31,
+              "meanAbsDiff": 0.41,
+              "maxAbsDiff": 49
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 11,
+              "recall": 0.79,
+              "fuzzyMatchedLines": 11,
+              "fuzzyRecall": 0.79,
+              "meanCenterDeltaPx": {
+                "x": 0.09,
+                "y": 0.18
+              }
+            },
+            "speedup": 1.24
+          },
+          {
+            "maxDim": 1440,
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 29458,
+              "changedPixels": 1277,
+              "changedRatio": 4.33,
+              "meanAbsDiff": 0.49,
+              "maxAbsDiff": 48
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 8,
+              "recall": 0.57,
+              "fuzzyMatchedLines": 10,
+              "fuzzyRecall": 0.71,
+              "meanCenterDeltaPx": {
+                "x": 0.25,
+                "y": 0.25
+              }
+            },
+            "speedup": 2.47
+          },
+          {
+            "maxDim": 960,
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 13248,
+              "changedPixels": 814,
+              "changedRatio": 6.14,
+              "meanAbsDiff": 0.56,
+              "maxAbsDiff": 43
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 13,
+              "strictMatchedLines": 5,
+              "recall": 0.36,
+              "fuzzyMatchedLines": 6,
+              "fuzzyRecall": 0.43,
+              "meanCenterDeltaPx": {
+                "x": 1.08,
+                "y": 0.17
+              }
+            },
+            "speedup": 2.04
+          },
+          {
+            "maxDim": 400,
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": false,
+            "pixels": {
+              "comparable": true,
+              "sampled": 2320,
+              "changedPixels": 203,
+              "changedRatio": 8.75,
+              "meanAbsDiff": 0.64,
+              "maxAbsDiff": 40
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 1,
+              "candidateLines": 1,
+              "strictMatchedLines": 0,
+              "recall": 0,
+              "fuzzyMatchedLines": 0,
+              "fuzzyRecall": 0,
+              "meanCenterDeltaPx": null
+            },
+            "speedup": 1.03
+          },
+          {
+            "maxDim": 4000,
+            "source": "old",
+            "target": "winrt",
+            "methodEqual": true,
+            "sizeEqual": true,
+            "nativeEqual": true,
+            "rectEqual": true,
+            "pngDimsEqual": true,
+            "pngByteIdentical": true,
+            "pixels": {
+              "comparable": true,
+              "sampled": 52992,
+              "changedPixels": 0,
+              "changedRatio": 0,
+              "meanAbsDiff": 0,
+              "maxAbsDiff": 0
+            },
+            "ocr": {
+              "comparable": true,
+              "referenceLines": 14,
+              "candidateLines": 14,
+              "strictMatchedLines": 14,
+              "recall": 1,
+              "fuzzyMatchedLines": 14,
+              "fuzzyRecall": 1,
+              "meanCenterDeltaPx": {
+                "x": 0,
+                "y": 0
+              }
+            },
+            "speedup": 0.89
+          }
+        ],
+        "vsLegacy": null
+      }
+    }
+  },
+  "comparison": {
+    "winrtVsLegacy": [
+      {
+        "maxDim": 1600,
+        "longEdge": 1600,
+        "scaled": true,
+        "msLegacy": 265,
+        "msWinrt": 185,
+        "speedup": 1.43,
+        "pngDimsEqual": true,
+        "pixelIdentical": false,
+        "pixels": {
+          "comparable": true,
+          "sampled": 36411,
+          "changedPixels": 1204,
+          "changedRatio": 3.31,
+          "meanAbsDiff": 0.41,
+          "maxAbsDiff": 49
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 14,
+          "strictMatchedLines": 11,
+          "recall": 0.79,
+          "fuzzyMatchedLines": 11,
+          "fuzzyRecall": 0.79,
+          "meanCenterDeltaPx": {
+            "x": 0.09,
+            "y": 0.18
+          }
+        }
+      },
+      {
+        "maxDim": 1440,
+        "longEdge": 1440,
+        "scaled": true,
+        "msLegacy": 219,
+        "msWinrt": 108,
+        "speedup": 2.03,
+        "pngDimsEqual": true,
+        "pixelIdentical": false,
+        "pixels": {
+          "comparable": true,
+          "sampled": 29458,
+          "changedPixels": 1277,
+          "changedRatio": 4.33,
+          "meanAbsDiff": 0.49,
+          "maxAbsDiff": 48
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 14,
+          "strictMatchedLines": 8,
+          "recall": 0.57,
+          "fuzzyMatchedLines": 10,
+          "fuzzyRecall": 0.71,
+          "meanCenterDeltaPx": {
+            "x": 0.25,
+            "y": 0.25
+          }
+        }
+      },
+      {
+        "maxDim": 960,
+        "longEdge": 960,
+        "scaled": true,
+        "msLegacy": 262,
+        "msWinrt": 92,
+        "speedup": 2.85,
+        "pngDimsEqual": true,
+        "pixelIdentical": false,
+        "pixels": {
+          "comparable": true,
+          "sampled": 13248,
+          "changedPixels": 814,
+          "changedRatio": 6.14,
+          "meanAbsDiff": 0.56,
+          "maxAbsDiff": 43
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 13,
+          "strictMatchedLines": 5,
+          "recall": 0.36,
+          "fuzzyMatchedLines": 6,
+          "fuzzyRecall": 0.43,
+          "meanCenterDeltaPx": {
+            "x": 1.08,
+            "y": 0.17
+          }
+        }
+      },
+      {
+        "maxDim": 400,
+        "longEdge": 400,
+        "scaled": true,
+        "msLegacy": 156,
+        "msWinrt": 153,
+        "speedup": 1.02,
+        "pngDimsEqual": true,
+        "pixelIdentical": false,
+        "pixels": {
+          "comparable": true,
+          "sampled": 2320,
+          "changedPixels": 203,
+          "changedRatio": 8.75,
+          "meanAbsDiff": 0.64,
+          "maxAbsDiff": 40
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 1,
+          "candidateLines": 1,
+          "strictMatchedLines": 0,
+          "recall": 0,
+          "fuzzyMatchedLines": 0,
+          "fuzzyRecall": 0,
+          "meanCenterDeltaPx": null
+        }
+      },
+      {
+        "maxDim": 4000,
+        "longEdge": 1928,
+        "scaled": false,
+        "msLegacy": 184,
+        "msWinrt": 123,
+        "speedup": 1.5,
+        "pngDimsEqual": true,
+        "pixelIdentical": true,
+        "pixels": {
+          "comparable": true,
+          "sampled": 52992,
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "meanAbsDiff": 0,
+          "maxAbsDiff": 0
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 14,
+          "strictMatchedLines": 14,
+          "recall": 1,
+          "fuzzyMatchedLines": 14,
+          "fuzzyRecall": 1,
+          "meanCenterDeltaPx": {
+            "x": 0,
+            "y": 0
+          }
+        }
+      }
+    ],
+    "winrtVsOld": [
+      {
+        "maxDim": 1600,
+        "speedup": 1.24,
+        "pixels": {
+          "comparable": true,
+          "sampled": 36411,
+          "changedPixels": 1204,
+          "changedRatio": 3.31,
+          "meanAbsDiff": 0.41,
+          "maxAbsDiff": 49
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 14,
+          "strictMatchedLines": 11,
+          "recall": 0.79,
+          "fuzzyMatchedLines": 11,
+          "fuzzyRecall": 0.79,
+          "meanCenterDeltaPx": {
+            "x": 0.09,
+            "y": 0.18
+          }
+        },
+        "pngByteIdentical": false
+      },
+      {
+        "maxDim": 1440,
+        "speedup": 2.47,
+        "pixels": {
+          "comparable": true,
+          "sampled": 29458,
+          "changedPixels": 1277,
+          "changedRatio": 4.33,
+          "meanAbsDiff": 0.49,
+          "maxAbsDiff": 48
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 14,
+          "strictMatchedLines": 8,
+          "recall": 0.57,
+          "fuzzyMatchedLines": 10,
+          "fuzzyRecall": 0.71,
+          "meanCenterDeltaPx": {
+            "x": 0.25,
+            "y": 0.25
+          }
+        },
+        "pngByteIdentical": false
+      },
+      {
+        "maxDim": 960,
+        "speedup": 2.04,
+        "pixels": {
+          "comparable": true,
+          "sampled": 13248,
+          "changedPixels": 814,
+          "changedRatio": 6.14,
+          "meanAbsDiff": 0.56,
+          "maxAbsDiff": 43
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 13,
+          "strictMatchedLines": 5,
+          "recall": 0.36,
+          "fuzzyMatchedLines": 6,
+          "fuzzyRecall": 0.43,
+          "meanCenterDeltaPx": {
+            "x": 1.08,
+            "y": 0.17
+          }
+        },
+        "pngByteIdentical": false
+      },
+      {
+        "maxDim": 400,
+        "speedup": 1.03,
+        "pixels": {
+          "comparable": true,
+          "sampled": 2320,
+          "changedPixels": 203,
+          "changedRatio": 8.75,
+          "meanAbsDiff": 0.64,
+          "maxAbsDiff": 40
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 1,
+          "candidateLines": 1,
+          "strictMatchedLines": 0,
+          "recall": 0,
+          "fuzzyMatchedLines": 0,
+          "fuzzyRecall": 0,
+          "meanCenterDeltaPx": null
+        },
+        "pngByteIdentical": false
+      },
+      {
+        "maxDim": 4000,
+        "speedup": 0.89,
+        "pixels": {
+          "comparable": true,
+          "sampled": 52992,
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "meanAbsDiff": 0,
+          "maxAbsDiff": 0
+        },
+        "ocr": {
+          "comparable": true,
+          "referenceLines": 14,
+          "candidateLines": 14,
+          "strictMatchedLines": 14,
+          "recall": 1,
+          "fuzzyMatchedLines": 14,
+          "fuzzyRecall": 1,
+          "meanCenterDeltaPx": {
+            "x": 0,
+            "y": 0
+          }
+        },
+        "pngByteIdentical": true
+      }
+    ]
+  },
+  "protocol": {},
+  "checks": [
+    {
+      "name": "[legacy] CAP 返回 hash 且与 CAPHASH 同帧一致",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "cap": "cf5583dee316553f",
+        "caphash": "cf5583dee316553f",
+        "repeat": "cf5583dee316553f"
+      }
+    },
+    {
+      "name": "[legacy] CAPHASH 只回哈希（无 pngBase64）",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        "ok",
+        "hash",
+        "width",
+        "height",
+        "nativeWidth",
+        "nativeHeight"
+      ]
+    },
+    {
+      "name": "[legacy] CAP 5 段 expectedHash 相同 → unchanged 且无 PNG",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "ok": true,
+        "unchanged": true,
+        "hash": "cf5583dee316553f",
+        "width": 1928,
+        "height": 1339,
+        "nativeWidth": 1928,
+        "nativeHeight": 1339
+      }
+    },
+    {
+      "name": "[legacy] CAP 5 段 expectedHash 不同 → 全量新图",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "ms": 212,
+        "ok": true,
+        "hasPng": true,
+        "unchanged": false,
+        "hash": "cf5583dee316553f"
+      }
+    },
+    {
+      "name": "[legacy] CAP 5 段空串等价于 4 段全量",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "ok": true,
+        "hasPng": true,
+        "unchanged": false
+      }
+    },
+    {
+      "name": "[legacy] CAPHASH 无效 hwnd 返回错误 JSON 且 daemon 存活",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "invalid": {
+          "ok": false,
+          "code": "window_not_found",
+          "error": "invalid hwnd"
+        },
+        "alive": true
+      }
+    },
+    {
+      "name": "[legacy] 所有 maxDim 的返回尺寸与 PNG 实际尺寸自洽",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "reported": [
+            1600,
+            1111
+          ],
+          "png": [
+            1600,
+            1111
+          ]
+        },
+        {
+          "maxDim": 1440,
+          "reported": [
+            1440,
+            1000
+          ],
+          "png": [
+            1440,
+            1000
+          ]
+        },
+        {
+          "maxDim": 960,
+          "reported": [
+            960,
+            666
+          ],
+          "png": [
+            960,
+            666
+          ]
+        },
+        {
+          "maxDim": 400,
+          "reported": [
+            400,
+            277
+          ],
+          "png": [
+            400,
+            277
+          ]
+        },
+        {
+          "maxDim": 4000,
+          "reported": [
+            1928,
+            1339
+          ],
+          "png": [
+            1928,
+            1339
+          ]
+        }
+      ]
+    },
+    {
+      "name": "[legacy] 不需要缩放时新旧 PNG 字节完全一致",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "cases": [
+          {
+            "maxDim": 4000,
+            "identical": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "[legacy] 尺寸/rect/method 与旧二进制一致",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 1440,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 960,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 400,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 4000,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        }
+      ]
+    },
+    {
+      "name": "[legacy] 缩放用例像素基本一致（meanΔ ≤ 3/255）",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "comparable": true,
+          "sampled": 36411,
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "meanAbsDiff": 0,
+          "maxAbsDiff": 0
+        },
+        {
+          "maxDim": 1440,
+          "comparable": true,
+          "sampled": 29458,
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "meanAbsDiff": 0,
+          "maxAbsDiff": 0
+        },
+        {
+          "maxDim": 960,
+          "comparable": true,
+          "sampled": 13248,
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "meanAbsDiff": 0,
+          "maxAbsDiff": 0
+        },
+        {
+          "maxDim": 400,
+          "comparable": true,
+          "sampled": 2320,
+          "changedPixels": 0,
+          "changedRatio": 0,
+          "meanAbsDiff": 0,
+          "maxAbsDiff": 0
+        }
+      ]
+    },
+    {
+      "name": "[winrt] CAP 返回 hash 且与 CAPHASH 同帧一致",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "cap": "cf5583dee316553f",
+        "caphash": "cf5583dee316553f",
+        "repeat": "cf5583dee316553f"
+      }
+    },
+    {
+      "name": "[winrt] CAPHASH 只回哈希（无 pngBase64）",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        "ok",
+        "hash",
+        "width",
+        "height",
+        "nativeWidth",
+        "nativeHeight"
+      ]
+    },
+    {
+      "name": "[winrt] CAP 5 段 expectedHash 相同 → unchanged 且无 PNG",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "ok": true,
+        "unchanged": true,
+        "hash": "cf5583dee316553f",
+        "width": 1928,
+        "height": 1339,
+        "nativeWidth": 1928,
+        "nativeHeight": 1339
+      }
+    },
+    {
+      "name": "[winrt] CAP 5 段 expectedHash 不同 → 全量新图",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "ms": 180,
+        "ok": true,
+        "hasPng": true,
+        "unchanged": false,
+        "hash": "cf5583dee316553f"
+      }
+    },
+    {
+      "name": "[winrt] CAP 5 段空串等价于 4 段全量",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "ok": true,
+        "hasPng": true,
+        "unchanged": false
+      }
+    },
+    {
+      "name": "[winrt] CAPHASH 无效 hwnd 返回错误 JSON 且 daemon 存活",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "invalid": {
+          "ok": false,
+          "code": "window_not_found",
+          "error": "invalid hwnd"
+        },
+        "alive": true
+      }
+    },
+    {
+      "name": "[winrt] 所有 maxDim 的返回尺寸与 PNG 实际尺寸自洽",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "reported": [
+            1600,
+            1111
+          ],
+          "png": [
+            1600,
+            1111
+          ]
+        },
+        {
+          "maxDim": 1440,
+          "reported": [
+            1440,
+            1000
+          ],
+          "png": [
+            1440,
+            1000
+          ]
+        },
+        {
+          "maxDim": 960,
+          "reported": [
+            960,
+            666
+          ],
+          "png": [
+            960,
+            666
+          ]
+        },
+        {
+          "maxDim": 400,
+          "reported": [
+            400,
+            277
+          ],
+          "png": [
+            400,
+            277
+          ]
+        },
+        {
+          "maxDim": 4000,
+          "reported": [
+            1928,
+            1339
+          ],
+          "png": [
+            1928,
+            1339
+          ]
+        }
+      ]
+    },
+    {
+      "name": "[winrt] 不需要缩放时新旧 PNG 字节完全一致",
+      "pass": true,
+      "tier": "target",
+      "detail": {
+        "cases": [
+          {
+            "maxDim": 4000,
+            "identical": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "[winrt] 尺寸/rect/method 与旧二进制一致",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 1440,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 960,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 400,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        },
+        {
+          "maxDim": 4000,
+          "sizeEqual": true,
+          "rectEqual": true,
+          "methodEqual": true
+        }
+      ]
+    },
+    {
+      "name": "[winrt] 缩放用例像素基本一致（meanΔ ≤ 3/255）",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "comparable": true,
+          "sampled": 36411,
+          "changedPixels": 1204,
+          "changedRatio": 3.31,
+          "meanAbsDiff": 0.41,
+          "maxAbsDiff": 49
+        },
+        {
+          "maxDim": 1440,
+          "comparable": true,
+          "sampled": 29458,
+          "changedPixels": 1277,
+          "changedRatio": 4.33,
+          "meanAbsDiff": 0.49,
+          "maxAbsDiff": 48
+        },
+        {
+          "maxDim": 960,
+          "comparable": true,
+          "sampled": 13248,
+          "changedPixels": 814,
+          "changedRatio": 6.14,
+          "meanAbsDiff": 0.56,
+          "maxAbsDiff": 43
+        },
+        {
+          "maxDim": 400,
+          "comparable": true,
+          "sampled": 2320,
+          "changedPixels": 203,
+          "changedRatio": 8.75,
+          "meanAbsDiff": 0.64,
+          "maxAbsDiff": 40
+        }
+      ]
+    },
+    {
+      "name": "legacy 模式（默认）所有 maxDim 输出与旧二进制逐字节一致",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "identical": true
+        },
+        {
+          "maxDim": 1440,
+          "identical": true
+        },
+        {
+          "maxDim": 960,
+          "identical": true
+        },
+        {
+          "maxDim": 400,
+          "identical": true
+        },
+        {
+          "maxDim": 4000,
+          "identical": true
+        }
+      ]
+    },
+    {
+      "name": "legacy 模式 OCR 行文本与旧二进制完全一致（recall = 1.0）",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "recall": 1
+        },
+        {
+          "maxDim": 1440,
+          "recall": 1
+        },
+        {
+          "maxDim": 960,
+          "recall": 1
+        },
+        {
+          "maxDim": 400,
+          "recall": 1
+        },
+        {
+          "maxDim": 4000,
+          "recall": 1
+        }
+      ]
+    },
+    {
+      "name": "winrt 模式缩放用例比 legacy 快",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "legacy": 265,
+          "winrt": 185,
+          "speedup": 1.43
+        },
+        {
+          "maxDim": 1440,
+          "legacy": 219,
+          "winrt": 108,
+          "speedup": 2.03
+        },
+        {
+          "maxDim": 960,
+          "legacy": 262,
+          "winrt": 92,
+          "speedup": 2.85
+        },
+        {
+          "maxDim": 400,
+          "legacy": 156,
+          "winrt": 153,
+          "speedup": 1.02
+        }
+      ]
+    },
+    {
+      "name": "winrt 缩放与 legacy 尺寸一致 / 像素差小（meanΔ ≤ 3/255）",
+      "pass": true,
+      "tier": "target",
+      "detail": [
+        {
+          "maxDim": 1600,
+          "meanAbsDiff": 0.41,
+          "maxAbsDiff": 49,
+          "changed": 3.31
+        },
+        {
+          "maxDim": 1440,
+          "meanAbsDiff": 0.49,
+          "maxAbsDiff": 48,
+          "changed": 4.33
+        },
+        {
+          "maxDim": 960,
+          "meanAbsDiff": 0.56,
+          "maxAbsDiff": 43,
+          "changed": 6.14
+        },
+        {
+          "maxDim": 400,
+          "meanAbsDiff": 0.64,
+          "maxAbsDiff": 40,
+          "changed": 8.75
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "pass": true,
+    "total": 24,
+    "failed": [],
+    "defaultMode": "legacy (DSH_NATIVE_UIA_WGC_SCALE unset/legacy)",
+    "optInWinrtOcrConsistent": false,
+    "headline": {
+      "legacyCapWarmMs": 233,
+      "legacyUnchangedMs": 139,
+      "legacyCaphashMs": 139,
+      "winrtCapWarmMs": 184,
+      "winrtUnchangedMs": 61,
+      "winrtScaledSpeedup": [
+        {
+          "maxDim": 1600,
+          "speedup": 1.43,
+          "strictRecall": 0.79,
+          "fuzzyRecall": 0.79
+        },
+        {
+          "maxDim": 1440,
+          "speedup": 2.03,
+          "strictRecall": 0.57,
+          "fuzzyRecall": 0.71
+        },
+        {
+          "maxDim": 960,
+          "speedup": 2.85,
+          "strictRecall": 0.36,
+          "fuzzyRecall": 0.43
+        },
+        {
+          "maxDim": 400,
+          "speedup": 1.02,
+          "strictRecall": 0,
+          "fuzzyRecall": 0
+        }
+      ]
+    },
+    "conclusion": [
+      "legacy 是默认：与 0.9.9 逐字节一致（缩放用例也是），OCR 行文本 recall=1.0，零质量风险。",
+      "winrt 单遍缩放更快，但换插值（双三次→Fant）会让部分小字号行文本变化；像素 meanΔ 很小也不代表 OCR 文本逐字一致，故默认不启用，需要时用 DSH_NATIVE_UIA_WGC_SCALE=winrt。",
+      "CAP 的 hash 字段、CAPHASH 只回哈希、CAP 第 5 段 expectedHash → unchanged 三种协议在两种模式下都正确，且不受缩放模式影响。"
+    ]
+  },
+  "perfFindings": [
+    {
+      "mode": "legacy",
+      "name": "CAP 热抓取 maxDim=1600 中位",
+      "targetMs": 400,
+      "measuredMs": 233,
+      "pass": true,
+      "detail": {
+        "n": 5,
+        "min": 214,
+        "med": 233,
+        "max": 308,
+        "avg": 257
+      }
+    },
+    {
+      "mode": "legacy",
+      "name": "CAPHASH 中位",
+      "targetMs": 80,
+      "measuredMs": 139,
+      "pass": false,
+      "detail": {
+        "n": 5,
+        "min": 44,
+        "med": 139,
+        "max": 159,
+        "avg": 106
+      }
+    },
+    {
+      "mode": "legacy",
+      "name": "CAP 5 段 unchanged 快于全量 CAP",
+      "targetMs": null,
+      "measuredMs": {
+        "unchanged": 139,
+        "cap": 233
+      },
+      "pass": true,
+      "detail": {
+        "unchanged": 139,
+        "cap": 233
+      }
+    },
+    {
+      "mode": "winrt",
+      "name": "CAP 热抓取 maxDim=1600 中位",
+      "targetMs": 110,
+      "measuredMs": 184,
+      "pass": false,
+      "detail": {
+        "n": 5,
+        "min": 108,
+        "med": 184,
+        "max": 201,
+        "avg": 158
+      }
+    },
+    {
+      "mode": "winrt",
+      "name": "CAPHASH 中位",
+      "targetMs": 80,
+      "measuredMs": 63,
+      "pass": true,
+      "detail": {
+        "n": 5,
+        "min": 46,
+        "med": 63,
+        "max": 138,
+        "avg": 86
+      }
+    },
+    {
+      "mode": "winrt",
+      "name": "CAP 5 段 unchanged 快于全量 CAP",
+      "targetMs": null,
+      "measuredMs": {
+        "unchanged": 61,
+        "cap": 184
+      },
+      "pass": true,
+      "detail": {
+        "unchanged": 61,
+        "cap": 184
+      }
+    }
+  ],
+  "winrtFindings": [
+    {
+      "name": "winrt 缩放 OCR 行文本与 legacy 一致（可读尺寸 strict recall ≥ 0.99）",
+      "pass": false,
+      "detail": [
+        {
+          "maxDim": 1600,
+          "longEdge": 1600,
+          "strictRecall": 0.79,
+          "fuzzyRecall": 0.79,
+          "lines": "11/14",
+          "meanCenterDeltaPx": {
+            "x": 0.09,
+            "y": 0.18
+          }
+        },
+        {
+          "maxDim": 1440,
+          "longEdge": 1440,
+          "strictRecall": 0.57,
+          "fuzzyRecall": 0.71,
+          "lines": "8/14",
+          "meanCenterDeltaPx": {
+            "x": 0.25,
+            "y": 0.25
+          }
+        },
+        {
+          "maxDim": 960,
+          "longEdge": 960,
+          "strictRecall": 0.36,
+          "fuzzyRecall": 0.43,
+          "lines": "5/14",
+          "meanCenterDeltaPx": {
+            "x": 1.08,
+            "y": 0.17
+          }
+        }
+      ]
+    },
+    {
+      "name": "winrt 缩放 OCR 行文本基本一致（可读尺寸 fuzzy recall ≥ 0.95）",
+      "pass": false,
+      "detail": [
+        {
+          "maxDim": 1600,
+          "fuzzyRecall": 0.79
+        },
+        {
+          "maxDim": 1440,
+          "fuzzyRecall": 0.71
+        },
+        {
+          "maxDim": 960,
+          "fuzzyRecall": 0.43
+        }
+      ]
+    }
+  ]
+}

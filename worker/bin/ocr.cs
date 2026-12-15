@@ -133,6 +133,168 @@ class OcrTool {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Scaling strategy: decode-time WinRT scaling vs the legacy GDI+ upscale.
+  //
+  // The legacy path (MaybeUpscale) rasterizes the whole image with GDI+ HighQualityBicubic, PNG-
+  // encodes it back into memory and decodes that second PNG just to hand the recognizer a bigger
+  // bitmap: on a 1600x1111 capture the upscale stage alone cost ~300ms of the ~470ms total.
+  // Decoding through BitmapTransform instead lets the PNG decoder emit the scaled bitmap directly
+  // (BitmappInterpolationMode.Fant), which measured ~170ms for the same image.
+  //
+  // DSH_NATIVE_UIA_OCR_SCALE selects the path:
+  //   legacy        -> GDI+ upscale + re-decode (byte-for-byte the pre-0.10 code path)
+  //   winrt         -> decode-time scaling everywhere, no gate (A/B measurement / troubleshooting)
+  //   unset / auto  -> GDI+, except the size bands that actually passed the accuracy gate; see
+  //                    WinRtScaleAutoBands below.
+  //
+  // Measured with benchmark/ocr-accuracy.mjs (3 repeats, mean normalized Levenshtein similarity of
+  // the 9 known labels, upscale 2, the same real capture fed to both paths, 2560x1600 desktop):
+  //     1440x1000   GDI 0.870 /  414ms    WinRT 0.850 / 170ms    (-0.020  fails -0.01)
+  //     1600x1111   GDI 0.880 /  496ms    WinRT 0.830 / 182ms    (-0.050  fails -0.01)
+  //     1928x1339   GDI 0.900 /  715ms    WinRT 0.870 / 227ms    (-0.030  fails -0.02)
+  //     2560x1600   GDI 0.870 / 1312ms    WinRT 0.890 / 418ms    (+0.020  passes -0.02)
+  // i.e. the decode-time scaler is ~3x cheaper but loses small-text accuracy on window captures
+  // ("small8 Delta Echo Foxtrot" 0.68 -> 0.46), and only the full-desktop band improved. `auto`
+  // therefore keeps GDI+ for window-sized images and enables decoder scaling for full-desktop
+  // ones. upscale <= 1 never scales, so both paths are identical there.
+  // Any WinRT failure on the scaled decode falls back to the GDI+ path; a failed decode is never
+  // reported as a successful recognition.
+  // ---------------------------------------------------------------------------
+
+  const string ScaleModeEnv = "DSH_NATIVE_UIA_OCR_SCALE";
+
+  /**
+   * Source long-edge bands, {min, max} inclusive, where `auto` may hand the image to the
+   * decode-time scaler. First matching band wins; an EMPTY array disables decoder scaling
+   * completely (auto == legacy, the conservative full-GDI shipment).
+   *
+   * 0.10.0 enables exactly one band: full-desktop captures (>= 2500 long edge), the only tier
+   * that passed the accuracy gate (+0.02 similarity, 3.1x faster) -- see the table above and
+   * benchmark/results/ocr-accuracy.json. Window captures (1440 / 1600 / 1928) measured -0.02 /
+   * -0.05 / -0.03 and keep the GDI+ path.
+   */
+  static readonly int[][] WinRtScaleAutoBands = new int[][] {
+    new int[] { 2500, int.MaxValue },
+  };
+
+  /** True when `auto` mode may scale this source image in the decoder instead of with GDI+. */
+  static bool AutoAllowsWinRtScale(int srcLongEdge) {
+    for (int i = 0; i < WinRtScaleAutoBands.Length; i++) {
+      int[] band = WinRtScaleAutoBands[i];
+      if (srcLongEdge >= band[0] && srcLongEdge <= band[1]) return true;
+    }
+    return false;
+  }
+
+  static string ReadScaleMode() {
+    string raw = null;
+    try { raw = Environment.GetEnvironmentVariable(ScaleModeEnv); } catch { }
+    if (string.IsNullOrEmpty(raw)) return "auto";
+    raw = raw.Trim().ToLowerInvariant();
+    if (raw == "legacy" || raw == "gdi" || raw == "auto") return raw == "auto" ? "auto" : "legacy";
+    if (raw == "winrt") return "winrt";
+    return "auto";
+  }
+
+  /** Decode the PNG at its native size, no scaling. */
+  static SoftwareBitmap DecodeOriginal(byte[] pngBytes) {
+    using (var stream = new InMemoryRandomAccessStream()) {
+      using (var dw = new DataWriter(stream.GetOutputStreamAt(0))) {
+        dw.WriteBytes(pngBytes);
+        WaitStore(dw.StoreAsync());
+        dw.DetachStream();
+      }
+      stream.Seek(0);
+      var dec = WaitOp(BitmapDecoder.CreateAsync(stream));
+      return WaitOp(dec.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied));
+    }
+  }
+
+  /**
+   * Decode straight into the upscaled bitmap: BitmapTransform asks the decoder for the target size,
+   * so the pixels are never materialized at 1x and never re-encoded as PNG.
+   *
+   * Returns null when the auto gate says this image keeps the GDI+ path (no decode wasted: the source
+   * dimensions come from the decoder header). Throws on genuine WinRT failures so the caller falls back.
+   * effScale is the realized factor (scaled width / source width) the coordinate mapping divides by.
+   */
+  static SoftwareBitmap DecodeScaledWinRt(byte[] pngBytes, int requestedScale, string mode, out double effScale) {
+    effScale = 1.0;
+    int maxDim = (int)OcrEngine.MaxImageDimension;
+    if (maxDim <= 0) maxDim = 2600;
+    using (var stream = new InMemoryRandomAccessStream()) {
+      using (var dw = new DataWriter(stream.GetOutputStreamAt(0))) {
+        dw.WriteBytes(pngBytes);
+        WaitStore(dw.StoreAsync());
+        dw.DetachStream();
+      }
+      stream.Seek(0);
+      var dec = WaitOp(BitmapDecoder.CreateAsync(stream));
+      int sw = (int)dec.PixelWidth;
+      int sh = (int)dec.PixelHeight;
+      if (sw <= 0 || sh <= 0) return null;
+      if (!string.Equals(mode, "winrt", StringComparison.OrdinalIgnoreCase)
+          && !AutoAllowsWinRtScale(Math.Max(sw, sh))) {
+        return null;
+      }
+      double s = (double)requestedScale;
+      if (sw * s > maxDim) s = (double)maxDim / (double)sw;
+      if (sh * s > maxDim) s = Math.Min(s, (double)maxDim / (double)sh);
+      if (s <= 1.05) {
+        // The engine's own pixel ceiling (or the source itself) already forbids growing the image.
+        return WaitOp(dec.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied));
+      }
+      int dw2 = Math.Max(1, (int)Math.Round(sw * s));
+      int dh2 = Math.Max(1, (int)Math.Round(sh * s));
+      double eff = (double)dw2 / (double)sw;
+      var transform = new BitmapTransform();
+      transform.ScaledWidth = (uint)dw2;
+      transform.ScaledHeight = (uint)dh2;
+      transform.InterpolationMode = BitmapInterpolationMode.Fant;
+      var bmp = WaitOp(dec.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+        transform, ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage));
+      if (bmp == null) return null;
+      effScale = eff;
+      return bmp;
+    }
+  }
+
+  /**
+   * The bitmap the recognizer reads plus the factor its coordinates are divided by.
+   * scaler records the path actually used: "none" (upscale <= 1, both paths are the same decode),
+   * "winrt" (decode-time scaling) or "gdi" (legacy MaybeUpscale + re-decode).
+   */
+  static SoftwareBitmap PrepareBitmap(byte[] rawData, int upscale, out double effScale, out string scaler) {
+    int requested = upscale;
+    if (requested < 1) requested = 1;
+    if (requested > 3) requested = 3;
+    effScale = 1.0;
+    if (requested <= 1) {
+      scaler = "none";
+      return DecodeOriginal(rawData);
+    }
+
+    string mode = ReadScaleMode();
+    if (!string.Equals(mode, "legacy", StringComparison.OrdinalIgnoreCase)) {
+      try {
+        double winrtEff;
+        SoftwareBitmap scaled = DecodeScaledWinRt(rawData, requested, mode, out winrtEff);
+        if (scaled != null) {
+          effScale = winrtEff;
+          scaler = "winrt";
+          return scaled;
+        }
+      } catch {
+        // Older WinRT, a missing BitmapTransform/InterpolationMode member, no Fant support or a
+        // decode-time scaling failure: keep the image and let the legacy path recognize it.
+      }
+    }
+    scaler = "gdi";
+    byte[] data = MaybeUpscale(rawData, requested, out effScale);
+    return DecodeOriginal(data);
+  }
+
   struct LineBox {
     public string Text;
     public int X, Y, W, H;
@@ -185,58 +347,49 @@ class OcrTool {
     if (eng == null) return "{\"ok\":false,\"error\":\"no engine\"}";
 
     double effScale;
-    byte[] data = MaybeUpscale(rawData, upscale, out effScale);
-
-    using (var stream = new InMemoryRandomAccessStream()) {
-      using (var dw = new DataWriter(stream.GetOutputStreamAt(0))) {
-        dw.WriteBytes(data);
-        WaitStore(dw.StoreAsync());
-        dw.DetachStream();
-      }
-      stream.Seek(0);
-      var dec = WaitOp(BitmapDecoder.CreateAsync(stream));
-      using (var bmp = WaitOp(dec.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied))) {
-        var res = WaitOp(eng.RecognizeAsync(bmp));
-        var words = new List<string>();
-        var linesJson = new List<string>();
-        var lineBoxes = new List<LineBox>();
-        foreach (var line in res.Lines) {
-          int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
-          foreach (var w in line.Words) {
-            var r = w.BoundingRect;
-            int rx = (int)Math.Round(r.X / effScale);
-            int ry = (int)Math.Round(r.Y / effScale);
-            int rw = Math.Max(1, (int)Math.Round(r.Width / effScale));
-            int rh = Math.Max(1, (int)Math.Round(r.Height / effScale));
-            words.Add("{\"t\":\"" + J(w.Text) + "\",\"x\":" + rx +
-              ",\"y\":" + ry + ",\"w\":" + rw + ",\"h\":" + rh + "}");
-            if (rx < minX) minX = rx;
-            if (ry < minY) minY = ry;
-            if (rx + rw > maxX) maxX = rx + rw;
-            if (ry + rh > maxY) maxY = ry + rh;
-          }
-          string lt = (line.Text ?? "").Trim();
-          if (lt.Length > 0 && minX <= maxX && minY <= maxY) {
-            int lw = Math.Max(1, maxX - minX);
-            int lh = Math.Max(1, maxY - minY);
-            lineBoxes.Add(new LineBox { Text = lt, X = minX, Y = minY, W = lw, H = lh });
-            linesJson.Add("{\"text\":\"" + J(lt) + "\",\"x\":" + minX +
-              ",\"y\":" + minY + ",\"w\":" + lw + ",\"h\":" + lh + "}");
-          }
+    string scaler;
+    using (var bmp = PrepareBitmap(rawData, upscale, out effScale, out scaler)) {
+      var res = WaitOp(eng.RecognizeAsync(bmp));
+      var words = new List<string>();
+      var linesJson = new List<string>();
+      var lineBoxes = new List<LineBox>();
+      foreach (var line in res.Lines) {
+        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+        foreach (var w in line.Words) {
+          var r = w.BoundingRect;
+          int rx = (int)Math.Round(r.X / effScale);
+          int ry = (int)Math.Round(r.Y / effScale);
+          int rw = Math.Max(1, (int)Math.Round(r.Width / effScale));
+          int rh = Math.Max(1, (int)Math.Round(r.Height / effScale));
+          words.Add("{\"t\":\"" + J(w.Text) + "\",\"x\":" + rx +
+            ",\"y\":" + ry + ",\"w\":" + rw + ",\"h\":" + rh + "}");
+          if (rx < minX) minX = rx;
+          if (ry < minY) minY = ry;
+          if (rx + rw > maxX) maxX = rx + rw;
+          if (ry + rh > maxY) maxY = ry + rh;
         }
-        bool annotated = false;
-        if (!string.IsNullOrEmpty(somOutPath)) {
-          DrawSetOfMark(rawData, lineBoxes, somOutPath);
-          annotated = true;
+        string lt = (line.Text ?? "").Trim();
+        if (lt.Length > 0 && minX <= maxX && minY <= maxY) {
+          int lw = Math.Max(1, maxX - minX);
+          int lh = Math.Max(1, maxY - minY);
+          lineBoxes.Add(new LineBox { Text = lt, X = minX, Y = minY, W = lw, H = lh });
+          linesJson.Add("{\"text\":\"" + J(lt) + "\",\"x\":" + minX +
+            ",\"y\":" + minY + ",\"w\":" + lw + ",\"h\":" + lh + "}");
         }
-        string langTag = eng.RecognizerLanguage != null ? eng.RecognizerLanguage.LanguageTag : "";
-        return "{\"ok\":true,\"lang\":\"" + J(langTag) + "\",\"scale\":" +
-          effScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
-          ",\"annotated\":" + (annotated ? "true" : "false") +
-          ",\"text\":\"" + J(res.Text) + "\",\"lines\":[" +
-          string.Join(",", linesJson.ToArray()) + "],\"words\":[" +
-          string.Join(",", words.ToArray()) + "]}";
       }
+      bool annotated = false;
+      if (!string.IsNullOrEmpty(somOutPath)) {
+        DrawSetOfMark(rawData, lineBoxes, somOutPath);
+        annotated = true;
+      }
+      string langTag = eng.RecognizerLanguage != null ? eng.RecognizerLanguage.LanguageTag : "";
+      return "{\"ok\":true,\"lang\":\"" + J(langTag) + "\",\"scale\":" +
+        effScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
+        ",\"scaler\":\"" + J(scaler) + "\"" +
+        ",\"annotated\":" + (annotated ? "true" : "false") +
+        ",\"text\":\"" + J(res.Text) + "\",\"lines\":[" +
+        string.Join(",", linesJson.ToArray()) + "],\"words\":[" +
+        string.Join(",", words.ToArray()) + "]}";
     }
   }
 

@@ -1,0 +1,175 @@
+{
+  "root": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-ab-final\\old",
+  "version": "0.9.9",
+  "wait": [
+    {
+      "elapsed": 2258,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1607,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1521,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1502,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1552,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    }
+  ],
+  "findAfterWait": [
+    {
+      "elapsed": 525,
+      "ok": true,
+      "cacheHit": false,
+      "hitText": "缓存：未命中（本次为实时采集）。",
+      "captures": 1,
+      "ocrs": 1
+    },
+    {
+      "elapsed": 535,
+      "ok": true,
+      "cacheHit": false,
+      "hitText": "缓存：未命中（本次为实时采集）。",
+      "captures": 1,
+      "ocrs": 1
+    },
+    {
+      "elapsed": 647,
+      "ok": true,
+      "cacheHit": false,
+      "hitText": "缓存：未命中（本次为实时采集）。",
+      "captures": 1,
+      "ocrs": 1
+    },
+    {
+      "elapsed": 523,
+      "ok": true,
+      "cacheHit": false,
+      "hitText": "缓存：未命中（本次为实时采集）。",
+      "captures": 1,
+      "ocrs": 1
+    },
+    {
+      "elapsed": 544,
+      "ok": true,
+      "cacheHit": false,
+      "hitText": "缓存：未命中（本次为实时采集）。",
+      "captures": 1,
+      "ocrs": 1
+    }
+  ],
+  "findFresh": [
+    {
+      "elapsed": 539,
+      "ok": true,
+      "captures": 1,
+      "ocrs": 1
+    },
+    {
+      "elapsed": 609,
+      "ok": true,
+      "captures": 1,
+      "ocrs": 1
+    }
+  ],
+  "parseWaitText": [
+    {
+      "elapsed": 1421,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1522,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1418,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1495,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1435,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    }
+  ],
+  "screenCaptureOnly": [
+    {
+      "elapsed": 742,
+      "ok": true,
+      "msLine": "耗时 741ms"
+    },
+    {
+      "elapsed": 662,
+      "ok": true,
+      "msLine": "耗时 662ms"
+    },
+    {
+      "elapsed": 644,
+      "ok": true,
+      "msLine": "耗时 643ms"
+    }
+  ],
+  "screenFullOcr": [
+    {
+      "elapsed": 1930,
+      "ok": true,
+      "ocrMs": 0,
+      "lines": 26,
+      "upscaleNote": ""
+    },
+    {
+      "elapsed": 1933,
+      "ok": true,
+      "ocrMs": 0,
+      "lines": 26,
+      "upscaleNote": ""
+    }
+  ],
+  "medians": {
+    "wait": 1552,
+    "findAfterWait": 535,
+    "parseWaitText": 1435,
+    "screenFirst": 742,
+    "screenWarm": 662,
+    "screenFullOcr": 1933
+  }
+}

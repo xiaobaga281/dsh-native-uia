@@ -1,0 +1,139 @@
+{
+  "note": "每轮都以自己的 v0.9.9 基线测量（同机同窗），绝对耗时随机器负载漂移，故按「相对基线的增益」比较两轮。",
+  "round1": {
+    "source": "benchmark/results/real-big-*.json",
+    "data": {
+      "find": [
+        548,
+        0
+      ],
+      "wait": [
+        1660,
+        1452
+      ],
+      "parse": [
+        1479,
+        1388
+      ],
+      "fresh": [
+        575,
+        535
+      ],
+      "warm": [
+        667,
+        122
+      ],
+      "full": [
+        1980,
+        250
+      ],
+      "lines": [
+        19,
+        18
+      ],
+      "hits": [
+        0,
+        5
+      ],
+      "n": 5
+    }
+  },
+  "round2": {
+    "source": "benchmark/results/final-real-*.json",
+    "data": {
+      "find": [
+        555,
+        0
+      ],
+      "wait": [
+        1688,
+        1441
+      ],
+      "parse": [
+        1458,
+        1382
+      ],
+      "fresh": [
+        574,
+        556
+      ],
+      "warm": [
+        653,
+        121
+      ],
+      "full": [
+        1932,
+        275
+      ],
+      "lines": [
+        26,
+        25
+      ],
+      "hits": [
+        0,
+        5
+      ],
+      "n": 5
+    }
+  },
+  "sweep": {
+    "round1": {
+      "waitText": [
+        1128,
+        1009
+      ],
+      "parseWaitText": [
+        1027,
+        1011
+      ],
+      "waitChanged": [
+        947,
+        910
+      ]
+    },
+    "round2": {
+      "waitText": [
+        1621,
+        1422
+      ],
+      "parseWaitText": [
+        1579,
+        1562
+      ],
+      "waitChanged": [
+        1171,
+        1029
+      ]
+    }
+  },
+  "controlled": {
+    "round1": {
+      "waitText": [
+        1029,
+        843
+      ],
+      "parseWaitText": [
+        911,
+        851
+      ],
+      "waitChanged": [
+        841,
+        720
+      ]
+    },
+    "round2": {
+      "waitText": [
+        1044,
+        849
+      ],
+      "parseWaitText": [
+        916,
+        845
+      ],
+      "waitChanged": [
+        876,
+        717
+      ]
+    }
+  }
+}

@@ -1291,4 +1291,310 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   }
 }
 
+/**
+ * `yuping-tools.js` imports `@deepseek-ai/dsh-tools`, which only exists inside a running DSH
+ * profile. Resolve it to an in-process stub exactly like the production verify suite does, so the
+ * guard stays runnable from a bare checkout with no node_modules.
+ */
+let yupingToolsModule = null;
+function loadYupingTools() {
+  if (yupingToolsModule === null) {
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (specifier === '@deepseek-ai/dsh-tools') return { shortCircuit: true, url: 'dsh-stub://tools' };
+        return nextResolve(specifier, context);
+      },
+      load(url, context, nextLoad) {
+        if (url === 'dsh-stub://tools') {
+          return { shortCircuit: true, format: 'module', source: 'export function defineTool(def) { return def; }' };
+        }
+        return nextLoad(url, context);
+      },
+    });
+    yupingToolsModule = import('../src/yuping-tools.js');
+  }
+  return yupingToolsModule;
+}
+
+/** Minimal authorized-window context for the YuPing vision tools (session s1, app h, hwnd 42). */
+function visionToolContext(defs) {
+  return {
+    get: (name) => (name === 'cuaAccess'
+      ? {
+        authorizeWindowRead: async (sid, handle, windowId) => (
+          sid === 's1' && handle === 'h' && windowId === '42' ? { id: 'app', name: 'Notepad' } : undefined
+        ),
+      }
+      : undefined),
+    tools: { register: (def) => { defs[def.name] = def; return () => { }; } },
+  };
+}
+
+// 12. 速度/延迟：OCR upscale 自适应边界、等待默认间隔 150ms、wait 成功写帧缓存让 find 免重抓
+{
+  const {
+    OCR_UPSCALE_SPLIT_LONG_EDGE,
+    adaptiveOcrUpscale,
+    ocrInputLongEdge,
+    resolveOcrUpscale,
+    seedVisionFrameCache,
+    pollIntervalMs,
+    registerYupingTools,
+    FIND_MAX_DIM,
+  } = await loadYupingTools();
+
+  // 12a. 自适应 upscale 的尺寸边界：窗口 1600 长边保持 2x 精度，只有超过 1600 的图降到 1x。
+  assert.equal(OCR_UPSCALE_SPLIT_LONG_EDGE, 1600, 'split threshold must stay 1600');
+  assert.equal(adaptiveOcrUpscale(1440), 2);
+  assert.equal(adaptiveOcrUpscale(1600), 2, 'a 1600px window capture must keep 2x (small glyph accuracy)');
+  assert.equal(adaptiveOcrUpscale(1601), 1, 'images above 1600 long edge drop to 1x');
+  assert.equal(adaptiveOcrUpscale(2560), 1, 'a 2560px desktop PNG must not pay for 2x');
+  assert.equal(adaptiveOcrUpscale(400), 2);
+  // Unknown sizes keep the accuracy-first default instead of guessing 1x.
+  for (const bad of [undefined, null, 0, -1, NaN, 'bad']) {
+    assert.equal(adaptiveOcrUpscale(bad), 2, `unknown long edge ${String(bad)} must fall back to 2x`);
+  }
+
+  // 12b. OCR input size: the decoded image bounded by the requested maxDim (pre-capture callers
+  //      only pass maxDim, so the upscale choice is deterministic before any grab).
+  assert.equal(ocrInputLongEdge({ maxDim: 2560 }), 2560);
+  assert.equal(ocrInputLongEdge({ maxDim: 1440 }), 1440);
+  assert.equal(ocrInputLongEdge({ imageWidth: 800, imageHeight: 600 }), 800);
+  assert.equal(ocrInputLongEdge({ maxDim: 2560, imageWidth: 2560, imageHeight: 1600 }), 2560);
+  assert.equal(ocrInputLongEdge({ maxDim: 1280, imageWidth: 2000, imageHeight: 1000 }), 1280, 'maxDim caps the OCR image edge');
+  assert.equal(ocrInputLongEdge({ imageWidth: 800, imageHeight: 1200 }), 1200);
+  assert.equal(ocrInputLongEdge({}), 0);
+  assert.equal(ocrInputLongEdge(), 0);
+
+  // 12c. Explicit `upscale` beats the adaptive choice and is clamped to the documented 1..3.
+  assert.equal(resolveOcrUpscale(undefined, 2560), 1);
+  assert.equal(resolveOcrUpscale(undefined, 1440), 2);
+  assert.equal(resolveOcrUpscale(null, 1440), 2);
+  assert.equal(resolveOcrUpscale('', 1440), 2);
+  assert.equal(resolveOcrUpscale(2, 2560), 2, 'an explicit upscale must override the adaptive 1x');
+  assert.equal(resolveOcrUpscale('3', 1000), 3);
+  assert.equal(resolveOcrUpscale(9, 1000), 3, 'upscale above 3 must clamp to 3');
+  assert.equal(resolveOcrUpscale(0, 1000), 1, 'upscale below 1 must clamp to 1');
+  assert.equal(resolveOcrUpscale(-5, 1000), 1);
+
+  // 12d. Wait poll defaults: 150ms (was 250 for waitText / 350 for computer_wait).
+  assert.equal(pollIntervalMs(undefined), 150, 'waitText poll default must be 150ms');
+  assert.equal(pollIntervalMs('bogus'), 150);
+  assert.equal(pollIntervalMs(150), 150);
+  assert.equal(pollIntervalMs(1), 100, 'poll interval floor stays 100');
+  assert.equal(pollIntervalMs(999999), 2000, 'poll interval ceiling stays 2000');
+  assert.equal(pollIntervalMs(333.6), 334);
+
+  // 12e. Seeding refuses anything but a complete, current frame, and a disabled cache.
+  {
+    const disabled = new VisionDaemon({ cacheTtlMs: 0 });
+    assert.equal(
+      seedVisionFrameCache(disabled, 42, { lang: 'auto', cap: { ok: true }, ocr: { ok: true, lines: [{ text: 'x' }] } }),
+      false,
+      'a vision daemon with cache disabled must never be seeded',
+    );
+    assert.equal(disabled.sparseCache.size, 0);
+    const live = new VisionDaemon({ cacheTtlMs: 2000 });
+    const filled = { lang: 'auto', cap: { ok: true, width: 1600, height: 900 }, ocr: { ok: true, lines: [{ text: 'x' }] } };
+    assert.equal(seedVisionFrameCache(live, 0, filled), false, 'invalid hwnd must not seed');
+    assert.equal(seedVisionFrameCache(live, 42, { ...filled, ocr: { ok: true, lines: [] } }), false, 'an empty OCR result must not seed');
+    assert.equal(seedVisionFrameCache(live, 42, { ...filled, ocr: undefined }), false, 'a missing OCR result must not seed');
+    assert.equal(seedVisionFrameCache(live, 42, { ...filled, cap: { ok: false } }), false, 'a failed capture must not seed');
+    assert.equal(seedVisionFrameCache(live, 42, filled), true);
+    const entry = live.sparseCache.get(42);
+    assert(entry, 'seeding must create the cache entry');
+    assert.equal(entry.maxDim, FIND_MAX_DIM, 'seeded frames must use the computer_find frame slot (1440)');
+    assert.equal(entry.upscale, 2, 'seeded frames must match the upscale computer_find requests');
+    assert(entry.at > 0 && Array.isArray(entry.ocr.lines) && entry.cap.width === 1600);
+    live.dispose();
+    disabled.dispose();
+  }
+
+  // 12f. Behavioral: computer_wait with no intervalMs polls at 150ms, and the frame it proved is
+  //      reused by the immediately following computer_find (real VisionDaemon cache, stubbed
+  //      capture/OCR so the assertion is on call counts, not on wall-clock luck).
+  {
+    const vision = new VisionDaemon({ cacheTtlMs: 2000 });
+    let captures = 0;
+    let ocrs = 0;
+    const frameLines = [{ text: 'Done', x: 10, y: 10, w: 60, h: 20, cx: 40, cy: 20 }];
+    vision.captureWindow = async (hwnd) => {
+      captures += 1;
+      return {
+        ok: true, method: 'wgc', hwnd, width: 1600, height: 900, imageWidth: 1600, imageHeight: 900, pngBase64: 'frame-1', ms: 30,
+      };
+    };
+    vision.ocrBase64 = async () => {
+      ocrs += 1;
+      return { ok: true, lang: 'auto', lines: frameLines, ms: 120 };
+    };
+    const defs = {};
+    const dataDir = mkdtempSync(join(tmpdir(), 'yuping-guard-speed-'));
+    const dispose = registerYupingTools(visionToolContext(defs), { vision, store: { step: () => { } }, dataDir });
+    try {
+      const execution = { agent: { id: 's1' } };
+      assert(
+        defs.computer_wait.parameters.intervalMs.description.includes('default 150'),
+        'computer_wait must document the 150ms default interval',
+      );
+      assert(
+        defs.computer_parse.parameters.pollMs.description.includes('default 150'),
+        'computer_parse must document the 150ms default poll',
+      );
+
+      const waited = await defs.computer_wait.execute({
+        appHandle: 'h', windowId: '42', until: 'text', text: 'Done', timeoutMs: 3000,
+      }, execution);
+      assert(waited.includes('已检测到文字 "Done"'), `text wait must succeed: ${waited}`);
+      assert(waited.includes('最新帧已写入短缓存'), `a successful wait must publish its winning frame: ${waited}`);
+      assert.equal(captures, 1, 'a wait that hits on its first poll must capture once');
+      assert.equal(ocrs, 1);
+      assert.equal(vision.sparseCache.has(42), true, 'the winning frame must be in the short-TTL cache');
+
+      const found = await defs.computer_find.execute({ appHandle: 'h', windowId: '42', query: 'Done' }, execution);
+      assert(found.includes('Done'), `find must still return the OCR matches: ${found}`);
+      assert(found.includes('缓存命中'), `find must report a cache hit after a wait: ${found}`);
+      assert(/数据年龄约 \d+ ms/.test(found), `find must report the (≈0ms) data age: ${found}`);
+      assert.equal(captures, 1, 'find after a successful wait must reuse the frame instead of re-capturing');
+      assert.equal(ocrs, 1, 'find after a successful wait must reuse the OCR instead of re-running it');
+
+      // A different lang is a different cache key: it must capture for real (no stale cross-lang data).
+      const otherLang = await defs.computer_find.execute({
+        appHandle: 'h', windowId: '42', query: 'Done', lang: 'zh-Hans',
+      }, execution);
+      assert.equal(captures, 2, 'a different OCR language must not reuse the seeded frame');
+      assert(!otherLang.includes('缓存命中'), `cross-language find must not claim a cache hit: ${otherLang}`);
+
+      // fresh:true still forces a new capture even with a freshly seeded entry.
+      await defs.computer_wait.execute({ appHandle: 'h', windowId: '42', until: 'text', text: 'Done', timeoutMs: 3000 }, execution);
+      const capturesBeforeFresh = captures;
+      const fresh = await defs.computer_find.execute({
+        appHandle: 'h', windowId: '42', query: 'Done', fresh: true,
+      }, execution);
+      assert.equal(captures, capturesBeforeFresh + 1, 'fresh:true must bypass the seeded frame');
+      assert(!fresh.includes('缓存命中'), `fresh find must not claim a cache hit: ${fresh}`);
+
+      // The waitText variant of computer_parse seeds the same slot.
+      const seedState = vision.sparseCache.get(42);
+      vision.invalidateCache(42);
+      assert.equal(vision.sparseCache.has(42), false);
+      const parsed = await defs.computer_parse.execute({
+        appHandle: 'h', windowId: '42', waitText: 'Done', waitTimeoutMs: 3000,
+      }, execution);
+      assert(parsed.includes('最新帧已写入短缓存'), `computer_parse(waitText) must seed the frame cache: ${parsed}`);
+      assert.equal(vision.sparseCache.has(42), true, 'computer_parse(waitText) must leave a reusable frame');
+      assert.equal(seedState.maxDim, FIND_MAX_DIM);
+    } finally {
+      dispose();
+      vision.dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  // 12g. computer_wait default interval really is 150ms: a frame that changes 40ms in must be seen
+  //      by the ~150ms poll, not by the legacy ~350ms one.
+  {
+    const defs = {};
+    const started = Date.now();
+    let frames = 0;
+    const vision = {
+      captureWindow: async (hwnd) => {
+        frames += 1;
+        const changed = Date.now() - started >= 40;
+        return {
+          ok: true, method: 'wgc', hwnd, width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: changed ? 'b' : 'a', ms: 1,
+        };
+      },
+      ocrBase64: async () => ({ ok: true, lang: 'auto', lines: [], ms: 1 }),
+      invalidateCache: () => { },
+    };
+    const dataDir = mkdtempSync(join(tmpdir(), 'yuping-guard-speed-poll-'));
+    const dispose = registerYupingTools(visionToolContext(defs), { vision, store: { step: () => { } }, dataDir });
+    try {
+      const t0 = Date.now();
+      const out = await defs.computer_wait.execute({
+        appHandle: 'h', windowId: '42', until: 'changed', timeoutMs: 5000,
+      }, { agent: { id: 's1' } });
+      const elapsed = Date.now() - t0;
+      assert(out.includes('画面已发生变化'), `changed wait must succeed: ${out}`);
+      assert(elapsed < 300, `the default interval must be 150ms, not 350ms (took ${elapsed}ms)`);
+      assert(elapsed >= 120, `the wait must still sleep one interval before re-capturing (took ${elapsed}ms)`);
+    } finally {
+      dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  // 12h. computer_screen / computer_annotate pick the OCR upscale from the image they OCR, and the
+  //      explicit `upscale` argument still wins (bounds 1..3).
+  {
+    const defs = {};
+    const ocrCalls = [];
+    const annotateCalls = [];
+    const vision = {
+      screenCapture: async (opts) => {
+        const long = Math.min(2560, opts.maxDim);
+        return {
+          ok: true,
+          path: opts.outPath,
+          width: 2560,
+          height: 1600,
+          imageWidth: long,
+          imageHeight: Math.round((long * 1600) / 2560),
+          monitor: opts.monitor,
+          bounds: { x: 0, y: 0, w: 2560, h: 1600 },
+          monitors: [],
+          ms: 90,
+        };
+      },
+      ocrFile: async (file, opts) => {
+        ocrCalls.push(opts);
+        return { ok: true, lines: [{ text: 'Alpha', x: 10, y: 10, w: 40, h: 20, cx: 30, cy: 20 }], ms: 600 };
+      },
+      captureWindow: async (hwnd, opts) => ({
+        ok: true, method: 'wgc', hwnd, width: 2560, height: 1600, imageWidth: Math.min(2560, opts.maxDim), imageHeight: 1600, pngBase64: 'png', ms: 20,
+      }),
+      annotateBase64: async (png, outPath, opts) => {
+        annotateCalls.push({ outPath, ...opts });
+        return { ok: true, lines: [{ text: 'Alpha', x: 10, y: 10, w: 40, h: 20, cx: 30, cy: 20 }], annotated: true, ms: 500 };
+      },
+    };
+    const dataDir = mkdtempSync(join(tmpdir(), 'yuping-guard-speed-screen-'));
+    const dispose = registerYupingTools(visionToolContext(defs), { vision, store: { step: () => { } }, dataDir });
+    try {
+      const execution = { agent: { id: 's1' } };
+      assert.equal(defs.computer_screen.parameters.upscale?.type, 'integer', 'computer_screen must expose the upscale override');
+
+      const big = await defs.computer_screen.execute({ monitor: 'all' }, execution);
+      assert.equal(ocrCalls.at(-1).upscale, 1, 'a 2560px desktop PNG must OCR at 1x');
+      assert(big.includes('upscale=1'), `screen output must report the upscale used: ${big}`);
+      assert(big.includes('自适应'), `screen output must explain the adaptive choice: ${big}`);
+
+      const small = await defs.computer_screen.execute({ maxDim: 1280 }, execution);
+      assert.equal(ocrCalls.at(-1).upscale, 2, 'a 1280px capture keeps 2x');
+      assert(small.includes('upscale=2'), `small screen output must report upscale 2: ${small}`);
+
+      const forced = await defs.computer_screen.execute({ upscale: 2 }, execution);
+      assert.equal(ocrCalls.at(-1).upscale, 2, 'an explicit upscale must override the adaptive 1x');
+      assert(forced.includes('手动指定'), `a manual upscale must be labelled: ${forced}`);
+
+      await defs.computer_screen.execute({ upscale: 9 }, execution);
+      assert.equal(ocrCalls.at(-1).upscale, 3, 'upscale must clamp to 3');
+      await defs.computer_screen.execute({ upscale: 0 }, execution);
+      assert.equal(ocrCalls.at(-1).upscale, 1, 'upscale must clamp to 1');
+
+      const annotated = await defs.computer_annotate.execute({ appHandle: 'h', windowId: '42', maxDim: 2560 }, execution);
+      assert.equal(annotateCalls.at(-1).upscale, 1, 'an oversized SoM capture must OCR at 1x');
+      assert(annotated.includes('Set-of-Mark'), `annotate output must stay intact: ${annotated}`);
+      await defs.computer_annotate.execute({ appHandle: 'h', windowId: '42', maxDim: 800 }, execution);
+      assert.equal(annotateCalls.at(-1).upscale, 2, 'a normal window SoM capture keeps 2x');
+    } finally {
+      dispose();
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('✅ 12. 速度/延迟：OCR upscale 自适应边界（1600 分界、1..3 钳制、手动覆盖）、等待默认间隔 150ms、等待成功写入短缓存使紧接着的 computer_find 命中且不重抓');
+}
+
 console.log('\n🎉 test:guard 全部通过');

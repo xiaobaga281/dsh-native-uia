@@ -17,20 +17,49 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 
 import { Dashboard, listenDashboardWithRetry } from '../src/dashboard.js';
 import { POLICY } from '../src/guard.js';
 import { Store } from '../src/state.js';
 import { readAppGrants, invalidateAppIconCache } from '../src/application-grants.js';
+import { ScreenDaemon, VisionDaemon } from '../src/vision-daemon.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const failures = [];
 let passed = 0;
+
+/**
+ * Source structure assertions below follow a responsibility, not a file: the 御屏 tool surface now
+ * lives in `src/yuping-tools.js` (facade) plus `src/toolkit/*.js`, and the vision layer in
+ * `src/vision-daemon.js` plus `src/line-daemon.js` / `src/vision-format.js` / `src/vision-enrich.js`.
+ * Reading the module set keeps every needle and every message unchanged while the split happened.
+ */
+const TOOL_SOURCES = [
+  'src/yuping-tools.js',
+  'src/toolkit/shared.js',
+  'src/toolkit/ocr-tools.js',
+  'src/toolkit/screen-tools.js',
+  'src/toolkit/memory-tools.js',
+  'src/toolkit/prompt.js',
+];
+const VISION_SOURCES = [
+  'src/vision-daemon.js',
+  'src/line-daemon.js',
+  'src/vision-format.js',
+  'src/vision-enrich.js',
+];
+
+/** Concatenate the sources of one capability area (join with a newline so counts stay exact). */
+function readSources(paths) {
+  return paths.map((path) => readFileSync(join(ROOT, path), 'utf8')).join('\n');
+}
 
 async function check(name, fn) {
   try {
@@ -84,6 +113,94 @@ async function withToolsModule(fn) {
 }
 
 console.log('=== 御屏 · dsh-native-uia 验收闸门 ===\n');
+
+/**
+ * In-process stand-in for `powershell.exe -File worker/screen-capture.ps1` (both the resident
+ * `-Daemon` generation and the one-shot fallback), so the screen-capture tests never spawn a
+ * real PowerShell. `state.spawns`/`state.maxInFlight` expose the cold-start and serialization
+ * contract; `respond:false` models a capture that exceeds its budget.
+ */
+function screenHelperFactory({ respond = true, responseDelayMs = 0, ready = true } = {}) {
+  const procs = [];
+  const state = { spawns: 0, requests: [], quits: 0, inFlight: 0, maxInFlight: 0 };
+  const payloadFor = (outPath) => ({
+    ok: true,
+    path: outPath,
+    width: 100,
+    height: 50,
+    imageWidth: 100,
+    imageHeight: 50,
+    monitor: 'primary',
+    bounds: { x: 0, y: 0, w: 100, h: 50 },
+    monitors: [{ index: 0, primary: true, bounds: { x: 0, y: 0, w: 100, h: 50 } }],
+    ms: 1,
+  });
+  function spawnImpl(command, args, options) {
+    const proc = new EventEmitter();
+    proc.command = command;
+    proc.args = args;
+    proc.options = options;
+    proc.killed = false;
+    proc.exitCode = null;
+    proc.stdout = new PassThrough();
+    proc.stderr = new PassThrough();
+    const daemon = args.includes('-Daemon');
+    proc.close = (code = 0) => {
+      if (proc.exitCode !== null) return;
+      proc.exitCode = code;
+      setImmediate(() => proc.emit('exit', code));
+    };
+    proc.kill = () => {
+      proc.killed = true;
+      proc.close(0);
+      return true;
+    };
+    proc.stdin = new Writable({
+      write(chunk, _enc, done) {
+        const line = chunk.toString().trim();
+        if (line === 'QUIT') {
+          state.quits += 1;
+          proc.close(0);
+          done();
+          return;
+        }
+        state.requests.push(line);
+        if (!respond) {
+          done();
+          return;
+        }
+        state.inFlight += 1;
+        state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
+        setTimeout(() => {
+          state.inFlight -= 1;
+          const outPath = Buffer.from(line.split('|')[1] ?? '', 'base64').toString('utf8');
+          proc.stdout.write(`${JSON.stringify(payloadFor(outPath))}\n`);
+        }, responseDelayMs);
+        done();
+      },
+    });
+    state.spawns += 1;
+    setImmediate(() => {
+      if (daemon) {
+        if (ready === 'hang') return; // never prints ready: models a PowerShell cold start slower than the budget
+        if (ready) proc.stdout.write('{"ready":true}\n');
+        else {
+          // A resident helper that cannot start: noise, then a dead generation.
+          proc.stdout.write('startup failed\n');
+          proc.close(1);
+        }
+        return;
+      }
+      const outAt = args.indexOf('-Out');
+      proc.stdout.write(`${JSON.stringify(payloadFor(outAt >= 0 ? args[outAt + 1] : ''))}\n`);
+      proc.emit('close', 0);
+      proc.exitCode = 0;
+    });
+    procs.push(proc);
+    return proc;
+  }
+  return { procs, state, spawnImpl };
+}
 
 // 1. Cleanliness: zero legacy files
 await check('目录洁净：无旧版 PowerShell UIA worker 与废弃模块残留', () => {
@@ -527,7 +644,7 @@ await check('engines.dsh 精确锁定 0.3.0-rc.2，peerDependencies 不使用通
 });
 
 await check('工具面与治理契约：computer_find / computer_wait / 配方回滚 / 自检入口', () => {
-  const toolsSrc = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  const toolsSrc = readSources(TOOL_SOURCES);
   for (const needle of [
     "name: 'computer_find'",
     "name: 'computer_wait'",
@@ -548,7 +665,7 @@ await check('工具面与治理契约：computer_find / computer_wait / 配方�
 });
 
 await check('computer_find 缓存口径：fresh 参数、1440 对齐与命中年龄提示（含无 ageMs 兼容）', async () => {
-  const src = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  const src = readSources(TOOL_SOURCES);
   assert(src.includes("fresh: { type: 'boolean'"), 'computer_find must declare the optional fresh boolean parameter');
   await withToolsModule(async ({ findCaptureOptions, cacheHintFromResult, FIND_MAX_DIM, registerYupingTools }) => {
     assert.equal(FIND_MAX_DIM, 1440, 'computer_find maxDim must align with sparse-UIA auto OCR (1440)');
@@ -612,7 +729,7 @@ await check('computer_find 缓存口径：fresh 参数、1440 对齐与命中年
 });
 
 await check('等待链路辅助函数：可中止 sleep 清理监听、剩余预算钳制与 pollMs 边界', async () => {
-  const src = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  const src = readSources(TOOL_SOURCES);
   assert(src.includes('pollMs: { ...INT'), 'computer_parse must declare pollMs');
   assert(!src.includes('setTimeout(r, 400)'), 'legacy fixed 400ms waitText poll must be gone');
   await withToolsModule(async ({ sleepAbortable, clampRoundTimeoutMs, waitSleepMs, pollIntervalMs, WAIT_CANCELLED_TEXT }) => {
@@ -658,11 +775,13 @@ await check('等待链路辅助函数：可中止 sleep 清理监听、剩余预
     assert.equal(waitSleepMs(350, 1000), 350);
     assert.equal(waitSleepMs(350, 120), 120);
     assert.equal(waitSleepMs(350, 0), 0);
-    assert.equal(pollIntervalMs(undefined), 250);
+    // 0.10.0 lowered the default poll interval from 250ms to 150ms for waitText latency
+    // (same 100..2000 clamp); the old 250ms default was the pre-optimization baseline.
+    assert.equal(pollIntervalMs(undefined), 150);
     assert.equal(pollIntervalMs(100), 100);
     assert.equal(pollIntervalMs(1), 100);
     assert.equal(pollIntervalMs(999999), 2000);
-    assert.equal(pollIntervalMs('bogus'), 250);
+    assert.equal(pollIntervalMs('bogus'), 150);
     assert.equal(pollIntervalMs(333.6), 334);
     // The polling shell now lives once in src/vision-wait.js; the same loop contracts (abort
     // check, remaining-budget math, clamped round timeouts, interruptible sleep) must hold there.
@@ -821,7 +940,7 @@ await check('工具行为：等待可中止、轮询超时钳制、成功/命中
 });
 
 await check('等待引擎收敛：两工具共用单一 runVisionWait 循环，每轮授权复查、超时钳制与中止行为不变', async () => {
-  const toolsSrc = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  const toolsSrc = readSources(TOOL_SOURCES);
   const waitSrc = readFileSync(join(ROOT, 'src/vision-wait.js'), 'utf8');
   const waitMod = await import('../src/vision-wait.js');
   // 1) Structure: the shared engine owns the only polling loop and inter-poll sleep; both tools
@@ -1346,7 +1465,7 @@ await check('CUA 截图目标可异步解析：内核必须 await target(attachm
 
 // 9. Full desktop / multi-monitor capture (`computer_screen` + worker/screen-capture.ps1)
 await check('整屏截图工具结构：computer_screen 注册、screen-capture.ps1 全屏原语与 screen-*.png 独立保留 12 张', async () => {
-  const toolsSrc = readFileSync(join(ROOT, 'src/yuping-tools.js'), 'utf8');
+  const toolsSrc = readSources(TOOL_SOURCES);
   for (const needle of [
     "name: 'computer_screen'",
     'pruneScreenCaptures',
@@ -1354,7 +1473,7 @@ await check('整屏截图工具结构：computer_screen 注册、screen-capture.
     'vision.screenCapture(',
     '整屏截图',
   ]) assert(toolsSrc.includes(needle), `missing computer_screen capability: ${needle}`);
-  const daemonSrc = readFileSync(join(ROOT, 'src/vision-daemon.js'), 'utf8');
+  const daemonSrc = readSources(VISION_SOURCES);
   for (const needle of ['screen-capture.ps1', 'async screenCapture(', 'parseScreenCaptureStdout', "'-Monitor'", "'-MaxDim'"]) {
     assert(daemonSrc.includes(needle), `vision-daemon must provide full-screen capture: ${needle}`);
   }
@@ -1545,6 +1664,174 @@ await check('computer_screen 行为：全局像素/相对坐标换算、query �
   });
 });
 
+await check('整屏截图常驻助手结构：ps1 增加 -Daemon 行协议，vision-daemon 有常驻 client 与一次性回退', () => {
+  const daemonSrc = readSources(VISION_SOURCES);
+  const script = readFileSync(join(ROOT, 'worker/screen-capture.ps1'), 'utf8');
+  // 常驻协议：ready 行、SCREEN 请求行、QUIT/EOF 退出，且一次性模式保持原样。
+  for (const needle of ['[switch]$Daemon', '{"ready":true}', "StartsWith('SCREEN|')", "'QUIT'", 'Invoke-ScreenCapture', 'Write-DaemonLine']) {
+    assert(script.includes(needle), `screen-capture.ps1 missing resident-mode piece: ${needle}`);
+  }
+  for (const needle of ['Invoke-ScreenCapture -OutPath $Out -MonitorSelector $Monitor -MaxDimPx $MaxDim', 'Write-Failure', 'exit 1']) {
+    assert(script.includes(needle), `screen-capture.ps1 one-shot mode must stay unchanged: ${needle}`);
+  }
+  // DPI aware / Add-Type 只在启动时做一次：由 Initialize-Native 的幂等开关承担。
+  assert.equal((script.match(/\[void\]\[YuPingNative\.Dpi\]::SetProcessDPIAware\(\)/g) ?? []).length, 1, 'DPI awareness must be applied in exactly one place');
+  assert(script.includes('$script:NativeReady'), 'screen-capture.ps1 must initialize the runtime only once');
+
+  // 常驻 client + 一次性 fallback 都必须存在，且 dispose() 会停掉常驻助手。
+  for (const needle of [
+    'export class ScreenDaemon extends LineDaemon',
+    "'-Daemon'",
+    "command: 'powershell.exe'",
+    'stage: false',
+    'encodeScreenRequest',
+    'LINE_TIMEOUT',
+    'async #screenCaptureOnce(',
+    "'-File', SCREEN_CAPTURE_SCRIPT",
+    'this.screen.stop()',
+  ]) assert(daemonSrc.includes(needle), `vision-daemon.js missing resident screen client piece: ${needle}`);
+  assert(daemonSrc.includes("error.code = 'LINE_TIMEOUT'"), 'a timed-out resident request must be distinguishable from a crash');
+});
+
+await check('整屏截图常驻助手行为：一次冷启动、请求串行、崩溃后重启、超时停止与 dispose 无残留', async () => {
+  const fake = screenHelperFactory({ responseDelayMs: 12 });
+  const daemon = new ScreenDaemon({ spawnImpl: fake.spawnImpl, idleTimeoutMs: 0 });
+  try {
+    const first = await daemon.call({ outPath: 'C:\\out\\中文 截图.png', monitor: 'primary', maxDim: 1280 }, 3000);
+    assert.equal(first.ok, true, `resident response missing: ${JSON.stringify(first)}`);
+    assert.equal(first.path, 'C:\\out\\中文 截图.png', 'the helper must echo the decoded UTF-8 outPath');
+    assert.equal(fake.state.spawns, 1, 'the first request pays exactly one cold start');
+    assert(fake.state.requests[0].startsWith('SCREEN|'), `request framing drifted: ${fake.state.requests[0]}`);
+    assert.equal(
+      Buffer.from(fake.state.requests[0].split('|')[1], 'base64').toString('utf8'),
+      'C:\\out\\中文 截图.png',
+      'outPath must travel as base64 UTF-8 so Chinese paths survive',
+    );
+
+    // Three concurrent calls: warm generation, and never two requests in flight at once.
+    const concurrent = await Promise.all([
+      daemon.call({ outPath: 'a.png', monitor: 'all', maxDim: 640 }, 3000),
+      daemon.call({ outPath: 'b.png', monitor: 'all', maxDim: 640 }, 3000),
+      daemon.call({ outPath: 'c.png', monitor: 'all', maxDim: 640 }, 3000),
+    ]);
+    assert.deepEqual(concurrent.map((r) => r.path), ['a.png', 'b.png', 'c.png'], 'responses must stay paired with their requests');
+    assert.equal(fake.state.spawns, 1, 'a warm generation must serve further requests');
+    assert.equal(fake.state.maxInFlight, 1, 'requests must be serialized (one in flight per generation)');
+
+    // A dead generation rejects and the next call starts a new one.
+    fake.procs[0].close(1);
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(daemon.running, false, 'a crashed generation must be retired');
+    const afterCrash = await daemon.call({ outPath: 'd.png', monitor: 'primary', maxDim: 640 }, 3000);
+    assert.equal(afterCrash.ok, true, 'the resident helper must restart after a crash');
+    assert.equal(fake.state.spawns, 2, 'exactly one restart after a crashed generation');
+    assert.equal(fake.procs[0].killed, false, 'the dead generation must not be resurrected');
+  } finally {
+    daemon.stop();
+  }
+  assert.equal(daemon.running, false, 'stop() must retire the generation');
+  assert.equal(fake.procs.at(-1).killed, true, 'stop() must kill the child (no orphan powershell.exe)');
+  assert(fake.state.quits >= 1, 'stop() must ask the helper to leave its loop before killing it');
+
+  // Timeout: the request is rejected, the generation is killed, and the next call restarts.
+  const stalling = screenHelperFactory({ respond: false });
+  const stalled = new ScreenDaemon({ spawnImpl: stalling.spawnImpl, idleTimeoutMs: 0 });
+  // Request timers are unref'd on purpose (they must not keep the plugin alive); hold the test
+  // process open while the timeout fires, like regression-guard does for LineDaemon.
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    await assert.rejects(
+      stalled.call({ outPath: 'slow.png', monitor: 'primary', maxDim: 640 }, 120),
+      (err) => err.code === 'LINE_TIMEOUT' && /timeout after 120ms/.test(err.message),
+    );
+  } finally {
+    clearInterval(keepAlive);
+  }
+  assert.equal(stalled.running, false, 'a timed-out generation must be stopped');
+  assert.equal(stalling.procs[0].killed, true, 'a timed-out capture must not leave a powershell.exe behind');
+  stalled.stop();
+});
+
+await check('VisionDaemon.screenCapture：优先常驻（构造不启动进程、返回契约不变），常驻失败回退一次性抓取', async () => {
+  const fake = screenHelperFactory();
+  const vision = new VisionDaemon({ screenSpawnImpl: fake.spawnImpl, screenIdleTimeoutMs: 0 });
+  try {
+    assert.equal(fake.state.spawns, 0, 'creating the daemon must not spawn anything (no PowerShell at activation)');
+    assert.equal(vision.screen.running, false, 'the resident helper must start lazily');
+    const first = await vision.screenCapture({ outPath: 'C:\\out\\中文.png', monitor: 'primary', maxDim: 1280 });
+    assert.equal(first.ok, true, `resident capture must succeed: ${JSON.stringify(first)}`);
+    assert.equal(first.method, 'screen', 'the result contract must keep method:screen');
+    assert.equal(typeof first.ms, 'number', 'the result contract must keep ms');
+    for (const field of ['path', 'width', 'height', 'imageWidth', 'imageHeight', 'bounds', 'monitors']) {
+      assert(field in first, `the result contract must keep ${field}`);
+    }
+    assert.equal(first.path, 'C:\\out\\中文.png');
+    assert.equal(fake.state.spawns, 1);
+    assert(fake.procs[0].args.includes('-Daemon'), 'the resident helper must be started with -Daemon');
+    const second = await vision.screenCapture({ outPath: 'C:\\out\\中文2.png', monitor: 'all', maxDim: 640 });
+    assert.equal(second.ok, true);
+    assert.equal(fake.state.spawns, 1, 'a second capture must reuse the warm helper');
+  } finally {
+    vision.dispose();
+  }
+  assert.equal(vision.screen.running, false, 'dispose() must stop the resident helper');
+  assert.equal(fake.procs[0].killed, true, 'dispose() must not leave an orphan powershell.exe');
+
+  // A resident helper that cannot start falls back to the one-shot spawn, never to an error.
+  const broken = screenHelperFactory({ ready: false });
+  const fallbackVision = new VisionDaemon({ screenSpawnImpl: broken.spawnImpl, screenIdleTimeoutMs: 0 });
+  try {
+    const captured = await fallbackVision.screenCapture({ outPath: 'C:\\out\\fallback.png', monitor: 'primary' });
+    assert.equal(captured.ok, true, `the one-shot fallback must still capture: ${JSON.stringify(captured)}`);
+    assert.equal(captured.method, 'screen');
+    assert.equal(typeof captured.ms, 'number');
+    assert.equal(broken.state.spawns, 2, 'one resident attempt plus one one-shot fallback');
+    assert(broken.procs[1].args.includes('-File') && broken.procs[1].args.includes('-Out'), 'the fallback must use the original one-shot command line');
+    assert.equal(broken.procs[1].args[broken.procs[1].args.indexOf('-Out') + 1], 'C:\\out\\fallback.png');
+  } finally {
+    fallbackVision.dispose();
+  }
+
+  // timeoutMs:500 through the public API: timeout is reported, not retried, and nothing survives.
+  const stalling = screenHelperFactory({ respond: false });
+  const timeoutVision = new VisionDaemon({ screenSpawnImpl: stalling.spawnImpl, screenIdleTimeoutMs: 0 });
+  const keepAlive = setInterval(() => {}, 50);
+  try {
+    const started = Date.now();
+    const timedOut = await timeoutVision.screenCapture({ outPath: 'C:\\out\\slow.png', timeoutMs: 500 });
+    assert.equal(timedOut.ok, false, 'a capture that exceeds its budget must fail');
+    assert.match(String(timedOut.error), /timed out after 500ms/);
+    assert.equal(typeof timedOut.ms, 'number');
+    assert(Date.now() - started < 3000, 'the timeout must be honoured instead of waiting for the default budget');
+    assert.equal(timeoutVision.screen.running, false, 'the timed-out generation must be stopped');
+    assert.equal(stalling.procs[0].killed, true, 'a timed-out capture must not leave an orphan powershell.exe');
+    assert.equal(stalling.state.spawns, 1, 'a timeout must not be retried as a one-shot capture');
+  } finally {
+    clearInterval(keepAlive);
+    timeoutVision.dispose();
+  }
+
+  // A cold PowerShell start that never prints ready must also honour timeoutMs:500 (the ready
+  // handshake counts against the caller's budget), kill the child, and not disable resident mode
+  // for later calls.
+  const hanging = screenHelperFactory({ ready: 'hang' });
+  const hangingVision = new VisionDaemon({ screenSpawnImpl: hanging.spawnImpl, screenIdleTimeoutMs: 0 });
+  const keepAliveHang = setInterval(() => {}, 50);
+  try {
+    const started = Date.now();
+    const timedOut = await hangingVision.screenCapture({ outPath: 'C:\\out\\hang.png', timeoutMs: 500 });
+    assert.equal(timedOut.ok, false, 'a hung cold start must not be reported as success');
+    assert.match(String(timedOut.error), /timed out after 500ms/);
+    assert(Date.now() - started < 2000, `a hung ready handshake must honour the budget (took ${Date.now() - started}ms)`);
+    assert.equal(hanging.procs[0].killed, true, 'a hung cold start must be killed');
+    assert.equal(hanging.state.spawns, 1, 'a cold-start timeout is reported, not retried as one-shot');
+    assert(hangingVision.screen.stats.readyFailures < 2, 'a caller budget expiry must not disable resident mode');
+  } finally {
+    clearInterval(keepAliveHang);
+    hangingVision.dispose();
+  }
+});
+
 await check('桥接快照缺失报错可操作：仍抛错，但明确指出先读树/OCR 坐标/按 x,y 点击的替代路径', () => {
   const src = readFileSync(join(ROOT, 'kernel/cua/lib/bridge.js'), 'utf8');
   const line = src.split(/\r?\n/).find((entry) => entry.includes('before using element ids')) ?? '';
@@ -1556,6 +1843,115 @@ await check('桥接快照缺失报错可操作：仍抛错，但明确指出先�
 });
 
 
+
+await check('多模态图片回传：projectContent 仅在模型支持图片时追加 image block，失败/超限/纯文本模型逐字回退', async () => {
+  await withToolsModule(async ({ registerYupingTools }) => {
+    const pngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    const png = Buffer.from(pngB64, 'base64');
+    const cap = { ok: true, method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: pngB64, ms: 2 };
+    const ocr = { ok: true, lang: 'auto', lines: [{ text: 'Hello', x: 10, y: 10, w: 60, h: 20, cx: 40, cy: 20 }], ms: 3 };
+    const make = ({ saveImage, images = true } = {}) => {
+      const defs = {};
+      const saved = [];
+      const store = saveImage ? { imageLimits: { mediaTypes: ['image/png'], maxImageBytes: 4096, maxImageDimension: 4096 }, saveImage } : {
+        imageLimits: { mediaTypes: ['image/png'], maxImageBytes: 4096, maxImageDimension: 4096 },
+        saveImage: async (input) => { saved.push(input); return { attachmentId: `att-${saved.length}`, mediaType: 'image/png', bytes: input.data.byteLength, width: 800, height: 600 }; },
+      };
+      const ctx = {
+        get: (name) => {
+          if (name === 'cuaAccess') return { authorizeWindowRead: async (sid, handle, windowId) => (sid === 's1' && handle === 'h' && windowId === '42' ? { id: 'app', name: 'Notepad' } : undefined) };
+          if (name === 'attachments' && images) return store;
+          if (name === 'llm' && images) return { resolveModelInfo: async (_p, model) => ({ inputModalities: model.includes('vision') ? ['text', 'image'] : ['text'] }) };
+          return undefined;
+        },
+        tools: { register: (def) => { defs[def.name] = def; return () => {}; } },
+      };
+      const vision = {
+        captureWindow: async () => ({ ...cap }),
+        ocrBase64: async () => ({ ...ocr }),
+        captureAndOcr: async () => ({ ok: true, cap, ocr, cached: false }),
+        annotateBase64: async (_b64, outPath) => { writeFileSync(outPath, png); return { ...ocr, annotated: true }; },
+        screenCapture: async ({ outPath }) => { writeFileSync(outPath, png); return { ok: true, path: outPath, monitor: 'all', width: 1920, height: 1080, imageWidth: 1280, imageHeight: 720, bounds: { x: 0, y: 0 }, ms: 5 }; },
+      };
+      const dataDir = mkdtempSync(join(tmpdir(), 'yuping-verify-image-'));
+      const dispose = registerYupingTools(ctx, { vision, store: { step: () => {} }, dataDir });
+      return { defs, dataDir, saved, dispose };
+    };
+    const exec = (callId, model = 'vision-1') => ({ callId, agent: { id: 's1', options: { provider: 'p', model }, session: { requestHeader: () => ({ config: { provider: 'p', model } }) } } });
+    const textOnly = (text) => ({ isError: false, content: [{ type: 'text', text }] });
+
+    // 1) annotate: text is unchanged in shape and gains a note only when an image is actually attached.
+    const env = make();
+    try {
+      const ex = exec('call-1');
+      const text = await env.defs.computer_annotate.execute({ appHandle: 'h', windowId: '42' }, ex);
+      assert(text.includes('Set-of-Mark') && text.includes('已附标注图'), 'annotate should mention the attached image');
+      const blocks = env.defs.computer_annotate.projectContent(ex, textOnly(text));
+      assert(Array.isArray(blocks) && blocks.length === 2, 'annotate must return text + image blocks');
+      assert.equal(blocks[0].type, 'text');
+      assert.equal(blocks[1].type, 'image');
+      assert(blocks[1].attachment && String(blocks[1].attachment.attachmentId).startsWith('att-'), 'image block must carry the saved attachment ref');
+      assert.equal(env.saved.length, 1, 'exactly one image must be saved');
+      assert.equal(env.defs.computer_annotate.projectContent(ex, textOnly(text)), undefined, 'the image must not be projected twice');
+      assert.equal(env.defs.computer_screen.projectContent(ex, textOnly('x')), undefined, 'an image must not leak to a later tool');
+      // 2) screen: same contract.
+      const sx = exec('call-2');
+      const st = await env.defs.computer_screen.execute({}, sx);
+      assert(st.includes('整屏截图') && st.includes('已附整屏图像'), 'screen must mention the attached image');
+      const sb = env.defs.computer_screen.projectContent(sx, textOnly(st));
+      assert(Array.isArray(sb) && sb.length === 2 && sb[1].type === 'image', 'screen must append an image block');
+      // 3) parse: default stays text-only; includeImage:true attaches.
+      assert.equal(env.defs.computer_parse.parameters.includeImage?.type, 'boolean', 'computer_parse must declare includeImage');
+      const px = exec('call-3');
+      const before = env.saved.length;
+      const pt = await env.defs.computer_parse.execute({ appHandle: 'h', windowId: '42' }, px);
+      assert.equal(env.saved.length, before, 'default computer_parse must not save an image');
+      assert.equal(env.defs.computer_parse.projectContent(px, textOnly(pt)), undefined, 'default computer_parse must stay text-only');
+      const ix = exec('call-4');
+      const it = await env.defs.computer_parse.execute({ appHandle: 'h', windowId: '42', includeImage: true }, ix);
+      assert(it.includes('本次结果附带窗口截图'), 'includeImage:true must mention the image');
+      assert.equal(env.defs.computer_parse.projectContent(ix, textOnly(it))?.length, 2, 'includeImage:true must append an image block');
+    } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+
+    // 4) text-only model: no attachment, no image note, no image block.
+    const textEnv = make();
+    try {
+      const ex = exec('call-5', 'text-only-model');
+      const text = await textEnv.defs.computer_annotate.execute({ appHandle: 'h', windowId: '42' }, ex);
+      assert(text.includes('Set-of-Mark'), 'text output must still succeed for text-only models');
+      assert(!text.includes('已附标注图'), 'text-only model must not get an image note');
+      assert.equal(textEnv.saved.length, 0, 'text-only model must not save an image');
+      assert.equal(textEnv.defs.computer_annotate.projectContent(ex, textOnly(text)), undefined, 'text-only model must not get an image block');
+    } finally { textEnv.dispose(); rmSync(textEnv.dataDir, { recursive: true, force: true }); }
+
+    // 5) no attachment service in the host: identical legacy behavior.
+    const bareEnv = make({ images: false });
+    try {
+      const ex = exec('call-6');
+      const text = await bareEnv.defs.computer_annotate.execute({ appHandle: 'h', windowId: '42' }, ex);
+      assert(text.includes('Set-of-Mark') && !text.includes('已附标注图'), 'host without attachments must behave exactly as before');
+      assert.equal(bareEnv.defs.computer_annotate.projectContent(ex, textOnly(text)), undefined);
+    } finally { bareEnv.dispose(); rmSync(bareEnv.dataDir, { recursive: true, force: true }); }
+
+    // 6) saveImage throws: the tool still succeeds with its normal text.
+    const failEnv = make({ saveImage: async () => { throw new Error('disk full'); } });
+    try {
+      const ex = exec('call-7');
+      const text = await failEnv.defs.computer_annotate.execute({ appHandle: 'h', windowId: '42' }, ex);
+      assert(text.includes('Set-of-Mark') && !text.includes('已附标注图'), 'a failed saveImage must not fail the capture');
+      assert.equal(failEnv.defs.computer_annotate.projectContent(ex, textOnly(text)), undefined);
+    } finally { failEnv.dispose(); rmSync(failEnv.dataDir, { recursive: true, force: true }); }
+
+    // 7) error results never get an image appended.
+    const errEnv = make();
+    try {
+      const ex = exec('call-8');
+      const text = await errEnv.defs.computer_annotate.execute({ appHandle: 'h', windowId: '42' }, ex);
+      assert.equal(errEnv.defs.computer_annotate.projectContent(ex, { isError: true, content: [{ type: 'text', text: 'err' }] }), undefined, 'error results must never receive an image');
+      assert.equal(errEnv.defs.computer_annotate.projectContent(ex, textOnly(text)), undefined, 'a consumed image must not leak after an error projection');
+    } finally { errEnv.dispose(); rmSync(errEnv.dataDir, { recursive: true, force: true }); }
+  });
+});
 
 console.log(`\n结果：${passed} 项通过，${failures.length} 项失败`);
 if (failures.length > 0) process.exit(1);

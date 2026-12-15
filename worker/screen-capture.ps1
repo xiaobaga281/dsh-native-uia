@@ -1,12 +1,23 @@
-# YuPing full-screen / multi-monitor capture helper (one-shot, no daemon).
-# Emits exactly one JSON line on stdout:
-#   {"ok":true,"path":"...","width":W,"height":H,"imageWidth":IW,"imageHeight":IH,
-#    "monitor":"all","bounds":{"x":X,"y":Y,"w":W,"h":H},"monitors":[{"index":0,"primary":true,"bounds":{...}}]}
-# Failure: {"ok":false,"error":"..."} and exit code 1.
+# YuPing full-screen / multi-monitor capture helper.
 #
-# Usage:
-#   powershell.exe -NoProfile -ExecutionPolicy Bypass -File screen-capture.ps1 `
-#     -Out C:\path\shot.png -Monitor all -MaxDim 2560
+# Two modes share one capture primitive (Invoke-ScreenCapture):
+#
+# 1) one-shot (default): emits exactly one JSON line on stdout and exits.
+#      {"ok":true,"path":"...","width":W,"height":H,"imageWidth":IW,"imageHeight":IH,
+#       "monitor":"all","bounds":{"x":X,"y":Y,"w":W,"h":H},
+#       "monitors":[{"index":0,"primary":true,"bounds":{...}}]}
+#    Failure: {"ok":false,"error":"..."} and exit code 1.
+#
+#      powershell.exe -NoProfile -ExecutionPolicy Bypass -File screen-capture.ps1 `
+#        -Out C:\path\shot.png -Monitor all -MaxDim 2560
+#
+# 2) resident helper (-Daemon): pays the PowerShell + WinForms + DPI startup cost once, prints
+#    one ready line, then answers one request per stdin line:
+#      {"ready":true}
+#      request:  SCREEN|<base64(utf8 outPath)>|<monitor>|<maxDim>
+#      response: the same JSON object as one-shot plus "ms" (or {"ok":false,"error":"..."})
+#    "QUIT" or EOF on stdin ends the loop. The base64 field keeps non-ASCII (e.g. Chinese)
+#    output paths and the "|" separator unambiguous.
 #
 # -Monitor: "all" (virtual-screen union of every display, negative origins supported),
 #           "primary" (PrimaryScreen bounds), or a 1-based screen index (1..N; 0 also means
@@ -16,32 +27,21 @@
 param(
   [string]$Out = '',
   [string]$Monitor = 'all',
-  [int]$MaxDim = 2560
+  [int]$MaxDim = 2560,
+  [switch]$Daemon
 )
 
 $ErrorActionPreference = 'Stop'
 
 # Node decodes this helper's stdout as UTF-8. Force the console encoding so an -Out path that
-# contains non-ASCII characters survives the pipe (best effort: no console handle in some hosts).
-try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+# contains non-ASCII characters survives the pipe. A BOM-less encoder is used because the
+# resident (-Daemon) mode is read line-by-line as raw JSON by Node.
+try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
 
-function Write-Failure {
-  param([string]$Message)
-  $payload = [ordered]@{ ok = $false; error = [string]$Message }
-  try {
-    Write-Output ($payload | ConvertTo-Json -Compress -Depth 4)
-  } catch {
-    Write-Output '{"ok":false,"error":"screen capture failed"}'
-  }
-  exit 1
-}
+$script:NativeReady = $false
 
-try {
-  if ([string]::IsNullOrWhiteSpace($Out)) { throw 'Out is required (-Out <png path>)' }
-  if ($MaxDim -lt 256 -or $MaxDim -gt 7680) { throw "MaxDim out of range 256..7680: $MaxDim" }
-  $monitorArg = ([string]$Monitor).Trim().ToLowerInvariant()
-  if ($monitorArg -eq '') { $monitorArg = 'all' }
-
+function Initialize-Native {
+  if ($script:NativeReady) { return }
   Add-Type -AssemblyName System.Windows.Forms
   Add-Type -AssemblyName System.Drawing
 
@@ -58,6 +58,48 @@ namespace YuPingNative {
 '@
   }
   try { [void][YuPingNative.Dpi]::SetProcessDPIAware() } catch { }
+  $script:NativeReady = $true
+}
+
+function Write-DaemonLine {
+  param([string]$Text)
+  [Console]::Out.WriteLine($Text)
+  [Console]::Out.Flush()
+}
+
+function ConvertTo-DaemonJson {
+  param($Payload)
+  try {
+    return ($Payload | ConvertTo-Json -Compress -Depth 8)
+  } catch {
+    return '{"ok":false,"error":"screen capture failed"}'
+  }
+}
+
+function Write-Failure {
+  param([string]$Message)
+  $payload = [ordered]@{ ok = $false; error = [string]$Message }
+  try {
+    Write-Output ($payload | ConvertTo-Json -Compress -Depth 4)
+  } catch {
+    Write-Output '{"ok":false,"error":"screen capture failed"}'
+  }
+  exit 1
+}
+
+function Invoke-ScreenCapture {
+  param(
+    [string]$OutPath,
+    [string]$MonitorSelector,
+    [int]$MaxDimPx
+  )
+
+  if ([string]::IsNullOrWhiteSpace($OutPath)) { throw 'Out is required (-Out <png path>)' }
+  if ($MaxDimPx -lt 256 -or $MaxDimPx -gt 7680) { throw "MaxDim out of range 256..7680: $MaxDimPx" }
+  $monitorArg = ([string]$MonitorSelector).Trim().ToLowerInvariant()
+  if ($monitorArg -eq '') { $monitorArg = 'all' }
+
+  Initialize-Native
 
   $screens = [System.Windows.Forms.Screen]::AllScreens
   if (-not $screens -or $screens.Count -lt 1) { throw 'no display found' }
@@ -93,7 +135,7 @@ namespace YuPingNative {
   } else {
     $requested = 0
     if (-not [int]::TryParse($monitorArg, [ref]$requested)) {
-      throw "Monitor must be 'all', 'primary' or a 1-based screen index: $Monitor"
+      throw "Monitor must be 'all', 'primary' or a 1-based screen index: $MonitorSelector"
     }
     $screenIndex = -1
     if ($requested -ge 1 -and $requested -le $screens.Count) { $screenIndex = $requested - 1 }
@@ -121,8 +163,8 @@ namespace YuPingNative {
     $imageW = $captureW
     $imageH = $captureH
     $longest = [Math]::Max($captureW, $captureH)
-    if ($longest -gt $MaxDim) {
-      $scale = [double]$MaxDim / [double]$longest
+    if ($longest -gt $MaxDimPx) {
+      $scale = [double]$MaxDimPx / [double]$longest
       $imageW = [int][Math]::Max(1, [Math]::Round($captureW * $scale))
       $imageH = [int][Math]::Max(1, [Math]::Round($captureH * $scale))
     }
@@ -142,7 +184,7 @@ namespace YuPingNative {
       $finalBitmap = $scaledBitmap
     }
 
-    $outPath = [System.IO.Path]::GetFullPath($Out)
+    $outPath = [System.IO.Path]::GetFullPath($OutPath)
     $parent = [System.IO.Path]::GetDirectoryName($outPath)
     if ($parent -and -not [System.IO.Directory]::Exists($parent)) {
       [void][System.IO.Directory]::CreateDirectory($parent)
@@ -150,7 +192,7 @@ namespace YuPingNative {
 
     $finalBitmap.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
 
-    $payload = [ordered]@{
+    return [ordered]@{
       ok = $true
       path = [string]$outPath
       width = [int]$captureW
@@ -166,12 +208,60 @@ namespace YuPingNative {
       }
       monitors = @($monitors)
     }
-    Write-Output ($payload | ConvertTo-Json -Compress -Depth 8)
-    exit 0
   } finally {
     if ($null -ne $scaledBitmap) { $scaledBitmap.Dispose() }
     $bitmap.Dispose()
   }
+}
+
+if ($Daemon) {
+  # Warm the runtime (assemblies + DPI awareness) before announcing readiness: from here on a
+  # request only pays the actual CopyFromScreen + PNG encode.
+  try { Initialize-Native } catch { }
+  Write-DaemonLine '{"ready":true}'
+
+  while ($true) {
+    $line = $null
+    try { $line = [Console]::In.ReadLine() } catch { $line = $null }
+    if ($null -eq $line) { break }
+    $line = ([string]$line).Trim()
+    if ($line -eq '') { continue }
+    if ($line -eq 'QUIT') { break }
+
+    $response = $null
+    if (-not $line.StartsWith('SCREEN|')) {
+      $response = [ordered]@{ ok = $false; error = "unsupported request: $($line.Split('|')[0])" }
+    } else {
+      $parts = $line.Split('|')
+      if ($parts.Count -ne 4) {
+        $response = [ordered]@{ ok = $false; error = 'malformed SCREEN request' }
+      } else {
+        try {
+          $outPath = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($parts[1]))
+          $maxDimValue = 0
+          if (-not [int]::TryParse($parts[3], [ref]$maxDimValue)) {
+            throw "MaxDim must be an integer: $($parts[3])"
+          }
+          $watch = [System.Diagnostics.Stopwatch]::StartNew()
+          $response = Invoke-ScreenCapture -OutPath $outPath -MonitorSelector $parts[2] -MaxDimPx $maxDimValue
+          $watch.Stop()
+          $response['ms'] = [int]$watch.ElapsedMilliseconds
+        } catch {
+          $response = [ordered]@{ ok = $false; error = [string]$_.Exception.Message }
+        }
+      }
+    }
+
+    Write-DaemonLine (ConvertTo-DaemonJson $response)
+  }
+
+  exit 0
+}
+
+try {
+  $payload = Invoke-ScreenCapture -OutPath $Out -MonitorSelector $Monitor -MaxDimPx $MaxDim
+  Write-Output ($payload | ConvertTo-Json -Compress -Depth 8)
+  exit 0
 } catch {
   Write-Failure $_.Exception.Message
 }

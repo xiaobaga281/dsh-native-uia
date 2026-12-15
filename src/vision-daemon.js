@@ -1,55 +1,28 @@
-import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { homedir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LineProcess } from './line-process.js';
+import { LineDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIPT } from './line-daemon.js';
+import { parseOcrLines, parseScreenCaptureStdout } from './vision-format.js';
+
+// Composition module for the 御屏 vision stack. The transport clients live in `line-daemon.js`,
+// the pure OCR/region formatting in `vision-format.js` and the sparse-UIA fallback in
+// `vision-enrich.js`. `VisionDaemon` uses the transport and formatting helpers internally; the
+// names other modules import from this file (VisionDaemon, ScreenDaemon, LineDaemon,
+// formatOcrRows, textMatchScore, enrichSparseState) are re-exported below.
 
 const BIN_DIR = fileURLToPath(new URL('../worker/bin/', import.meta.url));
 const WGC_EXE = join(BIN_DIR, 'wgc.exe');
 const OCR_EXE = join(BIN_DIR, 'ocr.exe');
-const SCREEN_CAPTURE_SCRIPT = fileURLToPath(new URL('../worker/screen-capture.ps1', import.meta.url));
-const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
-
-/**
- * Copy a precompiled helper into `~/.dsh/native-uia/bin/` when newer so it launches at normal
- * Medium Integrity even if the plugin repo directory carries an inherited Low Mandatory Level
- * (which would otherwise cause Windows UIPI to block WGC and PrintWindow with E_ACCESSDENIED).
- */
-function resolveRuntimeExe(srcPath) {
-  if (process.platform !== 'win32' || !existsSync(srcPath)) return srcPath;
-  try {
-    mkdirSync(RUNTIME_BIN_DIR, { recursive: true });
-    const dest = join(RUNTIME_BIN_DIR, basename(srcPath));
-    const srcSt = statSync(srcPath);
-    let needCopy = true;
-    if (existsSync(dest)) {
-      const dstSt = statSync(dest);
-      needCopy = dstSt.size !== srcSt.size || dstSt.mtimeMs < srcSt.mtimeMs;
-    }
-    if (needCopy) copyFileSync(srcPath, dest);
-    return dest;
-  } catch {
-    return srcPath;
-  }
-}
-
-function resolveVisionIdleMs(explicitMs) {
-  if (explicitMs !== undefined) {
-    const n = Number(explicitMs);
-    return Number.isFinite(n) && n >= 0 ? n : 300000;
-  }
-  const raw = Number(process.env.DSH_NATIVE_UIA_VISION_IDLE_MS ?? 300000);
-  if (!Number.isFinite(raw)) return 300000;
-  if (raw <= 0) return 0;
-  return Math.max(10000, raw);
-}
 
 function resolveCacheTtlMs(explicitMs) {
+  // 3s default: the frame a successful wait publishes is only useful if the model's next tool
+  // call (an LLM turn usually takes 1-3s) still finds it. Still short, and every real action
+  // invalidates it; callers can pin it via DSH_NATIVE_UIA_OCR_CACHE_MS (0 disables the cache).
   const raw = explicitMs !== undefined
     ? Number(explicitMs)
-    : Number(process.env.DSH_NATIVE_UIA_OCR_CACHE_MS ?? 1000);
-  if (!Number.isFinite(raw)) return 1000;
+    : Number(process.env.DSH_NATIVE_UIA_OCR_CACHE_MS ?? 3000);
+  if (!Number.isFinite(raw)) return 3000;
   return Math.min(5000, Math.max(0, raw));
 }
 
@@ -78,259 +51,32 @@ function cloneVisionResult(result) {
 }
 
 /**
- * Tiny line-delimited stdio daemon client for our precompiled native Windows vision helpers:
- *   - `wgc.exe --daemon`: Windows.Graphics.Capture background window capture (no focus theft)
- *   - `ocr.exe --daemon`: WinRT Media.Ocr memory-direct recognition & Set-of-Mark box drawing
- */
-export class LineDaemon {
-  constructor(exePath, args, label, encode, { idleTimeoutMs, spawnImpl } = {}) {
-    this.exePath = exePath;
-    this.args = args;
-    this.label = label;
-    this.encode = encode;
-    // Pipe plumbing is shared with `CuaWorker`; the serial handshake/queue state machine below
-    // (one request in flight, ready line first, idle reaping, timeout → stop + restart) stays here.
-    this.transport = new LineProcess({
-      spawnImpl,
-      stderrLimit: 0,
-      onLine: (line) => this.#onLine(line),
-      onExit: (kind, info) => this.#onExit(kind, info),
-    });
-    this.idleTimeoutMs = resolveVisionIdleMs(idleTimeoutMs);
-    this.idleTimer = null;
-    this.readyPromise = null;
-    this.startupReject = null;
-    this.handshake = null;
-    this.queue = [];
-    this.busy = false;
-  }
-
-  get available() {
-    return process.platform === 'win32' && existsSync(this.exePath);
-  }
-
-  /** Child process of the current daemon generation (`null` when stopped). */
-  get proc() {
-    return this.transport.proc;
-  }
-
-  /** Unconsumed stdout tail of the current generation. */
-  get buf() {
-    return this.transport.buffer;
-  }
-
-  get running() {
-    return this.transport.running;
-  }
-
-  #disarmIdle() {
-    if (this.idleTimer !== null) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
-    }
-  }
-
-  #armIdle() {
-    this.#disarmIdle();
-    if (this.idleTimeoutMs <= 0 || this.busy || this.queue.length > 0 || !this.running) return;
-    this.idleTimer = setTimeout(() => {
-      this.idleTimer = null;
-      if (!this.busy && this.queue.length === 0) this.stop();
-    }, this.idleTimeoutMs);
-    this.idleTimer.unref?.();
-  }
-
-  #ensureStarted() {
-    this.#disarmIdle();
-    if (this.transport.running) return this.readyPromise;
-    if (!this.available) return Promise.reject(new Error(`${this.label} helper not found: ${this.exePath}`));
-    const launchExe = resolveRuntimeExe(this.exePath);
-    const handshake = { settled: false, resolveReady: null, rejectReady: null, timer: null };
-    this.handshake = handshake;
-    this.readyPromise = new Promise((resolve, reject) => {
-      handshake.resolveReady = resolve;
-      handshake.rejectReady = reject;
-    });
-    this.startupReject = (error) => {
-      if (handshake.settled) return;
-      handshake.settled = true;
-      clearTimeout(handshake.timer);
-      handshake.rejectReady(error);
-    };
-    try {
-      this.transport.start(launchExe, this.args, {
-        stdio: ['pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-    } catch (error) {
-      this.handshake = null;
-      this.readyPromise = null;
-      this.startupReject = null;
-      throw error;
-    }
-    handshake.timer = setTimeout(() => {
-      if (handshake.settled) return;
-      const error = new Error(`${this.label} daemon ready timeout`);
-      this.startupReject?.(error);
-      this.startupReject = null;
-      this.stop(error);
-    }, 10000);
-    handshake.timer.unref?.();
-    return this.readyPromise;
-  }
-
-  /** The first line of a generation completes its ready handshake; later lines answer the queue. */
-  #onLine(parsed) {
-    const handshake = this.handshake;
-    if (handshake !== null && !handshake.settled) {
-      handshake.settled = true;
-      clearTimeout(handshake.timer);
-      this.startupReject = null;
-      handshake.resolveReady(parsed);
-      return;
-    }
-    const active = this.queue.shift();
-    if (active !== undefined) {
-      clearTimeout(active.timer);
-      this.busy = false;
-      active.resolve(parsed);
-      this.#pump();
-      if (!this.busy && this.queue.length === 0) this.#armIdle();
-    }
-  }
-
-  /** A dead generation rejects the startup handshake and the whole queue. */
-  #onExit(kind, info) {
-    this.#disarmIdle();
-    this.#failAll(kind === 'error'
-      ? info.error
-      : new Error(`${this.label} daemon exited (${info.code ?? 'signal'})`));
-  }
-
-  #failAll(error) {
-    this.startupReject?.(error);
-    this.startupReject = null;
-    this.#rejectQueue(error);
-  }
-
-  #rejectQueue(error) {
-    while (this.queue.length > 0) {
-      const item = this.queue.shift();
-      clearTimeout(item.timer);
-      item.reject(error);
-    }
-    this.busy = false;
-  }
-
-  #pump() {
-    if (this.busy || this.queue.length === 0 || !this.transport.stdinWritable) return;
-    this.#disarmIdle();
-    const next = this.queue[0];
-    this.busy = true;
-    try {
-      this.transport.writeLine(this.encode(next.payload));
-    } catch (err) {
-      this.queue.shift();
-      clearTimeout(next.timer);
-      this.busy = false;
-      next.reject(err);
-      this.#pump();
-    }
-  }
-
-  async call(payload, timeoutMs = 10000) {
-    this.#disarmIdle();
-    await this.#ensureStarted();
-    return new Promise((resolve, reject) => {
-      const entry = { payload, resolve, reject, timer: null };
-      entry.timer = setTimeout(() => {
-        const idx = this.queue.indexOf(entry);
-        if (idx >= 0) this.queue.splice(idx, 1);
-        const error = new Error(`${this.label} timeout after ${timeoutMs}ms`);
-        this.stop(error);
-        reject(error);
-      }, timeoutMs);
-      entry.timer.unref?.();
-      this.queue.push(entry);
-      this.#pump();
-    });
-  }
-
-  stop(error) {
-    this.#disarmIdle();
-    const rejection = error instanceof Error ? error : new Error(`${this.label} daemon stopped`);
-    // Retiring the generation first makes any late stdout/exit of that child inert.
-    this.transport.stop();
-    this.readyPromise = null;
-    const rejectStartup = this.startupReject;
-    this.startupReject = null;
-    this.handshake = null;
-    if (rejectStartup) rejectStartup(rejection);
-    this.#rejectQueue(rejection);
-    this.busy = false;
-  }
-}
-
-function parseOcrLines(res) {
-  if (!res || res.ok !== true) {
-    return { ok: false, error: res?.error ?? 'ocr failed', lines: [], annotated: false };
-  }
-  const raw = Array.isArray(res.lines) && res.lines.length > 0
-    ? res.lines
-    : (Array.isArray(res.words) ? res.words : []);
-  const lines = raw.map((l) => {
-    const x = Math.round(Number(l.x ?? 0));
-    const y = Math.round(Number(l.y ?? 0));
-    const w = Math.max(1, Math.round(Number(l.w ?? 0)));
-    const h = Math.max(1, Math.round(Number(l.h ?? 0)));
-    return {
-      text: String(l.text ?? l.t ?? '').trim(),
-      x, y, w, h,
-      cx: Math.round(x + w / 2),
-      cy: Math.round(y + h / 2),
-    };
-  }).filter((l) => l.text !== '');
-  return {
-    ok: true,
-    lang: String(res.lang ?? ''),
-    annotated: res.annotated === true,
-    lines,
-  };
-}
-
-/**
- * `worker/screen-capture.ps1` prints exactly one compact JSON object on stdout. Tolerate a BOM or
- * stray diagnostic lines by scanning from the end for the last parsable object.
- */
-function parseScreenCaptureStdout(stdout) {
-  const lines = String(stdout ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i].replace(/^\uFEFF/, '');
-    if (!line.startsWith('{')) continue;
-    try {
-      const parsed = JSON.parse(line);
-      if (parsed && typeof parsed === 'object') return parsed;
-    } catch {
-      // Keep scanning: a warning line may still precede the real payload.
-    }
-  }
-  return null;
-}
-
-/**
  * Resident WGC + WinRT OCR / Set-of-Mark helper backing `computer_parse` and `computer_annotate`.
  * (Live window streaming is owned exclusively by `@deepseek-ai/dsh-app-cast` via GPU shared textures.)
  */
 export class VisionDaemon {
-  constructor({ idleTimeoutMs, cacheTtlMs } = {}) {
+  constructor({ idleTimeoutMs, cacheTtlMs, screenIdleTimeoutMs, screenSpawnImpl } = {}) {
     this.cacheTtlMs = resolveCacheTtlMs(cacheTtlMs);
     this.sparseCache = new Map();
     this.inflight = new Map();
-    this.wgc = new LineDaemon(WGC_EXE, ['--daemon'], 'wgc', (p) => `CAP|${p.hwnd}|${p.maxDim}|${p.timeoutMs}`, { idleTimeoutMs });
+    this.disposed = false;
+    // The one-shot screen path shares the injected spawner so tests can exercise both paths
+    // without starting a real PowerShell.
+    this.screenSpawnImpl = typeof screenSpawnImpl === 'function' ? screenSpawnImpl : spawn;
+    this.wgc = new LineDaemon(WGC_EXE, ['--daemon'], 'wgc', (p) => {
+      // The optional 5th field is the hash of the frame the caller already holds. A helper that
+      // understands it answers `{unchanged:true,hash}` without encoding a PNG when the pixels
+      // match; an older helper ignores the extra field and returns a full capture as before.
+      const base = `CAP|${p.hwnd}|${p.maxDim}|${p.timeoutMs}`;
+      return p.expectedHash ? `${base}|${p.expectedHash}` : base;
+    }, { idleTimeoutMs });
     this.ocr = new LineDaemon(OCR_EXE, ['--daemon'], 'ocr', (p) => {
       if (p.somOut) return `SOM|${p.lang}|${p.upscale}|${p.somOut}|${p.base64}`;
       return `${p.base64 ? 'B64' : 'FILE'}|${p.lang}|${p.upscale}|${p.base64 ?? p.path}`;
     }, { idleTimeoutMs });
+    // Lazily started (first `screenCapture`), never at plugin activation: full-desktop capture
+    // is rare, so no PowerShell may be spawned just because the plugin loaded.
+    this.screen = new ScreenDaemon({ spawnImpl: screenSpawnImpl, idleTimeoutMs: screenIdleTimeoutMs });
   }
 
   invalidateCache(hwnd) {
@@ -342,6 +88,35 @@ export class VisionDaemon {
     }
   }
 
+  /**
+   * Publish a frame that a caller already captured and OCR'd (e.g. the frame that satisfied a
+   * wait) into the short-TTL cache. Validates the entry, respects a disabled cache (TTL 0) and
+   * applies the same 16-entry bound as `captureAndOcr`. The tool layer must go through this
+   * method instead of writing `sparseCache` directly, so the cache's shape and bounds stay
+   * owned here.
+   */
+  seedCache(hwnd, { lang, cap, ocr, maxDim = 1440, upscale = 2 } = {}) {
+    const h = Number(hwnd);
+    if (!Number.isFinite(h) || h <= 0) return false;
+    if (!cap || cap.ok === false) return false;
+    if (!ocr || ocr.ok === false || !Array.isArray(ocr.lines) || ocr.lines.length === 0) return false;
+    if (!(this.cacheTtlMs > 0)) return false;
+    const entry = {
+      at: Date.now(),
+      lang: String(lang || 'auto').trim() || 'auto',
+      maxDim,
+      upscale,
+      cap,
+      ocr,
+    };
+    if (this.sparseCache.size >= 16) {
+      const oldest = this.sparseCache.keys().next().value;
+      if (oldest !== undefined) this.sparseCache.delete(oldest);
+    }
+    this.sparseCache.set(h, entry);
+    return true;
+  }
+
   status() {
     return {
       wgcAvailable: this.wgc.available,
@@ -351,12 +126,25 @@ export class VisionDaemon {
     };
   }
 
-  async captureWindow(hwnd, { maxDim = 960, timeoutMs = 8000 } = {}) {
+  async captureWindow(hwnd, { maxDim = 960, timeoutMs = 8000, expectedHash } = {}) {
     const h = Number(hwnd);
     if (!Number.isFinite(h) || h <= 0) return { ok: false, error: 'invalid hwnd' };
     const t0 = Date.now();
-    const res = await this.wgc.call({ hwnd: h, maxDim, timeoutMs }, timeoutMs);
+    const expected = typeof expectedHash === 'string' && /^[0-9a-f]{8,}$/i.test(expectedHash) ? expectedHash : undefined;
+    const res = await this.wgc.call({ hwnd: h, maxDim, timeoutMs, expectedHash: expected }, timeoutMs);
     const ms = Date.now() - t0;
+    // Fast path: the helper compared the native pixel hash itself and skipped PNG encode/Base64.
+    // `ms` is kept so callers can see how cheap a same-frame poll was.
+    if (res && res.ok === true && res.unchanged === true && !res.pngBase64) {
+      return {
+        ok: true,
+        unchanged: true,
+        hash: typeof res.hash === 'string' ? res.hash : expected,
+        method: String(res.method ?? 'wgc'),
+        hwnd: h,
+        ms,
+      };
+    }
     if (!res || res.ok !== true || !res.pngBase64) {
       return { ok: false, error: res?.error ?? 'wgc capture failed', ms };
     }
@@ -374,15 +162,21 @@ export class VisionDaemon {
       imageHeight,
       rect: res.rect ?? null,
       pngBase64: String(res.pngBase64),
+      // Native pixel hash (new helper) for the next poll's expectedHash; older helpers omit it.
+      ...(typeof res.hash === 'string' && res.hash ? { hash: res.hash } : {}),
       ms,
     };
   }
 
   /**
-   * One-shot full desktop / multi-monitor capture through `worker/screen-capture.ps1`.
+   * Full desktop / multi-monitor capture through `worker/screen-capture.ps1`.
    * Unlike `captureWindow` (WGC, one window) this grabs the visible desktop composite — every
    * display for `monitor: 'all'` — so it also contains whatever windows are layered on top.
    * `outPath` is written by the helper itself; no PNG data crosses the pipe.
+   *
+   * The resident helper answers first (one cold start per idle window instead of one per call);
+   * a helper that cannot start, crashed, or was disposed falls back to the original one-shot
+   * `spawn('powershell.exe', ...)` path, so behaviour never regresses.
    */
   async screenCapture({ outPath, monitor = 'all', maxDim = 2560, timeoutMs = 20000 } = {}) {
     const target = String(outPath ?? '').trim();
@@ -394,6 +188,65 @@ export class VisionDaemon {
     const dim = Math.min(7680, Math.max(256, Math.round(Number(maxDim) || 2560)));
     const monitorArg = String(monitor ?? '').trim() || 'all';
     const budgetMs = Math.max(500, Math.round(Number(timeoutMs) || 20000));
+
+    // Two consecutive ready-handshake failures mean the resident mode is unusable on this host
+    // (old helper, blocked spawn); fall straight through to the one-shot path from then on.
+    if (!this.disposed && this.screen.available && this.screen.stats.readyFailures < 2) {
+      const t0 = Date.now();
+      try {
+        const payload = await this.#screenResident({ outPath: target, monitor: monitorArg, maxDim: dim }, budgetMs);
+        const ms = Date.now() - t0;
+        if (payload && typeof payload === 'object') {
+          if (payload.ok === true) return { ...payload, method: 'screen', ms };
+          return { ok: false, error: String(payload.error ?? 'screen capture failed'), ms };
+        }
+        // Unparsable answer: keep the capture alive via the one-shot path below.
+      } catch (error) {
+        const ms = Date.now() - t0;
+        if (error?.code === 'LINE_TIMEOUT') {
+          // The resident generation was stopped and killed; the next call starts a fresh one.
+          return { ok: false, error: `screen capture timed out after ${budgetMs}ms`, ms };
+        }
+        // Start failure / crash / dispose before a response: fall back instead of failing.
+      }
+    }
+
+    return this.#screenCaptureOnce({ target, monitorArg, dim, budgetMs });
+  }
+
+  /**
+   * Send one request to the resident helper under the caller's overall budget. The cold-start
+   * handshake counts against `budgetMs`, exactly like the one-shot path's spawn-to-exit timer,
+   * so a small timeout cannot be stretched by a slow PowerShell start. On expiry the generation
+   * is stopped (killed) and the request rejects with `LINE_TIMEOUT`.
+   */
+  async #screenResident(payload, budgetMs) {
+    let timer = null;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        timer = null;
+        const error = new Error(`screen capture timed out after ${budgetMs}ms`);
+        error.code = 'LINE_TIMEOUT';
+        try { this.screen.stop(error); } catch { }
+        resolve({ __screenBudgetExpired: true });
+      }, budgetMs);
+      timer.unref?.();
+    });
+    try {
+      const result = await Promise.race([this.screen.call(payload, budgetMs), deadline]);
+      if (result?.__screenBudgetExpired) {
+        const error = new Error(`screen capture timed out after ${budgetMs}ms`);
+        error.code = 'LINE_TIMEOUT';
+        throw error;
+      }
+      return result;
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  /** Original one-shot path: one `powershell.exe -File screen-capture.ps1` per capture. */
+  async #screenCaptureOnce({ target, monitorArg, dim, budgetMs }) {
     const args = [
       '-NoProfile',
       '-ExecutionPolicy', 'Bypass',
@@ -406,7 +259,7 @@ export class VisionDaemon {
     const result = await new Promise((resolve) => {
       let child;
       try {
-        child = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = this.screenSpawnImpl('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (error) {
         resolve({ ok: false, error: `failed to launch powershell: ${error?.message ?? error}` });
         return;
@@ -568,6 +421,7 @@ export class VisionDaemon {
   }
 
   dispose() {
+    this.disposed = true;
     this.sparseCache.clear();
     const flights = [...this.inflight.values()];
     this.inflight.clear();
@@ -576,137 +430,14 @@ export class VisionDaemon {
     for (const flight of flights) flight.cancel(error);
     this.wgc.stop();
     this.ocr.stop();
+    // Sends QUIT and kills the generation: no powershell.exe may survive the plugin.
+    this.screen.stop();
   }
 }
 
-function clamp(v, lo, hi) {
-  return Math.min(hi, Math.max(lo, v));
-}
-
-function resolveRegionBounds(region, cap) {
-  if (!region || typeof region !== 'object') return null;
-  const rx = Number(region.x);
-  const ry = Number(region.y);
-  const rw = Number(region.w);
-  const rh = Number(region.h);
-  if (![rx, ry, rw, rh].every(Number.isFinite) || rw <= 0 || rh <= 0) return null;
-  if (region.relative === true) {
-    const x1 = (rx / 1000) * cap.width;
-    const y1 = (ry / 1000) * cap.height;
-    return {
-      x1,
-      y1,
-      x2: x1 + (rw / 1000) * cap.width,
-      y2: y1 + (rh / 1000) * cap.height,
-    };
-  }
-  return { x1: rx, y1: ry, x2: rx + rw, y2: ry + rh };
-}
-
-/**
- * Format OCR line bboxes into standardized window-local pixel & 0..999 relative lines.
- * Shared between `computer_parse`, `computer_annotate`, and `enrichSparseState` so coordinate
- * math exists in a single place.
- */
-export function textMatchScore(query, text) {
-  const q = String(query ?? '').trim().toLowerCase();
-  const t = String(text ?? '').trim().toLowerCase();
-  if (q === '' || t === '') return 0;
-  if (t === q) return 1;
-  if (t.includes(q)) return 0.92;
-  const compact = (value) => value.replace(/[\s\p{P}\p{S}]+/gu, '');
-  const cq = compact(q);
-  const ct = compact(t);
-  if (cq !== '' && ct === cq) return 0.9;
-  if (cq !== '' && ct.includes(cq)) return 0.82;
-  const tokens = q.split(/\s+/).filter(Boolean);
-  if (tokens.length > 1 && tokens.every((token) => t.includes(token))) return 0.7;
-  return 0;
-}
-
-export function formatOcrRows(lines, cap, {
-  limit = 120,
-  textMax = 80,
-  query = '',
-  region = null,
-  includeScore = false,
-} = {}) {
-  const scaleX = cap.imageWidth > 0 ? cap.width / cap.imageWidth : 1;
-  const scaleY = cap.imageHeight > 0 ? cap.height / cap.imageHeight : 1;
-  const bounds = resolveRegionBounds(region, cap);
-  const inRegion = bounds
-    ? lines.filter((l) => {
-      const cx = l.cx * scaleX;
-      const cy = l.cy * scaleY;
-      return cx >= bounds.x1 && cx <= bounds.x2 && cy >= bounds.y1 && cy <= bounds.y2;
-    })
-    : lines;
-  const q = String(query ?? '').trim();
-  const ranked = q
-    ? inRegion.map((l) => ({ line: l, score: textMatchScore(q, l.text) })).filter((item) => item.score > 0)
-    : inRegion.map((line) => ({ line, score: 0 }));
-  if (includeScore) ranked.sort((a, b) => b.score - a.score);
-  const matched = ranked;
-  const rows = matched.slice(0, limit).map(({ line: l, score }, idx) => {
-    const cx = Math.round(l.cx * scaleX);
-    const cy = Math.round(l.cy * scaleY);
-    const rx = cap.width > 0 ? clamp(Math.round((cx / cap.width) * 1000), 0, 999) : 0;
-    const ry = cap.height > 0 ? clamp(Math.round((cy / cap.height) * 1000), 0, 999) : 0;
-    const scoreInfo = includeScore && q ? `  score=${score.toFixed(2)}` : '';
-    return `#${idx + 1} "${l.text.replace(/\s+/g, ' ').slice(0, textMax)}"  px=(${cx},${cy})  rel=(${rx},${ry})${scoreInfo}`;
-  });
-  return { matchedCount: matched.length, regionCount: inRegion.length, rows };
-}
-
-/**
- * When `getState()` returns a sparse accessibility tree (< `minNodes` non-empty lines, typical of
- * Canvas / Electron / custom-drawn / game windows), automatically capture the window in the
- * background and append local WinRT OCR coordinates onto `result.tree` in-place, saving an extra
- * LLM round-trip while staying 100% compatible with official `StateResult` Zod parsing.
- */
-export async function enrichSparseState(vision, request, result, {
-  minNodes = 5,
-  maxLines = 60,
-  enabled = process.env.DSH_NATIVE_UIA_AUTO_OCR !== '0',
-  logger,
-} = {}) {
-  if (enabled !== true) return result;
-  if (request?.method !== 'getState' || request?.params?.showDiff === true) return result;
-  if (!result || typeof result !== 'object' || typeof result.tree !== 'string' || result.truncated === true) return result;
-
-  const nodeCount = result.tree.split(/\r?\n/).filter((l) => l.trim() !== '').length;
-  if (nodeCount >= minNodes) return result;
-
-  const hwnd = Number(result.windowId ?? request.params?.windowId ?? result.focusedWindowId ?? 0);
-  if (!Number.isFinite(hwnd) || hwnd <= 0) return result;
-
-  try {
-    const res = await vision.captureAndOcr(hwnd, {
-      maxDim: 1440,
-      lang: 'auto',
-      upscale: 2,
-      captureTimeoutMs: 4000,
-      ocrTimeoutMs: 6000,
-      useCache: true,
-    });
-    if (!res.ok) return result;
-    const { cap, ocr, cached } = res;
-    if (ocr.lines.length === 0) return result;
-
-    const { rows } = formatOcrRows(ocr.lines, cap, { limit: maxLines, textMax: 80 });
-    if (rows.length === 0) return result;
-
-    const hitTag = cached ? ' · 缓存命中' : '';
-    const header = `[YuPing Auto-OCR Fallback · ${cap.method.toUpperCase()} ${cap.width}x${cap.height} · ${ocr.lines.length} lines${hitTag}]`;
-    const footer = '(Screen text data only; for custom-drawn controls call win.click({ x: rx, y: ry, relative: true }).)';
-    const ocrBlock = `${header}\n${rows.join('\n')}\n${footer}`;
-    const trimmed = result.tree.trimEnd();
-    logger?.(`检测到稀疏控件树（${nodeCount} 行），已自动融合 ${cap.method.toUpperCase()}+WinRT OCR ${rows.length} 行坐标（${cached ? '缓存命中' : `${Math.round(cap.ms + ocr.ms)}ms`}）`);
-    return {
-      ...result,
-      tree: trimmed ? `${trimmed}\n\n${ocrBlock}` : ocrBlock,
-    };
-  } catch {
-    return result;
-  }
-}
+// Re-exports keep the historical import site (`./vision-daemon.js`) working for every public name
+// that other modules (src/index.js, scripts/verify.mjs, scripts/regression-guard.mjs,
+// scripts/test-real-machine.mjs) import from this file.
+export { LineDaemon, ScreenDaemon } from './line-daemon.js';
+export { formatOcrRows, textMatchScore } from './vision-format.js';
+export { enrichSparseState } from './vision-enrich.js';

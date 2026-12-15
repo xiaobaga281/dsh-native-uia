@@ -1,0 +1,168 @@
+{
+  "root": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-ab\\old",
+  "version": "0.9.9",
+  "hwnd": "8128300",
+  "phases": [
+    150,
+    320,
+    500,
+    690,
+    880,
+    1080,
+    1280
+  ],
+  "tools": {
+    "waitText": [
+      {
+        "phase": 150,
+        "elapsed": 804,
+        "attempts": 1,
+        "ok": true
+      },
+      {
+        "phase": 320,
+        "elapsed": 701,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 500,
+        "elapsed": 816,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 690,
+        "elapsed": 1146,
+        "attempts": 3,
+        "ok": true
+      },
+      {
+        "phase": 880,
+        "elapsed": 1204,
+        "attempts": 3,
+        "ok": true
+      },
+      {
+        "phase": 1080,
+        "elapsed": 1579,
+        "attempts": 4,
+        "ok": true
+      },
+      {
+        "phase": 1280,
+        "elapsed": 1645,
+        "attempts": 4,
+        "ok": true
+      }
+    ],
+    "parseWaitText": [
+      {
+        "phase": 150,
+        "elapsed": 710,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 320,
+        "elapsed": 615,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 500,
+        "elapsed": 687,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 690,
+        "elapsed": 860,
+        "attempts": 3,
+        "ok": true
+      },
+      {
+        "phase": 880,
+        "elapsed": 1271,
+        "attempts": 4,
+        "ok": true
+      },
+      {
+        "phase": 1080,
+        "elapsed": 1336,
+        "attempts": 4,
+        "ok": true
+      },
+      {
+        "phase": 1280,
+        "elapsed": 1713,
+        "attempts": 5,
+        "ok": true
+      }
+    ],
+    "waitChanged": [
+      {
+        "phase": 150,
+        "elapsed": 487,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 320,
+        "elapsed": 544,
+        "attempts": 2,
+        "ok": true
+      },
+      {
+        "phase": 500,
+        "elapsed": 886,
+        "attempts": 3,
+        "ok": true
+      },
+      {
+        "phase": 690,
+        "elapsed": 969,
+        "attempts": 3,
+        "ok": true
+      },
+      {
+        "phase": 880,
+        "elapsed": 970,
+        "attempts": 3,
+        "ok": true
+      },
+      {
+        "phase": 1080,
+        "elapsed": 1378,
+        "attempts": 4,
+        "ok": true
+      },
+      {
+        "phase": 1280,
+        "elapsed": 1392,
+        "attempts": 4,
+        "ok": true
+      }
+    ]
+  },
+  "summary": {
+    "waitText": {
+      "avg": 1128,
+      "median": 1146,
+      "allOk": true,
+      "avgAttempts": 2.7
+    },
+    "parseWaitText": {
+      "avg": 1027,
+      "median": 860,
+      "allOk": true,
+      "avgAttempts": 3.1
+    },
+    "waitChanged": {
+      "avg": 947,
+      "median": 969,
+      "allOk": true,
+      "avgAttempts": 3
+    }
+  }
+}

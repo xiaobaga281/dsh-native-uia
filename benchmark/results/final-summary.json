@@ -1,0 +1,197 @@
+{
+  "baseline": {
+    "version": "0.9.9",
+    "commit": "v0.9.9 (98a3d74)"
+  },
+  "current": {
+    "version": "0.9.9",
+    "note": "working tree (0.10.0 candidate, uncommitted)"
+  },
+  "real": {
+    "wait": {
+      "old": 1688,
+      "new": 1441,
+      "n": 5
+    },
+    "findAfterWait": {
+      "old": 555,
+      "new": 0,
+      "n": 5,
+      "oldHits": 0,
+      "newHits": 5,
+      "oldCaptures": [
+        1,
+        1,
+        1,
+        1,
+        1
+      ],
+      "newCaptures": [
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "findFresh": {
+      "old": 574,
+      "new": 556,
+      "n": 2
+    },
+    "parseWaitText": {
+      "old": 1458,
+      "new": 1382,
+      "n": 5
+    },
+    "screenCaptureWarm": {
+      "old": 653,
+      "new": 121,
+      "oldAll": [
+        742,
+        662,
+        644
+      ],
+      "newAll": [
+        703,
+        121,
+        121
+      ]
+    },
+    "screenFullOcr": {
+      "old": 1932,
+      "new": 275,
+      "oldLines": [
+        26,
+        26
+      ],
+      "newLines": [
+        25,
+        25
+      ]
+    }
+  },
+  "sweep": {
+    "waitText": {
+      "old": 1621,
+      "new": 1422,
+      "oldMed": 1578,
+      "newMed": 1312
+    },
+    "parseWaitText": {
+      "old": 1579,
+      "new": 1562,
+      "oldMed": 1486,
+      "newMed": 1407
+    },
+    "waitChanged": {
+      "old": 1171,
+      "new": 1029,
+      "oldMed": 1174,
+      "newMed": 1045
+    }
+  },
+  "tiers": [
+    {
+      "tier": "w1440",
+      "longEdge": 1440,
+      "legacySim": 0.85,
+      "legacyMs": 415,
+      "winrtSim": 0.85,
+      "winrtMs": 168,
+      "autoScalers": [
+        "gdi"
+      ],
+      "autoMs": 421,
+      "up1Identical": true,
+      "delta": 0
+    },
+    {
+      "tier": "w1600",
+      "longEdge": 1600,
+      "legacySim": 0.88,
+      "legacyMs": 502,
+      "winrtSim": 0.89,
+      "winrtMs": 177,
+      "autoScalers": [
+        "gdi"
+      ],
+      "autoMs": 486,
+      "up1Identical": true,
+      "delta": 0.01
+    },
+    {
+      "tier": "native",
+      "longEdge": 1928,
+      "legacySim": 0.9,
+      "legacyMs": 673,
+      "winrtSim": 0.87,
+      "winrtMs": 218,
+      "autoScalers": [
+        "gdi"
+      ],
+      "autoMs": 668,
+      "up1Identical": true,
+      "delta": -0.03
+    },
+    {
+      "tier": "screen2560",
+      "longEdge": 2560,
+      "legacySim": 0.87,
+      "legacyMs": 1495,
+      "winrtSim": 0.89,
+      "winrtMs": 460,
+      "autoScalers": [
+        "winrt"
+      ],
+      "autoMs": 475,
+      "up1Identical": true,
+      "delta": 0.02
+    }
+  ],
+  "parity": {
+    "legacy": 233,
+    "unchanged": 139,
+    "winrtCapWarm": 184,
+    "winrtUnchanged": 61,
+    "legacyByteIdentical": true,
+    "legacyOcrRecall": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "winrtOcrRecall": [
+      {
+        "maxDim": 1600,
+        "recall": 0.79
+      },
+      {
+        "maxDim": 1440,
+        "recall": 0.57
+      },
+      {
+        "maxDim": 960,
+        "recall": 0.36
+      },
+      {
+        "maxDim": 400,
+        "recall": 0
+      }
+    ],
+    "optInWinrtOcrConsistent": false
+  },
+  "accuracy": {
+    "overall": "pass",
+    "autoPolicy": "窗口图（1440/1600/1928）up2 保持 GDI+ 缩放，与 0.10.0 之前完全相同；只有 >=2500 长边的整屏图在解码时缩放。",
+    "gateFailing": [
+      "native"
+    ],
+    "gatePassing": [
+      "w1440",
+      "w1600",
+      "screen2560"
+    ]
+  }
+}

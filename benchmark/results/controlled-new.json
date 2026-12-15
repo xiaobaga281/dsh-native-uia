@@ -1,0 +1,193 @@
+{
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "version": "0.9.9",
+  "capMs": 70,
+  "ocrMs": 110,
+  "changePhases": [
+    120,
+    260,
+    390,
+    520,
+    650,
+    790,
+    930,
+    1080
+  ],
+  "rounds": 8,
+  "waitText": [
+    {
+      "elapsed": 542,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 544,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 558,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 784,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 795,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 996,
+      "attempts": 4,
+      "ok": true,
+      "captures": 4,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1263,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1262,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    }
+  ],
+  "parseWaitText": [
+    {
+      "elapsed": 562,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 548,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 546,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 794,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 797,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1029,
+      "attempts": 4,
+      "ok": true,
+      "captures": 4,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1264,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1265,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    }
+  ],
+  "waitChanged": [
+    {
+      "elapsed": 312,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2
+    },
+    {
+      "elapsed": 309,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2
+    },
+    {
+      "elapsed": 544,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3
+    },
+    {
+      "elapsed": 546,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3
+    },
+    {
+      "elapsed": 781,
+      "attempts": 4,
+      "ok": true,
+      "captures": 4
+    },
+    {
+      "elapsed": 1014,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5
+    },
+    {
+      "elapsed": 1012,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5
+    },
+    {
+      "elapsed": 1243,
+      "attempts": 6,
+      "ok": true,
+      "captures": 6
+    }
+  ],
+  "medians": {
+    "waitText": 795,
+    "parseWaitText": 797,
+    "waitChanged": 781
+  },
+  "means": {
+    "waitText": 843,
+    "parseWaitText": 851,
+    "waitChanged": 720
+  }
+}

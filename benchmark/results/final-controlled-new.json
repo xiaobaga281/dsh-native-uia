@@ -1,0 +1,193 @@
+{
+  "root": ".",
+  "version": "0.9.9",
+  "capMs": 70,
+  "ocrMs": 110,
+  "changePhases": [
+    120,
+    260,
+    390,
+    520,
+    650,
+    790,
+    930,
+    1080
+  ],
+  "rounds": 8,
+  "waitText": [
+    {
+      "elapsed": 565,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 561,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 559,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 793,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 789,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1007,
+      "attempts": 4,
+      "ok": true,
+      "captures": 4,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1262,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1258,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    }
+  ],
+  "parseWaitText": [
+    {
+      "elapsed": 558,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 541,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 546,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 791,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 794,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1024,
+      "attempts": 4,
+      "ok": true,
+      "captures": 4,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1262,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1244,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5,
+      "ocrs": 2
+    }
+  ],
+  "waitChanged": [
+    {
+      "elapsed": 310,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2
+    },
+    {
+      "elapsed": 309,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2
+    },
+    {
+      "elapsed": 543,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3
+    },
+    {
+      "elapsed": 543,
+      "attempts": 3,
+      "ok": true,
+      "captures": 3
+    },
+    {
+      "elapsed": 774,
+      "attempts": 4,
+      "ok": true,
+      "captures": 4
+    },
+    {
+      "elapsed": 1011,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5
+    },
+    {
+      "elapsed": 1014,
+      "attempts": 5,
+      "ok": true,
+      "captures": 5
+    },
+    {
+      "elapsed": 1233,
+      "attempts": 6,
+      "ok": true,
+      "captures": 6
+    }
+  ],
+  "medians": {
+    "waitText": 793,
+    "parseWaitText": 794,
+    "waitChanged": 774
+  },
+  "means": {
+    "waitText": 849,
+    "parseWaitText": 845,
+    "waitChanged": 717
+  }
+}

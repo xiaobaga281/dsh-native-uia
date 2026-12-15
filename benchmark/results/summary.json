@@ -1,0 +1,87 @@
+{
+  "bigWindow": {
+    "hwnd": 1835026,
+    "waitOld": 1660,
+    "waitNew": 1452,
+    "parseOld": 1479,
+    "parseNew": 1388,
+    "findOld": 548,
+    "findNew": 0,
+    "freshOld": 575,
+    "freshNew": 535,
+    "screenOld": 1980,
+    "screenNew": 250,
+    "screenCapOld": 667,
+    "screenCapNewWarm": 122,
+    "screenCapNewCold": 695,
+    "findOldCached": 0,
+    "findNewCached": 5,
+    "findOldCaptures": [
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "findNewCaptures": [
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "screenLinesOld": [
+      19,
+      19
+    ],
+    "screenLinesNew": [
+      18,
+      18
+    ]
+  },
+  "smallWindow": {
+    "hwnd": 8128300,
+    "waitOld": 1162,
+    "waitNew": 935,
+    "parseOld": 921,
+    "parseNew": 931,
+    "findOld": 144,
+    "findNew": 0,
+    "screenOld": 2337,
+    "screenNew": 417
+  },
+  "sweep": {
+    "waitText": {
+      "old": 1128,
+      "new": 1009,
+      "oldMed": 1146,
+      "newMed": 949
+    },
+    "parseWaitText": {
+      "old": 1027,
+      "new": 1011,
+      "oldMed": 860,
+      "newMed": 971
+    },
+    "waitChanged": {
+      "old": 947,
+      "new": 910,
+      "oldMed": 969,
+      "newMed": 982
+    }
+  },
+  "controlled": {
+    "waitText": {
+      "old": 1029,
+      "new": 843
+    },
+    "parseWaitText": {
+      "old": 911,
+      "new": 851
+    },
+    "waitChanged": {
+      "old": 841,
+      "new": 720
+    }
+  }
+}

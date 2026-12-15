@@ -1,0 +1,175 @@
+{
+  "root": ".",
+  "version": "0.9.9",
+  "wait": [
+    {
+      "elapsed": 1736,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1318,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1288,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1368,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1496,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    }
+  ],
+  "findAfterWait": [
+    {
+      "elapsed": 1,
+      "ok": true,
+      "cacheHit": true,
+      "hitText": "缓存命中 · 数据年龄约 1 ms（来自 VisionDaemon 短 TTL 缓存；如需最新画面请传 fresh:true）。",
+      "captures": 0,
+      "ocrs": 0
+    },
+    {
+      "elapsed": 0,
+      "ok": true,
+      "cacheHit": true,
+      "hitText": "缓存命中 · 数据年龄约 0 ms（来自 VisionDaemon 短 TTL 缓存；如需最新画面请传 fresh:true）。",
+      "captures": 0,
+      "ocrs": 0
+    },
+    {
+      "elapsed": 1,
+      "ok": true,
+      "cacheHit": true,
+      "hitText": "缓存命中 · 数据年龄约 1 ms（来自 VisionDaemon 短 TTL 缓存；如需最新画面请传 fresh:true）。",
+      "captures": 0,
+      "ocrs": 0
+    },
+    {
+      "elapsed": 0,
+      "ok": true,
+      "cacheHit": true,
+      "hitText": "缓存命中 · 数据年龄约 1 ms（来自 VisionDaemon 短 TTL 缓存；如需最新画面请传 fresh:true）。",
+      "captures": 0,
+      "ocrs": 0
+    },
+    {
+      "elapsed": 0,
+      "ok": true,
+      "cacheHit": true,
+      "hitText": "缓存命中 · 数据年龄约 0 ms（来自 VisionDaemon 短 TTL 缓存；如需最新画面请传 fresh:true）。",
+      "captures": 0,
+      "ocrs": 0
+    }
+  ],
+  "findFresh": [
+    {
+      "elapsed": 515,
+      "ok": true,
+      "captures": 1,
+      "ocrs": 1
+    },
+    {
+      "elapsed": 597,
+      "ok": true,
+      "captures": 1,
+      "ocrs": 1
+    }
+  ],
+  "parseWaitText": [
+    {
+      "elapsed": 1375,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1377,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1392,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1400,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    },
+    {
+      "elapsed": 1368,
+      "attempts": 2,
+      "ok": true,
+      "captures": 2,
+      "ocrs": 2
+    }
+  ],
+  "screenCaptureOnly": [
+    {
+      "elapsed": 703,
+      "ok": true,
+      "msLine": "耗时 702ms"
+    },
+    {
+      "elapsed": 121,
+      "ok": true,
+      "msLine": "耗时 119ms"
+    },
+    {
+      "elapsed": 121,
+      "ok": true,
+      "msLine": "耗时 121ms"
+    }
+  ],
+  "screenFullOcr": [
+    {
+      "elapsed": 269,
+      "ok": true,
+      "ocrMs": 152,
+      "lines": 25,
+      "upscaleNote": "OCR 参数：upscale=1（自适应，OCR 图长边 2560 > 1600），OCR 耗时 152ms。"
+    },
+    {
+      "elapsed": 281,
+      "ok": true,
+      "ocrMs": 160,
+      "lines": 25,
+      "upscaleNote": "OCR 参数：upscale=1（自适应，OCR 图长边 2560 > 1600），OCR 耗时 160ms。"
+    }
+  ],
+  "medians": {
+    "wait": 1368,
+    "findAfterWait": 0,
+    "parseWaitText": 1377,
+    "screenFirst": 703,
+    "screenWarm": 121,
+    "screenFullOcr": 281
+  }
+}
