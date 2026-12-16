@@ -340,6 +340,16 @@ exported.apply({
     inject(name, callback) { if (name === 'plugins.bundle.config') callback(); },
     register(options, component) { if (options.name === 'plugins.bundle.config') ConfigPanel = component; },
   },
+  inject(deps, callback) {
+    if (deps.includes('uiSession')) {
+      callback({
+        slots: this.slots,
+        uiSession: { pendingInteractions: { getSnapshot: () => new Map() } },
+      });
+    }
+    return () => {};
+  },
+  get() { return undefined; },
 });
 assert.equal(typeof ConfigPanel, 'function');
 assert(created.some((node) => node.textContent?.includes('.dsh-uia-modal-backdrop')), 'modal CSS was not injected');

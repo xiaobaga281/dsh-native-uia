@@ -1,10 +1,10 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.5**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.6**），零重复实现、职责边界清晰：
 
 > ⚠️ **与官方操控插件二择一（互斥）**：御屏已内嵌同一份官方 MIT `dsh-cua-windows` 内核，**请勿再同时启用官方 `@deepseek-ai/dsh-cua`（ui-cua）插件**。两者同时启用会重复注册 `computerUse` 操控服务与内核实例，导致插件启用失败或操控行为不确定。单装御屏即可获得官方全部能力与本插件全部增强；若你已在用官方 CUA，请先停用它再启用御屏。
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/00-hero.png)
 
 ### 宣传图：四条边界、视觉补位、守卫与指示层
 
@@ -15,17 +15,22 @@
 | 四条边界 · 封面 | 控件树读不到就用像素补上 |
 |---|---|
 | 内核零偏离、不做第二套、稀疏必补位、高危先确认。 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，六个动作覆盖读/找/等/全屏/弹窗/图。 |
-| ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/01-cover.png) | ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/02-vision.png) |
+| ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/01-cover.png) | ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/02-vision.png) |
 
 | 危险先停下来，经验留得下来 | 状态一直在，不必回头看 |
 |---|---|
 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验沉淀为跨会话笔记与 `{{param}}` 配方。 | 顶部胶囊各相位有独立措辞与配色，六项外观开关各自独立，`Esc` 40ms 急停。 |
-| ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/03-guard-memory.png) | ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/04-indicator.png) |
+| ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/03-guard-memory.png) | ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/04-indicator.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
 ## 更新日志
 
+### v0.10.6 · 御屏首次使用弹窗与截屏排除闪烁修复
+- **首次使用弹窗御屏化**：御屏客户端在 `conversation.composer` 链上以 `priority: -10` 抢先匹配官方 CUA 的 `cua-first-use` 提示，标题改为「御屏：自动电脑操作」，使用御屏图标、文案与设置入口；内嵌 `kernel/` 不改动，宿主官方 `dsh-cua` 客户端的首次说明被绕过。
+- **截屏排除不再闪烁**：`show`/`beat`/`phase` 只同步偏好，不再对已显示的指示层窗口重复调用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`；affinity 只在窗口显示前设置，用户切换开关时由 `capture_exclude` 命令立即生效。这样在会周期性清除显示亲和性的环境里（远程桌面/安全代理等）不会每拍重设导致胶囊和氛围光一闪一闪。
+- **测试**：`test:capture` 的客户端测试桩补齐 `uiSession` 注入；`package.json` 的客户端 `dsh.client.inject` 增加 `@deepseek-ai/dsh-client-ui-conversation`。
+- **发布**：npm 包、市场索引、README 与宣传图版本标识统一到 **0.10.6**。
 
 ### v0.10.5 · 弹窗锚点校验修复与目录整理
 

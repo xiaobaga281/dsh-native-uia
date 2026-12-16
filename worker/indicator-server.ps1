@@ -2465,6 +2465,11 @@ function Apply-CaptureExclusion([bool]$enabled) {
 # it creates the HWND (SourceInitialized) and before Show(); passing the preference only afterwards
 # would let the first frame appear capturable and then flip affinity, which makes the whole overlay
 # blink on the physical monitor (0.10.3 regression).
+# show/beat/phase only sync this preference; the affinity is applied once by Prepare-OverlayForShow
+# before Show() and by Cmd-CaptureExclude for explicit setting changes. Re-applying it on every beat
+# or phase is a visible-window WDA write: environments that strip display affinity from windows
+# (some remote-desktop / DLP agents do this periodically) would then make the overlay blink on every
+# beat. Keep live commands free of affinity writes.
 function Sync-CapturePreference([bool]$enabled) {
   $CFG.captureExclude = if ($enabled) { 1 } else { 0 }
 }
@@ -2989,7 +2994,6 @@ function Cmd-Show($A) {
   if ($phase -eq 'hidden') { Hide-Overlay 'show asked for phase hidden' }
   Start-RenderLoop
   Sync-Hwnd | Out-Null
-  Apply-CaptureExclusion $wantCapture | Out-Null
   $fgAfter = (Get-Fg)
   return [ordered]@{
     visible           = [bool]$script:S.visible
@@ -3095,7 +3099,6 @@ function Cmd-Beat($A) {
     Update-PillText
   }
   $script:S.stats.beats += 1
-  Apply-CaptureExclusion $wantCapture | Out-Null
   return [ordered]@{
     visible         = [bool]$script:S.visible
     hwnd            = [Int64]$script:S.hwnd
@@ -3148,7 +3151,6 @@ function Cmd-Phase($A) {
     if ($phase -eq 'stopped') { Schedule-StoppedHide }
     Start-RenderLoop
   }
-  Apply-CaptureExclusion $wantCapture | Out-Null
   return [ordered]@{
     visible         = [bool]$script:S.visible
     hwnd            = [Int64]$script:S.hwnd

@@ -387,7 +387,28 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-modal-body{margin:8px 0 0;color:var(--dsw-alias-label-primary);font-size:13px;line-height:21px}'
       + '.dsh-uia-modal-hint{margin:6px 0 0;color:var(--dsw-alias-label-tertiary);font-size:12px;line-height:18px}'
       + '.dsh-uia-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}'
-      + '.dsh-uia-ok{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent);color:var(--dsw-alias-brand-primary);font-size:12px;line-height:18px}';
+      + '.dsh-uia-ok{padding:8px 11px;border-radius:8px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 45%,transparent);background:color-mix(in srgb,var(--dsw-alias-brand-primary) 10%,transparent);color:var(--dsw-alias-brand-primary);font-size:12px;line-height:18px}'
+      // 御屏 first-use notice card (takes over the official CUA first-use card)
+      + '.dsh-uia-fu-root{display:flex;flex-direction:column;align-items:center;padding:8px calc(var(--dsh-composer-side-clearance) + 16px) 12px}'
+      + '.dsh-uia-fu-card{overflow:hidden;width:100%;max-width:var(--dsh-chat-content-width);border-radius:var(--dsw-radius-xl);background:var(--dsw-specific-input-major);box-shadow:var(--dsw-shadow-lv2);--dsh-scrollbar-thumb:var(--dsw-alias-scrollbar-bg-l2);--dsh-scrollbar-thumb-hover:var(--dsw-alias-scrollbar-hover-l2)}'
+      + '.dsh-uia-fu-header{display:flex;align-items:center;gap:8px;padding:14px 16px 0;color:var(--dsw-alias-label-primary)}'
+      + '.dsh-uia-fu-icon{flex:none}'
+      + '.dsh-uia-fu-title{margin:0;color:var(--dsw-alias-label-primary);font-size:15px;font-weight:500;line-height:22px}'
+      + '.dsh-uia-fu-body{display:flex;flex-direction:column;gap:10px;box-sizing:border-box;max-height:var(--dsh-composer-text-max-height);overflow-y:auto;padding:10px 16px 0}'
+      + '.dsh-uia-fu-lead,.dsh-uia-fu-hint{margin:0;color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px}'
+      + '.dsh-uia-fu-list{display:flex;flex-direction:column;gap:8px;margin:0;padding:0;list-style:none}'
+      + '.dsh-uia-fu-item{display:flex;align-items:flex-start;gap:10px;font-size:13px;line-height:20px}'
+      + '.dsh-uia-fu-item::before{content:"";flex:none;width:5px;height:5px;margin-top:8px;border-radius:50%;corner-shape:round;background:var(--dsw-alias-label-tertiary)}'
+      + '.dsh-uia-fu-item-content{display:flex;flex-direction:column;gap:2px;min-width:0}'
+      + '.dsh-uia-fu-item-label{color:var(--dsw-alias-label-primary);font-weight:500}'
+      + '.dsh-uia-fu-item-body{color:var(--dsw-alias-label-secondary);overflow-wrap:anywhere}'
+      + '.dsh-uia-fu-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:8px;padding:14px 16px}'
+      + '.dsh-uia-fu-btn{font:inherit;font-size:13px;line-height:20px;padding:5px 14px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);cursor:pointer;transition:background-color 120ms ease,border-color 120ms ease,opacity 120ms ease}'
+      + '.dsh-uia-fu-btn:hover{background:var(--dsw-alias-interactive-bg-hover)}'
+      + '.dsh-uia-fu-btn:disabled{opacity:.5;cursor:default}'
+      + '.dsh-uia-fu-btn[data-primary=true]{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);color:#fff;font-weight:500}'
+      + '.dsh-uia-fu-btn[data-primary=true]:hover{background:var(--dsw-alias-brand-primary);filter:brightness(1.05)}'
+      + '.dsh-uia-fu-ack{font-variant-numeric:tabular-nums}';
       + '.dsh-uia-approval-list{display:flex;flex-direction:column;gap:6px}'
       + '.dsh-uia-approval-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 72%,var(--dsw-alias-interactive-bg-hover) 28%)}'
       + '.dsh-uia-approval-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;border-radius:6px;background:var(--dsw-alias-interactive-bg-hover);overflow:hidden}'
@@ -415,6 +436,159 @@ window.__ModuleLoader__.load({
     }
 
     const h = react.createElement;
+
+    // ---- 御屏 first-use notice ------------------------------------------------
+    // 御屏 embeds the official CUA kernel; its first getApp asks the host the one-time
+    // "cua-first-use" question. The host's official dsh-cua client normally renders that
+    // with official branding. We keep the embedded kernel (and its question payload)
+    // untouched and preempt the card at render time: conversation.composer chain
+    // selectors run in ascending priority order and the first non-null result wins, so
+    // registering below the host's own -1 entry makes 御屏's card the one shown.
+    const FIRST_USE_ACK = 'Got it';
+    const FIRST_USE_QUESTION = 'New feature: computer use';
+    const FIRST_USE_LEAD = 'DeepSeek Harness can now operate desktop apps for you.';
+    const FIRST_USE_REST = 'You will be asked to approve any app before the agent accesses it, actions run in the background whenever possible without taking over your mouse or keyboard unless you allow it, and pressing Stop in the conversation stops all operations. In Plugins → Computer use, you can turn this feature on or off and configure app permissions and preferences.';
+    const FIRST_USE_DETAIL = `${FIRST_USE_LEAD} ${FIRST_USE_REST}`;
+    const FIRST_USE_MACOS_DETAIL = `${FIRST_USE_LEAD} Computer use needs the Accessibility and Screen Recording permissions. Open Plugin settings and grant them before you start. ${FIRST_USE_REST}`;
+    const FIRST_USE_POINTS = [
+      { label: '按应用授权', body: '智能体访问任何应用前，都会先征得你的同意。' },
+      { label: '优先后台运行', body: '操作会尽量在后台完成，除非你允许，否则不会接管你的鼠标和键盘。' },
+      { label: '随时停止', body: '在对话中点击停止，或按 Esc 即可中断当前操作。' },
+    ];
+
+    /** Same exact host-payload check the official client uses, so only the real notice is taken over. */
+    function isYupingFirstUseQuestion(item) {
+      return item !== null && typeof item === 'object'
+        && item.id === 'cua-first-use'
+        && item.intent === undefined
+        && item.multiSelect !== true
+        && item.question === FIRST_USE_QUESTION
+        && (item.detail === FIRST_USE_DETAIL || item.detail === FIRST_USE_MACOS_DETAIL)
+        && Array.isArray(item.options)
+        && item.options.length === 1
+        && item.options[0]?.label === FIRST_USE_ACK;
+    }
+
+    /** Chain selector for the official Computer Use first-use question. */
+    function selectYupingFirstUse({ pendingInteraction: pending } = {}) {
+      if (pending?.kind !== 'question' || pending.callId !== undefined) return null;
+      const questions = pending.questions;
+      if (!Array.isArray(questions) || questions.length !== 1) return null;
+      const item = questions[0];
+      if (!isYupingFirstUseQuestion(item)) return null;
+      return { pending, item, acknowledge: FIRST_USE_ACK };
+    }
+
+    /** 御屏 mark, matching icon.svg without importing a static asset from the client bundle. */
+    function YupingFirstUseIcon() {
+      return h('svg', {
+        className: 'dsh-uia-fu-icon', width: 28, height: 28, viewBox: '0 0 36 36', fill: 'none', 'aria-hidden': 'true',
+      },
+      h('defs', null,
+        h('linearGradient', { id: 'dsh-uia-fu-accent', x1: 17.5, y1: 13, x2: 25, y2: 25, gradientUnits: 'userSpaceOnUse' },
+          h('stop', { stopColor: '#54ECE7' }),
+          h('stop', { offset: '1', stopColor: '#658EFF' }))),
+      h('path', {
+        d: 'M7 12.5C7 10 9.6 8 12.1 8H23.9C26.4 8 29 10 29 12.5V23.5C29 26 26.4 28 23.9 28H17.8',
+        stroke: '#679EFE', strokeWidth: 3.5, strokeLinecap: 'round',
+      }),
+      h('path', { d: 'M17.5 13.5L26 17.3L22.4 18.3L21.5 22.1L17.5 13.5Z', fill: 'url(#dsh-uia-fu-accent)' }));
+    }
+
+    /** Reset the card's state for each pending request, as the official notice does. */
+    function YupingFirstUseNotice(props) {
+      return h(YupingFirstUseCard, { key: props.matched.pending.key, ...props });
+    }
+
+    /**
+     * 御屏-branded first-use card. Acknowledge with the kernel's fixed option label ('Got it')
+     * so the embedded kernel settles exactly as it does with the official notice.
+     */
+    function YupingFirstUseCard(props) {
+      const { matched, useQuestionCard, openDetails } = props;
+      const { pending, item, acknowledge } = matched;
+      const countdown = typeof useQuestionCard === 'function'
+        ? useQuestionCard(pending.key, snapshot => snapshot?.autoReject)
+        : undefined;
+      const [answered, setAnswered] = react.useState(false);
+      const waiting = react.useRef(false);
+      const active = react.useRef(true);
+      const titleId = react.useId();
+      react.useEffect(() => {
+        active.current = true;
+        return () => { active.current = false; };
+      }, []);
+      const canAnswer = () => {
+        try {
+          const snapshot = pending.snapshot();
+          return snapshot.channel !== 'none' && !snapshot.closed;
+        } catch { return false; }
+      };
+      const submit = () => {
+        if (waiting.current || !canAnswer()) return;
+        waiting.current = true;
+        setAnswered(true);
+        const failed = () => {
+          if (!active.current) return;
+          waiting.current = false;
+          setAnswered(false);
+        };
+        try {
+          Promise.resolve(pending.answer({ answers: [{ id: item.id, selected: [acknowledge] }] })).catch(failed);
+        } catch { failed(); }
+      };
+      const handleKeyDown = (event) => {
+        const target = event.target;
+        if (event.defaultPrevented || typeof document === 'undefined' || !event.currentTarget.contains(document.activeElement)) return;
+        if (target && typeof target.closest === 'function'
+          && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null) return;
+        if (event.key !== 'Enter') return;
+        if (target && typeof target.closest === 'function' && target.closest('button, a[href], [role="button"]') !== null) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.repeat || event.nativeEvent?.isComposing) return;
+        submit();
+      };
+      const hold = answered ? undefined : countdown?.hold;
+      let ackLabel = '知道了';
+      if (countdown !== undefined) {
+        const seconds = Math.max(0, Math.ceil(countdown.remainingMs / 1000));
+        ackLabel = `知道了 (${seconds}s)`;
+      }
+      return h('div', {
+        className: 'dsh-uia-fu-root',
+        'data-cua-first-use': pending.key,
+        'aria-busy': answered,
+        onKeyDown: handleKeyDown,
+      },
+      h('section', {
+        className: 'dsh-uia-fu-card',
+        role: 'region',
+        'aria-labelledby': titleId,
+        onMouseMove: hold,
+        onFocusCapture: hold,
+        onKeyDownCapture: hold,
+      },
+      h('div', { className: 'dsh-uia-fu-header' },
+        h(YupingFirstUseIcon),
+        h('h3', { id: titleId, className: 'dsh-uia-fu-title' }, '御屏：自动电脑操作')),
+      h('div', { className: 'dsh-uia-fu-body', tabIndex: 0 },
+        h('p', { className: 'dsh-uia-fu-lead' }, '御屏（dsh-native-uia）现在可以协助你操作桌面应用。'),
+        h('ul', { className: 'dsh-uia-fu-list' },
+          FIRST_USE_POINTS.map(point => h('li', { key: point.label, className: 'dsh-uia-fu-item' },
+            h('div', { className: 'dsh-uia-fu-item-content' },
+              h('span', { className: 'dsh-uia-fu-item-label' }, point.label),
+              h('span', { className: 'dsh-uia-fu-item-body' }, point.body))))),
+        h('p', { className: 'dsh-uia-fu-hint' }, '在「插件 → 御屏」中，你可以随时开启或关闭电脑操控，并配置应用权限和偏好设置。')),
+      h('div', { className: 'dsh-uia-fu-actions' },
+        typeof openDetails === 'function'
+          ? h('button', { type: 'button', className: 'dsh-uia-fu-btn', disabled: answered, onClick: openDetails }, '插件设置')
+          : null,
+        h('button', {
+          type: 'button', className: 'dsh-uia-fu-btn dsh-uia-fu-ack', 'data-primary': 'true', disabled: answered, onClick: submit,
+        }, ackLabel))));
+    }
 
     /**
      * Normalize an `include` request (array or comma-separated string) into a lowercase,
@@ -1627,6 +1801,29 @@ window.__ModuleLoader__.load({
         name: 'plugins.row.config',
         key: ROW_KEY,
       }, RecipeNotesPanel));
+      // Take over the embedded CUA kernel's one-time first-use question with 御屏's own card.
+      // The host's official dsh-cua client registers the same selector at priority -1; chain
+      // selectors run in ascending priority order, so -10 is evaluated first and wins.
+      ctx.inject(['uiSession'], (scope) => {
+        scope.slots.inject('conversation.composer', () => scope.slots.register({
+          name: 'conversation.composer',
+          priority: -10,
+          select: selectYupingFirstUse,
+          inject: (sessionId) => ({
+            keyedHooks: {
+              questionCard: (key) => {
+                const pending = scope.uiSession.pendingInteractions.getSnapshot().get(sessionId);
+                return pending?.kind === 'question' && pending.key === key ? pending : undefined;
+              },
+            },
+            openDetails: () => {
+              const navigation = ctx.get('pluginNavigation');
+              if (typeof navigation?.openBundle === 'function') navigation.openBundle(PKG);
+              else if (typeof navigation?.openList === 'function') navigation.openList();
+            },
+          }),
+        }, YupingFirstUseNotice));
+      });
     }
 
     exports.apply = apply;
