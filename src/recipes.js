@@ -42,7 +42,7 @@ export class RecipeLibrary {
     this.dir = join(dataDir, 'recipes');
     const envKeep = Number(process.env.DSH_NATIVE_UIA_RECIPE_KEEP ?? DEFAULT_KEEP);
     this.maxKeep = Math.max(5, Math.min(500, Number.isFinite(maxKeep) ? maxKeep : (Number.isFinite(envKeep) ? envKeep : DEFAULT_KEEP)));
-    try { mkdirSync(this.dir, { recursive: true }); } catch { }
+    try { mkdirSync(this.dir, { recursive: true }); } catch { /* 并发创建已存在；后续写入会暴露真实错误 */ }
   }
 
   #file(slug) {
@@ -55,7 +55,7 @@ export class RecipeLibrary {
     try {
       const r = JSON.parse(readFileSync(f, 'utf8'));
       if (r && typeof r.name === 'string' && typeof r.code === 'string') return r;
-    } catch { }
+    } catch { /* 损坏的配方文件按“不存在”处理，避免一条坏数据让整个配方库不可用 */ }
     return null;
   }
 
@@ -63,7 +63,7 @@ export class RecipeLibrary {
     const all = this.list();
     if (all.length <= this.maxKeep) return;
     for (const old of all.slice(this.maxKeep)) {
-      try { unlinkSync(this.#file(old.slug)); } catch { }
+      try { unlinkSync(this.#file(old.slug)); } catch { /* 已被并发删除或仍被占用；淘汰失败不影响本次保存 */ }
     }
   }
 
@@ -127,7 +127,9 @@ export class RecipeLibrary {
     if (trackUsage === true) {
       recipe.useCount = Number(recipe.useCount ?? 0) + 1;
       recipe.lastUsedAt = Date.now();
-      try { writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8'); } catch { }
+      // Usage counters are bookkeeping only: a failed write must not turn a working recipe
+      // into a failed call, so the error is intentionally dropped here.
+      try { writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8'); } catch { /* 计数写入失败不影响本次取用 */ }
     }
     return {
       ok: true,

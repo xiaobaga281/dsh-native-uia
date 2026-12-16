@@ -18,7 +18,7 @@
 export const MAX_STATES_PER_AGENT = 8;
 export const MAX_STATE_AGENTS = 64;
 
-export const EMPTY_SESSION_TARGET = Object.freeze({ windowId: '', hwnd: 0, appName: '', title: '' });
+const EMPTY_SESSION_TARGET = Object.freeze({ windowId: '', hwnd: 0, appName: '', title: '' });
 
 export class SessionRegistry {
   /** @type {Map<string, { windowId: string, hwnd: number, appName: string, title: string }>} */

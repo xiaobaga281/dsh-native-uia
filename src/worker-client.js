@@ -1,6 +1,6 @@
 import { LineProcess } from './line-process.js';
+import { POWERSHELL } from './line-daemon.js';
 
-const POWERSHELL = 'powershell.exe';
 const NOISE_LIMIT = 32;
 const STDERR_TAIL = 8000;
 

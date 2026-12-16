@@ -5,8 +5,10 @@
  *
  * - In DSH Desktop (`ui-cua` provided by the host web-app, not re-declared by 御屏): edits `ui-cua`'s volatile
  *   profile config through `configEditor` — zero duplicate Cordis service registration.
- * - In standalone/test contexts (where `ui-cua` is absent): registers lightweight local fallback
- *   services via `ctx.provide(...)` so every consumer still works identically.
+ * - `cuaPreviewPreference` / `cuaAnimationPreference` are optional, so standalone and test
+ *   contexts register lightweight local fallbacks via `ctx.provide(...)` and every consumer keeps
+ *   working. `cuaInputPreference` is declared in `cordis.patch.yml` as a hard `inject`, so the
+ *   plugin cannot load without it and its fallback only serves those same contexts.
  */
 export function createPreferenceBridge(ctx, store, optional) {
   const channels = {};
@@ -58,7 +60,7 @@ export function createPreferenceBridge(ctx, store, optional) {
   function notify(configField) {
     const ch = channels[configField];
     if (!ch) return;
-    for (const fn of ch.listeners) { try { fn(); } catch { } }
+    for (const fn of ch.listeners) { try { fn(); } catch { /* 单个监听器抛错不应阻断其它监听器 */ } }
     void editUiCua({ [configField]: ch.getBlocked() });
   }
 

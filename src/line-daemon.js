@@ -17,7 +17,9 @@ import { LineProcess } from './line-process.js';
 
 export const SCREEN_CAPTURE_SCRIPT = fileURLToPath(new URL('../worker/screen-capture.ps1', import.meta.url));
 export const POPUP_EXE = fileURLToPath(new URL('../worker/bin/popup.exe', import.meta.url));
-export const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
+/** Windows PowerShell executable name. Every helper spawn uses this one spelling. */
+export const POWERSHELL = 'powershell.exe';
+const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
 
 /**
  * Copy a precompiled helper into `~/.dsh/native-uia/bin/` when newer so it launches at normal
@@ -42,7 +44,7 @@ export function resolveRuntimeExe(srcPath) {
   }
 }
 
-export function resolveVisionIdleMs(explicitMs) {
+function resolveVisionIdleMs(explicitMs) {
   if (explicitMs !== undefined) {
     const n = Number(explicitMs);
     return Number.isFinite(n) && n >= 0 ? n : 300000;
@@ -59,7 +61,7 @@ export function resolveVisionIdleMs(explicitMs) {
  * exits instead of idling as a ~80 MB `powershell.exe` with WinForms loaded.
  * An explicit `DSH_NATIVE_UIA_VISION_IDLE_MS` still overrides both defaults.
  */
-export function resolveScreenIdleMs(explicitMs) {
+function resolveScreenIdleMs(explicitMs) {
   if (explicitMs !== undefined) return resolveVisionIdleMs(explicitMs);
   if (process.env.DSH_NATIVE_UIA_VISION_IDLE_MS !== undefined) return resolveVisionIdleMs();
   return 60000;
@@ -317,14 +319,14 @@ export class ScreenDaemon extends LineDaemon {
       ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, '-Daemon'],
       'screen',
       encodeScreenRequest,
-      { idleTimeoutMs: resolveScreenIdleMs(idleTimeoutMs), spawnImpl, command: 'powershell.exe', stage: false },
+    { idleTimeoutMs: resolveScreenIdleMs(idleTimeoutMs), spawnImpl, command: POWERSHELL, stage: false },
     );
   }
 
   /** Ask the helper to leave its loop before the transport kills it, so no orphan is left. */
   stop(error) {
     if (this.running) {
-      try { this.transport.writeLine('QUIT'); } catch { }
+      try { this.transport.writeLine('QUIT'); } catch { /* 管道可能已关闭；关闭流程不应因此中断 */ }
     }
     super.stop(error);
   }
@@ -362,7 +364,7 @@ export class PopupDaemon extends LineDaemon {
   /** Ask the helper to leave its loop before the transport kills it, so no orphan is left. */
   stop(error) {
     if (this.running) {
-      try { this.transport.writeLine('QUIT'); } catch { }
+      try { this.transport.writeLine('QUIT'); } catch { /* 管道可能已关闭；关闭流程不应因此中断 */ }
     }
     super.stop(error);
   }

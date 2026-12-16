@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LineDaemon, PopupDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIPT } from './line-daemon.js';
+import { LineDaemon, POWERSHELL, PopupDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIPT } from './line-daemon.js';
 import { parseOcrLines, parseScreenCaptureStdout } from './vision-format.js';
 
 // Composition module for the 御屏 vision stack. The transport clients live in `line-daemon.js`,
@@ -256,7 +256,7 @@ export class VisionDaemon {
         timer = null;
         const error = new Error(`screen capture timed out after ${budgetMs}ms`);
         error.code = 'LINE_TIMEOUT';
-        try { this.screen.stop(error); } catch { }
+        try { this.screen.stop(error); } catch { /* 停止失败不应阻断守护进程关闭 */ }
         resolve({ __screenBudgetExpired: true });
       }, budgetMs);
       timer.unref?.();
@@ -288,7 +288,7 @@ export class VisionDaemon {
     const result = await new Promise((resolve) => {
       let child;
       try {
-        child = this.screenSpawnImpl('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = this.screenSpawnImpl(POWERSHELL, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (error) {
         resolve({ ok: false, error: `failed to launch powershell: ${error?.message ?? error}` });
         return;
@@ -303,8 +303,8 @@ export class VisionDaemon {
         if (killTimer !== null) clearTimeout(killTimer);
         timer = null;
         killTimer = null;
-        try { child.stdout?.removeAllListeners('data'); } catch { }
-        try { child.stderr?.removeAllListeners('data'); } catch { }
+        try { child.stdout?.removeAllListeners('data'); } catch { /* 流可能已销毁 */ }
+        try { child.stderr?.removeAllListeners('data'); } catch { /* 流可能已销毁 */ }
       };
       const finish = (value) => {
         if (settled) return;
@@ -317,7 +317,7 @@ export class VisionDaemon {
         // the timeout itself would leave a PowerShell process (and its stdout pipe listeners)
         // alive while it may still be finishing a slow CopyFromScreen.
         timer = null;
-        try { child.kill(); } catch { }
+        try { child.kill(); } catch { /* 子进程可能已退出；视为已终止 */ }
         killTimer = setTimeout(() => {
           killTimer = null;
           finish({ ok: false, error: `screen capture timed out after ${budgetMs}ms` });

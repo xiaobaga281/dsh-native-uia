@@ -1,0 +1,135 @@
+/*
+ * 御屏 · 桌面胶囊（复用 v0.10.4 已验证的渲染实现）
+ *
+ * 关键在 `--u`：真实胶囊是 172 × 44 DIP，所有内部尺寸都用 calc(… * var(--u)) 等比放大。
+ * 这样 172:44 的比例、圆角 22、鲸鱼 18、字号 13、内边距 13 全部同步缩放，
+ * 放大后仍然是「同一个胶囊」，而不是一个被拉伸的近似物。
+ *
+ * 薄云用仓库里已经烘焙好的 mist-far.png / mist-near.png 纹理（来自 IndSmoke 的
+ * 域扭曲 fBm 噪声），不再用 SVG 滤镜现造——真实参数就该用真实资源。
+ *
+ * 用法：<div class="capsule" style="--u: 2.35"> … </div>
+ */
+
+.capsule {
+  --u: 3;
+  position: relative;
+  width: calc(172px * var(--u));
+  height: calc(44px * var(--u));
+  border-radius: calc(22px * var(--u));
+  padding: 0 calc(13px * var(--u));
+  display: flex;
+  align-items: center;
+  background: linear-gradient(180deg, #0d1014 0%, #07080a 78%, #050607 100%);
+  box-shadow:
+    0 0 calc(32px * var(--u)) rgba(214, 220, 228, 0.14),
+    0 calc(10px * var(--u)) calc(28px * var(--u)) rgba(0, 0, 0, 0.60),
+    inset 0 0 0 1px rgba(214, 220, 228, 0.09),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    inset 0 calc(-10px * var(--u)) calc(20px * var(--u)) rgba(255, 255, 255, 0.018);
+  overflow: hidden;
+  isolation: isolate;
+  flex: 0 0 auto;
+}
+
+/* 1px 亮边：竖向渐变，亮在上 */
+.capsule::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: max(1px, calc(0.55px * var(--u)));
+  z-index: 8;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.54), rgba(255, 255, 255, 0.10) 36%, rgba(255, 255, 255, 0.24));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0.82;
+}
+
+.capsule .whale-slot {
+  position: relative;
+  width: calc(18px * var(--u));
+  height: calc(18px * var(--u));
+  flex: 0 0 auto;
+  margin-right: calc(9px * var(--u));
+  z-index: 4;
+}
+
+.capsule .whale {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 0 calc(4px * var(--u)) rgba(230, 235, 242, 0.18));
+}
+
+.capsule .ghost {
+  opacity: 0.16;
+  filter: blur(calc(0.35px * var(--u)));
+  pointer-events: none;
+}
+.capsule .ghost.a { transform: rotate(9deg); }
+.capsule .ghost.b { transform: rotate(-7deg); }
+
+.capsule .brand {
+  font-family: var(--sans);
+  font-size: calc(13px * var(--u));
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: #F2F5FA;
+  z-index: 4;
+  white-space: nowrap;
+}
+
+.capsule .state {
+  margin-left: auto;
+  font-family: var(--sans);
+  font-size: calc(13px * var(--u));
+  font-weight: 400;
+  color: rgba(242, 245, 250, 0.76);
+  z-index: 4;
+  white-space: nowrap;
+  padding-left: calc(8px * var(--u));
+}
+
+/* 薄云远层：绵密底床 */
+.capsule .mist {
+  position: absolute;
+  left: -2%;
+  right: -2%;
+  bottom: 0;
+  height: calc(18px * var(--u));
+  z-index: 2;
+  pointer-events: none;
+  background: url('../assets/mist-far.png') center bottom/100% 100% no-repeat;
+  mix-blend-mode: screen;
+  opacity: 0.46;
+}
+
+/* 薄云近层：丝状快层 */
+.capsule .mist.near {
+  left: -1%;
+  right: -1%;
+  bottom: 0;
+  height: calc(15px * var(--u));
+  background: url('../assets/mist-near.png') center bottom/100% 100% no-repeat;
+  opacity: 0.34;
+}
+
+/* 反白壳：浅色壁纸场景 */
+.capsule.inverse {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F1F4F8 70%, #E7ECF3 100%);
+  box-shadow:
+    0 0 calc(30px * var(--u)) rgba(214, 220, 228, 0.16),
+    0 calc(10px * var(--u)) calc(28px * var(--u)) rgba(0, 0, 0, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+.capsule.inverse::before { background: linear-gradient(180deg, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0.04) 40%, rgba(0, 0, 0, 0.10)); }
+.capsule.inverse .brand { color: #0A0C10; }
+.capsule.inverse .state { color: rgba(10, 12, 16, 0.66); }
+.capsule.inverse .mist { opacity: 0.30; mix-blend-mode: normal; filter: blur(calc(0.3px * var(--u))); }
+.capsule.inverse .mist.near { opacity: 0.18; }

@@ -654,6 +654,7 @@ function approvalLocale() {
 	} catch {}
 	return "en";
 }
+
 /**
  * Wording table for the Host language.
  * @returns The selected locale's strings, or English when it has none.
@@ -692,10 +693,12 @@ const systemInputControlPrompt = {
 var SystemInputControl = class {
 	ctx;
 	requireApproval;
+	approvalTimeoutMs;
 	decisions = /* @__PURE__ */ new WeakMap();
-	constructor(ctx, requireApproval) {
+	constructor(ctx, requireApproval, approvalTimeoutMs) {
 		this.ctx = ctx;
 		this.requireApproval = requireApproval;
+		this.approvalTimeoutMs = approvalTimeoutMs;
 	}
 	/**
 	* Select the per-call route and any approval required before dispatch.
@@ -732,11 +735,13 @@ var SystemInputControl = class {
 			// localized button label the approval card renders.
 			const approve = wording.allow;
 			const reject = wording.deny;
+			const timeoutMs = this.approvalTimeoutMs;
 			this.decisions.set(agent, "asking");
 			try {
 				const result = await questions.ask({
 					agent,
 					signal,
+					...timeoutMs === void 0 ? {} : { timeoutMs },
 					questions: [{
 						id,
 						question: display.question[locale] ?? display.question.en,
@@ -760,6 +765,7 @@ var SystemInputControl = class {
 			} catch (error) {
 				this.decisions.delete(agent);
 				if (error instanceof UserQuestionError && error.code === "ASK_CANCELLED") throw new NativeError("SYSTEM_INPUT_APPROVAL_CANCELLED", "The system input request was dismissed. Continue without system input unless the user asks to reconsider", { cause: error });
+				if (error instanceof UserQuestionError && error.code === "ASK_TIMED_OUT") throw new NativeError("SYSTEM_INPUT_APPROVAL_TIMED_OUT", "The system input approval request timed out without a user response. No input was sent. Continue with non-system actions or an alternative approach, and do not re-request system input unless the user asks.", { cause: error });
 				throw error;
 			}
 		}
@@ -768,8 +774,12 @@ var SystemInputControl = class {
 };
 //#endregion
 //#region lib/types/skill.js
-/** The `computer-use` skill a native CUA provider registers: rules for acting on the user's apps, accounts and files. */
-const DESCRIPTION = "Rules for acting on or reading the user’s apps (mail, calendar, chat, browser, file manager, system settings) and accounts, by cua, shell, scripts or app APIs, and for deleting or replacing files the user already had: not disturbing the user, when to ask, what only the user may do, what needs confirmation, privacy, checking and reporting. Load before the first such step, even a read-only one; not needed for work on a code project. Load again after your context has been summarized.";
+/**
+ * The `computer-use` skill a native CUA provider registers: rules for acting on the user's apps, accounts and files.
+ * The packaged text is the 御屏 manual, so the description covers the gain-layer `computer_*` tools as well; an agent
+ * that reads only this line must still learn that those tools exist before it touches the desktop.
+ */
+const DESCRIPTION = "MUST read and follow this entire skill before any cua tool call or any computer_* tool call, including capability queries, accessibility reads, screenshots, OCR, app/window operations, and input actions. Defines rules for minimizing disruption, handling failures, obtaining user approval, protecting privacy, and using the YuPing gain layer (computer_parse/annotate/find/wait/screen/popup/note/recipe) plus its observation-only, stop-control and risk-confirmation guards. If this skill cannot be read, stop before using these tools.";
 /**
 * Register the packaged rules as the `computer-use` runtime skill for every Agent. Among same-name skills in one
 * registry layer, a project skill replaces it, and it replaces skills from custom and user directories.
@@ -1185,6 +1195,7 @@ const application = z.object({
 });
 const state = z.object({
 	migrated: z.boolean(),
+	firstUseDismissed: z.boolean().optional(),
 	applications: z.record(z.string().regex(/^[a-f0-9]{64}$/), application)
 }).superRefine((value, context) => {
 	for (const [id, app] of Object.entries(value.applications)) {
@@ -1325,7 +1336,25 @@ var CuaPermissionStore = class {
 	}
 };
 //#endregion
+//#region lib/types/first-use.js
+/** Question identifier for the one-time Computer Use introduction before the first application selection. */
+const CUA_FIRST_USE_QUESTION_ID = "cua-first-use";
+/** Fixed acknowledgement option label for the first-use notice. */
+const CUA_FIRST_USE_ACK = "Got it";
+const LEAD = "DeepSeek Harness can now operate desktop apps for you.";
+const REST = "You will be asked to approve any app before the agent accesses it, actions run in the background whenever possible without taking over your mouse or keyboard unless you allow it, and pressing Stop in the conversation stops all operations. In Plugins → Computer use, you can turn this feature on or off and configure app permissions and preferences.";
+/** Host-owned first-use notice payload; ordinary model questions cannot supply `detail`. */
+const CUA_FIRST_USE_QUESTION = {
+	id: CUA_FIRST_USE_QUESTION_ID,
+	question: "New feature: computer use",
+	detail: `${LEAD} ${REST}`,
+	options: [{ label: CUA_FIRST_USE_ACK }]
+};
+/** Notice `detail` a macOS Host sends; it adds the system permissions the user grants in the plugin settings. */
+const CUA_FIRST_USE_MACOS_DETAIL = `${LEAD} Computer use needs the Accessibility and Screen Recording permissions. Open Plugin settings and grant them before you start. ${REST}`;
+//#endregion
 //#region lib/types/application-access.js
+const FIRST_USE_DISMISSED = Symbol("cua-first-use-dismissed");
 /** Native identity admission occurs before any application observation or input. */
 const ApplicationAuthorizationResult = z.object({
 	id: z.string().regex(/^[a-f0-9]{64}$/).transform((value) => value),
@@ -1343,6 +1372,8 @@ var ApplicationAccess = class {
 	selections = /* @__PURE__ */ new Map();
 	lifetime = new AbortController();
 	handleListeners = /* @__PURE__ */ new Set();
+	/** Aborted once the first-use notice is dismissed in any Session; closes every other open notice. */
+	firstUseGate = new AbortController();
 	disposal;
 	/** @param ctx Host context owning this provider. @param options Live saved grants and profile persistence. */
 	constructor(ctx, options) {
@@ -1503,6 +1534,74 @@ var ApplicationAccess = class {
 			});
 		});
 	}
+
+	/**
+	* Show a one-time notice before the first `getApp` call for Web/Desktop profiles without stored applications.
+	* Skips compositions without `ui-cua`, delegated subagents, and hosts without an active user-questions answerer
+	* without saving. A dismissal in any Session closes the notices open in other Sessions and is saved without
+	* blocking the call; a failed save is logged and the notice returns after a restart. A notice that reaches
+	* `approvalTimeoutMs` unanswered closes without saving, so the next call shows it again.
+	* @param agent Live agent requesting its first application.
+	* @param signal Calling tool lifetime.
+	* @returns True when the user dismissed the notice during this call; false when it was skipped, timed out,
+	* closed from another Session, or already completed.
+	*/
+	async confirmFirstUse(agent, signal) {
+		signal.throwIfAborted();
+		this.lifetime.signal.throwIfAborted();
+		if (agent.session.header.origin === "subagent" || this.firstUseDismissed()) return false;
+		const questions = this.ctx.get("userQuestions");
+		if (questions === void 0 || this.ctx.get("cuaInputPreference") === void 0) return false;
+		if (await this.options.store.withState(AbortSignal.any([signal, this.lifetime.signal]), ({ state }) => state.firstUseDismissed === true || Object.keys(state.applications).length > 0)) {
+			this.firstUseGate.abort(FIRST_USE_DISMISSED);
+			return false;
+		}
+		const timeoutMs = this.options.approvalTimeoutMs;
+		try {
+			await questions.ask({
+				agent,
+				signal: AbortSignal.any([
+					signal,
+					this.lifetime.signal,
+					this.firstUseGate.signal
+				]),
+				...timeoutMs === void 0 ? {} : { timeoutMs },
+				questions: [{
+					id: CUA_FIRST_USE_QUESTION.id,
+					question: CUA_FIRST_USE_QUESTION.question,
+					detail: this.options.macos === true ? CUA_FIRST_USE_MACOS_DETAIL : CUA_FIRST_USE_QUESTION.detail,
+					options: CUA_FIRST_USE_QUESTION.options.map((option) => ({ ...option }))
+				}]
+			});
+		} catch (error) {
+			if (this.firstUseDismissed() && !signal.aborted && !this.lifetime.signal.aborted) return false;
+			if (!(error instanceof UserQuestionError)) throw error;
+			switch (error.code) {
+				case "NO_PROVIDER":
+				case "DELEGATED_CALLER":
+				case "ASK_TIMED_OUT": return false;
+				case "ASK_CANCELLED":
+					this.dismissFirstUse();
+					return true;
+				default: throw error;
+			}
+		}
+		signal.throwIfAborted();
+		this.dismissFirstUse();
+		return true;
+	}
+	firstUseDismissed() {
+		return this.firstUseGate.signal.aborted;
+	}
+	dismissFirstUse() {
+		this.firstUseGate.abort(FIRST_USE_DISMISSED);
+		this.options.store.withState(this.lifetime.signal, (transaction) => transaction.save({
+			...transaction.state,
+			firstUseDismissed: true
+		})).catch((error) => {
+			this.ctx.logger.warn("cua first-use dismissal was not saved: %s", error);
+		});
+	}
 	/**
 	* Obtain consent for a freshly selected native handle. Free text never grants access.
 	* @param agent Live agent requesting the application; a delegated agent shares its root Session's decision.
@@ -1512,10 +1611,11 @@ var ApplicationAccess = class {
 	* @param signal Calling tool lifetime.
 	* @param icon Native application icon for the permission card; never saved as an identity.
 	* @param legacyPersistable Older helpers return false to exclude saved grants for this selection.
+	* @param attended The user dismissed the first-use notice in this call, so the approval has no timeout.
 	* @returns Completion after consent. Concurrent selections under a saved grant reuse one session revision.
 	* Refusals reject before launch, AX, screenshots, or input.
 	*/
-	async select(agent, client, handle, identity, signal, icon, legacyPersistable) {
+	async select(agent, client, handle, identity, signal, icon, legacyPersistable, attended = false) {
 		const allowSavedGrants = legacyPersistable !== false;
 		const observation = identity;
 		const sessionId = this.consentSession(agent);
@@ -1604,10 +1704,12 @@ var ApplicationAccess = class {
 				if (offerRemember) options.push({ label: wording.alwaysAllow }, { label: wording.alwaysDeny });
 				const display = offerRemember ? applicationAccessDisplay : sessionApplicationAccessDisplay;
 				let result;
+				const timeoutMs = attended ? void 0 : this.options.approvalTimeoutMs;
 				try {
 					result = await questions.ask({
 						agent,
 						signal,
+						...timeoutMs === void 0 ? {} : { timeoutMs },
 						questions: [{
 							id: "cua-app-access",
 							question: wording.control(identity.name),
@@ -1633,6 +1735,7 @@ var ApplicationAccess = class {
 					});
 				} catch (error) {
 					if (error instanceof UserQuestionError && error.code === "ASK_CANCELLED") throw this.denied(identity);
+					if (error instanceof UserQuestionError && error.code === "ASK_TIMED_OUT") throw this.timedOut(identity, error);
 					if (error instanceof UserQuestionError && error.code === "DELEGATED_CALLER") throw new NativeError("APP_APPROVAL_UNAVAILABLE", `Application approval is unavailable in delegated tasks; use send_message to ask the root agent to approve ${identity.name} for this session, then retry`);
 					throw error;
 				}
@@ -1745,6 +1848,30 @@ var ApplicationAccess = class {
 	selectedApplication(client, handle) {
 		return this.clients.get(client)?.handles.get(handle)?.identity;
 	}
+	authorizedHandle(client, handle, signal) {
+		const state = this.clients.get(client);
+		const selected = state?.handles.get(handle);
+		if (!state || !selected) throw new NativeError("APP_ACCESS_REQUIRED", "Select the application with getApp and obtain user consent before reading or controlling it");
+		if (selected.lifetime.signal.aborted) throw new NativeError("APP_ACCESS_REVOKED", "Application access was revoked; stop using this application");
+		const lifetime = AbortSignal.any([
+			signal,
+			this.lifetime.signal,
+			selected.lifetime.signal
+		]);
+		const requireAccess = async () => {
+			if (!await this.options.store.withState(lifetime, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]))) {
+				this.invalidate(selected.identity.id, state.agent);
+				throw new NativeError("APP_ACCESS_REVOKED", "Application access was revoked; stop using this application");
+			}
+			if (client.disposed) throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles");
+		};
+		return {
+			agent: state.agent,
+			selected,
+			lifetime,
+			requireAccess
+		};
+	}
 	/**
 	* Remember window ids that a native observation returned for an Agent's selected application.
 	* Extra observers (OCR/Set-of-Mark) use this binding instead of trusting a raw model-supplied
@@ -1785,30 +1912,6 @@ var ApplicationAccess = class {
 			}
 		}
 		return void 0;
-	}
-	authorizedHandle(client, handle, signal) {
-		const state = this.clients.get(client);
-		const selected = state?.handles.get(handle);
-		if (!state || !selected) throw new NativeError("APP_ACCESS_REQUIRED", "Select the application with getApp and obtain user consent before reading or controlling it");
-		if (selected.lifetime.signal.aborted) throw new NativeError("APP_ACCESS_REVOKED", "Application access was revoked; stop using this application");
-		const lifetime = AbortSignal.any([
-			signal,
-			this.lifetime.signal,
-			selected.lifetime.signal
-		]);
-		const requireAccess = async () => {
-			if (!await this.options.store.withState(lifetime, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]))) {
-				this.invalidate(selected.identity.id, state.agent);
-				throw new NativeError("APP_ACCESS_REVOKED", "Application access was revoked; stop using this application");
-			}
-			if (client.disposed) throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles");
-		};
-		return {
-			agent: state.agent,
-			selected,
-			lifetime,
-			requireAccess
-		};
 	}
 	/**
 	* Resolve the Session whose application decision governs this Agent. A
@@ -1897,6 +2000,9 @@ var ApplicationAccess = class {
 	}
 	denied(identity) {
 		return new NativeError("APP_ACCESS_DENIED", `User denied access to "${identity.name}". Do not use another tool to bypass this decision.`);
+	}
+	timedOut(identity, cause) {
+		return new NativeError("APP_ACCESS_TIMED_OUT", `Approval request for "${identity.name}" timed out without a user response, so access was not granted. Do not retry Computer Use for this application on your own; use an alternative non-Computer-Use approach if appropriate, or inform the user and wait before trying again.`, { cause });
 	}
 	deniedAlways(identity) {
 		return new NativeError("APP_ACCESS_DENIED", `User denied this and all future access to "${identity.name}". Do not use another tool to bypass this decision.`);
@@ -3090,6 +3196,7 @@ function installCuaAccess(ctx, options) {
 	}, "cua-access.dispose");
 	new CuaAccess(ctx, policy, control, options.permissionParameters, options.systemInputBlocked, options.systemInputEntry);
 	return {
+		confirmFirstUse: policy.confirmFirstUse.bind(policy),
 		select: policy.select.bind(policy),
 		run: policy.run.bind(policy),
 		readCached: policy.readCached.bind(policy),
@@ -3122,8 +3229,9 @@ const CuaScreenshotTargetConfig = Schema.object({
 const CuaConfigFields = {
 	blockSystemInput: Schema.boolean(),
 	requireSystemInputApproval: Schema.boolean().default(true),
+	approvalTimeoutMs: Schema.union([Schema.number().step(1).min(1).max(2 ** 31 - 1), Schema.const(false)]).default(3e4),
 	agentPreset: Schema.union([Schema.string().min(1), Schema.const(false)]).default("ptc"),
-	offerSkill: Schema.boolean().default(false),
+	offerSkill: Schema.boolean().default(true),
 	standaloneRunCode: CuaStandaloneRunCodeConfig.default({}),
 	screenshotTarget: Schema.union([CuaScreenshotTargetConfig, Schema.const(void 0)]),
 	allowedApps: Schema.array(Schema.object({
@@ -3484,7 +3592,8 @@ const NativeState = StateResult.extend({ windows: NativeWindows });
 * @param request - Authorized observation and its expected app/window identity.
 * @param result - Untrusted native reply, including any cache-only records.
 * @param coordinates - The calling Agent's screenshot and coordinate cache.
-* @returns Public observation with private fields removed.
+* @returns Public observation with private fields removed: a window array for `listWindows`,
+* otherwise the selected application state.
 */
 function observeNativeWindows(request, result, coordinates) {
 	const appHandle = request.params.appHandle;
@@ -3499,6 +3608,19 @@ function observeNativeWindows(request, result, coordinates) {
 		...state,
 		windows: observe(state.windows, request.params.windowId)
 	};
+}
+/**
+* Collect the window ids an authorized observation actually returned to the caller.
+* `listWindows` replies with a bare array, so both observation shapes must be read here;
+* a window the caller never received must not become readable by the extra observers.
+* @param observation - Public value produced by `observeNativeWindows`.
+* @returns Native window ids carried by that value.
+*/
+function observedWindowIds(observation) {
+	const raw = Array.isArray(observation)
+		? observation.map((window) => window.windowId)
+		: [observation.windowId, observation.focusedWindowId, ...(observation.windows ?? []).map((window) => window.windowId)];
+	return raw.filter((id) => id !== null && id !== void 0 && String(id) !== "").map((id) => String(id));
 }
 //#endregion
 //#region lib/types/index.js
@@ -3601,6 +3723,10 @@ async function screenshotStore(ctx, execution, configured) {
 		target: async (image) => usableScreenshotTarget(await llm.imageRequestTarget(provider, model, image), image)
 	};
 }
+function resolveApprovalTimeoutMs(ctx, approvalTimeoutMs) {
+	if (approvalTimeoutMs === false || ctx.get("cuaInputPreference") === void 0) return void 0;
+	return approvalTimeoutMs;
+}
 /**
 * Install authorized CUA calls and Agent-owned native connections, and the `computer-use` skill while `offerSkill` is on.
 * @param ctx - Provider context with computer-use, subprocess, tools, prompt, and Agent services.
@@ -3612,6 +3738,7 @@ function installCua(ctx, config, backend) {
 	const { helperPath } = backend;
 	const preference = ctx.get("cuaInputPreference");
 	const blocked = () => config.blockSystemInput ?? preference?.blocked.get() ?? true;
+	const approvalTimeoutMs = resolveApprovalTimeoutMs(ctx, config.approvalTimeoutMs);
 	const native = {
 		helperPath,
 		cwd: process.cwd(),
@@ -3631,6 +3758,8 @@ function installCua(ctx, config, backend) {
 		native,
 		createChannel: backend.createChannel,
 		permissionParameters: backend.permissionParameters,
+		approvalTimeoutMs,
+		macos: backend.capabilities.platform === "macos",
 		store: new CuaPermissionStore(ctx, config.allowedApps.map((grant) => ({
 			...grant,
 			id: grant.id
@@ -3691,7 +3820,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 		}
 		haltControllers.clear();
 	}, "dsh-cua.emergency");
-	const systemInputControl = systemInput ? new SystemInputControl(ctx, config.requireSystemInputApproval) : void 0;
+	const systemInputControl = systemInput ? new SystemInputControl(ctx, config.requireSystemInputApproval, resolveApprovalTimeoutMs(ctx, config.approvalTimeoutMs)) : void 0;
 	const requestSchema = systemInput ? SystemInputRequest : Request;
 	const formatGuidance = (text) => {
 		const inputGuidance = heldInputs ? withHeldInputGuidance(text) : text;
@@ -3890,6 +4019,11 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					attachment
 				};
 			}
+			let attended = false;
+			if (method === "getApp") {
+				attended = await access.confirmFirstUse(agent, signal);
+				signal.throwIfAborted();
+			}
 			const result = method === "paste" ? await withFileLock(join(tmpdir(), "dsh-cua-system-clipboard"), requestNative, {
 				waitMs: config.timeoutMs,
 				signal
@@ -3900,7 +4034,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					authorization: ApplicationAuthorizationResult.extend({ persistable: z.boolean().optional() }),
 					applicationIcon: ApplicationIcon.optional()
 				}).parse(result);
-				await access.select(agent, client, prepared.appHandle, identity, signal, applicationIcon, legacyPersistable);
+				await access.select(agent, client, prepared.appHandle, identity, signal, applicationIcon, legacyPersistable, attended);
 				signal.throwIfAborted();
 				if (!prepared.running && typeof backend.beforeDispatch === "function") {
 					// getApp may launch an application internally. The outer dispatch only saw getApp,
@@ -3934,11 +4068,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			}
 			if (request.method === "getState" || request.method === "listWindows") {
 				const observation = observeNativeWindows(request, result, execution.coordinates);
-				const windowIds = [];
-				if (observation.windowId !== null && observation.windowId !== void 0) windowIds.push(observation.windowId);
-				if (observation.focusedWindowId !== null && observation.focusedWindowId !== void 0) windowIds.push(observation.focusedWindowId);
-				for (const window of observation.windows ?? []) if (window.windowId !== null && window.windowId !== void 0) windowIds.push(window.windowId);
-				access.rememberWindows(agent, request.params.appHandle, windowIds);
+				access.rememberWindows(agent, request.params.appHandle, observedWindowIds(observation));
 				confirmRead?.(result);
 				return observation;
 			}
@@ -4040,7 +4170,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 }
 /** Expose the switches through the standard profile configuration form. */
 const Config = Schema.object({
-	enabled: Schema.boolean().default(false).volatile(),
+	enabled: Schema.boolean().default(true).volatile(),
 	blockSystemInput: Schema.boolean().default(true).volatile(),
 	blockPreview: Schema.boolean().default(false).volatile(),
 	blockAnimations: Schema.boolean().default(false).volatile()

@@ -1,26 +1,60 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.4**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.5**），零重复实现、职责边界清晰：
 
 > ⚠️ **与官方操控插件二择一（互斥）**：御屏已内嵌同一份官方 MIT `dsh-cua-windows` 内核，**请勿再同时启用官方 `@deepseek-ai/dsh-cua`（ui-cua）插件**。两者同时启用会重复注册 `computerUse` 操控服务与内核实例，导致插件启用失败或操控行为不确定。单装御屏即可获得官方全部能力与本插件全部增强；若你已在用官方 CUA，请先停用它再启用御屏。
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/00-hero.png)
 
-### 宣传图：视觉、守卫与指示层
+### 宣传图：四条边界、视觉补位、守卫与指示层
 
-| 看清每一个自绘界面 | 高危必拦，经验常驻 |
+五张均为 1600×900 横版。胶囊不是示意图：`promo/src/pill.css` 直接复用桌面胶囊的真实实现
+（172 × 44 DIP、圆角 22、18 DIP 白鲸、13px 字级、底部两层 `mist-far`/`mist-near` 烘焙纹理），
+用 `--u` 等比放大，所以放大后仍是同一个胶囊。
+
+| 四条边界 · 封面 | 控件树读不到就用像素补上 |
 |---|---|
-| 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，支持 `#1..#N` 真画框 Set-of-Mark。 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验自动沉淀为跨会话笔记与 `{{param}}` 配方。 |
-| ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/02-vision.png) | ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/03-guard-memory.png) |
+| 内核零偏离、不做第二套、稀疏必补位、高危先确认。 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，六个动作覆盖读/找/等/全屏/弹窗/图。 |
+| ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/01-cover.png) | ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/02-vision.png) |
 
-| 172 × 44 的呼吸 | 封面 · 纯增益架构 |
+| 危险先停下来，经验留得下来 | 状态一直在，不必回头看 |
 |---|---|
-| 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.2` CUA 内核与宿主能力复用的 `v0.10.4` 架构总览。 |
-| ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/04-indicator.png) | ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/01-cover.png) |
+| `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验沉淀为跨会话笔记与 `{{param}}` 配方。 | 顶部胶囊各相位有独立措辞与配色，六项外观开关各自独立，`Esc` 40ms 急停。 |
+| ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/03-guard-memory.png) | ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.5/promo/04-indicator.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
 ## 更新日志
+
+
+### v0.10.5 · 弹窗锚点校验修复与目录整理
+
+**修复：`computer_popup` 丢失锚点主窗口拒绝**
+- `choosePanelPopup()` 取代旧的 `findPopupTarget()` 时，**漏掉了「`popupWindowId` 不能是锚点主窗口」这项校验**。旧实现会拒绝，新实现却会把主窗口当作弹窗返回，进而 `capture` 截整窗、`click` 点整窗——工具名承诺的是「弹窗」，实际作用范围是整个已授权应用。
+- 该缺陷同时被测试固化了：原断言写着 `choosePanelPopup(..., '854186', '854186').ok === true`，而紧邻的注释却是「Anchor itself never becomes a popup target」，注释与断言互相矛盾。现已补回校验并改正断言，另加一条针对错误文案的断言防止再次退化。
+- 实机验证：`computer_popup capture popupWindowId=<锚点>` 现在返回「popupWindowId 不能是锚点主窗口：主窗口请用官方 cua 的 getState/click 操作」。
+
+**清理：死代码与过时注释**
+- 删除死导入 `fileURLToPath`（`toolkit/popup-tools.js`，只声明未使用）；删除已被 `choosePanelPopup` 完全取代的 `findPopupTarget()`。
+- 移除 11 处冗余 `export`：`PALETTE`、`resolveVisionIdleMs`、`resolveScreenIdleMs`、`RUNTIME_BIN_DIR`、`EMPTY_SESSION_TARGET`、`runPopupHelper`、`POPUP_EXE_SOURCE`、`POPUP_HELPER_TIMEOUT_MS`、`CAPTURE_KEEP`、`SCREEN_KEEP`、`POPUP_KEEP` 均只在各自文件内使用，导出会误导外部调用。
+- 30 处空 `catch` 全部补上意图说明（损坏文件按空处理、清理路径失败不阻断、计数写入失败不影响取用等），其中 `vision-wait.js` 明确标注了「非标准 signal 实现时退化为不可取消的定时等待」这一权衡。
+
+**收敛：重复定义**
+- `powershell.exe` 原本在 `line-daemon.js`、`vision-daemon.js`、`worker-client.js` 三处各自硬编码，现统一为 `line-daemon.js` 导出的 `POWERSHELL` 常量。
+- `doctor.js` 内的 `SUPPORTED_DSH` 硬编码数组与 `host-compat.js` 的 `RC2_HOST`/`RC3_HOST`、`package.json` 的 `engines.dsh` 是同一事实的三处副本，现改为引用 `host-compat.js` 常量。
+- 修正 `verify.mjs` 一处跨文件错位的断言：它把 `command: 'powershell.exe'`、`stage: false` 当成 `vision-daemon.js` 的特征来检查，但这些实际在 `line-daemon.js`；同时把匹配字面量改为匹配常量名，避免以后同类重构再误报。
+
+**发布**
+- npm 包、市场索引与 README 版本引用统一到 **0.10.5**；`promo/` 五张主图按当前真实能力重做并更新版本标识。
+
+### 内核升级 · 0.3.0-rc.3 + rc.2 宿主自适配
+- **内核层升级**：`kernel/cua`、`kernel/cua-windows`、`kernel/computer-use` 与原生 `dsh-cua-windows.exe`/DLL 更新到官方 DSH `0.3.0-rc.3`（含 rc.3 的首次使用说明、审批超时、`assets/computer-use.md` 与全新的原生二进制），继续保留御屏的 `beforeDispatch`/`afterDispatch`、`cuaEmergency`、窗口读取授权、授权卡文案与自定义意见透传等本地补丁。
+- **技能开关**：rc.3 把 `offerSkill` 默认改为 `true`，御屏跟随该默认值。该技能与御屏的 `computer-use:dsh-cua` 提示段**不重复**——技能里写着交接（handover）、隐私与痕迹、屏幕文字不可信、不可逆删除等规则，而操作提示段并不包含这些；关掉会静默降低安全性。确实不需要时可用插件配置 `offerSkill: false` 显式关闭。
+- **技能改写为御屏说明书**：`kernel/cua/assets/computer-use.md` 上游版本只描述官方自己的 `cua` 工具，而这份文件是随御屏一起发给用户的，等于把「官方产品说明书」当成了「御屏产品说明书」。现在按官方书写格式重写：Part 1–3 的全部上游规则逐条保留（交接、打扰分级、失败处理、隐私、确认、汇报），新增 Part 4 讲御屏的 8 个增益工具、只读观察 / 急停 / 指针模式三个会话控制与高危确认守卫。同时收窄了两处与御屏能力字面矛盾的表述——`cua_run_code` 不是绕过守卫的脚本（它驱动同一套受管 `cua` 接口），`computer_screen` 是唯一被允许的整屏路径（窗口级截图仍是默认）。`DESCRIPTION` 常量同步放宽到覆盖两类工具，否则 Agent 不会在碰 `computer_*` 前加载它。
+- **窗口登记修复**：`listWindows` 返回的是数组，旧的内联收集只读 `windowId`/`focusedWindowId`/`windows` 字段，导致仅用 `getWindows()` 观察过的窗口在 `computer_parse`/`computer_annotate`/`computer_popup` 里被判为未授权。改为统一走 `observedWindowIds()`，两种观察形态都按实际返回给调用方的窗口登记。
+- **挂载冲突前置**：内嵌内核挂载前先检查 `computerUse` 是否已被其它提供方占用，冲突时打印「只能二选一」并跳过，而不是抛出 `already registered` 让插件整体启用失败。
+- **宿主兼容**：`engines.dsh` 与 `peerDependencies` 声明 `0.3.0-rc.2 || 0.3.0-rc.3`；`src/host-compat.js` 按运行中的宿主版本/能力自动决策——rc.3 宿主原生处理 `userQuestions.ask({ timeoutMs })`，rc.2 宿主由增益层补齐 30s 审批超时（超时撤回授权卡并抛出宿主同款 `UserQuestionError(ASK_TIMED_OUT)`），不修改宿主文件。
+- **验证**：`npm run check`、guard/lease/capture/popup/install 回归与 `npm run smoke:kernel`；内核与 `engines.dsh` 更新项对 rc.2/rc.3 的语义范围按 DSH `includePrerelease` 规则核对。
 
 ### v0.10.4 · 稳定性加固、清理与新一轮评测
 
@@ -94,7 +128,7 @@
 原始数据在 `benchmark/results/`。
 
 
-- **内核层（`kernel/`）**：内嵌 MIT 许可的官方 `dsh-computer-use` / `dsh-cua` / `dsh-cua-windows`（`0.3.0-rc.2`，含预编译 `dsh-cua-windows.exe` 与 `zod` 纯 ESM 运行时），并叠加内核级增益：`beforeDispatch` 守卫、`afterDispatch` 稀疏 UIA 树自动融合 OCR、授权卡主观意见透传、应用授权窗口绑定与在途急停。内嵌副本相对上游的本地补丁记录在 `kernel/UPSTREAM.md`，并通过 `engines.dsh = 0.3.0-rc.2` 锁定兼容的宿主版本。
+- **内核层（`kernel/`）**：内嵌 MIT 许可的官方 `dsh-computer-use` / `dsh-cua` / `dsh-cua-windows`（`0.3.0-rc.3`，含预编译 `dsh-cua-windows.exe` 与 `zod` 纯 ESM 运行时），并叠加内核级增益：`beforeDispatch` 守卫、`afterDispatch` 稀疏 UIA 树自动融合 OCR、授权卡主观意见透传、应用授权窗口绑定与在途急停。内嵌副本相对上游的本地补丁记录在 `kernel/UPSTREAM.md`，内核为 **0.3.0-rc.3**，同时在 `engines.dsh` 中声明兼容 **0.3.0-rc.2 || 0.3.0-rc.3** 两个宿主：在 rc.2 宿主上由增益层 `src/host-compat.js` 自动补偿 `userQuestions.ask({ timeoutMs })` 审批超时（自动撤回授权卡并返回 `ASK_TIMED_OUT`），rc.3 宿主直接使用原生实现。
 - **宿主复用层（`cordis.patch.yml`）**：直接复用 DSH 宿主内置的 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、授权轻提示、会话侧栏图标）、`frame-forwarding`（60fps GPU 零拷贝投屏传输层）、`app-cast`（实时投屏与右侧栏停靠）和 `cua-animations`（Direct3D12 逐窗高亮与点击落点波纹），**绝不重复造轮子**。`ui-cua` 由宿主 web-app 提供，御屏不再声明也不覆盖。`frame-forwarding` / `app-cast` / `cua-animations` 由御屏自有行 id 唯一挂载，宿主同名行用 `disabled: true` 覆盖关闭，因此不会产生第二个同模块实例，也不会被 DSH 卸载校验当成“别的配置仍在使用本组合包”；卸载后宿主行自动恢复。
 - **纯增益扩展层（`src/` + `worker/bin/`）**：
   - `guard.js`：只读观察模式（`READ_ONLY_MODE`）+ 全局 `Esc`/面板停止（中止在途调用并短暂拦截排队操作 `HALTED_BY_USER`，1.5 秒后自动失效，不设持久锁定）+ 高危操作弹窗确认卡（含自定义意见回传、held modifier 跨请求识别与请求级真实应用身份）；多会话各自保存目标与 turn，避免一个会话结束让另一个会话提前收尾；
@@ -141,13 +175,14 @@ dsh-native-uia/
 │   ├── audit.js              # 本地脱敏操作审计日志（受限 JSONL）
 │   ├── redaction.js          # 密码、令牌等敏感文本/键脱敏
 │   ├── state.js              # 运行时状态 Store（偏好由 index.js 持久化为 settings.json）
+│   ├── host-compat.js        # rc.2 宿主兼容层：按宿主版本/能力自动补齐 userQuestions.ask({ timeoutMs }) 审批超时
 │   ├── session-registry.js   # 会话簿记单一事实来源：目标 / 活跃 turn 与 agent / 当前会话 / UIA 快照缓存（8 窗、64 agent 上限）
 │   ├── themes.js             # 氛围光配色与胶囊样式表
 │   ├── activity-window.js    # 桌面指示层租约、心跳、平滑滞留与动态重绘
 │   ├── dashboard.js          # 127.0.0.1:3099 回环接口（summary/state/action）；来源/令牌校验与端口重试
 │   ├── doctor.js             # 无副作用的环境/能力自检
 │   └── worker-client.js      # indicator-server.ps1 stdio JSON-RPC 客户端
-├── kernel/                   # 内置官方 MIT 0.3.0-rc.2 最小运行时（无冗余死文件）
+├── kernel/                   # 内置官方 MIT 0.3.0-rc.3 最小运行时（无冗余死文件）
 │   ├── UPSTREAM.md           # 上游来源、本地补丁与已裁减副本说明
 │   ├── computer-use/         # ComputerUseRegistry
 │   ├── cua/                  # 调度、授权与 PTC 桥接（含 beforeDispatch、OCR 融合、急停与窗口读取授权）
@@ -164,6 +199,8 @@ dsh-native-uia/
 ├── scripts/
 │   ├── verify.mjs            # 静态解析、洁净度、兼容声明、契约与 Dashboard 安全闸门
 │   ├── regression-guard.mjs  # 守卫、OCR 工具授权、视觉工具、笔记/配方治理与守护进程回归
+│   ├── host-compat.test.mjs  # rc.2/rc.3 宿主兼容层与审批超时补偿回归
+│   ├── window-grant.test.mjs # 窗口 id 登记回归（OCR/标注授权只认实际返回过的窗口）
 │   ├── check-lease.mjs       # 指示层租约 / 心跳 / settle() / resume() / 配置透传回归
 │   ├── smoke-kernel.mjs      # 原生二进制与守护进程冒烟
 │   ├── test-real-machine.mjs # 实机全链路验收（真窗 WGC + 内存 OCR + 真画框 SoM + 指示层）
@@ -184,6 +221,8 @@ npm run test:lease      # 指示层租约 / 心跳 / settle() / resume() / 独�
 npm run test:install    # 安装/卸载回归：共享行不得触发 bundle-in-use，install.mjs 往返
 npm run smoke:kernel    # dsh-cua-windows.exe / wgc.exe / ocr.exe / indicator-server.ps1 冒烟
 npm run test:live       # 实机全链路测试（真窗 WGC + 内存直传 OCR + 真画框 SoM + Dashboard + 指示层）
+node scripts/host-compat.test.mjs    # rc.2/rc.3 宿主兼容层与审批超时补偿行为测试
+node scripts/window-grant.test.mjs   # getState/listWindows 观察到的窗口 id 登记（OCR/标注授权前提）
 node scripts/image-return.test.mjs   # 多模态图片回传行为测试
 node scripts/hash-wait.test.mjs      # 原生哈希快速路径与旧助手回退行为测试
 node benchmark/ab-v0104.mjs benchmark/results/v0104-after.json   # 性能/准确性/稳定性基准（真实窗口 + 真实助手）

@@ -4,7 +4,7 @@
  * Every entry point is fire-and-forget: an unavailable overlay must never break desktop automation.
  */
 
-export const PALETTE = {
+const PALETTE = {
   ringFrom: '#2A2E34',
   ringTo: '#000000',
   pillBg: '#0B0D10',

@@ -39,10 +39,10 @@ export class AuditLog {
           try {
             const entry = JSON.parse(line);
             if (entry && typeof entry === 'object') this.entries.push(entry);
-          } catch { }
+          } catch { /* 审计文件不可读时按空历史处理，审计不能反过来让插件加载失败 */ }
         }
       }
-    } catch { }
+    } catch { /* 审计文件不可读时按空历史处理，审计不能反过来让插件加载失败 */ }
   }
 
   record({ agentId = '', method = '', params = null, application = null, windowId = null, decision = 'allowed', code = null, detail = null } = {}) {

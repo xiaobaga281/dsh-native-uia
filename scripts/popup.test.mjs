@@ -45,7 +45,7 @@ const hook = registerHooks({
 
 const mod = await import('../src/toolkit/popup-tools.js');
 const {
-  popupOcrRows, findPopupTarget, choosePanelPopup, formatPopupWindowLine, registerPopupTools,
+  popupOcrRows, choosePanelPopup, formatPopupWindowLine, registerPopupTools,
   popupPayload, popupFailure, clickEffect, POPUP_ERROR_HINTS,
 } = mod;
 
@@ -150,14 +150,23 @@ await test('结构：computer_popup 注册、平台禁用开关与危险动作�
   assert(!msgBranch.slice(msgIdx).includes('SetCursorPos') && !msgBranch.slice(msgIdx).includes('mouse_event'), 'message-mode click must never touch the system cursor/buttons');
 });
 
-await test('纯函数：findPopupTarget 拒绝非数字/锚点/不在列表中的句柄', async () => {
-  assert.equal(findPopupTarget(LISTING, 'abc', '854186').ok, false);
-  assert.equal(findPopupTarget(LISTING, '854186', '854186').ok, false);
-  assert.equal(findPopupTarget(LISTING, '999', '854186').ok, false);
-  assert.equal(findPopupTarget(LISTING, '', '854186').ok, false);
-  const ok = findPopupTarget(LISTING, '5310158', '854186');
+await test('纯函数：choosePanelPopup 拒绝锚点主窗口，未知句柄返回可操作错误', async () => {
+  // The anchor is the app's own main window. Returning it as a "popup" would let a caller
+  // capture or click the whole authorized application through the popup tool.
+  const anchorAsPopup = choosePanelPopup(LISTING.windows, '854186', '854186');
+  assert.equal(anchorAsPopup.ok, false);
+  assert.match(anchorAsPopup.error, /锚点主窗口/);
+
+  for (const missing of ['999', 'abc', '']) {
+    const result = choosePanelPopup(LISTING.windows, missing, '854186');
+    assert.equal(result.ok, false, `unknown id ${JSON.stringify(missing)} must not resolve`);
+    assert.match(result.error, /当前不可见|不属于已授权应用/);
+  }
+
+  const ok = choosePanelPopup(LISTING.windows, '5310158', '854186');
   assert.equal(ok.ok, true);
   assert.equal(ok.popup.class, 'Qt51514QWindowToolSaveBits');
+  assert.equal(ok.redirected, false);
 });
 
 await test('纯函数：popupOcrRows 将 OCR 图像坐标换算到客户区像素并保留 rel', async () => {
@@ -177,8 +186,11 @@ await test('纯函数：choosePanelPopup 在悬停提示与主弹窗并存时自
   const fromPanel = choosePanelPopup(LISTING.windows, '5310158', '854186');
   assert.equal(fromPanel.popup.hwnd, '5310158');
   assert.equal(fromPanel.redirected, false);
-  // Anchor itself (same area) never becomes a popup target.
-  assert.equal(choosePanelPopup(LISTING.windows, '854186', '854186').ok, true);
+  // Anchor itself never becomes a popup target: it is the app's main window, and this tool
+  // must not capture or click it.
+  const anchorAsPopup = choosePanelPopup(LISTING.windows, '854186', '854186');
+  assert.equal(anchorAsPopup.ok, false);
+  assert.match(anchorAsPopup.error, /锚点主窗口/);
   assert.equal(choosePanelPopup(LISTING.windows, '999', '854186').ok, false);
   // Only the small tooltip is present -> stay on the requested tooltip rather than guessing.
   const onlyTooltip = choosePanelPopup([LISTING.windows[1], LISTING.windows[2]], '3804040', '854186');

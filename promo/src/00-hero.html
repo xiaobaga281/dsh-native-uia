@@ -2,217 +2,59 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>御屏 · 00 Hero (v0.10.4)</title>
+  <title>御屏 · 00 Hero (v0.10.5)</title>
   <link rel="stylesheet" href="poster.css">
-  <style>
-    .hero-left { position: absolute; left: 120px; top: 158px; width: 630px; z-index: 12; }
-    .hero-left .display { font-size: 168px; margin-top: 16px; letter-spacing: -0.025em; }
-    .hero-left .lede { font-size: 28px; line-height: 1.52; margin: 22px 0 0; width: 600px; color: rgba(235, 241, 248, 0.84); }
-    .hero-left .tagrow { margin-top: 26px; }
-
-    .hero-right { position: absolute; left: 778px; top: 152px; width: 702px; height: 454px; z-index: 9; }
-    .hero-right .screen { position: absolute; inset: 0; }
-    .hero-right .screen .ui {
-      position: absolute; left: 12px; right: 12px; top: 56px; bottom: 12px;
-      display: grid; grid-template-columns: 164px 1fr; z-index: 2;
-    }
-    .hero-right .ui .side {
-      border-right: 1px solid rgba(214, 222, 233, 0.08);
-      padding: 18px 16px;
-      display: flex; flex-direction: column; gap: 11px;
-    }
-    .hero-right .ui .nav-item {
-      height: 26px; border-radius: 7px;
-      background: rgba(214, 222, 233, 0.045);
-      border: 1px solid rgba(214, 222, 233, 0.06);
-      display: flex; align-items: center; padding: 0 10px;
-      font-family: var(--mono); font-size: 10px; color: rgba(214, 222, 233, 0.42);
-    }
-    .hero-right .ui .nav-item.active {
-      background: rgba(84, 236, 231, 0.09);
-      border-color: rgba(84, 236, 231, 0.28);
-      color: #A8FAF6;
-    }
-    .hero-right .ui .main { padding: 20px 26px; position: relative; }
-    .hero-right .ui .top-status {
-      display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 18px;
-    }
-    .hero-right .ui .searchbox {
-      width: 248px; height: 34px; border-radius: 8px;
-      background: rgba(255, 255, 255, 0.04);
-      border: 1px solid rgba(214, 222, 233, 0.14);
-      display: flex; align-items: center; padding: 0 12px;
-      font-size: 12px; color: rgba(220, 228, 238, 0.60);
-    }
-    .hero-right .ui .cards {
-      display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px;
-      margin-top: 12px;
-    }
-    .hero-right .ui .mockcard {
-      height: 86px; border-radius: 10px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(214, 222, 233, 0.09);
-      padding: 12px 14px;
-      display: flex; flex-direction: column; justify-content: space-between;
-    }
-    .hero-right .ui .mockcard span {
-      display: block; height: 7px; border-radius: 3px;
-      background: rgba(214, 222, 233, 0.13);
-    }
-    .hero-right .ui .mockcard span.w60 { width: 60%; }
-    .hero-right .ui .mockcard span.w40 { width: 42%; background: rgba(214, 222, 233, 0.08); }
-    .hero-right .ui .actionbtn {
-      position: absolute; right: 26px; bottom: 26px;
-      height: 36px; padding: 0 18px; border-radius: 9px;
-      background: linear-gradient(135deg, rgba(84, 236, 231, 0.22), rgba(101, 142, 255, 0.22));
-      border: 1px solid rgba(84, 236, 231, 0.45);
-      display: flex; align-items: center;
-      font-size: 13px; font-weight: 500; color: #E4FFFE;
-    }
-
-    /* Set-of-Mark overlays inside the hero screen */
-    .som-box {
-      position: absolute;
-      border: 1.5px solid var(--cyan);
-      border-radius: 9px;
-      box-shadow: 0 0 14px rgba(84, 236, 231, 0.22);
-      pointer-events: none;
-    }
-    .som-box.amber {
-      border-color: var(--amber);
-      box-shadow: 0 0 14px rgba(245, 184, 65, 0.20);
-    }
-    .som-tag {
-      position: absolute; top: -11px; left: -2px;
-      font-family: var(--mono); font-size: 10px; font-weight: 700;
-      padding: 1px 6px; border-radius: 4px;
-      background: var(--cyan); color: #05080C;
-    }
-    .som-box.amber .som-tag { background: var(--amber); }
-
-    .som-1 { left: 22px; top: 16px; width: 256px; height: 42px; }
-    .som-2 { left: 22px; top: 76px; width: 230px; height: 94px; }
-    .som-3 { right: 22px; bottom: 22px; width: 120px; height: 44px; }
-
-    .gpu-badge {
-      position: absolute; right: 24px; top: 12px; z-index: 6;
-    }
-    .hero-capsule { position: absolute; left: 152px; top: 156px; z-index: 12; --u: 2.35; }
-    .hero-caption {
-      position: absolute; left: 152px; top: 274px; z-index: 13;
-      display: flex; align-items: center; gap: 10px;
-      font-family: var(--mono); font-size: 11px; letter-spacing: 0.06em;
-      color: rgba(214, 222, 233, 0.56);
-      background: rgba(6, 8, 12, 0.72);
-      padding: 4px 10px; border-radius: 6px;
-      border: 1px solid rgba(214, 222, 233, 0.14);
-    }
-    .hero-caption b { font-weight: 500; color: #A6FAF6; }
-
-    .strip {
-      position: absolute; left: 120px; right: 120px; top: 648px; z-index: 12;
-      display: grid; grid-template-columns: repeat(3, 1fr); gap: 44px;
-    }
-    .strip .item { border-top: 1px solid rgba(214, 222, 233, 0.18); padding-top: 14px; }
-    .strip .n { font-family: var(--mono); font-size: 11px; letter-spacing: 0.14em; color: rgba(84, 236, 231, 0.74); }
-    .strip b { display: block; font-family: var(--serif); font-size: 24px; font-weight: 700; color: rgba(243, 246, 250, 0.94); margin-top: 7px; }
-    .strip em { display: block; font-family: var(--sans); font-style: normal; font-size: 13px; line-height: 1.55; color: rgba(214, 222, 233, 0.54); margin-top: 5px; }
-  </style>
+  <link rel="stylesheet" href="pill.css">
 </head>
 <body>
   <div class="poster wide">
-    <div class="bg obsidian"></div>
-    <div class="veil cover"></div>
-    <div class="grain"></div>
-    <div class="scan"></div>
 
-    <div class="topbar">
-      <span class="brandline">
-        <img class="iconmark" src="../../icon.svg" alt="">
-        <b class="pkg">dsh-native-uia</b>
-        <span class="slash">/</span>
-        <span class="kicker">WINDOWS COMPUTER USE</span>
+    <div class="masthead">
+      <span class="brand">
+        <b>御屏</b>
+        <span class="sep">/</span>
+        <span>DSH-NATIVE-UIA</span>
       </span>
-      <span class="page">0.10.4 / HERO</span>
+      <span class="page">00 · v0.10.5</span>
     </div>
-    <div class="rule"></div>
+    <div class="masthead-rule"></div>
 
-    <div class="hero-left">
-      <div class="eyebrow">WINDOWS 10 / 11 · DEEPSEEK HARNESS</div>
-      <h1 class="display h1">御屏</h1>
-      <p class="lede">官方内核纯增益，让 Windows 操控<br>更清晰、更可控、更有记忆。</p>
-      <div class="tagrow">
-        <span class="tag accent">内置官方内核</span>
-        <span class="tag">WinRT OCR &amp; SoM</span>
-        <span class="tag">高危确认卡</span>
-        <span class="tag">跨会话配方库</span>
-      </div>
+    <div class="wide-left">
+      <div class="kicker">WINDOWS COMPUTER USE · PURE GAIN</div>
+      <h1 class="display">看得见的操控<br>拦得住的危险</h1>
+      <p class="deck">
+        内嵌同一份官方 MIT 内核，<b>不重复实现任何一层</b>。
+        稀疏控件树自动融合抓帧与本地 OCR，高危动作先过确认卡。
+      </p>
     </div>
 
-    <div class="hero-right">
-      <div class="screen">
-        <div class="ring blur"></div>
-        <div class="ring"></div>
-        <div class="surface">
-          <span class="dot"></span>
-          <div class="pill-badge gpu-badge"><i></i>60FPS GPU CAST · D3D12</div>
-          <div class="ui">
-            <div class="side">
-              <div class="nav-item active">桌面概览</div>
-              <div class="nav-item">窗口列表</div>
-              <div class="nav-item">应用笔记</div>
-              <div class="nav-item">配方模板</div>
-            </div>
-            <div class="main">
-              <div class="top-status">
-                <div class="searchbox">筛选控件 / OCR 文本…</div>
-              </div>
-              <div class="cards">
-                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
-                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
-                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
-                <div class="mockcard"><span class="w60"></span><span class="w40"></span></div>
-              </div>
-              <div class="actionbtn">确认执行</div>
-              <div class="som-box som-1"><span class="som-tag">#1 OCR</span></div>
-              <div class="som-box amber som-2"><span class="som-tag">#2 UIA</span></div>
-              <div class="som-box som-3"><span class="som-tag">#3 点击</span></div>
-            </div>
-          </div>
+    <div class="wide-art">
+      <div class="pill-stage">
+        <div class="capsule">
+          <span class="mist"></span><span class="mist near"></span>
+          <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
+          <span class="brand">DSH</span><span class="state">正在操控电脑</span>
+        </div>
+        <div class="pill-caption">
+          172 × 44 DIP · 圆角 22<br>
+          <b>WDA_EXCLUDEFROMCAPTURE</b>
         </div>
       </div>
-
-      <div class="capsule hero-capsule">
-        <span class="mist"></span><span class="mist near"></span>
-        <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
-        <span class="brand">DSH</span><span class="state">正在操控电脑</span>
-      </div>
-      <div class="hero-caption"><b>172 × 44 DIP</b> · WDA_EXCLUDEFROMCAPTURE</div>
     </div>
 
-    <div class="strip">
-      <div class="item">
-        <div class="n">01 / PURE GAIN KERNEL</div>
-        <b>内置内核 · 零重复</b>
-        <em>内嵌官方 0.3.0-rc.2 内核；直接复用宿主 60fps 实时投屏与 D3D12 动效</em>
-      </div>
-      <div class="item">
-        <div class="n">02 / AUTO OCR + SOM</div>
-        <b>自绘界面看得清</b>
-        <em>稀疏 UIA 控件树自动融合 WGC + WinRT 内存直传 OCR，支持 #1..#N 真画框标注</em>
-      </div>
-      <div class="item">
-        <div class="n">03 / GUARD + MEMORY</div>
-        <b>高危必拦 · 经验常驻</b>
-        <em>高危确认卡支持自定义意见原文回传；跨会话笔记与 {{param}} 配方一键复用</em>
+    <div class="wide-band">
+      <div class="thesis-line">少一层实现，就少一处不确定。</div>
+      <div class="evidence">
+        <div class="v">8 / 2</div>
+        <div class="k">增 益 工 具 · 会 话 控 制</div>
       </div>
     </div>
 
     <div class="footer">
-      <div><b>dsh-native-uia</b><span class="ver">v0.10.4 / MIT</span></div>
-      <div class="r">PURE SUPERSET · ZERO DUPLICATION</div>
+      <div class="left"><b>御屏</b><span class="ver">v0.10.5</span> · MIT</div>
+      <div class="right">PURE SUPERSET · ZERO DUPLICATION</div>
     </div>
+
   </div>
 </body>
 </html>

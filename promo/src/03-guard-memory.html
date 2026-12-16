@@ -2,291 +2,90 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>御屏 · 03 Guard &amp; Memory (v0.10.4)</title>
+  <title>御屏 · 03 Guard &amp; Memory (v0.10.5)</title>
   <link rel="stylesheet" href="poster.css">
-  <style>
-    .head { position: absolute; left: 120px; right: 120px; top: 150px; z-index: 12; }
-    .head .display { margin-top: 18px; font-size: 86px; }
-    .head .lede { font-size: 27px; line-height: 1.5; margin: 18px 0 0; max-width: 1180px; color: rgba(226, 234, 244, 0.80); }
-
-    .top-grid {
-      position: absolute; left: 120px; right: 120px; top: 410px; height: 470px; z-index: 10;
-      display: grid; grid-template-columns: 500px 1fr; gap: 36px;
-    }
-    .bot-grid {
-      position: absolute; left: 120px; right: 120px; top: 916px; height: 530px; z-index: 10;
-      display: grid; grid-template-columns: 580px 1fr; gap: 36px;
-    }
-
-    .card {
-      padding: 28px 30px;
-      background: linear-gradient(180deg, rgba(16, 20, 27, 0.88), rgba(9, 11, 16, 0.94));
-      border: 1px solid rgba(214, 222, 233, 0.15);
-      border-radius: 20px;
-      box-shadow: 0 26px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07);
-      display: flex; flex-direction: column;
-    }
-    .ck { font-family: var(--mono); font-size: 12px; letter-spacing: 0.14em; color: rgba(84, 236, 231, 0.82); margin-bottom: 8px; }
-    .ck.red { color: #FF7E80; }
-    .ct { font-family: var(--serif); font-size: 27px; font-weight: 700; color: #F5F8FC; margin-bottom: 18px; }
-
-    /* Guard layers */
-    .gate-list { display: flex; flex-direction: column; gap: 14px; }
-    .gate-item {
-      padding: 15px 18px; border-radius: 13px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(214, 222, 233, 0.11);
-    }
-    .gate-item.danger { border-color: rgba(255, 91, 93, 0.36); background: rgba(255, 91, 93, 0.06); }
-    .gate-item.cyan { border-color: rgba(84, 236, 231, 0.30); background: rgba(84, 236, 231, 0.05); }
-    .gate-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-    .gate-top b { font-size: 16px; color: #F2F6FA; }
-    .gate-top code { font-family: var(--mono); font-size: 11px; color: rgba(214, 222, 233, 0.54); }
-    .gate-item p { margin: 0; font-size: 13.5px; line-height: 1.55; color: rgba(214, 222, 233, 0.64); }
-
-    /* High-risk confirmation card mockup */
-    .askcard {
-      background: #14171D;
-      border: 1px solid rgba(214, 222, 233, 0.16);
-      border-radius: 16px; padding: 22px 24px;
-      flex: 1; display: flex; flex-direction: column;
-    }
-    .ask-q { font-size: 17px; font-weight: 600; color: #F4F7FB; margin-bottom: 6px; }
-    .ask-sub { font-size: 13px; color: rgba(214, 222, 233, 0.56); margin-bottom: 16px; }
-    .ask-opt {
-      height: 44px; border-radius: 10px; padding: 0 14px; margin-bottom: 9px;
-      display: flex; align-items: center; gap: 12px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(214, 222, 233, 0.10);
-      font-size: 14px; color: rgba(235, 241, 248, 0.88);
-    }
-    .ask-opt.sel {
-      background: rgba(255, 255, 255, 0.07);
-      border-color: rgba(214, 222, 233, 0.30);
-    }
-    .ask-num {
-      width: 22px; height: 22px; border-radius: 6px;
-      background: rgba(255, 255, 255, 0.08);
-      display: flex; align-items: center; justify-content: center;
-      font-family: var(--mono); font-size: 12px; color: rgba(235, 241, 248, 0.8);
-    }
-    .ask-chip {
-      margin-left: auto; font-family: var(--mono); font-size: 11px;
-      padding: 3px 9px; border-radius: 999px;
-      background: rgba(84, 236, 231, 0.10); color: #9EF8F4;
-      border: 1px solid rgba(84, 236, 231, 0.28);
-    }
-    .ask-custom {
-      margin-top: 4px; height: 48px; border-radius: 10px; padding: 0 14px;
-      display: flex; align-items: center; justify-content: space-between;
-      background: rgba(84, 236, 231, 0.08);
-      border: 1.5px solid rgba(84, 236, 231, 0.56);
-      font-size: 14px; color: #E4FFFE;
-    }
-    .ask-custom b { font-family: var(--mono); font-size: 11px; color: #05080C; background: var(--cyan); padding: 3px 9px; border-radius: 999px; }
-
-    /* Bottom Left: AppNotes */
-    .note-app {
-      padding: 15px 18px; border-radius: 13px; margin-bottom: 14px;
-      background: rgba(255, 255, 255, 0.03);
-      border: 1px solid rgba(214, 222, 233, 0.11);
-    }
-    .note-app:last-of-type { margin-bottom: 0; }
-    .note-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .note-hdr b { font-family: var(--mono); font-size: 15px; color: #F2F6FA; }
-    .note-hdr span { font-family: var(--mono); font-size: 11px; color: rgba(84, 236, 231, 0.78); }
-    .note-line { font-size: 13.5px; line-height: 1.65; color: rgba(214, 222, 233, 0.72); }
-    .note-foot {
-      margin-top: auto; padding-top: 14px;
-      font-family: var(--mono); font-size: 12px; color: rgba(214, 222, 233, 0.48);
-      border-top: 1px solid rgba(214, 222, 233, 0.10);
-    }
-
-    /* Bottom Right: Component Row Recipe Panel */
-    .rowpanel {
-      background: #101319;
-      border: 1px solid rgba(214, 222, 233, 0.16);
-      border-radius: 15px; padding: 20px 22px;
-      flex: 1; display: flex; flex-direction: column;
-    }
-    .rp-head {
-      display: flex; align-items: center; justify-content: space-between;
-      padding-bottom: 14px; border-bottom: 1px solid rgba(214, 222, 233, 0.10);
-      margin-bottom: 16px;
-    }
-    .rp-head b { font-family: var(--mono); font-size: 13px; color: #DCE5F0; }
-    .rp-btns { display: flex; gap: 8px; }
-    .rp-btn {
-      font-family: var(--mono); font-size: 11px; padding: 5px 11px; border-radius: 7px;
-      background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(214, 222, 233, 0.16);
-      color: rgba(232, 240, 248, 0.84);
-    }
-    .rp-btn.pri { background: rgba(84, 236, 231, 0.14); border-color: rgba(84, 236, 231, 0.36); color: #B4FBF7; }
-
-    .rcard {
-      background: rgba(255, 255, 255, 0.025);
-      border: 1px solid rgba(214, 222, 233, 0.11);
-      border-radius: 12px; padding: 16px 18px;
-      flex: 1; display: flex; flex-direction: column;
-    }
-    .rcard-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
-    .rcard-top b { font-size: 16px; color: #F5F8FC; }
-    .rcard-top span { font-family: var(--mono); font-size: 11px; color: rgba(214, 222, 233, 0.48); }
-    .param-row { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
-    .param-tag {
-      font-family: var(--mono); font-size: 12px; padding: 3px 10px; border-radius: 999px;
-      background: rgba(84, 236, 231, 0.11); border: 1px solid rgba(84, 236, 231, 0.34);
-      color: #A7FAF6;
-    }
-    .rcode {
-      background: rgba(5, 7, 10, 0.85);
-      border: 1px solid rgba(214, 222, 233, 0.10);
-      border-radius: 9px; padding: 13px 15px;
-      font-family: var(--mono); font-size: 12.5px; line-height: 1.68;
-      color: rgba(214, 222, 233, 0.80);
-    }
-    .rcode .p { color: var(--cyan); font-weight: 600; }
-    .rcard-foot {
-      margin-top: auto; padding-top: 12px;
-      display: flex; justify-content: space-between;
-      font-family: var(--mono); font-size: 11.5px; color: rgba(214, 222, 233, 0.50);
-    }
-  </style>
+  <link rel="stylesheet" href="pill.css">
 </head>
 <body>
-  <div class="poster square">
-    <div class="bg obsidian-flip"></div>
-    <div class="veil diagram"></div>
-    <div class="grain"></div>
-    <div class="scan"></div>
+  <div class="poster wide">
 
-    <div class="topbar">
-      <span class="brandline">
-        <img class="iconmark" src="../../icon.svg" alt="">
-        <b class="pkg">dsh-native-uia</b>
-        <span class="slash">/</span>
-        <span class="kicker">GUARD &amp; MEMORY 02</span>
+    <div class="masthead">
+      <span class="brand">
+        <b>御屏</b>
+        <span class="sep">/</span>
+        <span>DSH-NATIVE-UIA</span>
       </span>
-      <span class="page">03 — 04</span>
+      <span class="page">03 / 04 · v0.10.5</span>
     </div>
-    <div class="rule"></div>
+    <div class="masthead-rule"></div>
 
-    <div class="head">
-      <div class="eyebrow">BEFORE-DISPATCH GUARD + CROSS-SESSION KNOWLEDGE</div>
-      <h2 class="display h2">高危必拦，经验常驻</h2>
-      <p class="lede">所有内核分发经由单一守卫咽喉点拦截确认；跨会话积累的应用脾性与 {{param}} 配方在组件行面板开箱即用。</p>
+    <div class="wide-left">
+      <div class="kicker">CONFIRM ON RISK · MEMORY</div>
+      <h1 class="display">危险先停下来<br>经验留得下来</h1>
+      <p class="deck">
+        关机、锁屏、不可逆删除与自定义敏感词，一律先问一次。
+        每次成功操作可沉淀成<b>跨会话笔记与参数化配方</b>。
+      </p>
     </div>
 
-    <div class="top-grid">
-      <div class="card">
-        <div class="ck red">01 / BEFORE-DISPATCH GATE</div>
-        <div class="ct">三层内核分发守卫</div>
-        <div class="gate-list">
-          <div class="gate-item">
-            <div class="gate-top"><b>只读观察模式</b><code>READ_ONLY_MODE</code></div>
-            <p>仅放行 getState / screenshot / listWindows / listApps，全部写操作直接拒止。</p>
-          </div>
-          <div class="gate-item danger">
-            <div class="gate-top"><b>Esc 持久急停闩锁</b><code>HALTED_BY_USER</code></div>
-            <p>40ms 全局键态轮询捕获 Esc 后立即中止在途动作并锁定，直到用户点击“恢复操控”。</p>
-          </div>
-          <div class="gate-item cyan">
-            <div class="gate-top"><b>高危策略分类识别</b><code>POLICY.classify()</code></div>
-            <p>自动识别 Alt+F4、Shift+Del、Shell 启动、关机命令及格式化等敏感键鼠序列。</p>
-          </div>
+    <div class="wide-art">
+      <div class="ui-lines">
+        <div class="ui-row">
+          <div class="who">AGENT</div>
+          <div class="say">需要重启这台机器，准备执行 shutdown。</div>
         </div>
-      </div>
-
-      <div class="card">
-        <div class="ck">02 / CONFIRM-ON-RISK + FEEDBACK PASSTHROUGH</div>
-        <div class="ct">高危确认卡 · 自定义意见直传模型</div>
-        <div class="askcard">
-          <div class="ask-q">御屏高危守卫拦截：即将执行快捷键 Alt+F4（关闭当前窗口）</div>
-          <div class="ask-sub">确认是否放行此动作；也可直接输入调整意见，模型将按你的指示重新规划。</div>
-          <div class="ask-opt">
-            <span class="ask-num">1</span>
-            <span>允许本次操作</span>
-          </div>
-          <div class="ask-opt sel">
-            <span class="ask-num">2</span>
-            <span>本会话允许此类操作</span>
-            <span class="ask-chip">按类别记忆 · 会话结束自动清空</span>
-          </div>
-          <div class="ask-opt">
-            <span class="ask-num">3</span>
-            <span>拒绝</span>
-          </div>
-          <div class="ask-custom">
-            <span>✎ 自定义答案：“别关窗口，改点左上角的返回箭头”</span>
-            <b>原文回传模型</b>
-          </div>
-          <div style="margin-top:auto;padding-top:12px;font-family:var(--mono);font-size:11.5px;color:rgba(214,222,233,0.44);">
-            若拒绝或无确认通道则直接拒止内核执行，确保绝不静默放行高危动作。
-          </div>
+        <div class="ui-row active">
+          <div class="who">御屏 · 高危确认</div>
+          <div class="say">该操作会影响整机。允许这一次，还是本会话都允许？</div>
+        </div>
+        <div class="ui-row">
+          <div class="who">用户</div>
+          <div class="say">只允许这次，顺便记下这个应用的操作步骤。</div>
         </div>
       </div>
     </div>
 
-    <div class="bot-grid">
-      <div class="card">
-        <div class="ck">03 / CROSS-SESSION APP NOTES</div>
-        <div class="ct">跨会话应用笔记 · computer_note</div>
-        <div class="note-app">
-          <div class="note-hdr"><b>WeChat.exe</b><span>AUTO-INJECTED</span></div>
-          <div class="note-line">• 搜索框需用 Ctrl+F 聚焦；Enter 直接发送消息，换行用 Ctrl+Enter。</div>
+    <div class="wide-band-grid">
+      <div class="grid-title">六 种 状 态</div>
+      <div class="wide-cols-3">
+        <div class="cell">
+          <div class="idx"><span class="dot ok"></span>01</div>
+          <h3>完整操控</h3>
+          <p>受守卫约束的正常执行。</p>
         </div>
-        <div class="note-app">
-          <div class="note-hdr"><b>Figma.exe</b><span>AUTO-INJECTED</span></div>
-          <div class="note-line">• 画布为自绘 Canvas，优先使用 computer_parse OCR 检索图层名称。</div>
+        <div class="cell">
+          <div class="idx"><span class="dot wait"></span>02</div>
+          <h3>只读观察</h3>
+          <p>任何输入动作都被拒绝。</p>
         </div>
-        <div class="note-app">
-          <div class="note-hdr"><b>Code.exe</b><span>AUTO-INJECTED</span></div>
-          <div class="note-line">• 切标签页或执行任务优先用 Ctrl+P / Ctrl+Shift+P，稳定快于鼠标点击。</div>
+        <div class="cell">
+          <div class="idx"><span class="dot stop"></span>03</div>
+          <h3>已急停</h3>
+          <p>按 Esc 中止在途调用，1.5 秒后自动解除。</p>
         </div>
-        <div class="note-foot">存储于 ~/.dsh/native-uia/notes/ · 新对话自动回注系统提示</div>
-      </div>
-
-      <div class="card">
-        <div class="ck">04 / PLUGINS.ROW.CONFIG · NATIVE-UIA PANEL</div>
-        <div class="ct">半自动参数化配方库 · computer_recipe</div>
-        <div class="rowpanel">
-          <div class="rp-head">
-            <b>详情页点击 native-uia 组件标题直接展开</b>
-            <div class="rp-btns">
-              <span class="rp-btn">在线编辑</span>
-              <span class="rp-btn pri">JSON 导出 / 导入</span>
-            </div>
-          </div>
-          <div class="rcard">
-            <div class="rcard-top">
-              <b>微信给指定联系人发消息（模板复用）</b>
-              <span>~/.dsh/native-uia/recipes/</span>
-            </div>
-            <div class="param-row">
-              <span class="param-tag">{{contact}}</span>
-              <span class="param-tag">{{message}}</span>
-              <span style="font-size:12px;color:rgba(214,222,233,0.48)">自动提取双花括号占位符</span>
-            </div>
-            <div class="rcode">
-              <div>await cua.pressKey(['Control', 'f']);</div>
-              <div>await cua.typeText(<span class="p">'{{contact}}'</span>);</div>
-              <div>await cua.pressKey(['Enter']);</div>
-              <div>await cua.paste(<span class="p">'{{message}}'</span>);</div>
-              <div>await cua.pressKey(['Enter']);</div>
-            </div>
-            <div class="rcard-foot">
-              <span>支持 cua_run_code 复合脚本复用</span>
-              <span>支持单条删除 / 笔记逐行管理</span>
-            </div>
-          </div>
+        <div class="cell">
+          <div class="idx"><span class="dot wait"></span>04</div>
+          <h3>等待授权</h3>
+          <p>应用首次操作需用户同意。</p>
+        </div>
+        <div class="cell">
+          <div class="idx"><span class="dot stop"></span>05</div>
+          <h3>已拒绝</h3>
+          <p>会话内不再询问该应用。</p>
+        </div>
+        <div class="cell">
+          <div class="idx"><span class="dot ok"></span>06</div>
+          <h3>已留档</h3>
+          <p>操作写入脱敏审计日志。</p>
         </div>
       </div>
     </div>
 
     <div class="footer">
-      <div><b>dsh-native-uia</b><span class="ver">v0.10.4 / MIT</span></div>
-      <div class="r">BEFORE-DISPATCH · NOTES · RECIPES</div>
+      <div class="left"><b>御屏</b><span class="ver">v0.10.5</span> · MIT</div>
+      <div class="right">GUARD · NOTES · RECIPES</div>
     </div>
+
   </div>
 </body>
 </html>

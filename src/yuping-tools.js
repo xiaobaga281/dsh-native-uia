@@ -77,7 +77,7 @@ export function registerYupingTools(ctx, {
   audit,
 }) {
   const captureDir = join(dataDir || tmpdir(), 'captures');
-  try { mkdirSync(captureDir, { recursive: true }); } catch { }
+  try { mkdirSync(captureDir, { recursive: true }); } catch { /* 并发创建已存在；后续写入会暴露真实错误 */ }
   pruneCaptures(captureDir);
   pruneScreenCaptures(captureDir);
   prunePopupCaptures(captureDir);
@@ -107,7 +107,7 @@ export function registerYupingTools(ctx, {
 
   return () => {
     for (const off of disposers.splice(0)) {
-      try { off(); } catch { }
+      try { off(); } catch { /* 重复注销或已销毁；不影响关闭流程 */ }
     }
   };
 }

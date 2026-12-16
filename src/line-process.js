@@ -108,9 +108,9 @@ export class LineProcess {
     this.buffer = '';
     if (proc === null) return null;
     if (endStdin) {
-      try { proc.stdin?.end(); } catch { }
+      try { proc.stdin?.end(); } catch { /* 子进程可能已退出；关闭流程继续 */ }
     }
-    try { proc.kill(signal); } catch { }
+    try { proc.kill(signal); } catch { /* 进程可能已自行退出；视为已终止 */ }
     return proc;
   }
 

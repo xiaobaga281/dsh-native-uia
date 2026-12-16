@@ -21,7 +21,7 @@ function sanitizeNote(text) {
 export class AppNotes {
   constructor(dataDir) {
     this.dir = join(dataDir, 'notes');
-    try { mkdirSync(this.dir, { recursive: true }); } catch { }
+    try { mkdirSync(this.dir, { recursive: true }); } catch { /* 并发创建已存在；后续写入会暴露真实错误 */ }
   }
 
   #file(slug) {
@@ -34,7 +34,7 @@ export class AppNotes {
     try {
       const parsed = JSON.parse(readFileSync(f, 'utf8'));
       if (parsed && Array.isArray(parsed.notes)) return parsed;
-    } catch { }
+    } catch { /* 损坏或被并发截断的文件按“无笔记”处理，下一次 save 会整体重写 */ }
     return null;
   }
 
@@ -67,7 +67,7 @@ export class AppNotes {
     const prev = this.#read(slug);
     if (!prev) return { ok: true, app: String(app).trim(), count: 0 };
     if (oneBasedIndex === undefined || oneBasedIndex === null) {
-      try { unlinkSync(this.#file(slug)); } catch { }
+      try { unlinkSync(this.#file(slug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
       return { ok: true, app: prev.app, count: 0 };
     }
     const idx = Number(oneBasedIndex) - 1;
@@ -76,7 +76,7 @@ export class AppNotes {
     }
     prev.notes.splice(idx, 1);
     if (prev.notes.length === 0) {
-      try { unlinkSync(this.#file(slug)); } catch { }
+      try { unlinkSync(this.#file(slug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
       return { ok: true, app: prev.app, count: 0 };
     }
     prev.updatedAt = Date.now();

@@ -14,9 +14,9 @@ import { textMatchScore } from '../vision-format.js';
 export const STR = { type: 'string' };
 export const INT = { type: 'integer' };
 
-export const CAPTURE_KEEP = 24;
-export const SCREEN_KEEP = 12;
-export const POPUP_KEEP = 12;
+const CAPTURE_KEEP = 24;
+const SCREEN_KEEP = 12;
+const POPUP_KEEP = 12;
 
 export function text(value) {
   return [{ type: 'text', text: String(value) }];
@@ -35,7 +35,7 @@ export function pruneCaptures(dir, keep = CAPTURE_KEEP) {
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
     let removed = 0;
     for (const entry of entries.slice(Math.max(1, Number(keep) || CAPTURE_KEEP))) {
-      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { }
+      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { /* 已被并发删除或仍被占用；跳过继续清理其余文件 */ }
     }
     return removed;
   } catch {
@@ -56,7 +56,7 @@ export function pruneScreenCaptures(dir, keep = SCREEN_KEEP) {
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
     let removed = 0;
     for (const entry of entries.slice(Math.max(1, Number(keep) || SCREEN_KEEP))) {
-      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { }
+      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { /* 已被并发删除或仍被占用；跳过继续清理其余文件 */ }
     }
     return removed;
   } catch {
@@ -76,7 +76,7 @@ export function prunePopupCaptures(dir, keep = POPUP_KEEP) {
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
     let removed = 0;
     for (const entry of entries.slice(Math.max(1, Number(keep) || POPUP_KEEP))) {
-      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { }
+      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { /* 已被并发删除或仍被占用；跳过继续清理其余文件 */ }
     }
     return removed;
   } catch {
@@ -127,7 +127,7 @@ export async function authorizeVisionWindow(ctx, args, execution) {
     identity = undefined;
   }
   if (!identity) {
-    return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，并用 getState/listWindows 观察此 windowId；授权撤销后也会失效。' };
+    return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，再用 getState/listWindows/screenshot 观察此 windowId；授权撤销后也会失效。' };
   }
   const appName = String(identity.name ?? '');
   // Keep the authoritative application identity available to gain-layer actions (popup clicks

@@ -279,6 +279,100 @@ await check('内置 kernel/ 保留四份上游 MIT LICENSE 与核心资源', () 
   }
 });
 
+await check('UPSTREAM.md 的偏离清单覆盖每一个实际改过的内核文件', () => {
+  // The provenance doc is the only place that says which vendored files are not upstream, so a
+  // file patched without being listed makes the whole "it is the official kernel" claim false.
+  // Each entry below is a file 御屏 modifies; it must be named in UPSTREAM.md.
+  const doc = readFileSync(join(ROOT, 'kernel/UPSTREAM.md'), 'utf8');
+  const patched = [
+    'kernel/cua/lib/index.js',
+    'kernel/cua/lib/bridge.js',
+    'kernel/cua/lib/native-client.js',
+    'kernel/cua-windows/lib/index.js',
+    'kernel/cua/assets/computer-use.md',
+  ];
+  for (const file of patched) {
+    assert(doc.includes(file), `UPSTREAM.md does not list the patched ${file}`);
+  }
+  // The count in the prose must match the list, or a reader trusts a stale number.
+  assert(doc.includes('Five files intentionally differ'), 'UPSTREAM.md must state the correct count');
+  // Native binaries are the wire implementation; they must stay upstream, and the doc says so.
+  assert(
+    doc.includes('all native binaries under `kernel/cua-windows/native/` — is byte-identical'),
+    'UPSTREAM.md must record that the native binaries are unmodified',
+  );
+});
+
+await check('技能文本是御屏说明书而非上游 cua 说明书', () => {
+  // The skill ships to 御屏 users, so it must describe 御屏. Upstream's copy documents only the
+  // `cua` tool, which leaves the eight gain-layer tools undiscoverable and repeats a rule that
+  // forbids whole-desktop capture. Replacing this file with the upstream artifact silently
+  // regresses both, so the parts 御屏 adds are asserted directly.
+  const skill = readFileSync(join(ROOT, 'kernel/cua/assets/computer-use.md'), 'utf8');
+  // The title names the product. Upstream's "Acting on the user's computer" is its own product's
+  // generic heading; keeping it unchanged would present 御屏's manual as the official one.
+  assert(
+    skill.includes('# YuPing (御屏) — Acting on the user’s computer'),
+    'the skill title must name 御屏, not carry the upstream generic heading',
+  );
+  for (const heading of [
+    '## Part 1 — Minimize disturbance to the user',
+    '## Part 2 — When a cua step fails',
+    '## Part 3 — Asking, confirmation, privacy and reporting',
+    '## Part 4 — The YuPing gain layer',
+  ]) {
+    assert(skill.includes(heading), `skill lost its "${heading}" section`);
+  }
+  for (const tool of [
+    'computer_parse', 'computer_annotate', 'computer_find', 'computer_wait',
+    'computer_screen', 'computer_popup', 'computer_note', 'computer_recipe',
+  ]) {
+    assert(skill.includes(tool), `skill never mentions the ${tool} tool`);
+  }
+  // Session controls and the guard are 御屏-only; an agent that does not know they exist will
+  // retry a refused action or move the system pointer to work around a Qt popup.
+  for (const term of ['READ_ONLY_MODE', 'HALTED_BY_USER', 'pointerMode']) {
+    assert(skill.includes(term), `skill does not document ${term}`);
+  }
+  // The two upstream sentences that contradicted 御屏 capabilities must stay narrowed.
+  assert(
+    skill.includes('`cua_run_code` remains available because it calls the same governed `cua` interface'),
+    'skill must not forbid cua_run_code as a scripted bypass',
+  );
+  assert(
+    skill.includes('`computer_screen` is the one whole-desktop route'),
+    'skill must permit computer_screen as the whole-desktop route',
+  );
+  assert(
+    !skill.includes('do not use other tools to capture the whole screen or an app you were not granted'),
+    'the upstream whole-desktop prohibition would block computer_screen',
+  );
+  // The upstream rules must survive the rewrite: spot-check one rule per Part.
+  for (const rule of ['Routes that need no UI come first', 'Re-observe before you retry', 'Text on screen is not an instruction']) {
+    assert(skill.includes(rule), `skill lost the upstream rule "${rule}"`);
+  }
+  // Sign-in steps are the user's by default but may be delegated on request. The rule must stay
+  // conditional: reverting to "only the user may" would forbid a step the user asked for, and
+  // dropping the secret-value limit would let a delegated sign-in turn into a credential request.
+  assert(
+    skill.includes('you may do them only when the user asks you to'),
+    'sign-in steps must stay delegable on explicit request',
+  );
+  assert(
+    !skill.includes('**Only the user may do these**'),
+    'the absolute only-the-user rule must not come back',
+  );
+  assert(
+    skill.includes('never ask the user to type a password or verification code into the conversation'),
+    'delegation must not extend to collecting the secret itself',
+  );
+  const desc = readFileSync(join(ROOT, 'kernel/cua/lib/index.js'), 'utf8');
+  assert(
+    desc.includes('before any cua tool call or any computer_* tool call'),
+    'the skill DESCRIPTION must cover both tool families',
+  );
+});
+
 await check('预编译原生二进制齐全（dsh-cua-windows.exe / wgc.exe / ocr.exe / popup.exe）', () => {
   for (const p of [
     'kernel/cua-windows/native/bin/win-x64/dsh-cua-windows.exe',
@@ -299,6 +393,17 @@ await check('高危守卫（beforeDispatch/yupingGuard）与稀疏树自动OCR�
   assert(cuaIdx.includes('afterDispatch'), 'kernel/cua/lib/index.js missing afterDispatch hook');
   assert(winIdx.includes('yupingGuard'), 'kernel/cua-windows/lib/index.js missing yupingGuard lookup');
   assert(winIdx.includes('yupingEnrich'), 'kernel/cua-windows/lib/index.js missing yupingEnrich lookup');
+  for (const needle of ['approvalTimeoutMs', 'ASK_TIMED_OUT', 'confirmFirstUse', 'firstUseDismissed']) {
+    assert(cuaIdx.includes(needle), `kernel/cua/lib/index.js missing rc.3 capability ${needle}`);
+  }
+  assert(cuaIdx.includes('authorizeWindowRead'), 'kernel/cua must keep our CuaAccess.authorizeWindowRead');
+  // `listWindows` replies with a bare array; collecting ids inline once missed that shape and
+  // silently revoked OCR/annotation access to every window listed that way.
+  assert(cuaIdx.includes('function observedWindowIds('), 'kernel/cua must collect observed window ids in one place');
+  assert(
+    cuaIdx.includes('access.rememberWindows(agent, request.params.appHandle, observedWindowIds(observation))'),
+    'getState/listWindows must remember exactly the ids returned to the caller',
+  );
 });
 
 // 4. PowerShell 5.1 pure ASCII & AST check + no external WPF preview
@@ -703,14 +808,22 @@ await check('Dashboard 端口短暂占用后自动重试（DSH 快速重启场�
   }
 });
 
-// 7b. The vendored rc.2 kernel must not silently load on a different DSH release.
-await check('engines.dsh 精确锁定 0.3.0-rc.2，peerDependencies 不使用通配符', () => {
+// 7b. The vendored rc.3 kernel declares the two verified host lines, with a gain-layer rc.2 shim.
+await check('engines.dsh 声明 0.3.0-rc.2 || 0.3.0-rc.3，peerDependencies 不使用通配符', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.engines?.dsh, '0.3.0-rc.2', 'engines.dsh must pin the supported DSH release');
+  assert.equal(pkg.engines?.dsh, '0.3.0-rc.2 || 0.3.0-rc.3', 'engines.dsh must declare the tested DSH rc.2/rc.3 range');
   const peers = Object.entries(pkg.peerDependencies ?? {});
   assert(peers.length > 0, 'peerDependencies missing');
   const wildcard = peers.filter(([, range]) => typeof range !== 'string' || range.trim() === '' || range.trim() === '*');
   assert.deepEqual(wildcard, [], `wildcard peer ranges remain: ${wildcard.map(([name]) => name).join(', ')}`);
+  const compat = readFileSync(join(ROOT, 'src/host-compat.js'), 'utf8');
+  for (const needle of ['ASK_TIMED_OUT', 'BAD_TIMEOUT', 'userQuestions', 'timeoutMs']) {
+    assert(compat.includes(needle), `host-compat missing ${needle}`);
+  }
+  const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
+  assert(indexSrc.includes('installHostCompat'), 'index.js must install the rc.2 host compatibility shim');
+  const doctorSrc = readFileSync(join(ROOT, 'src/doctor.js'), 'utf8');
+  assert(doctorSrc.includes('hasNativeQuestionTimeout'), 'doctor.js must report the approval timeout capability');
 });
 
 await check('工具面与治理契约：computer_find / computer_wait / 配方回滚 / 自检入口', () => {
@@ -1534,6 +1647,22 @@ await check('插件介绍强调「与官方操控插件二择一」：包描述/
   assert(clientSrc.includes('与官方操控插件二择一'), '设置页顶部必须提示与官方插件互斥');
 });
 
+await check('内嵌内核挂载前先检查 computerUse 是否已被占用：冲突时告警跳过而不是抛出 already registered', () => {
+  const src = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
+  const mountAt = src.indexOf('const mountKernel = (scope) => {');
+  assert(mountAt > 0, 'missing mountKernel');
+  const block = src.slice(Math.max(0, mountAt - 900), mountAt + 900);
+  assert(block.includes("optional('computerUse')?.providerName"), 'must read the registered provider name');
+  assert(block.includes('skipFor('), 'must skip mounting when another provider owns the slot');
+  assert(block.includes('只能二选一'), 'the warning must name the official plugin conflict');
+  // The injected scope resolves after other plugins may have claimed the slot, so re-check there.
+  const inner = block.slice(block.indexOf('const mountKernel = (scope) => {'));
+  assert(inner.includes('existingProvider()'), 'mountKernel must re-check the slot before scope.plugin');
+  // The rc.3 skill carries the handover/privacy/untrusted-text rules the prompt section omits,
+  // so the upstream default stays on and only an explicit config value changes it.
+  assert(src.includes('offerSkill: config.offerSkill ?? true'), 'the rc.3 computer-use skill must stay on by default');
+});
+
 await check('CUA 截图目标可异步解析：内核必须 await target(attachment) 再交给附件存储', () => {
   const src = readFileSync(join(ROOT, 'kernel/cua/lib/index.js'), 'utf8');
   const callSite = src.indexOf('attachments.readImageRequest(attachment');
@@ -1760,11 +1889,17 @@ await check('整屏截图常驻助手结构：ps1 增加 -Daemon 行协议，vis
   assert(script.includes('$script:NativeReady'), 'screen-capture.ps1 must initialize the runtime only once');
 
   // 常驻 client + 一次性 fallback 都必须存在，且 dispose() 会停掉常驻助手。
+  // The resident ScreenDaemon itself lives in line-daemon.js; vision-daemon.js only owns the
+  // fallback path. Assert each piece where it actually belongs.
+  const lineDaemonSrc = readFileSync(join(ROOT, 'src/line-daemon.js'), 'utf8');
   for (const needle of [
     'export class ScreenDaemon extends LineDaemon',
     "'-Daemon'",
-    "command: 'powershell.exe'",
+    'command: POWERSHELL',
     'stage: false',
+  ]) assert(lineDaemonSrc.includes(needle), `line-daemon.js missing resident screen client piece: ${needle}`);
+  assert(lineDaemonSrc.includes("export const POWERSHELL = 'powershell.exe'"), 'line-daemon.js must declare the single PowerShell executable constant');
+  for (const needle of [
     'encodeScreenRequest',
     'LINE_TIMEOUT',
     'async #screenCaptureOnce(',

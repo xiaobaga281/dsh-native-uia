@@ -43,11 +43,13 @@ export function sleepAbortable(ms, signal) {
     let timer;
     const finish = () => {
       clearTimeout(timer);
-      try { signal.removeEventListener('abort', finish); } catch { }
+      try { signal.removeEventListener('abort', finish); } catch { /* 非标准 signal 实现；清理失败不影响本次等待结束 */ }
       resolve();
     };
     timer = setTimeout(finish, delay);
-    try { signal.addEventListener('abort', finish, { once: true }); } catch { }
+    // A genuine AbortSignal never throws here. A duck-typed object might, and in that case the
+    // wait degrades to a plain timer instead of rejecting: still correct, just not cancellable.
+    try { signal.addEventListener('abort', finish, { once: true }); } catch { /* 退化为不可取消的定时等待 */ }
     // The signal could have aborted between the check above and listener registration.
     if (signal.aborted) finish();
   });

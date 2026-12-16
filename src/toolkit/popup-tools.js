@@ -18,7 +18,6 @@
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { boundedInt } from '../vision-wait.js';
 import { POPUP_EXE, resolveRuntimeExe } from '../line-daemon.js';
@@ -32,8 +31,8 @@ import {
   text,
 } from './shared.js';
 
-export const POPUP_EXE_SOURCE = POPUP_EXE;
-export const POPUP_HELPER_TIMEOUT_MS = 8000;
+const POPUP_EXE_SOURCE = POPUP_EXE;
+const POPUP_HELPER_TIMEOUT_MS = 8000;
 
 /** Single-line, quote-safe text for helper output rendered into tool prose. */
 function clean(value, max = 120) {
@@ -44,7 +43,7 @@ function clean(value, max = 120) {
  * Run `popup.exe <args>` and return its one-line JSON object. Timeouts kill the helper so a
  * hung message target can never block the tool indefinitely.
  */
-export function runPopupHelper(exePath, args, { timeoutMs = POPUP_HELPER_TIMEOUT_MS } = {}) {
+function runPopupHelper(exePath, args, { timeoutMs = POPUP_HELPER_TIMEOUT_MS } = {}) {
   return new Promise((resolve) => {
     try {
       execFile(
@@ -131,23 +130,6 @@ export function clickEffect(result) {
 }
 
 /**
- * Resolve a requested popup HWND against a fresh helper listing of the authorized anchor's
- * process. The anchor itself is not a popup target, and a foreign HWND can never match.
- */
-export function findPopupTarget(listing, popupWindowId, anchorId) {
-  const requested = String(popupWindowId ?? '').trim();
-  const anchor = String(anchorId ?? '').trim();
-  if (!/^\d+$/.test(requested)) return { ok: false, error: 'popupWindowId 必须是 action:"list" 返回的数字窗口句柄。' };
-  if (requested === anchor) return { ok: false, error: 'popupWindowId 不能是锚点主窗口：主窗口请用官方 cua 的 getState/click 操作。' };
-  const windows = Array.isArray(listing?.windows) ? listing.windows : [];
-  const popup = windows.find((w) => String(w?.hwnd ?? '') === requested);
-  if (!popup) {
-    return { ok: false, error: `弹窗 ${requested} 当前不可见，或不属于已授权应用的进程（可能已关闭）。请先重新 action:"list"，并用 cua 重新打开该弹窗。` };
-  }
-  return { ok: true, popup };
-}
-
-/**
  * Pick the real panel among several same-process popups. Qt hover tooltips are small owned
  * windows that appear on top of the panel; clicking one only dismisses the tooltip. The largest
  * non-tooltip visible popup is treated as the panel, even when the caller passed a tooltip id.
@@ -155,6 +137,13 @@ export function findPopupTarget(listing, popupWindowId, anchorId) {
 export function choosePanelPopup(windows, popupWindowId, anchorId) {
   const list = Array.isArray(windows) ? windows : [];
   const requested = String(popupWindowId ?? '').trim();
+  const anchor = String(anchorId ?? '').trim();
+  // The anchor is the app's own main window and is always present in the listing. Returning it
+  // as a "popup" would let this tool capture or click the whole authorized application under a
+  // name that promises a popup; the caller must use cua getState/click for the main window.
+  if (requested !== '' && requested === anchor) {
+    return { ok: false, error: 'popupWindowId 不能是锚点主窗口：主窗口请用官方 cua 的 getState/click 操作。' };
+  }
   const found = list.find((w) => String(w?.hwnd ?? '') === requested);
   if (!found) {
     return { ok: false, error: `弹窗 ${requested} 当前不可见，或不属于已授权应用的进程（可能已关闭）。请先重新 action:"list"，并用 cua 重新打开该弹窗。` };
@@ -243,7 +232,7 @@ export function registerPopupTools(ctx, {
     parameters: {
       action: { ...STR, required: true, description: '"list" | "capture" | "click"' },
       appHandle: { ...STR, required: true, description: 'Application handle from cua getApp for this Agent (same authorization as computer_parse)' },
-      windowId: { ...STR, required: true, description: 'Anchor main-window windowId (numeric HWND) already observed for this app in the same session via cua listWindows/getState' },
+      windowId: { ...STR, required: true, description: 'Anchor main-window windowId (numeric HWND) already returned for this app in the same session via cua getState/listWindows/screenshot' },
       popupWindowId: { ...STR, description: 'Popup HWND from action:"list" (required for capture/click; must not be the anchor window)' },
       maxDim: { ...INT, description: 'capture only: longest output edge in pixels (default 1440, range 256..2560)' },
       ocr: { type: 'boolean', description: 'capture only: run local WinRT OCR (default true)' },
@@ -268,7 +257,7 @@ export function registerPopupTools(ctx, {
         return `未知 action "${args.action}"（支持 list / capture / click）。`;
       }
       if (!/^\d+$/.test(String(args.windowId ?? '').trim())) {
-        return 'windowId 必须是数字窗口句柄：请传同一会话通过 cua listWindows/getState 观察到的锚点主窗口 windowId。';
+        return 'windowId 必须是数字窗口句柄：请传同一会话通过 cua getState/listWindows/screenshot 观察到的锚点主窗口 windowId。';
       }
       const authorization = await authorizeVisionWindow(ctx, {
         appHandle: args.appHandle,

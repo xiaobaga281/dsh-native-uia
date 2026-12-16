@@ -20,6 +20,8 @@ import { AuditLog } from './audit.js';
 import { buildDoctorReport } from './doctor.js';
 import { readAppGrants, invalidateAppIconCache } from './application-grants.js';
 import { createEscWatchdog } from './esc-watchdog.js';
+import { UserQuestionError as HostUserQuestionError } from '@deepseek-ai/dsh-user-questions';
+import { installHostCompat, RC3_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
 
 export const name = 'dsh-native-uia';
 export const inject = ['tools', 'systemPrompt', 'subprocess', 'agents'];
@@ -140,6 +142,25 @@ export function apply(ctx, config = {}) {
     try { return typeof ctx.get === 'function' ? ctx.get(svc) : undefined; } catch { return undefined; }
   };
 
+  // ---- Host compatibility shim: rc.2 lacks userQuestions.ask({ timeoutMs }) ----
+  // The embedded rc.3 kernel asks with a 30s deadline; on an rc.2 host the gain layer
+  // supplies the missing deadline (abort card + UserQuestionError ASK_TIMED_OUT).
+  // rc.3 hosts are untouched and use their native implementation.
+  let hostCompat = null;
+  try {
+    const hostVersion = detectHostVersion(ctx);
+    const uq = optional('userQuestions');
+    const nativeAsk = hasNativeQuestionTimeout(uq);
+    if (hostVersion === RC3_HOST || nativeAsk) {
+      hostCompat = installHostCompat({ ctx, optional, logger, errorClass: null });
+    } else {
+      // rc.2: keep the host's own UserQuestionError so instanceof checks in the
+      // embedded kernel and the host service keep matching after wrapping.
+      hostCompat = installHostCompat({ ctx, optional, logger, errorClass: HostUserQuestionError });
+    }
+  } catch (error) {
+    logger(`宿主兼容补偿安装失败（不影响其它功能）：${error?.message ?? error}`, 'warn');
+  }
   // ---- Desktop whale capsule + ambient glow overlay (indicator-server.ps1) ----
   const indicator = new CuaWorker({
     script: INDICATOR_SCRIPT,
@@ -282,17 +303,36 @@ export function apply(ctx, config = {}) {
 
   // ---- Mount embedded official MIT CUA Windows kernel (kernel/) ----
   if (typeof ctx.plugin === 'function' && process.platform === 'win32') {
-    if (!optional('computerUse')) ctx.plugin(ComputerUseRegistry);
+    // The computer-use service admits exactly one provider. Official `ui-cua` claims the same
+    // slot, so a second kernel mount fails with "already registered" rather than degrading.
+    // Report the owner and skip instead of surfacing an opaque plugin failure.
+    const existingProvider = () => {
+      try { return optional('computerUse')?.providerName; } catch { return undefined; }
+    };
+    const skipFor = (provider) => {
+      logger(`Computer Use 已由 ${String(provider)} 提供，跳过内嵌内核：御屏与官方 @deepseek-ai/dsh-cua 只能二选一。`, 'warn');
+    };
     const stagedHelper = config.helperPath ?? stageCuaHelper(dataDir);
     const mountKernel = (scope) => {
+      // Re-check here: the injected scope resolves later, after a competing provider may have won.
+      const provider = existingProvider();
+      if (provider !== undefined) { skipFor(provider); return; }
       scope.plugin(cuaWindows, {
         agentPreset: config.agentPreset ?? 'ptc',
-        offerSkill: config.offerSkill ?? false,
+        // rc.3 defaults this on and the skill is not redundant with the kernel prompt section: it
+        // carries the handover, privacy, untrusted-screen-text and irreversible-deletion rules that
+        // the operation guidance never states. Keep the upstream default; opt out only explicitly.
+        offerSkill: config.offerSkill ?? true,
         ...(stagedHelper ? { helperPath: stagedHelper } : {}),
       });
     };
-    if (typeof ctx.inject === 'function') ctx.inject(['computerUse'], mountKernel);
-    else mountKernel(ctx);
+    const provider = existingProvider();
+    if (provider !== undefined) skipFor(provider);
+    else {
+      if (!optional('computerUse')) ctx.plugin(ComputerUseRegistry);
+      if (typeof ctx.inject === 'function') ctx.inject(['computerUse'], mountKernel);
+      else mountKernel(ctx);
+    }
   }
 
   // ---- Idle auto-close timer for the desktop indicator ----
@@ -372,7 +412,7 @@ export function apply(ctx, config = {}) {
         store.setCaptureExclude(body.captureExclude);
         saveSettings();
         if (indicator.running) {
-          try { await indicator.call('capture_exclude', { enabled: store.captureExclude }, { timeoutMs: 5000 }); } catch { }
+          try { await indicator.call('capture_exclude', { enabled: store.captureExclude }, { timeoutMs: 5000 }); } catch { /* 清理/通知类副作用失败不影响主流程 */ }
         }
         activity.captureExcluded = null;
         await activity.refresh();
@@ -479,7 +519,7 @@ export function apply(ctx, config = {}) {
         return { ok: true };
       }
       if (kind === 'doctor') {
-        const report = await buildDoctorReport({ dataDir, vision, store, prefs, optional });
+        const report = await buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx });
         const failed = report.failed ?? [];
         const passed = report.checks.length - report.checks.filter((item) => !item.ok).length;
         logger(`御屏自检完成：${passed}/${report.checks.length} 项通过${failed.length ? `（未通过：${failed.join('、')}）` : ''}`);
@@ -523,7 +563,7 @@ export function apply(ctx, config = {}) {
               expanded.push(alias.origin);
             }
           }
-        } catch { }
+        } catch { /* 清理/通知类副作用失败不影响主流程 */ }
       }
       return [...new Set(expanded)];
     },
@@ -533,7 +573,7 @@ export function apply(ctx, config = {}) {
       readOnly: store.readOnly === true,
       leaseMs,
       idleMs: envMs('DSH_NATIVE_UIA_IDLE_MS', 120000, 1000),
-      kernel: 'dsh-cua-windows 0.3.0-rc.2 (MIT)',
+      kernel: 'dsh-cua-windows 0.3.0-rc.3 (MIT)',
       gpuCastAvailable: prefs.gpuCastAvailable(),
       winAnimAvailable: prefs.winAnimAvailable(),
       themes: THEMES,
@@ -744,10 +784,11 @@ export function apply(ctx, config = {}) {
 
     return async () => {
       lifecycleDisposed = true;
+      try { hostCompat?.dispose?.(); } catch { /* best effort */ }
       clearHalt();
       escWatchdog.stop();
       disarmIdle();
-      for (const off of offEvents) { try { off(); } catch { } }
+      for (const off of offEvents) { try { off(); } catch { /* 单个注销抛错不应阻断其余注销 */ } }
       unregisterTools();
       vision.dispose();
       await Promise.allSettled([

@@ -1,5 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { RC2_HOST, RC3_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -8,14 +9,30 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
  * Lightweight local self-check. It deliberately does not launch native helpers or request
  * permissions; a doctor must be safe to run when the desktop machinery is already broken.
  */
-export async function buildDoctorReport({ dataDir, vision, store, prefs, optional } = {}) {
+export async function buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx } = {}) {
   const checks = [];
   const add = (name, ok, detail = '', optionalCheck = false) => checks.push({
     name, ok: ok === true, detail: String(detail), ...(optionalCheck ? { optional: true } : {}),
   });
   add('Windows 平台', process.platform === 'win32', `${process.platform}/${process.arch}`);
   add('Node 版本', true, process.version);
-  add('宿主兼容声明', pkg.engines?.dsh === '0.3.0-rc.2', `engines.dsh=${pkg.engines?.dsh ?? '未声明'}`);
+  // 宿主内核为 rc.3；增益层为 rc.2 宿主自动补偿审批超时。仅接受本次明确验证过的两个版本，
+  // 版本号只在这里之外的一处（host-compat.js）定义，避免三处各写一遍后互相漂移。
+  const SUPPORTED_DSH = [RC2_HOST, RC3_HOST];
+  const declared = String(pkg.engines?.dsh ?? '').trim();
+  const declaredHosts = declared.split('||').map((v) => v.trim()).filter(Boolean);
+  const enginesOk = declaredHosts.length > 0 && declaredHosts.every((v) => SUPPORTED_DSH.includes(v));
+  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（宿主 rc.2 自动补偿；rc.3 原生）`);
+  const hostVersion = detectHostVersion(ctx);
+  const uq = optional('userQuestions');
+  const uqNative = hasNativeQuestionTimeout(uq);
+  const uqShim = uq?.ask?.__yupingRc2Compat === true;
+  add('宿主版本探测', hostVersion !== undefined || uqNative || uqShim,
+    hostVersion ?? (uqNative || uqShim ? '由服务能力推断' : '未知（profileContext/DSH_INSTALL_DIR 不可用）'), true);
+  add('审批超时能力', uqNative || uqShim,
+    uqNative ? '宿主原生 userQuestions.timeoutMs'
+      : uqShim ? 'rc.2 补偿：增益层计时并自动撤回授权卡'
+        : '等待 userQuestions（rc.2 将无法超时）', true);
 
   const required = [
     ['WGC 采集助手', 'worker/bin/wgc.exe'],
@@ -36,7 +53,7 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
       accessSync(dataDir, constants.W_OK);
       writable = true;
     }
-  } catch { }
+  } catch { /* 自检项读取失败按未通过处理，不抛出 */ }
   add('数据目录可写', writable, dataDir ?? '未配置');
 
   const status = vision && typeof vision.status === 'function' ? vision.status() : null;
@@ -46,13 +63,20 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   let cuaAccess;
   let cuaEmergency;
   let userQuestions;
+  let inputPreference;
   try { cuaAccess = typeof optional === 'function' ? optional('cuaAccess') : undefined; } catch { cuaAccess = undefined; }
   try { cuaEmergency = typeof optional === 'function' ? optional('cuaEmergency') : undefined; } catch { cuaEmergency = undefined; }
   try { userQuestions = typeof optional === 'function' ? optional('userQuestions') : undefined; } catch { userQuestions = undefined; }
+  try { inputPreference = typeof optional === 'function' ? optional('cuaInputPreference') : undefined; } catch { inputPreference = undefined; }
   add('官方 CUA 授权服务', Boolean(cuaAccess), 'cuaAccess');
   add('应用窗口读取授权', typeof cuaAccess?.authorizeWindowRead === 'function', 'OCR 工具沿用官方应用授权');
   add('在途急停服务', typeof cuaEmergency?.abortAll === 'function', 'cuaEmergency');
   add('用户确认服务', typeof userQuestions?.ask === 'function', 'userQuestions');
+  // The embedded kernel disables approval deadlines and permanently blocks system input when this
+  // service is missing, without reporting it. Surface the dependency as a warning instead of
+  // letting it fail silently; `cordis.patch.yml` already declares it as a hard inject.
+  add('系统输入偏好服务', typeof inputPreference?.blocked?.get === 'function',
+    'cuaInputPreference（缺失会静默关闭审批超时并禁止系统键鼠）', true);
   add('实时预览可用', prefs?.gpuCastAvailable?.() === true, 'app-cast（可选）', true);
   add('窗口动效可用', prefs?.winAnimAvailable?.() === true, 'cua-animations（可选）', true);
   add('当前模式', true, store?.readOnly === true ? '只读观察（仅观察）' : '完整操控（受守卫约束）');
