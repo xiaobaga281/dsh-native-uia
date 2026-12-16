@@ -258,7 +258,11 @@ export function registerOcrTools(ctx, {
         imageHeight: cap.imageHeight,
       }));
       const outPath = join(captureDir, `window-${hwnd}-${Date.now()}-som.png`);
-      const ocr = await vision.annotateBase64(cap.pngBase64, outPath, { lang: args.lang || 'auto', upscale });
+      const lang = args.lang || 'auto';
+      const ocr = await vision.annotateBase64(cap.pngBase64, outPath, { lang, upscale });
+      if (ocr.ok && ocr.lines.length > 0 && maxDim >= 1440 && upscale >= 2) {
+        seedVisionFrameCache(vision, hwnd, { lang, cap, ocr });
+      }
       pruneCaptures(captureDir);
       const legend = ocr.ok
         ? formatOcrRows(ocr.lines, cap, { limit: 80, textMax: 48 }).rows.join('\n')

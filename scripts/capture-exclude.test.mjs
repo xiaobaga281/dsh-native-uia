@@ -59,6 +59,34 @@ import { Store } from '../src/state.js';
   assert.match(worker, /captureExclude = EnvInt 'DSH_INDICATOR_CAPTURE_EXCLUDE' 0\b/, 'indicator worker must default capture exclusion off');
   const host = readFileSync(new URL('src/index.js', root), 'utf8');
   assert(host.includes('resolveCaptureExclude: () => store.captureExclude === true'), 'host must pass only an explicit true preference to the activity window');
+
+  // Regression: the saved preference arrives on show/beat/phase. It has to be remembered BEFORE
+  // the window is made visible; setting WDA_EXCLUDEFROMCAPTURE on an already-visible window makes
+  // DWM recompose it and reads as a blink on the physical monitor.
+  for (const fn of ['Cmd-Show', 'Cmd-Beat', 'Cmd-Phase']) {
+    const start = worker.indexOf(`function ${fn}(`);
+    assert(start >= 0, `${fn} missing from indicator worker`);
+    const body = worker.slice(start, worker.indexOf('\nfunction ', start + 1));
+    const syncAt = body.indexOf('Sync-CapturePreference $wantCapture');
+    assert(syncAt >= 0, `${fn} must sync the capture preference before drawing`);
+    for (const marker of ['Show-Overlay', '.Show()', 'Set-PhaseInPlace']) {
+      const at = body.indexOf(marker);
+      if (at >= 0) assert(syncAt < at, `${fn}: Sync-CapturePreference must run before ${marker}`);
+    }
+  }
+  const showStart = worker.indexOf('function Show-Overlay(');
+  const showBody = worker.slice(showStart, worker.indexOf('\nfunction ', showStart + 1));
+  const prepareAt = showBody.indexOf('Prepare-OverlayForShow');
+  const firstShowAt = showBody.indexOf('$win.Show()');
+  assert(prepareAt >= 0 && firstShowAt >= 0 && prepareAt < firstShowAt,
+    'Show-Overlay must create the HWND and set the capture affinity before Show()');
+  const prepareStart = worker.indexOf('function Prepare-OverlayForShow');
+  assert(prepareStart >= 0, 'Prepare-OverlayForShow missing');
+  const prepareBody = worker.slice(prepareStart, worker.indexOf('\nfunction ', prepareStart + 1));
+  assert(prepareBody.includes('EnsureHandle()'), 'Prepare-OverlayForShow must create the HWND before Show()');
+  assert(prepareBody.indexOf('Set-CaptureExclusion') < prepareBody.indexOf('$win.Show()') || !prepareBody.includes('$win.Show()'),
+    'Prepare-OverlayForShow must apply the affinity before any Show()');
+  assert(!/hide-during-capture/.test(worker), 'stale hide-during-capture fallback wording in indicator worker');
 }
 
 // A tiny synchronous hooks renderer, just enough to exercise client.js without adding dependencies.
@@ -340,7 +368,8 @@ let dialog = findNode(tree, (n) => n.props.role === 'dialog');
 assert(dialog, 'confirmation dialog did not open');
 assert(dialog.props['aria-modal'] === 'true');
 const dialogText = textOf(dialog);
-assert(dialogText.includes('开启后氛围光和胶囊会短暂消失'), `warning copy missing: ${dialogText}`);
+assert(dialogText.includes('开启后氛围光和胶囊会一直显示在物理屏幕上'), `warning copy missing: ${dialogText}`);
+assert(!dialogText.includes('短暂消失'), `stale blink wording still present: ${dialogText}`);
 assert.equal(actionRequests.length, 0, 'capture exclusion must not be enabled before confirmation');
 assert.equal(captureToggle().props['aria-pressed'], 'false');
 let cancel = buttonByText(dialog, '取消');

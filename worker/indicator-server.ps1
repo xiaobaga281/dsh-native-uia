@@ -38,8 +38,9 @@
 #   * no command for idleHideMs (default 120000, settable per show) -> auto-hide + stderr log.
 #   * phase stopped -> silk crossfade into warm rose, then soft fade-out after 1200 ms.
 #   * capture exclusion: WDA_EXCLUDEFROMCAPTURE (Windows 10 2004+) keeps the overlay out of DWM
-#     screenshots/recordings while it stays visible on the physical monitor; old Windows and a
-#     refused SetWindowDisplayAffinity report 0 and leave Node on the phase-hidden fallback.
+#     screenshots/recordings while it stays visible on the physical monitor. The affinity is set
+#     before Show(), so enabling it never makes the overlay flash; old Windows and a refused
+#     SetWindowDisplayAffinity report 0 and the overlay simply stays capturable.
 #   * never activated (ShowActivated=false, WS_EX_NOACTIVATE), never in the taskbar or alt-tab
 #     (ShowInTaskbar=false, WS_EX_TOOLWINDOW), mouse-transparent (WS_EX_TRANSPARENT), and the
 #     visuals are IsHitTestVisible=false as a second line of defence. A watchdog asserts the overlay
@@ -68,7 +69,7 @@ $CFG = [ordered]@{
   pumpMs    = EnvInt 'DSH_INDICATOR_PUMP_MS' 250      # idle input pump; arrivals wake the dispatcher directly
   renderHook= EnvInt 'DSH_INDICATOR_RENDER_HOOK' 0     # 1 = also subscribe CompositionTarget.Rendering (measured: it forces ~55 Hz full-surface compositing)
   stoppedMs = EnvInt 'DSH_INDICATOR_STOPPED_MS' 1200  # phase stopped -> auto hide delay
-  captureExclude = EnvInt 'DSH_INDICATOR_CAPTURE_EXCLUDE' 0  # 0 = legacy hide-during-capture (default); 1 = opt-in WDA_EXCLUDEFROMCAPTURE (Win10 2004+)
+  captureExclude = EnvInt 'DSH_INDICATOR_CAPTURE_EXCLUDE' 0  # 1 = WDA_EXCLUDEFROMCAPTURE (Win10 2004+); 0 = capturable. The show/phase/beat commands sync the saved preference before the window is shown.
 }
 
 # ---------------------------------------------------------------- stderr log
@@ -118,7 +119,7 @@ public static class IndNative {
   }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   // Keep the overlay visible to the person while keeping it out of every DWM capture surface.
-  // WDA_EXCLUDEFROMCAPTURE is Windows 10 2004+; older systems fall back to the phase-hidden path.
+  // WDA_EXCLUDEFROMCAPTURE is Windows 10 2004+; older systems simply report 0 (capturable).
   [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowDisplayAffinity(IntPtr h, uint affinity);
   [DllImport("user32.dll", SetLastError = true)] public static extern bool GetWindowDisplayAffinity(IntPtr h, out uint affinity);
   [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLongW(IntPtr h, int idx);
@@ -2370,6 +2371,9 @@ function Sync-Hwnd {
       $script:S.hwnd = $cur
       $script:S.exStyles = 0
       Apply-ExStyles $h | Out-Null
+      # A recreated HWND starts capturable again. Re-assert the remembered preference so the
+      # replacement window never becomes visible without it (and never flashes if shown).
+      if ([int]$CFG.captureExclude -eq 1) { [void](Set-CaptureExclusion $cur) }
     } else {
       # keep the bits honest: a stray SetWindowLong from WPF layout would be repaired here
       $live = [int64]([IndNative]::GetExStyle($h)) -band 0xFFFFFFFFL
@@ -2391,8 +2395,8 @@ function Set-CaptureExclusion([Int64]$hwnd) {
   if ([int]$CFG.captureExclude -ne 1) { return [uint32]0 }
   if ($hwnd -eq 0 -or -not $script:nativeLoaded) { return [uint32]0 }
   # WDA_EXCLUDEFROMCAPTURE only exists from Windows 10 2004 (build 19041); on an older build the
-  # same value would behave as WDA_MONITOR and leave a black hole in the screenshot. Refuse it,
-  # report 0, and let ActivityWindow fall back to its phase-hidden capture path.
+  # same value would behave as WDA_MONITOR and leave a black hole in the screenshot. Refuse it
+  # and report 0: the overlay simply stays capturable (no capture-time hiding).
   if ([Environment]::OSVersion.Version.Build -lt 19041) {
     Log ('capture exclusion unavailable: Windows build ' + [Environment]::OSVersion.Version.Build + ' < 19041')
     $script:S.captureAffinity = [uint32]0
@@ -2407,7 +2411,7 @@ function Set-CaptureExclusion([Int64]$hwnd) {
     $ok = [IndNative]::SetWindowDisplayAffinity([IntPtr]$hwnd, [uint32]0x11)
     $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
     if (-not $ok) {
-      Log ('capture exclusion failed hwnd=' + $hwnd + ' win32=' + $err + '; capture will hide the overlay')
+      Log ('capture exclusion failed hwnd=' + $hwnd + ' win32=' + $err + '; the overlay stays capturable')
       $script:S.captureAffinity = [uint32]0
       return [uint32]0
     }
@@ -2425,6 +2429,12 @@ function Clear-CaptureExclusion([Int64]$hwnd) {
   $script:S.captureAffinity = [uint32]0
   if ($hwnd -eq 0 -or -not $script:nativeLoaded) { return [uint32]0 }
   try {
+    $current = [uint32]0
+    if ([IndNative]::GetWindowDisplayAffinity([IntPtr]$hwnd, [ref]$current) -and $current -eq [uint32]0) {
+      # Already capturable: an unnecessary affinity write on a visible window would make DWM
+      # recompose it for no reason.
+      return [uint32]0
+    }
     $ok = [IndNative]::SetWindowDisplayAffinity([IntPtr]$hwnd, [uint32]0)
     if ($ok) {
       Log ('capture exclusion cleared hwnd=' + $hwnd)
@@ -2449,6 +2459,39 @@ function Apply-CaptureExclusion([bool]$enabled) {
   $CFG.captureExclude = if ($enabled) { 1 } else { 0 }
   if ($enabled) { return Set-CaptureExclusion ([Int64]$script:S.hwnd) }
   return Clear-CaptureExclusion ([Int64]$script:S.hwnd)
+}
+
+# Remember the requested value before anything is drawn. Show-Overlay reads CFG.captureExclude when
+# it creates the HWND (SourceInitialized) and before Show(); passing the preference only afterwards
+# would let the first frame appear capturable and then flip affinity, which makes the whole overlay
+# blink on the physical monitor (0.10.3 regression).
+function Sync-CapturePreference([bool]$enabled) {
+  $CFG.captureExclude = if ($enabled) { 1 } else { 0 }
+}
+
+# Apply the remembered exclusion to the live HWND *before* the window is made visible. Creating the
+# handle via EnsureHandle makes WPF run SourceInitialized (styles + affinity on the yet-unshown
+# window), so the very first composed frame already carries WDA_EXCLUDEFROMCAPTURE.
+function Prepare-OverlayForShow {
+  $win = Ensure-Window
+  if ($null -eq $win) { return }
+  try {
+    $helper = New-Object System.Windows.Interop.WindowInteropHelper -ArgumentList $win
+    $h = $helper.EnsureHandle()
+    if ($h -ne [IntPtr]::Zero) {
+      $script:S.hwnd = [Int64]$h
+      Apply-ExStyles $h | Out-Null
+    }
+  } catch {
+    Log ('Prepare-OverlayForShow threw: ' + $_.Exception.Message)
+  }
+  if ([int]$CFG.captureExclude -eq 1) {
+    # Set on the not-yet-shown HWND. SourceInitialized already tried; this covers the case where
+    # that ran before the preference was known (warm-up) or the HWND was recreated by WPF.
+    [void](Set-CaptureExclusion ([Int64]$script:S.hwnd))
+  } else {
+    [void](Clear-CaptureExclusion ([Int64]$script:S.hwnd))
+  }
 }
 
 function Ensure-Window {
@@ -2485,8 +2528,8 @@ function Ensure-Window {
         $script:S.hwnd = [Int64]$h
         $script:S.hwndCreateCount += 1
         Apply-ExStyles $h | Out-Null
-        # Set the capture guard as soon as the top-level HWND exists, before the first paint is
-        # captured. If this call is refused, the plugin keeps the old hide-during-capture fallback.
+        # Set the capture guard as soon as the top-level HWND exists, before the first paint can be
+        # composited. If this call is refused the overlay simply stays capturable and logs it.
         Set-CaptureExclusion ([Int64]$h) | Out-Null
         Log ('hwnd ' + [Int64]$script:S.hwnd + ' created, exStyles ' + (ExHex $script:S.exStyles))
       }
@@ -2565,6 +2608,11 @@ function Show-Overlay($m) {
   if ($script:S.phase -ne 'hidden' -and $script:S.ringPhase -ne [string]$script:S.phase) { Update-PhaseLook }
   Move-To-Monitor $m
   if (-not $script:S.visible) {
+    # Create the HWND and apply the capture affinity BEFORE Show(). Setting affinity on an
+    # already-visible window makes DWM recompose it, which reads as a blink on the physical
+    # monitor; applying it to a not-yet-shown window has no such frame. The official animator
+    # does the same: CreateHandle, then SetWindowDisplayAffinity, then present.
+    Prepare-OverlayForShow
     if ($null -ne $script:S.canvas) {
       $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $null)
       $script:S.canvas.Opacity = 0.0
@@ -2581,8 +2629,8 @@ function Show-Overlay($m) {
       $showAnim.EasingFunction = $showEase
       $script:S.canvas.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $showAnim)
     }
-    # SourceInitialized normally set this before the first paint; re-check after Show for a window
-    # that was created before the taskbar/DWM was ready, or a recreated HWND.
+    # Safety net only: Prepare-OverlayForShow and SourceInitialized normally already set this
+    # before the first paint. Re-check in case WPF recreated the HWND during Show().
     if ($script:S.hwnd -ne 0 -and $script:S.captureAffinity -ne [uint32]0x11) {
       Set-CaptureExclusion $script:S.hwnd | Out-Null
     }
@@ -2928,6 +2976,7 @@ function Cmd-Show($A) {
   # the env default) is brought back to it before the first frame is captured.
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
   $script:S.mode = (StrArg $A 'mode' 'background')
+  Sync-CapturePreference $wantCapture
   Cancel-SoftHide ($phase -eq 'hidden')
   $fgBefore = (Get-Fg)
   $hwndBefore = [Int64]$script:S.hwnd
@@ -3000,6 +3049,7 @@ function Cmd-Beat($A) {
   $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
   Sync-Hwnd | Out-Null
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
+  Sync-CapturePreference $wantCapture
   $hwndBefore = [Int64]$script:S.hwnd
   if (-not $script:S.built -or $null -eq $script:S.monitorBounds) {
     # nothing to re-assert yet: pick targetHwnd monitor or primary so a heartbeat is always seen
@@ -3035,6 +3085,7 @@ function Cmd-Beat($A) {
     # Covers both "never shown" (phase hidden) and "hidden after an auto-hide".
     if (-not $script:S.visible -or $script:S.phase -eq 'hidden') {
       if (-not $script:S.visible) {
+        Prepare-OverlayForShow
         try { $script:S.win.Show() } catch { }
         $script:S.visible = $true
       }
@@ -3069,6 +3120,7 @@ function Cmd-Phase($A) {
   if ([string]::IsNullOrEmpty($phase)) { Err 'bad_args' 'phase requires a phase name' }
   if (-not $script:PH.ContainsKey($phase)) { Err 'bad_phase' ('unknown phase ' + (OneLine $phase)) }
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
+  Sync-CapturePreference $wantCapture
   if ($null -ne (ArgOf $A 'text')) { $script:S.textOverride = [string](ArgOf $A 'text') }
   else { $script:S.textOverride = '' }   # a phase change shows the phase's own wording
   $sb = ArgOf $A 'subtext'

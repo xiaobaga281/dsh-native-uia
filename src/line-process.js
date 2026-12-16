@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 
 const DEFAULT_STDERR_LIMIT = 8000;
+const MAX_STDOUT_BUFFER = 64 * 1024 * 1024;
 
 /**
  * Shared low-level JSON-line child-process transport.
@@ -116,6 +117,12 @@ export class LineProcess {
   #onData(proc, chunk) {
     if (this.proc !== proc) return;
     this.buffer += typeof chunk === 'string' ? chunk : String(chunk);
+    if (this.buffer.length > MAX_STDOUT_BUFFER && !this.buffer.includes('\n')) {
+      const len = this.buffer.length;
+      this.buffer = '';
+      this.onNoise(`line-process stdout exceeded ${MAX_STDOUT_BUFFER} bytes without newline (dropped ${len} bytes)`);
+      return;
+    }
     let nl;
     while ((nl = this.buffer.indexOf('\n')) >= 0) {
       if (this.proc !== proc) return;

@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Drawing.Drawing2D;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Windows.Foundation;
 using Windows.Storage.Streams;
 using Windows.Graphics.Imaging;
@@ -14,6 +15,13 @@ using Windows.Globalization;
 
 class OcrTool {
   static Dictionary<string, OcrEngine> s_engines = new Dictionary<string, OcrEngine>(StringComparer.OrdinalIgnoreCase);
+
+  [ComImport]
+  [Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D")]
+  [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMemoryBufferByteAccess {
+    [PreserveSig] int GetBuffer(out IntPtr buffer, out uint capacity);
+  }
 
   static string J(string s) {
     if (s == null) return "";
@@ -134,19 +142,20 @@ class OcrTool {
   }
 
   // ---------------------------------------------------------------------------
-  // Scaling strategy: decode-time WinRT scaling vs the legacy GDI+ upscale.
+  // Scaling strategy: decode-time WinRT scaling vs direct GDI+ upscale.
   //
-  // The legacy path (MaybeUpscale) rasterizes the whole image with GDI+ HighQualityBicubic, PNG-
-  // encodes it back into memory and decodes that second PNG just to hand the recognizer a bigger
-  // bitmap: on a 1600x1111 capture the upscale stage alone cost ~300ms of the ~470ms total.
-  // Decoding through BitmapTransform instead lets the PNG decoder emit the scaled bitmap directly
-  // (BitmappInterpolationMode.Fant), which measured ~170ms for the same image.
+  // Default `auto` for window-sized images uses `UpscaleGdiToSoftwareBitmap`: GDI+ HighQualityBicubic
+  // upscale directly into a SoftwareBitmap, skipping the old PNG encode + BitmapDecoder re-decode
+  // (that round-trip cost ~300ms of a 1600x1111 capture's ~470ms). `DSH_NATIVE_UIA_OCR_GDI_DIRECT=0`
+  // falls back to the old MaybeUpscale + decode path. For full-desktop images (>= 2500 long edge)
+  // `auto` uses WinRT decode-time scaling (`BitmapTransform`, Fant), which is faster there and
+  // passed the accuracy gate (see WinRtScaleAutoBands and the table below).
   //
   // DSH_NATIVE_UIA_OCR_SCALE selects the path:
-  //   legacy        -> GDI+ upscale + re-decode (byte-for-byte the pre-0.10 code path)
+  //   legacy        -> direct GDI+ upscale (same path as `auto` for window captures; never WinRT)
   //   winrt         -> decode-time scaling everywhere, no gate (A/B measurement / troubleshooting)
-  //   unset / auto  -> GDI+, except the size bands that actually passed the accuracy gate; see
-  //                    WinRtScaleAutoBands below.
+  //   unset / auto  -> direct GDI+ upscale, except the size bands that actually passed the
+  //                    accuracy gate (WinRtScaleAutoBands below).
   //
   // Measured with benchmark/ocr-accuracy.mjs (3 repeats, mean normalized Levenshtein similarity of
   // the 9 known labels, upscale 2, the same real capture fed to both paths, 2560x1600 desktop):
@@ -167,12 +176,11 @@ class OcrTool {
   /**
    * Source long-edge bands, {min, max} inclusive, where `auto` may hand the image to the
    * decode-time scaler. First matching band wins; an EMPTY array disables decoder scaling
-   * completely (auto == legacy, the conservative full-GDI shipment).
+   * completely.
    *
-   * 0.10.0 enables exactly one band: full-desktop captures (>= 2500 long edge), the only tier
-   * that passed the accuracy gate (+0.02 similarity, 3.1x faster) -- see the table above and
-   * benchmark/results/ocr-accuracy.json. Window captures (1440 / 1600 / 1928) measured -0.02 /
-   * -0.05 / -0.03 and keep the GDI+ path.
+   * Only one band is enabled: full-desktop captures (>= 2500 long edge), the only tier that
+   * passed the accuracy gate (+0.02 similarity, ~3x faster). Window captures (1440 / 1600 / 1928)
+   * measured -0.02 / -0.05 / -0.03 with WinRT scaling and keep the GDI+ path.
    */
   static readonly int[][] WinRtScaleAutoBands = new int[][] {
     new int[] { 2500, int.MaxValue },
@@ -261,9 +269,79 @@ class OcrTool {
   }
 
   /**
+   * Direct GDI+ HighQualityBicubic upscale -> WinRT SoftwareBitmap in memory, skipping the legacy
+   * intermediate PNG encode + BitmapDecoder re-decode. Falls back cleanly to MaybeUpscale +
+   * DecodeOriginal when disabled (`DSH_NATIVE_UIA_OCR_GDI_DIRECT=0`) or on error.
+   */
+  static SoftwareBitmap UpscaleGdiToSoftwareBitmap(byte[] pngBytes, int requestedScale, out double effScale) {
+    effScale = 1.0;
+    string directFlag = null;
+    try { directFlag = Environment.GetEnvironmentVariable("DSH_NATIVE_UIA_OCR_GDI_DIRECT"); } catch { }
+    if (string.Equals(directFlag, "0", StringComparison.OrdinalIgnoreCase) || requestedScale <= 1) {
+      byte[] leg = MaybeUpscale(pngBytes, requestedScale, out effScale);
+      return DecodeOriginal(leg);
+    }
+    int maxDim = (int)OcrEngine.MaxImageDimension;
+    if (maxDim <= 0) maxDim = 2600;
+    try {
+      using (var msIn = new MemoryStream(pngBytes))
+      using (var src = Image.FromStream(msIn)) {
+        int sw = src.Width, sh = src.Height;
+        if (sw <= 0 || sh <= 0) return DecodeOriginal(pngBytes);
+        double s = (double)requestedScale;
+        if (sw * s > maxDim) s = (double)maxDim / (double)sw;
+        if (sh * s > maxDim) s = Math.Min(s, (double)maxDim / (double)sh);
+        if (s <= 1.05) return DecodeOriginal(pngBytes);
+        int dw = Math.Max(1, (int)Math.Round(sw * s));
+        int dh = Math.Max(1, (int)Math.Round(sh * s));
+        effScale = (double)dw / (double)sw;
+        using (var dst = new Bitmap(dw, dh, PixelFormat.Format32bppPArgb)) {
+          using (var g = Graphics.FromImage(dst)) {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.SmoothingMode = SmoothingMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.HighQuality;
+            g.DrawImage(src, new Rectangle(0, 0, dw, dh));
+          }
+          SoftwareBitmap sb = new SoftwareBitmap(BitmapPixelFormat.Bgra8, dw, dh, BitmapAlphaMode.Premultiplied);
+          BitmapData bd = dst.LockBits(new Rectangle(0, 0, dw, dh), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+          try {
+            int rowBytes = dw * 4;
+            byte[] rowBuf = new byte[rowBytes];
+            using (BitmapBuffer buf = sb.LockBuffer(BitmapBufferAccessMode.Write))
+            using (IMemoryBufferReference refObj = buf.CreateReference()) {
+              BitmapPlaneDescription desc = buf.GetPlaneDescription(0);
+              IMemoryBufferByteAccess access = (IMemoryBufferByteAccess)refObj;
+              IntPtr dstPtr; uint cap;
+              Marshal.ThrowExceptionForHR(access.GetBuffer(out dstPtr, out cap));
+              if (dstPtr == IntPtr.Zero || desc.Stride < rowBytes || (long)desc.StartIndex + (long)desc.Stride * dh > (long)cap) {
+                throw new InvalidOperationException("SoftwareBitmap buffer layout mismatch");
+              }
+              for (int y = 0; y < dh; y++) {
+                Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), rowBuf, 0, rowBytes);
+                Marshal.Copy(rowBuf, 0, IntPtr.Add(dstPtr, desc.StartIndex + y * desc.Stride), rowBytes);
+              }
+            }
+            return sb;
+          } catch {
+            sb.Dispose();
+            throw;
+          } finally {
+            dst.UnlockBits(bd);
+          }
+        }
+      }
+    } catch {
+      effScale = 1.0;
+      byte[] fallback = MaybeUpscale(pngBytes, requestedScale, out effScale);
+      return DecodeOriginal(fallback);
+    }
+  }
+
+  /**
    * The bitmap the recognizer reads plus the factor its coordinates are divided by.
    * scaler records the path actually used: "none" (upscale <= 1, both paths are the same decode),
-   * "winrt" (decode-time scaling) or "gdi" (legacy MaybeUpscale + re-decode).
+   * "winrt" (decode-time scaling) or "gdi" (direct GDI+ upscale -> SoftwareBitmap, zero PNG re-encode).
    */
   static SoftwareBitmap PrepareBitmap(byte[] rawData, int upscale, out double effScale, out string scaler) {
     int requested = upscale;
@@ -291,13 +369,47 @@ class OcrTool {
       }
     }
     scaler = "gdi";
-    byte[] data = MaybeUpscale(rawData, requested, out effScale);
-    return DecodeOriginal(data);
+    return UpscaleGdiToSoftwareBitmap(rawData, requested, out effScale);
+  }
+
+  struct WordBox {
+    public string Text;
+    public int X, Y, W, H;
   }
 
   struct LineBox {
     public string Text;
     public int X, Y, W, H;
+  }
+
+  static bool IsCjkOrFullwidth(char c) {
+    return (c >= '\u3000' && c <= '\u303F')
+      || (c >= '\u3400' && c <= '\u4DBF')
+      || (c >= '\u4E00' && c <= '\u9FFF')
+      || (c >= '\uF900' && c <= '\uFAFF')
+      || (c >= '\uFF00' && c <= '\uFFEF');
+  }
+
+  static string JoinWordTexts(List<WordBox> seg, double avgH) {
+    if (seg == null || seg.Count == 0) return "";
+    var sb = new StringBuilder();
+    WordBox prev = new WordBox();
+    bool hasPrev = false;
+    foreach (var w in seg) {
+      string t = (w.Text ?? "").Trim();
+      if (t.Length == 0) continue;
+      if (hasPrev) {
+        char prevEnd = prev.Text[prev.Text.Length - 1];
+        char curStart = t[0];
+        int gap = w.X - (prev.X + prev.W);
+        bool tightCjk = IsCjkOrFullwidth(prevEnd) && IsCjkOrFullwidth(curStart) && gap <= Math.Max(2.5, avgH * 0.28);
+        if (!tightCjk) sb.Append(' ');
+      }
+      sb.Append(t);
+      prev = new WordBox { Text = t, X = w.X, Y = w.Y, W = w.W, H = w.H };
+      hasPrev = true;
+    }
+    return sb.ToString();
   }
 
   static void DrawSetOfMark(byte[] pngBytes, List<LineBox> lines, string outPath) {
@@ -353,28 +465,59 @@ class OcrTool {
       var words = new List<string>();
       var linesJson = new List<string>();
       var lineBoxes = new List<LineBox>();
+      var allTexts = new List<string>();
       foreach (var line in res.Lines) {
-        int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+        var lineWords = new List<WordBox>();
         foreach (var w in line.Words) {
+          string wt = (w.Text ?? "").Trim();
+          if (wt.Length == 0) continue;
           var r = w.BoundingRect;
           int rx = (int)Math.Round(r.X / effScale);
           int ry = (int)Math.Round(r.Y / effScale);
           int rw = Math.Max(1, (int)Math.Round(r.Width / effScale));
           int rh = Math.Max(1, (int)Math.Round(r.Height / effScale));
-          words.Add("{\"t\":\"" + J(w.Text) + "\",\"x\":" + rx +
+          words.Add("{\"t\":\"" + J(wt) + "\",\"x\":" + rx +
             ",\"y\":" + ry + ",\"w\":" + rw + ",\"h\":" + rh + "}");
-          if (rx < minX) minX = rx;
-          if (ry < minY) minY = ry;
-          if (rx + rw > maxX) maxX = rx + rw;
-          if (ry + rh > maxY) maxY = ry + rh;
+          lineWords.Add(new WordBox { Text = wt, X = rx, Y = ry, W = rw, H = rh });
         }
-        string lt = (line.Text ?? "").Trim();
-        if (lt.Length > 0 && minX <= maxX && minY <= maxY) {
-          int lw = Math.Max(1, maxX - minX);
-          int lh = Math.Max(1, maxY - minY);
-          lineBoxes.Add(new LineBox { Text = lt, X = minX, Y = minY, W = lw, H = lh });
-          linesJson.Add("{\"text\":\"" + J(lt) + "\",\"x\":" + minX +
-            ",\"y\":" + minY + ",\"w\":" + lw + ",\"h\":" + lh + "}");
+        if (lineWords.Count == 0) continue;
+        lineWords.Sort((a, b) => a.X.CompareTo(b.X));
+        double sumH = 0;
+        foreach (var wb in lineWords) sumH += wb.H;
+        double avgH = sumH / lineWords.Count;
+        double splitGap = Math.Max(avgH * 2.5, 42.0);
+
+        var segments = new List<List<WordBox>>();
+        var curSeg = new List<WordBox>();
+        foreach (var wb in lineWords) {
+          if (curSeg.Count > 0) {
+            var prev = curSeg[curSeg.Count - 1];
+            if (wb.X - (prev.X + prev.W) > splitGap) {
+              segments.Add(curSeg);
+              curSeg = new List<WordBox>();
+            }
+          }
+          curSeg.Add(wb);
+        }
+        if (curSeg.Count > 0) segments.Add(curSeg);
+
+        foreach (var seg in segments) {
+          int minX = int.MaxValue, minY = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue;
+          foreach (var wb in seg) {
+            if (wb.X < minX) minX = wb.X;
+            if (wb.Y < minY) minY = wb.Y;
+            if (wb.X + wb.W > maxX) maxX = wb.X + wb.W;
+            if (wb.Y + wb.H > maxY) maxY = wb.Y + wb.H;
+          }
+          string lt = JoinWordTexts(seg, avgH);
+          if (lt.Length > 0 && minX <= maxX && minY <= maxY) {
+            int lw = Math.Max(1, maxX - minX);
+            int lh = Math.Max(1, maxY - minY);
+            lineBoxes.Add(new LineBox { Text = lt, X = minX, Y = minY, W = lw, H = lh });
+            linesJson.Add("{\"text\":\"" + J(lt) + "\",\"x\":" + minX +
+              ",\"y\":" + minY + ",\"w\":" + lw + ",\"h\":" + lh + "}");
+            allTexts.Add(lt);
+          }
         }
       }
       bool annotated = false;
@@ -383,11 +526,12 @@ class OcrTool {
         annotated = true;
       }
       string langTag = eng.RecognizerLanguage != null ? eng.RecognizerLanguage.LanguageTag : "";
+      string fullText = allTexts.Count > 0 ? string.Join("\n", allTexts.ToArray()) : (res.Text ?? "");
       return "{\"ok\":true,\"lang\":\"" + J(langTag) + "\",\"scale\":" +
         effScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
         ",\"scaler\":\"" + J(scaler) + "\"" +
         ",\"annotated\":" + (annotated ? "true" : "false") +
-        ",\"text\":\"" + J(res.Text) + "\",\"lines\":[" +
+        ",\"text\":\"" + J(fullText) + "\",\"lines\":[" +
         string.Join(",", linesJson.ToArray()) + "],\"words\":[" +
         string.Join(",", words.ToArray()) + "]}";
     }

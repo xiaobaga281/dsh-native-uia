@@ -47,6 +47,7 @@ const TOOL_SOURCES = [
   'src/toolkit/ocr-tools.js',
   'src/toolkit/screen-tools.js',
   'src/toolkit/memory-tools.js',
+  'src/toolkit/popup-tools.js',
   'src/toolkit/prompt.js',
 ];
 const VISION_SOURCES = [
@@ -223,7 +224,6 @@ await check('目录洁净：无旧版 PowerShell UIA worker 与废弃模块残�
     'kernel/zod/v4/index.js',
     'kernel/zod/v4/classic/index.js',
     'kernel/zod/v4/core/standard-schema.js',
-    'screenshots.json',
     '.test-output',
   ];
   const found = banned.filter((p) => existsSync(join(ROOT, p)));
@@ -279,11 +279,12 @@ await check('内置 kernel/ 保留四份上游 MIT LICENSE 与核心资源', () 
   }
 });
 
-await check('预编译原生二进制齐全（dsh-cua-windows.exe / wgc.exe / ocr.exe）', () => {
+await check('预编译原生二进制齐全（dsh-cua-windows.exe / wgc.exe / ocr.exe / popup.exe）', () => {
   for (const p of [
     'kernel/cua-windows/native/bin/win-x64/dsh-cua-windows.exe',
     'worker/bin/wgc.exe',
     'worker/bin/ocr.exe',
+    'worker/bin/popup.exe',
   ]) {
     const full = join(ROOT, p);
     assert(existsSync(full), `missing binary ${p}`);
@@ -404,6 +405,50 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE 一�
   assert(readme.includes(`/v${pkg.version}/promo/00-hero.png`), `README hero image link must reference v${pkg.version}`);
   const lic = readFileSync(join(ROOT, 'LICENSE'), 'utf8');
   assert(lic.includes('Third-Party Notice'), 'LICENSE missing third-party kernel MIT attribution');
+});
+
+await check('增益层独立弹窗工具结构：computer_popup 注册、官方 cuaAccess 授权、前景/后台分支与只读守卫', () => {
+  const toolsSrc = readSources(TOOL_SOURCES);
+  for (const needle of [
+    "name: 'computer_popup'",
+    'authorizeVisionWindow',
+    'confirmHighRisk',
+    'DSH_NATIVE_UIA_POPUP',
+    'prunePopupCaptures',
+    'choosePanelPopup',
+    "store?.pointerMode === 'foreground'",
+    "'--system'",
+  ]) assert(toolsSrc.includes(needle), `missing computer_popup capability: ${needle}`);
+  const prompt = readFileSync(join(ROOT, 'src/toolkit/prompt.js'), 'utf8');
+  assert(prompt.includes('computer_popup('), 'system prompt must advertise computer_popup');
+  const popupSrc = readFileSync(join(ROOT, 'src/toolkit/popup-tools.js'), 'utf8');
+  // The gain-layer tool must never import the embedded kernel or patch it at runtime.
+  assert(!/from ['"]\.\.\/\.\.\/kernel|from ['"]\.\.\/kernel/.test(popupSrc), 'computer_popup must not import kernel modules');
+  // The resident helper is what keeps list/click at ~1-2 ms instead of ~35 ms of cold start per
+  // call, so the daemon path and its Node client are part of the contract, not an optimisation.
+  assert(readFileSync(join(ROOT, 'src/line-daemon.js'), 'utf8').includes('class PopupDaemon'),
+    'missing resident PopupDaemon client');
+  const visionSrc = readFileSync(join(ROOT, 'src/vision-daemon.js'), 'utf8');
+  assert(visionSrc.includes('popupCall(') && visionSrc.includes('this.popup.stop()'),
+    'VisionDaemon must expose popupCall and stop the resident popup helper on dispose');
+  assert(toolsSrc.includes('popupFailure') && toolsSrc.includes('clickEffect'),
+    'computer_popup must report actionable failures and the observed click effect');
+  const helperSrc = readFileSync(join(ROOT, 'worker/bin/popup.cs'), 'utf8');
+  for (const needle of ['EnumWindows', 'GetClientRect', 'CopyFromScreen', 'PostMessage', 'WM_MOUSEMOVE', 'SetCursorPos', 'mouse_event', '--system', 'RunDaemon', 'IsCoveredOrOffscreen']) {
+    assert(helperSrc.includes(needle), `popup.cs missing primitive: ${needle}`);
+  }
+  assert(!helperSrc.includes('SendInput'), 'popup.cs must not inject raw SendInput sequences');
+  // A blocking SendMessage click would let one unresponsive target wedge the resident helper and
+  // every queued request behind it, so message-mode clicks must be posted instead.
+  assert(!/SendMessage\(\s*h,\s*WM_LBUTTONDOWN/.test(helperSrc),
+    'message-mode clicks must use PostMessage, not blocking SendMessage');
+  // PrintWindow costs ~3x on large windows; it must stay an occlusion fallback, not the default.
+  assert(/covered\s*&&\s*TryPrintWindow/.test(helperSrc),
+    'capture must only pay for PrintWindow when the popup is actually covered');
+  // Build scripts and helper source ship alongside the precompiled binary.
+  for (const p of ['worker/bin/popup.cs', 'worker/bin/build-popup.ps1', 'worker/bin/popup.exe']) {
+    assert(existsSync(join(ROOT, p)), `missing popup helper file: ${p}`);
+  }
 });
 
 // 7. Live Dashboard loopback security & API contract
@@ -800,8 +845,7 @@ await check('等待链路辅助函数：可中止 sleep 清理监听、剩余预
     assert.equal(waitSleepMs(350, 1000), 350);
     assert.equal(waitSleepMs(350, 120), 120);
     assert.equal(waitSleepMs(350, 0), 0);
-    // 0.10.0 lowered the default poll interval from 250ms to 150ms for waitText latency
-    // (same 100..2000 clamp); the old 250ms default was the pre-optimization baseline.
+    // Default poll interval is 150ms for waitText latency (clamped to 100..2000).
     assert.equal(pollIntervalMs(undefined), 150);
     assert.equal(pollIntervalMs(100), 100);
     assert.equal(pollIntervalMs(1), 100);
@@ -1205,6 +1249,18 @@ await check('Esc 是“取消本轮操控”：只有短闩锁，没有持久恢
   const guardSrc = readFileSync(join(ROOT, 'src/guard.js'), 'utf8');
   assert(guardSrc.includes('haltUntil > Date.now()'), 'guard must use the expiring latch');
   assert(guardSrc.includes('请等待用户下一条指令'), 'halt error must describe a cancel, not a manual resume');
+  // The Esc watchdog must not skip a stopped indicator: CuaWorker.call() is what restarts it.
+  // A watchdog that silently returns when `!indicator.running` would leave Esc dead until the
+  // next unrelated indicator call (previously up to 30s, or forever if nothing else calls it).
+  const watchdogSrc = readFileSync(join(ROOT, 'src/esc-watchdog.js'), 'utf8');
+  assert(watchdogSrc.includes('indicator.call(\'escape_pressed\''),
+    'Esc watchdog must keep calling escape_pressed while the indicator is stopped so it restarts');
+  assert(!/if\s*\(\s*!indicator\.running\s*\)\s*return\s*;/.test(watchdogSrc),
+    'Esc watchdog must not skip a stopped indicator (it would never self-heal)');
+  assert(watchdogSrc.includes('restartAfter') && watchdogSrc.includes('restartThrottleMs'),
+    'Esc watchdog must throttle restarts instead of respawning on every tick');
+  assert(indexSrc.includes('createEscWatchdog(') && indexSrc.includes('escWatchdog.stop()'),
+    'index.js must own the Esc watchdog lifecycle through createEscWatchdog');
 });
 
 // 8. System prompt template brace safety (must never emit {{var}} / }} in systemPrompt.section)

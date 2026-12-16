@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+* { box-sizing: border-box; }
+  body {
+    margin: 0;
+    width: 1560px;
+    background: #0b0f16;
+    color: #e6edf3;
+    font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, sans-serif;
+    padding: 34px 44px 32px;
+  }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    padding-bottom: 18px;
+    border-bottom: 1px solid #222b38;
+  }
+  .kicker {
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #58a6ff;
+    margin-bottom: 6px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 30px;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    color: #f0f6fc;
+  }
+  .subtitle {
+    margin-top: 7px;
+    font-size: 13.5px;
+    color: #8b949e;
+    line-height: 1.55;
+  }
+  .env-pill {
+    text-align: right;
+    background: #121923;
+    border: 1px solid #263142;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 12px;
+    color: #9fb1c8;
+    line-height: 1.65;
+    flex-shrink: 0;
+  }
+  .env-pill b { color: #e6edf3; }
+
+  .kpi-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 14px;
+    margin-top: 20px;
+  }
+  .kpi {
+    background: linear-gradient(180deg, #131b26 0%, #0f151e 100%);
+    border: 1px solid #253041;
+    border-radius: 10px;
+    padding: 14px 18px;
+  }
+  .kpi .k-label { font-size: 12.5px; color: #8b949e; margin-bottom: 6px; }
+  .kpi .k-val { font-size: 26px; font-weight: 700; color: #3fb950; font-variant-numeric: tabular-nums; }
+  .kpi .k-val.blue { color: #58a6ff; }
+  .kpi .k-sub { font-size: 12px; color: #9fb1c8; margin-top: 5px; }
+
+  .sec-title {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin: 24px 0 12px;
+    padding-bottom: 6px;
+    border-bottom: 1px solid #1e2633;
+  }
+  .sec-title h2 { margin: 0; font-size: 18px; font-weight: 600; color: #f0f6fc; }
+  .sec-title span { font-size: 12.5px; color: #8b949e; }
+
+  /* Architecture Before/After Flow */
+  .arch-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+  }
+  .arch-card {
+    background: #101620;
+    border: 1px solid #232c3b;
+    border-radius: 10px;
+    padding: 14px 18px;
+  }
+  .arch-card.after {
+    border-color: #264833;
+    background: linear-gradient(180deg, #101a16 0%, #0f151d 100%);
+  }
+  .arch-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 11px;
+  }
+  .arch-head .tag {
+    font-size: 12px;
+    font-weight: 700;
+    padding: 3px 9px;
+    border-radius: 999px;
+  }
+  .arch-card.before .tag { background: rgba(248, 81, 73, 0.14); color: #ff7b72; border: 1px solid rgba(248, 81, 73, 0.3); }
+  .arch-card.after .tag { background: rgba(63, 185, 80, 0.14); color: #56d364; border: 1px solid rgba(63, 185, 80, 0.35); }
+  .arch-head .summary { font-size: 12px; color: #8b949e; }
+
+  .flow-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 9px;
+    font-size: 12px;
+  }
+  .flow-row:last-child { margin-bottom: 0; }
+  .flow-label {
+    width: 78px;
+    flex-shrink: 0;
+    font-weight: 600;
+    color: #c9d1d9;
+  }
+  .node {
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: #17202d;
+    border: 1px solid #2b3749;
+    color: #d0d7de;
+    white-space: nowrap;
+  }
+  .node.waste {
+    background: rgba(248, 81, 73, 0.11);
+    border-color: rgba(248, 81, 73, 0.38);
+    color: #ffa198;
+    text-decoration: line-through;
+    text-decoration-color: rgba(255, 123, 114, 0.55);
+  }
+  .node.win {
+    background: rgba(63, 185, 80, 0.13);
+    border-color: rgba(63, 185, 80, 0.42);
+    color: #7ee787;
+    font-weight: 600;
+  }
+  .arr { color: #6e7681; font-size: 12px; }
+
+  /* A/B Bar Chart */
+  .chart-box {
+    background: #101620;
+    border: 1px solid #232c3b;
+    border-radius: 10px;
+    padding: 10px 18px;
+  }
+  .bar-row {
+    display: grid;
+    grid-template-columns: 280px 1fr 235px;
+    gap: 16px;
+    align-items: center;
+    padding: 9px 0;
+    border-bottom: 1px solid #1b222d;
+  }
+  .bar-row:last-child { border-bottom: none; }
+  .bar-title { font-size: 13.5px; font-weight: 600; color: #e6edf3; }
+  .bar-sub { font-size: 11.5px; color: #8b949e; margin-top: 2px; }
+  .bar-tracks { display: flex; flex-direction: column; gap: 5px; }
+  .track-line { display: grid; grid-template-columns: 44px 1fr 56px; align-items: center; gap: 8px; }
+  .t-tag { font-size: 11px; text-align: right; }
+  .t-tag.old { color: #8b949e; }
+  .t-tag.new { color: #56d364; font-weight: 600; }
+  .track-bg {
+    height: 11px;
+    background: #161d28;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .bar { height: 100%; border-radius: 999px; }
+  .bar.old { background: linear-gradient(90deg, #484f58, #6e7681); }
+  .bar.new { background: linear-gradient(90deg, #2ea043, #3fb950); }
+  .t-val { font-size: 12px; font-variant-numeric: tabular-nums; }
+  .t-val.old { color: #8b949e; }
+  .t-val.new { color: #f0f6fc; font-weight: 700; }
+  .bar-gain { text-align: right; }
+  .badge-pct {
+    display: inline-block;
+    font-size: 12px;
+    font-weight: 700;
+    color: #56d364;
+    background: rgba(63, 185, 80, 0.13);
+    border: 1px solid rgba(63, 185, 80, 0.35);
+    border-radius: 6px;
+    padding: 1px 7px;
+  }
+  .badge-x {
+    display: inline-block;
+    margin-left: 4px;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: #79c0ff;
+    background: rgba(56, 139, 253, 0.13);
+    border: 1px solid rgba(56, 139, 253, 0.32);
+    border-radius: 6px;
+    padding: 1px 6px;
+  }
+  .gain-note { font-size: 11px; color: #8b949e; margin-top: 3px; }
+
+  /* Bottom 2 Columns: Accuracy & Stability */
+  .two-col {
+    display: grid;
+    grid-template-columns: 1.05fr 0.95fr;
+    gap: 16px;
+  }
+  .panel {
+    background: #101620;
+    border: 1px solid #232c3b;
+    border-radius: 10px;
+    padding: 14px 18px;
+  }
+  .acc-item {
+    display: grid;
+    grid-template-columns: 170px 1fr;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid #1b222d;
+    font-size: 12.5px;
+    align-items: center;
+  }
+  .acc-item:last-child { border-bottom: none; }
+  .acc-k { color: #c9d1d9; font-weight: 600; }
+  .acc-v { display: flex; flex-direction: column; gap: 3px; }
+  .diff-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill-old {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(248, 81, 73, 0.11);
+    color: #ffa198;
+    border: 1px solid rgba(248, 81, 73, 0.28);
+  }
+  .pill-new {
+    font-family: ui-monospace, Consolas, monospace;
+    font-size: 11.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(63, 185, 80, 0.12);
+    color: #7ee787;
+    border: 1px solid rgba(63, 185, 80, 0.34);
+  }
+  .stab-item {
+    padding: 7px 0;
+    border-bottom: 1px solid #1b222d;
+    font-size: 12.3px;
+    line-height: 1.5;
+  }
+  .stab-item:last-child { border-bottom: none; }
+  .stab-title { font-weight: 600; color: #f0f6fc; }
+  .stab-desc { color: #9fb1c8; margin-top: 2px; }
+  .stab-tag {
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-right: 6px;
+    background: rgba(88, 166, 255, 0.14);
+    color: #79c0ff;
+    border: 1px solid rgba(88, 166, 255, 0.3);
+  }
+
+  .footer {
+    margin-top: 16px;
+    padding-top: 10px;
+    border-top: 1px solid #1e2633;
+    display: flex;
+    justify-content: space-between;
+    font-size: 11.5px;
+    color: #8b949e;
+  }
+  .footer b { color: #c9d1d9; }
+
+</style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div class="kicker">御屏 dsh-native-uia · 0.10.3 → 0.10.4 版本对比</div>
+      <h1>WGC 暖会话直通 + GDI+ 直写 OCR + 全链路稳定性加固</h1>
+      <div class="subtitle">同机实测（真实窗口 1364×907 · 两次运行相邻 · 各自使用对应版本的 wgc.exe/ocr.exe）</div>
+    </div>
+    <div class="env-pill">
+      <div>基线版本：<b>0.10.3（HEAD ff0446e）</b></div>
+      <div>对比版本：<b>0.10.4（当前工作树）</b></div>
+      <div>DSH 接口：<b>0.3.0-rc.2 · 契约零改动</b></div>
+    </div>
+  </div>
+
+  <div class="kpi-strip">
+    <div class="kpi">
+      <div class="k-label">未变帧哈希轮询</div>
+      <div class="k-val">68ms → 2ms</div>
+      <div class="k-sub">提速 <b>34×（−97%）</b> · 暖会话直读</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">WGC 抓帧 / OCR 识别</div>
+      <div class="k-val">150→61ms · 409→349ms</div>
+      <div class="k-sub">抓帧 <b>−59%</b> · OCR <b>−15%</b></div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">parse / annotate 后紧接 find</div>
+      <div class="k-val">485ms → 1ms</div>
+      <div class="k-sub">命中率 <b>0/3 → 3/3</b> · 跨分辨率缓存复用</div>
+    </div>
+    <div class="kpi">
+      <div class="k-label">中文黏连 / 同行分离 / 精确置顶</div>
+      <div class="k-val blue">✗ / ✗ / ✗ → ✓ / ✓ / ✓</div>
+      <div class="k-sub">“文件传输助手” 去空格 · 双按钮拆分 · score=1.00</div>
+    </div>
+  </div>
+
+  <div class="sec-title">
+    <h2>一、耗时对比（0.10.3 → 0.10.4，越短越好）</h2>
+    <span>脚本：benchmark/ab-v0104.mjs · 每项 3–5 轮均值 · 同机顺序运行</span>
+  </div>
+  <div class="chart-box">
+    
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">WGC 未变帧像素哈希轮询</div><div class="bar-sub">waitText / waitChanged · expectedHash</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:5.6%"></div></div><span class="t-val old">68ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:1.5%"></div></div><span class="t-val new">2ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−97%</span>
+      <span class="badge-x">34.0×</span>
+      <div class="gain-note">暖会话直接比对原生像素哈希，不重建会话</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">WGC 后台窗口抓帧（缩放 1200）</div><div class="bar-sub">warm 均值</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:12.3%"></div></div><span class="t-val old">150ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:5.0%"></div></div><span class="t-val new">61ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−59%</span>
+      <span class="badge-x">2.5×</span>
+      <div class="gain-note">FrameArrived 事件驱动替代 Sleep(5) + 会话复用</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">WGC 后台窗口抓帧（原生 1600）</div><div class="bar-sub">warm 均值</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:9.3%"></div></div><span class="t-val old">114ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:3.1%"></div></div><span class="t-val new">38ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−67%</span>
+      <span class="badge-x">3.0×</span>
+      <div class="gain-note">单次 CaptureSession 持续抓帧</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">WGC 冷启动首帧</div><div class="bar-sub">Daemon 首帧耗时</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:47.7%"></div></div><span class="t-val old">582ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:39.8%"></div></div><span class="t-val new">485ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−17%</span>
+      
+      <div class="gain-note">事件驱动首帧 + 单次 PNG 编码</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">WinRT OCR 窗口识别（1440 / 2×）</div><div class="bar-sub">computer_find 默认档</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:33.6%"></div></div><span class="t-val old">410ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:28.4%"></div></div><span class="t-val new">346ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−16%</span>
+      
+      <div class="gain-note">GDI+ 直写 SoftwareBitmap，省去 PNG 往返</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">WinRT OCR 窗口识别（1600 / 2×）</div><div class="bar-sub">computer_parse 默认档</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:33.5%"></div></div><span class="t-val old">409ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:28.6%"></div></div><span class="t-val new">349ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−15%</span>
+      
+      <div class="gain-note">同精度下少一次编码+解码</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">computer_parse 单次全链路</div><div class="bar-sub">授权 + 采帧 + OCR + 行格式化</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:45.9%"></div></div><span class="t-val old">560ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:32.4%"></div></div><span class="t-val new">395ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−29%</span>
+      
+      <div class="gain-note">抓帧与 OCR 双重直通叠加</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">computer_annotate SoM 全链路</div><div class="bar-sub">采帧 + OCR + 画框存盘</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:48.3%"></div></div><span class="t-val old">589ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:34.3%"></div></div><span class="t-val new">418ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−29%</span>
+      
+      <div class="gain-note">同步写入短缓存供后续 find 复用</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">parse → 紧接 computer_find</div><div class="bar-sub">跨分辨率短缓存复用</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:39.8%"></div></div><span class="t-val old">485ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:1.5%"></div></div><span class="t-val new">1ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−100%</span>
+      <span class="badge-x">485.0×</span>
+      <div class="gain-note">0/3 → 3/3 命中</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">annotate → 紧接 computer_find</div><div class="bar-sub">SoM 标注帧缓存播种</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:40.7%"></div></div><span class="t-val old">497ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:1.2%"></div></div><span class="t-val new">0ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−100% (0ms)</span>
+      <span class="badge-x">即时命中</span>
+      <div class="gain-note">0/3 → 3/3 命中</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">computer_wait(until:text)</div><div class="bar-sub">等待文字出现（三轮均值）</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:100.0%"></div></div><span class="t-val old">1220ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:89.6%"></div></div><span class="t-val new">1093ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−10%</span>
+      
+      <div class="gain-note">同帧哈希免 OCR，轮询更轻</div>
+    </div>
+  </div>
+
+  <div class="bar-row">
+    <div class="bar-meta"><div class="bar-title">computer_parse(waitText)</div><div class="bar-sub">等待文字出现（三轮均值）</div></div>
+    <div class="bar-tracks">
+      <div class="track-line"><span class="t-tag old">0.10.3</span><div class="track-bg"><div class="bar old" style="width:99.8%"></div></div><span class="t-val old">1217ms</span></div>
+      <div class="track-line"><span class="t-tag new">0.10.4</span><div class="track-bg"><div class="bar new" style="width:90.5%"></div></div><span class="t-val new">1104ms</span></div>
+    </div>
+    <div class="bar-gain">
+      <span class="badge-pct">−9%</span>
+      
+      <div class="gain-note">等待命中后一次返回</div>
+    </div>
+  </div>
+  </div>
+
+  <div class="sec-title">
+    <h2>二、质量与稳定性：0.10.3 → 0.10.4</h2>
+    <span>相似度保持不变，文本可用性与自愈力提升</span>
+  </div>
+  <div class="two-col">
+    <div class="panel">
+      <div class="acc-item"><div class="acc-k">英文 / 中文 OCR 相似度</div><div class="acc-v"><div class="diff-line"><span class="pill-old">0.10.3: 0.9071 / 0.9132</span><span class="arr">→</span><span class="pill-new">0.10.4: 0.9071 / 0.9132</span></div><div style="font-size:11.5px;color:#8b949e">GDI+ 直写 SoftwareBitmap 后逐字符精度零损失</div></div></div>
+      <div class="acc-item"><div class="acc-k">中文邻字无多余空格</div><div class="acc-v"><div class="diff-line"><span class="pill-old">0.10.3: "文 件 传 输 助 手"</span><span class="arr">→</span><span class="pill-new">0.10.4: "文件传输助手"</span></div><div style="font-size:11.5px;color:#8b949e">CJK 邻字间 0–2px 假空格消除，正常空格保留</div></div></div>
+      <div class="acc-item"><div class="acc-k">同行多按钮精准拆分</div><div class="acc-v"><div class="diff-line"><span class="pill-old">0.10.3: 合并为一行（坐标失焦）</span><span class="arr">→</span><span class="pill-new">0.10.4: "确定保存" cx=104 | "取消操作" cx=884</span></div><div style="font-size:11.5px;color:#8b949e">gap &gt; max(avgH×2.5, 42px) 拆成独立行框</div></div></div>
+      <div class="acc-item"><div class="acc-k">精确查询置顶</div><div class="acc-v"><div class="diff-line"><span class="pill-old">0.10.3: #1 "提 交" score=0.90</span><span class="arr">→</span><span class="pill-new">0.10.4: #1 "提交"  px=(675,234)  rel=(495,258)  score=1.00</span></div><div style="font-size:11.5px;color:#8b949e">exact 1.00 ＞ compact 0.95 ＞ prefix 0.93 ＞ substring 0.90</div></div></div>
+    </div>
+    <div class="panel">
+      <div class="stab-item"><div class="stab-title"><span class="stab-tag">稳定性</span>WGC 暖会话：事件驱动 + 锁 + 空闲回收</div><div class="stab-desc">FrameArrived 事件替代 Sleep(5) 轮询；窗口尺寸/句柄不匹配时自动重建；item.Closed 与 3s 空闲定时器回收，异常不误毁共享设备。</div></div>
+      <div class="stab-item"><div class="stab-title"><span class="stab-tag">稳定性</span>Esc 看门狗自愈（0.10.4 修复）</div><div class="stab-desc">indicator 进程停止时仍通过 <code>indicator.call()</code> 触发自动重启（带重启节流），不会再出现“不运行 → 永不轮询 → 永不恢复”。新增 8 场景回归。</div></div>
+      <div class="stab-item"><div class="stab-title"><span class="stab-tag">稳定性</span>LINE_STOPPED 代际回收（0.10.4 修复）</div><div class="stab-desc">死 stdin 立即拒收并 <code>stop()</code> 释放旧代际，下一次调用自动重启；<code>LineProcess</code> 超过 64 MB 无换行自动截断保护。</div></div>
+      <div class="stab-item"><div class="stab-title"><span class="stab-tag">准确性</span>annotate 缓存播种 + 跨分辨率复用</div><div class="stab-desc"><code>computer_annotate</code> 成功后写入短 TTL 缓存，后续 <code>computer_find</code> 0ms 命中；缓存按「≥ 请求分辨率且 ≥ 请求 upscale」复用。</div></div>
+      <div class="stab-item"><div class="stab-title"><span class="stab-tag">DSH 兼容</span>0.3.0-rc.2 契约零破坏</div><div class="stab-desc">未改 <code>kernel/</code>、<code>package.json</code> peerDependencies、<code>cordis.patch.yml</code> 与工具参数；仅运行时行为与清理。</div></div>
+    </div>
+  </div>
+
+  <div class="footer">
+    <span>基准数据：<b>benchmark/results/v0104-103.json</b> &amp; <b>benchmark/results/v0104-after.json</b></span>
+    <span>验收：<b>verify 37/37 · regression-guard 13 节 · popup 14/14 · check-lease · smoke-kernel</b></span>
+  </div>
+</body>
+</html>

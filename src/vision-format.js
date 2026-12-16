@@ -77,7 +77,8 @@ function resolveRegionBounds(region, cap) {
 }
 
 /**
- * Rank one text line against a query. Exact > substring > punctuation-insensitive > all-tokens.
+ * Rank one text line against a query.
+ * Exact > compact exact > prefix > substring > punctuation-insensitive substring > all-tokens.
  * Shared by the OCR row filters, `computer_find`'s UIA snapshot search and full-desktop rows.
  */
 export function textMatchScore(query, text) {
@@ -85,11 +86,12 @@ export function textMatchScore(query, text) {
   const t = String(text ?? '').trim().toLowerCase();
   if (q === '' || t === '') return 0;
   if (t === q) return 1;
-  if (t.includes(q)) return 0.92;
   const compact = (value) => value.replace(/[\s\p{P}\p{S}]+/gu, '');
   const cq = compact(q);
   const ct = compact(t);
-  if (cq !== '' && ct === cq) return 0.9;
+  if (cq !== '' && ct === cq) return 0.95;
+  if (t.startsWith(q)) return 0.93;
+  if (t.includes(q)) return 0.9;
   if (cq !== '' && ct.includes(cq)) return 0.82;
   const tokens = q.split(/\s+/).filter(Boolean);
   if (tokens.length > 1 && tokens.every((token) => t.includes(token))) return 0.7;
@@ -122,7 +124,7 @@ export function formatOcrRows(lines, cap, {
   const ranked = q
     ? inRegion.map((l) => ({ line: l, score: textMatchScore(q, l.text) })).filter((item) => item.score > 0)
     : inRegion.map((line) => ({ line, score: 0 }));
-  if (includeScore) ranked.sort((a, b) => b.score - a.score);
+  if (q) ranked.sort((a, b) => b.score - a.score);
   const matched = ranked;
   const rows = matched.slice(0, limit).map(({ line: l, score }, idx) => {
     const cx = Math.round(l.cx * scaleX);

@@ -155,5 +155,5 @@ if (true) {
     const out = await defs.computer_wait.execute({ appHandle: 'h', windowId: '42', until: 'text', text: 'Done', timeoutMs: 3000, intervalMs: 100 }, { agent: { id: 's1' } });
     assert(out.includes('已检测到文字 "Done"'), `old helper wait must keep working: ${out}`);
   } finally { dispose(); rmSync(dataDir, { recursive: true, force: true }); }
-  console.log('  ✅ old helper (no hash) keeps the pre-0.10 wait behavior');
+  console.log('  ✅ old helper (no hash) keeps the legacy wait behavior');
 }

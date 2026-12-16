@@ -16,6 +16,7 @@ export const INT = { type: 'integer' };
 
 export const CAPTURE_KEEP = 24;
 export const SCREEN_KEEP = 12;
+export const POPUP_KEEP = 12;
 
 export function text(value) {
   return [{ type: 'text', text: String(value) }];
@@ -55,6 +56,26 @@ export function pruneScreenCaptures(dir, keep = SCREEN_KEEP) {
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
     let removed = 0;
     for (const entry of entries.slice(Math.max(1, Number(keep) || SCREEN_KEEP))) {
+      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { }
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Keep only the most recent popup captures (`popup-*.png`). Independent from window/screen
+ * retention so each tool's cleanup only ever touches its own files.
+ */
+export function prunePopupCaptures(dir, keep = POPUP_KEEP) {
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true })
+      .filter((e) => e.isFile() && e.name.startsWith('popup-') && e.name.endsWith('.png'))
+      .map((e) => ({ name: e.name, mtimeMs: statSync(join(dir, e.name)).mtimeMs }))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    let removed = 0;
+    for (const entry of entries.slice(Math.max(1, Number(keep) || POPUP_KEEP))) {
       try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { }
     }
     return removed;
@@ -108,7 +129,15 @@ export async function authorizeVisionWindow(ctx, args, execution) {
   if (!identity) {
     return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，并用 getState/listWindows 观察此 windowId；授权撤销后也会失效。' };
   }
-  return { ok: true, appHandle, windowId, appName: String(identity.name ?? '') };
+  const appName = String(identity.name ?? '');
+  // Keep the authoritative application identity available to gain-layer actions (popup clicks
+  // reuse the same confirm-on-risk rules as official CUA requests) and to the audit journal.
+  const application = {
+    id: String(identity.id ?? ''),
+    name: appName,
+    ...(identity.executablePath ? { executablePath: String(identity.executablePath) } : {}),
+  };
+  return { ok: true, appHandle, windowId, appName, application };
 }
 
 /**

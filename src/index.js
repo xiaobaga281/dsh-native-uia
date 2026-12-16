@@ -19,6 +19,7 @@ import { RecipeLibrary } from './recipes.js';
 import { AuditLog } from './audit.js';
 import { buildDoctorReport } from './doctor.js';
 import { readAppGrants, invalidateAppIconCache } from './application-grants.js';
+import { createEscWatchdog } from './esc-watchdog.js';
 
 export const name = 'dsh-native-uia';
 export const inject = ['tools', 'systemPrompt', 'subprocess', 'agents'];
@@ -725,31 +726,26 @@ export function apply(ctx, config = {}) {
       if (typeof offDisposed === 'function') offEvents.push(offDisposed);
     }
 
-    // Global Esc-to-stop watchdog polled via indicator-server.ps1 (40ms).
-    let escBusy = false;
-    const escTimer = setInterval(() => {
-      if (escBusy) return;
-      if (store.running !== true && store.busy !== true) return;
-      if (indicator.pending.size > 0) return;
-      escBusy = true;
-      indicator.call('escape_pressed', {}, { timeoutMs: 1200 })
-        .then((r) => {
-          if (r && r.pressed === true) {
-            triggerHalt();
-            disarmIdle();
-            void activity.end({ reason: '用户按下 Esc' });
-            logger('检测到 Esc：已中止本轮操控', 'warn');
-          }
-        })
-        .catch(() => {})
-        .finally(() => { escBusy = false; });
-    }, 40);
-    escTimer.unref?.();
+    // Global Esc-to-stop watchdog polled via indicator-server.ps1 (40ms while acting/busy).
+    // It keeps polling through a dead worker so CuaWorker.call() restarts the indicator.
+    const escWatchdog = createEscWatchdog({
+      indicator,
+      store,
+      activity,
+      logger,
+      onHalt: () => {
+        triggerHalt();
+        disarmIdle();
+        void activity.end({ reason: '用户按下 Esc' });
+        logger('检测到 Esc：已中止本轮操控', 'warn');
+      },
+    });
+    escWatchdog.start();
 
     return async () => {
       lifecycleDisposed = true;
       clearHalt();
-      clearInterval(escTimer);
+      escWatchdog.stop();
       disarmIdle();
       for (const off of offEvents) { try { off(); } catch { } }
       unregisterTools();

@@ -54,6 +54,7 @@ function formatScreenRows(lines, screen, {
   const matched = q
     ? inRegion.map((line) => ({ line, score: textMatchScore(q, line.text) })).filter((item) => item.score > 0)
     : inRegion.map((line) => ({ line, score: 0 }));
+  if (q) matched.sort((a, b) => b.score - a.score);
   const rows = matched.slice(0, limit).map(({ line }, index) => {
     const imageCx = Number(line.cx) || 0;
     const imageCy = Number(line.cy) || 0;

@@ -29,6 +29,7 @@ import { AuditLog } from '../src/audit.js';
 import { containsSensitiveText, redactSensitiveText } from '../src/redaction.js';
 import { Store } from '../src/state.js';
 import { SessionRegistry, MAX_STATES_PER_AGENT, MAX_STATE_AGENTS } from '../src/session-registry.js';
+import { createEscWatchdog } from '../src/esc-watchdog.js';
 
 /** In-process child-process stand-in for deterministic LineDaemon lifecycle tests. */
 function fakeProcessFactory() {
@@ -535,13 +536,31 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   assert(c3.ageMs >= c2a.ageMs);
   assert.equal(cacheCaps, 1);
   assert.equal(cacheOcrs, 1);
+  // Cross-resolution cache reuse: smaller maxDim reuses >= cached frame; larger misses safely.
+  const cSub = await cacheVision.captureAndOcr(90, { maxDim: 480, useCache: true });
+  assert.equal(cSub.cached, true, 'smaller maxDim must reuse >= cached capture within TTL');
+  assert.equal(cacheCaps, 1);
+  const cSuper = await cacheVision.captureAndOcr(90, { maxDim: 800, useCache: true });
+  assert.equal(cSuper.cached, false, 'larger maxDim must not reuse smaller cached capture');
+  assert.equal(cacheCaps, 2);
   await sleep(650);
   const c4 = await cacheVision.captureAndOcr(90, { maxDim: 640, useCache: true });
   assert.equal(c4.cached, false, 'cache entry must expire after TTL');
   assert.equal(c4.ageMs, 0);
-  assert.equal(cacheCaps, 2);
-  assert.equal(cacheOcrs, 2);
+  assert.equal(cacheCaps, 3);
+  assert.equal(cacheOcrs, 3);
   cacheVision.dispose();
+
+  // Exact match must rank ahead of substring match even when includeScore is false.
+  const sortedRows = formatOcrRows(
+    [
+      { text: '确认提交订单', x: 10, y: 10, w: 80, h: 20, cx: 50, cy: 20 },
+      { text: '提交', x: 10, y: 50, w: 40, h: 20, cx: 30, cy: 60 },
+    ],
+    { width: 1000, height: 500, imageWidth: 1000, imageHeight: 500 },
+    { query: '提交', includeScore: false },
+  );
+  assert(sortedRows.rows[0].includes('"提交"'), `expected exact match ranked first: ${sortedRows.rows[0]}`);
 
   // dispose() settles pending flights and empties the in-flight table.
   const disposeVision = new VisionDaemon({ cacheTtlMs: 600 });
@@ -603,6 +622,27 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   assert.equal(raceFake.procs.length, 2);
   raceLd.stop();
   clearInterval(keepAlive);
+
+  // Dead stdin while child has not yet exited must reject immediately with LINE_STOPPED instead of hanging until timeout.
+  const stopFake = fakeProcessFactory();
+  const stopLd = new LineDaemon(process.execPath, [], 'stop-stub', (p) => JSON.stringify(p), {
+    idleTimeoutMs: 0,
+    spawnImpl: stopFake.spawnImpl,
+  });
+  await stopLd.start();
+  stopFake.procs[0].stdin.destroy();
+  await assert.rejects(stopLd.call({ ping: 1 }, 5000), (err) => err?.code === 'LINE_STOPPED');
+  // A rejected LINE_STOPPED call must retire the dead generation so the NEXT call respawns and
+  // succeeds; previously `running` stayed true forever and every later call failed the same way.
+  assert.equal(stopFake.procs.length, 1, 'LINE_STOPPED must not spawn during the failing call');
+  const retryCall = stopLd.call({ ping: 2 }, 2000);
+  const retryProc = stopFake.procs[1];
+  assert(retryProc, 'the call after LINE_STOPPED must respawn the helper');
+  retryProc.onWrite = () => setImmediate(() => retryProc.stdout.write('{"ok":true,"recovered":true}\n'));
+  const recovered = await retryCall;
+  assert.deepEqual(recovered, { ok: true, recovered: true });
+  assert.equal(stopFake.procs.length, 2);
+  stopLd.stop();
   vision.dispose();
   console.log('✅ 8. VisionDaemon 帧缓存命中/年龄/失效、同参并发合并（single-flight）与失败/dispose 清理、formatOcrRows 区域裁剪（像素/相对）、LineDaemon 空闲回收与超时代际隔离');
 }
@@ -1595,6 +1635,118 @@ function visionToolContext(defs) {
   }
 
   console.log('✅ 12. 速度/延迟：OCR upscale 自适应边界（1600 分界、1..3 钳制、手动覆盖）、等待默认间隔 150ms、等待成功写入短缓存使紧接着的 computer_find 命中且不重抓');
+}
+
+// 13. Esc watchdog liveness: a dead indicator must be restarted by the next poll, with throttling.
+{
+  const mk = (overrides = {}) => {
+    const calls = [];
+    let starts = 0;
+    let running = overrides.running !== false;
+    const indicator = {
+      pending: new Map(),
+      get running() { return running; },
+      async call(cmd, args, opts) {
+        calls.push({ cmd, args, opts, wasRunning: running });
+        // Mirror CuaWorker.call(): a stopped worker is started by the call itself.
+        if (!running) { running = true; starts += 1; }
+        if (overrides.callImpl) return overrides.callImpl(cmd, args, opts, indicator);
+        return { pressed: false };
+      },
+    };
+    const store = { running: true, busy: false, ...overrides.store };
+    const activity = { phase: overrides.phase ?? 'acting' };
+    let halted = 0;
+    const wd = createEscWatchdog({
+      indicator, store, activity,
+      onHalt: () => { halted += 1; },
+      restartThrottleMs: overrides.restartThrottleMs ?? 0,
+      failureThreshold: overrides.failureThreshold ?? 3,
+      failureBackoffMs: overrides.failureBackoffMs ?? 2000,
+      tickMs: 5,
+    });
+    return { wd, indicator, store, activity, calls, starts: () => starts, halted: () => halted };
+  };
+
+  // A dead indicator is called (CuaWorker auto-starts it) instead of being skipped forever.
+  const revived = mk({ running: false });
+  await revived.wd.tick();
+  assert.equal(revived.calls.length, 1, 'watchdog must call a dead indicator so it restarts');
+  assert.equal(revived.starts(), 1, 'the indicator must have been started by that call');
+  await revived.wd.tick();
+  assert.equal(revived.calls.length, 2, 'after recovery polling continues every tick');
+
+  // Restart throttle: while the worker stays dead, calls are spaced out, not hammered each tick.
+  let restarts = 0;
+  let dead = true;
+  const throttled = mk({
+    running: false,
+    restartThrottleMs: 60000,
+    callImpl: async () => { restarts += 1; throw new Error('cannot start'); },
+  });
+  throttled.indicator.call = async () => { restarts += 1; dead = false; throw new Error('cannot start'); };
+  // Force running to stay false to exercise the throttle path.
+  Object.defineProperty(throttled.indicator, 'running', { get: () => false });
+  await throttled.wd.tick();
+  await throttled.wd.tick();
+  await throttled.wd.tick();
+  assert.equal(restarts, 1, 'a dead worker must not be respawned on every tick');
+
+  // Holding without an in-flight action pauses polling; busy always polls.
+  const holding = mk({ phase: 'holding', store: { busy: false } });
+  await holding.wd.tick();
+  assert.equal(holding.calls.length, 0, 'holding with no busy action must not poll');
+  const busyHolding = mk({ phase: 'holding', store: { busy: true } });
+  await busyHolding.wd.tick();
+  assert.equal(busyHolding.calls.length, 1, 'busy must poll even during holding');
+  const idle = mk({ store: { running: false, busy: false } });
+  await idle.wd.tick();
+  assert.equal(idle.calls.length, 0, 'idle store must not poll');
+
+  // Pressed Esc triggers onHalt exactly once per press.
+  const pressed = mk({ callImpl: async () => ({ pressed: true }) });
+  await pressed.wd.tick();
+  assert.equal(pressed.halted(), 1, 'Esc press must call onHalt');
+  pressed.indicator.pending.set(1, {});
+  await pressed.wd.tick();
+  assert.equal(pressed.halted(), 1, 'a tick with another pending request must be skipped');
+  pressed.indicator.pending.clear();
+
+  // Repeated failures back off instead of hammering a stuck worker, then recover.
+  let failCount = 0;
+  let now = Date.now();
+  const originalNow = Date.now;
+  Date.now = () => now;
+  try {
+    const failing = mk({
+      callImpl: async () => { failCount += 1; throw new Error('probe failed'); },
+      failureThreshold: 3,
+      failureBackoffMs: 2000,
+    });
+    await failing.wd.tick(); await failing.wd.tick(); await failing.wd.tick();
+    assert.equal(failCount, 3);
+    await failing.wd.tick();
+    assert.equal(failCount, 3, 'after threshold failures the watchdog backs off');
+    now += 2100;
+    await failing.wd.tick();
+    assert.equal(failCount, 4, 'after the backoff window polling resumes');
+  } finally {
+    Date.now = originalNow;
+  }
+
+  // start()/stop() own the timer and stop() is idempotent.
+  const timed = mk();
+  timed.wd.start();
+  timed.wd.start();
+  await new Promise((r) => setTimeout(r, 20));
+  assert(timed.calls.length >= 1, 'started watchdog must poll');
+  timed.wd.stop();
+  timed.wd.stop();
+  const atStop = timed.calls.length;
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(timed.calls.length, atStop, 'stopped watchdog must not poll again');
+
+  console.log('✅ 13. Esc 看门狗自愈：indicator 停止时仍轮询并自动重启、重启节流、holding/idle 暂停、按 Esc 触发 onHalt、连续失败退避后恢复、start/stop 幂等');
 }
 
 console.log('\n🎉 test:guard 全部通过');

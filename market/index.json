@@ -51,13 +51,13 @@
       },
       "icon": "icon.svg",
       "screenshots": [
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/01-cover.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/00-hero.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/02-vision.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/03-guard-memory.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/04-indicator.png"
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/01-cover.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/00-hero.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/02-vision.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/03-guard-memory.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/04-indicator.png"
       ],
-      "listScreenshot": "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/01-cover.png",
+      "listScreenshot": "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/01-cover.png",
       "author": "xiaobaga281",
       "homepage": "https://github.com/xiaobaga281/dsh-native-uia#readme",
       "repository": {
@@ -73,6 +73,13 @@
       },
       "versions": [
         {
+          "version": "0.10.4",
+          "publishTimestamp": 1797413610,
+          "source": {
+            "type": "npm"
+          }
+        },
+        {
           "version": "0.10.3",
           "publishTimestamp": 1797355565,
           "source": {
@@ -82,69 +89,6 @@
         {
           "version": "0.10.2",
           "publishTimestamp": 1797353518,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.10.1",
-          "publishTimestamp": 1797350358,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.10.0",
-          "publishTimestamp": 1797348325,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.9",
-          "publishTimestamp": 1797317348,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.8",
-          "publishTimestamp": 1797316057,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.7",
-          "publishTimestamp": 1797310587,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.6",
-          "publishTimestamp": 1797299562,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.5",
-          "publishTimestamp": 1797258851,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.4",
-          "publishTimestamp": 1797249319,
-          "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.9.3",
-          "publishTimestamp": 1797248511,
           "source": {
             "type": "npm"
           }

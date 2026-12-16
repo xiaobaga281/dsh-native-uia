@@ -563,8 +563,9 @@ window.__ModuleLoader__.load({
 
     /**
      * Confirmation shown before opting in to capture exclusion. It is an in-page modal (not a
-     * native alert) so the explanation stays visible while the overlay briefly disappears and
-     * the person can choose whether to continue.
+     * native alert) so the explanation stays visible while the person decides. The affinity is
+     * applied before the overlay window is shown, so enabling it does not hide the overlay
+     * during capture.
      */
     function CaptureExcludeDialog({ open, onCancel, onConfirm }) {
       const cancelRef = react.useRef(null);
@@ -609,9 +610,9 @@ window.__ModuleLoader__.load({
         },
           h('h3', { className: 'dsh-uia-modal-title', id: 'dsh-uia-capture-title' }, '开启截屏排除？'),
           h('p', { className: 'dsh-uia-modal-body', id: 'dsh-uia-capture-desc' },
-            '开启后氛围光和胶囊会短暂消失，随后会自动恢复显示。'),
+            '开启后氛围光和胶囊会一直显示在物理屏幕上，但不会出现在截屏和录屏中。'),
           h('p', { className: 'dsh-uia-modal-hint' },
-            '开启期间它们仍会显示在物理屏幕上，但不会出现在截屏和录屏中。'),
+            '切换开关的瞬间，覆盖层可能重绘一次；之后的截屏、录屏不会再让它们消失。'),
           h('div', { className: 'dsh-uia-modal-actions' },
             h('button', {
               ref: cancelRef,

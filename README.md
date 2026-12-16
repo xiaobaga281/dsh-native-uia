@@ -1,34 +1,78 @@
 # 御屏 · dsh-native-uia
 
-给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.3**），零重复实现、职责边界清晰：
+给 DeepSeek Harness（DSH）桌面端提供 **Windows 电脑操控纯增益插件**（当前版本 **0.10.4**），零重复实现、职责边界清晰：
 
 > ⚠️ **与官方操控插件二择一（互斥）**：御屏已内嵌同一份官方 MIT `dsh-cua-windows` 内核，**请勿再同时启用官方 `@deepseek-ai/dsh-cua`（ui-cua）插件**。两者同时启用会重复注册 `computerUse` 操控服务与内核实例，导致插件启用失败或操控行为不确定。单装御屏即可获得官方全部能力与本插件全部增强；若你已在用官方 CUA，请先停用它再启用御屏。
 
-![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/00-hero.png)
+![御屏 · dsh-native-uia — Windows 电脑操控纯增益插件](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/00-hero.png)
 
 ### 宣传图：视觉、守卫与指示层
 
 | 看清每一个自绘界面 | 高危必拦，经验常驻 |
 |---|---|
 | 稀疏 UIA 树自动唤醒 `wgc.exe` + `ocr.exe`，支持 `#1..#N` 真画框 Set-of-Mark。 | `beforeDispatch` 高危确认卡支持自定义意见原文回传，经验自动沉淀为跨会话笔记与 `{{param}}` 配方。 |
-| ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/02-vision.png) | ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/03-guard-memory.png) |
+| ![视觉增强](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/02-vision.png) | ![守卫与记忆](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/03-guard-memory.png) |
 
 | 172 × 44 的呼吸 | 封面 · 纯增益架构 |
 |---|---|
-| 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.2` CUA 内核与宿主能力复用的 `v0.10.3` 架构总览。 |
-| ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/04-indicator.png) | ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/01-cover.png) |
+| 顶部鲸鱼胶囊、四边氛围光、6 项独立开关、`WDA_EXCLUDEFROMCAPTURE` 与 40ms `Esc` 急停。 | 基于内置官方 `0.3.0-rc.2` CUA 内核与宿主能力复用的 `v0.10.4` 架构总览。 |
+| ![指示层与控制](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/04-indicator.png) | ![封面](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.4/promo/01-cover.png) |
 
 图片源文件与零依赖渲染脚本位于 `promo/`（运行 `node promo/render_posters.mjs` 即可重新出图）。
 
 ## 更新日志
 
+### v0.10.4 · 稳定性加固、清理与新一轮评测
+
+**修复审查发现**
+- **Esc 看门狗自愈**：`src/esc-watchdog.js` 抽出看门狗（`createEscWatchdog`）。indicator 进程停止时不再直接跳过轮询，仍通过 `indicator.call('escape_pressed')` 触发 `CuaWorker` 自动重启，并用 `restartThrottleMs` 节流避免每 40ms 反复拉进程；`holding` 且无在途动作时暂停、连续 3 次失败退避 2s。
+- **`LineDaemon` 的 `LINE_STOPPED` 自愈**：`call()` 发现 stdin 已关闭时先 `this.stop(error)` 再抛错，释放死掉的子进程代际，下一次调用可正常重启；`regression-guard` 第 8 节补「一次 LINE_STOPPED 后第二次调用必须重启并成功」回归。
+- **防退化断言**：`verify` 的 Esc 检查增加「看门狗不得在 `!indicator.running` 时直接 return」「必须带重启节流」「index.js 通过 createEscWatchdog 管理生命周期」。
+
+**架构与清理**
+- 新增 `src/esc-watchdog.js`（看门狗从 742 行的 `index.js` 拆出，可独立单测）；`regression-guard` 新增第 13 节（8 个场景：indicator 停止时轮询重启、重启节流、holding/idle 暂停、按 Esc 触发 onHalt、连续失败退避后恢复、start/stop 幂等）。
+- 清理过时文件：删除早期版本的旧 benchmark 脚本/结果（`ab-real*`、`ab-controlled`、`ab-window.ps1`、`capture-parity.mjs`、`ocr-accuracy.mjs`、`ocr-keywords.mjs`、`make-*-chart.mjs`、`summarize.mjs` 与旧 HTML/PNG/JSON）、过时的架构计划文档、`promo/05-rounds.png` 与 `promo/06-before-after.png`。benchmark 只保留当前 `ab-v0104.mjs`、图表生成脚本、README 与本次三套结果。
+- 清理 `wgc.cs` 中未使用的 `FrameSeq`/`LastReadSeq` 字段；修正 `wgc.cs`/`ocr.cs` 中仍把默认路径描述为「先编码 PNG 再 GDI+ 缩放」「旧 GDI+ 路径」的过时注释（默认已是 SoftwareBitmap 直连 GDI+ / 直写 SoftwareBitmap）。重编译 `wgc.exe`、`ocr.exe`。
+- README 修正过时的「窗口档默认仍走旧 GDI+ 路径」「默认 legacy 与旧版逐字节一致」描述；补全 `DSH_NATIVE_UIA_WGC_SESSION=oneshot`、`DSH_NATIVE_UIA_OCR_GDI_DIRECT=0` 环境变量。
+
+**新一轮评测**（同机同窗，`benchmark/ab-v0104.mjs`；原始数据 `benchmark/results/v0104-{103,prefix,after}.json`）
+- **改进前（外部模型版）→ 改进后（0.10.4）**：`benchmark/perf-accuracy-stability-compare.png`（HTML 同目录）。修复未引入可测退化：WGC warm1200 63→61ms、warm1600 42→38ms、hash poll 2→2ms、OCR 1440 350→346ms、1600 354→349ms、parse 389→395ms（噪声内持平）、findAfterParse 1→1ms（3/3 命中）、annotate 422→418ms、zh 相似度 0.9132 持平、CJK exact / button split / exactFirst 仍为 true。
+- **0.10.3 → 0.10.4**：`benchmark/compare-0103-0104.png`（HTML 同目录）。0.10.3（干净 HEAD + 旧二进制，隔离运行）：WGC warm1200 150ms、warm1600 114ms、hash 68ms、OCR 1440 410ms、parse 560ms、findAfterParse 485ms（0/3 命中）、annotate 589ms、cjkExact=false、buttonSplit=false、exactFirst=false；0.10.4 全部显著改善（warm1200 61ms、warm1600 38ms、hash 2ms、OCR 346ms、parse 395ms、findAfterParse 1ms/3 命中、annotate 418ms）。
+
+### 增益层新增 · 独立弹窗工具 `computer_popup`（未改 `kernel/`）
+
+- **背景**：一些应用把表情面板、菜单等做成独立 Qt 顶层窗口（如微信表情面板 `Qt51514QWindowToolSaveBits`），官方 `cua listWindows()` 只枚举主窗口，WGC 对这类窗口也报 `printwindow_failed`；此前“像人一样点开表情面板 → 选微信内置表情”只能靠 `paste('😊')` 绕路。
+- **新增工具**（纯增益层 `src/toolkit/popup-tools.js` + 自有 `worker/bin/popup.exe`，**零改动 `kernel/`**）：
+  - `computer_popup({ action:"list", appHandle, windowId })`：复用与 `computer_parse` 相同的 `authorizeVisionWindow` 授权（同一会话 `getApp` + 已观察 `windowId`），用 Win32 `EnumWindows` 枚举该应用进程的可见顶层窗口，返回物理像素窗口/客户区矩形与 DPI，并**推荐面积最大的非提示窗口**（悬停提示是 `owner != 0` 的小窗口，点了只会关闭提示）。
+  - `computer_popup({ action:"capture", popupWindowId, ... })`：按弹窗矩形裁剪当前桌面合成画面，保存 `popup-<hwnd>.png`（只保留最新 12 张、独立于 `window-*`/`screen-*` 清理），并返回可选 WinRT OCR 行：`px=(x,y)` 是弹窗客户区物理像素（直接用作 `click` 的 `x,y`），`rel=(rx,ry)` 是本次输出图的 0..999 千分比；当前模型支持图片时 PNG 会附在同一条结果里。注意它截的是桌面合成画面，弹窗被遮挡时可能包含遮挡内容。
+  - `computer_popup({ action:"click", popupWindowId, x, y })`：与官方操控一致的 `confirmHighRisk` 守卫（只读观察、Esc 急停、自定义敏感应用/关键词照常拦截，并写入审计 `blocked`）。`pointerMode=background/auto` 时只向弹窗 HWND 发窗口消息（`WM_MOUSEMOVE` + `WM_LBUTTONDOWN/UP`，不移动系统光标、不抢焦点）；**Qt 弹窗实测会忽略这类消息**，所以在用户已把操控指针模式切到 `foreground`（与官方 `useSystemInput` 同一个开关）时，改用真实系统鼠标（`SetCursorPos` + `mouse_event`）。工具提示里会明确说明当前走的是哪条路径、需要验证结果，并给 `paste` 的降级建议。
+  - 目标绑定：只能操作同一次 `list` 中该已授权应用进程的非锚点弹窗；传入悬停提示句柄会自动改用同进程面积最大的非提示弹窗；锚点/不存在/其他进程的句柄一律拒绝。
+- **实测**（本机微信，`pointerMode=foreground`，运行态 helper 位于 Medium 完整性目录）：`cua click` 打开表情面板 → `computer_popup list` 拿到 `771x771` 弹窗 → `capture` 返回 28 行 OCR → `click(86,148)` 选中最近使用 😁 → 官方 `cua click` 点「发送」→「文件传输助手」出现 **15:11 的 😁 消息**。过程中未修改 `kernel/` 任何文件。
+- **测试**：新增 `npm run test:popup`（`scripts/popup.test.mjs`：授权拒绝、list/capture/click 行为、OCR 坐标换算、悬停提示→主弹窗重定向、`pointerMode` 分支、只读/Esc/敏感应用拦截、`ocr:false`、`DSH_NATIVE_UIA_POPUP=0`、留存策略、helper 结构约束）；`verify` 增加 `popup.exe` 二进制与 `computer_popup` 结构检查；`doctor` 增加「独立弹窗助手」检查项。
+- **环境变量**：`DSH_NATIVE_UIA_POPUP=0` 可禁用该工具。
+
+#### 速度、稳定性与准确性加固
+
+- **常驻助手**：`popup.exe --daemon` 行协议（`LIST|CAP|CLICK|QUIT`）+ 新的 `PopupDaemon`（复用 `LineDaemon` 的单请求队列、ready 握手、超时即停、空闲回收），由 `VisionDaemon.popupCall()` 统一调度并在 `dispose()` 里 `QUIT` + kill。一次性 CLI 保留为回退路径，**启动失败/崩溃才回退，超时不回退**（重放一次点击就是多点一次）。
+  - 实测（771×771 弹窗，同一会话内）：`list` **34.8 ms → 1.6 ms**，`capture` 32 ms，`click` 51.5 ms；冷启动一次性开销只付一次。
+- **不再用阻塞消息**：消息模式的点击从 `SendMessage` 改为 `PostMessage`。`SendMessage` 是同步的，目标窗口一旦不泵消息就会把常驻助手连同排在后面的请求一起卡住，直到工具超时把助手杀掉（等于点击进行到一半失败）；改为投递后，顺序仍然保留，但永远不会被目标拖死。
+- **抓取按需付费**：先做遮挡探测（`WindowFromPoint` + 虚拟桌面边界），未被遮挡就用 `CopyFromScreen`（快、与屏幕像素逐点一致），被遮挡或越界才用 `PrintWindow(PW_RENDERFULLCONTENT)` 自渲染。实测大窗口上 PrintWindow 约贵 3 倍，因此不做无条件自渲染；`PrintWindow` 返回空白帧时也会自动退回桌面合成。降采样在 ≥0.75 倍时改用双线性插值（大窗口上省约 45 ms），更深的缩放仍用双三次以保住 OCR 文本。
+- **准确性守卫**：
+  - 点击前若目标应用不在前台，先 `BringWindowToTop` + `SetForegroundWindow`，仍失败就返回 `NOT_FOREGROUND` 而不是把真实鼠标点到别的窗口上；移动光标后用 `GetCursorPos` 复核，未移动则返回 `CURSOR_BLOCKED`（UIPI/完整性级别问题的典型症状）。
+  - 点击后轮询弹窗是否关闭，把「已关闭 / 仍然打开 / 曾自动置前」如实写进结果，省掉一次验证往返；`Thread.Sleep` 期间用 `timeBeginPeriod(1)` 提升定时器精度（仅在点击期间，结束即恢复，避免常驻助手长期耗电）。
+  - 截图带 `source` 与 `clipped` 标记：明确告知是自渲染还是桌面合成、以及弹窗是否有一部分在虚拟桌面之外（那部分不可能出现在图里）。
+  - 失败一律返回机器可读 `code`，工具层映射成**具体下一步**（`NO_WINDOW`/`NOT_VISIBLE`/`OUT_OF_BOUNDS`/`NOT_FOREGROUND`/`CURSOR_BLOCKED`/`TIMEOUT`/`GEOMETRY`/`CAPTURE`/`ARGS`/`EXCEPTION`），不再是「未知错误」。
+- **OCR 取舍实测**：876×991 中文面板，`upscale:1` 约 20 ms 但只召回 6/10 行，`upscale:2` 约 270 ms 召回 10/10，`upscale:3` 约 580 ms 反而更差（过锐）。因此默认仍是 2（准确性优先），需要快照级别定位时可显式传 `upscale:1`，工具输出里也会给出该提示。
+- **测试**：`npm run test:popup` 扩展到 **14 项**，新增常驻优先、常驻失败回退（且不重复点击）、错误码覆盖、点击效果信号、argv→行协议翻译；`verify` 额外断言 `PopupDaemon`/`popupCall`/`PostMessage`/`IsCoveredOrOffscreen` 与「不得用阻塞 `SendMessage` 点击」。
+- **安装/卸载回归**：新增 `npm run test:install`（`scripts/install-uninstall.test.mjs`）。按 DSH 的补丁合成语义检查：安装时共享模块（frame-forwarding / app-cast / cua-animations）只由御屏自有行 `native-uia-*` 激活、宿主同名行被 `disabled: true` 关闭；卸载后御屏行全部消失、宿主行自动恢复，剩余条目没有任何一条与御屏插入行「id + name 同时相同」（即不会触发 0.10.2 修复的 `bundle-in-use`）。另在临时 profile 上跑 `install.mjs` 的 status → install → 重复 install → remove → 再 install 全流程：只改 `dsh.profile.bundles` 与 `dependencies`、保留其他插件与字段、每次真实写入留备份、非法 JSON 的 manifest 拒绝改写。
+
 ### v0.10.3 · 截屏排除默认关闭，开启前新增确认弹窗
 
 - **默认值**：宿主状态、活动指示层与 PowerShell 指示器统一改为默认关闭截屏排除；只有显式设置 `DSH_INDICATOR_CAPTURE_EXCLUDE=1` 才默认启用，设置页中已保存的显式选择仍然有效。
-- **开启前确认**：点击关闭状态的「截屏排除」先弹出确认卡，提示「开启后氛围光和胶囊会短暂消失，随后会自动恢复显示」。取消、按 `Esc` 或点击遮罩都不会启用；点击「确认开启」才写入并生效。关闭时不再弹窗，直接生效。
+- **开启前确认**：点击关闭状态的「截屏排除」先弹出确认卡，提示「开启后氛围光和胶囊会一直显示在物理屏幕上，但不会出现在截屏和录屏中」。取消、按 `Esc` 或点击遮罩都不会启用；点击「确认开启」才写入并生效。关闭时不再弹窗，直接生效。
 - **回归保护**：新增 `npm run test:capture`，覆盖默认值、命令透传、弹窗文案、取消路径、确认写入、关闭流程与键盘焦点；原 `test:lease`、`test:guard`、`verify` 全部通过。
 - **清理过时描述**：移除配置面板注释中早已不存在的设置数量/旧投递模式说明；修正 `03-guard-memory` 与 `04-indicator` 宣传图里仍写「Esc 持久锁定、需点击恢复操控」的旧文案，改为与现行为一致的 1.5 秒短闩锁自动解除。
-- **版本与宣传图**：npm 包与市场索引升级到 **0.10.3**；`promo/` 五张带版本标识的主图更新为 **v0.10.3**，README 当前版本引用与主图链接同步更新。`05-rounds.png` 与 `06-before-after.png` 是保留原始测量数据的历史性能对比图，不属于本次版本标识更新范围。
+- **版本与宣传图**：npm 包与市场索引升级到 **0.10.3**；`promo/` 五张带版本标识的主图更新为 **v0.10.3**，README 当前版本引用与主图链接同步更新。`05-rounds.png` 与 `06-before-after.png` 曾作为历史性能对比图保留，已于 0.10.4 清理。
 
 ### v0.10.2 · 修复共享宿主行导致的卸载失败（bundle-in-use）
 
@@ -39,62 +83,16 @@
 - 宣传图与市场截图版本标识更新为 **v0.10.2**，重新渲染 `promo/` 五张主图；README 图片链接改用 `v0.10.2` 标签。
 - 清理旧版运行时 `frame-forwarding` 临时挂载兜底与相关过时注释；`verify` 改为校验共享行的御屏自有 id、宿主行 `disabled` 覆盖与卸载安全性。
 
-### v0.10.1 · 插件市场封面与截图元数据
+## 性能对比图（0.10.4）
 
-- 补充市场卡片封面和截图数组，封面使用 `promo/01-cover.png`。
-- 宣传图 PNG 随 npm 包发布，渲染脚本和网页源稿保留在仓库。
-- README 图片改用 GitHub raw 直链，并补充 `dsh-plugin` 关键词。
+见 [benchmark/README.md](benchmark/README.md)；
 
-### v0.10.0 · OCR 质量闸门、哈希抓帧与多模态图片回传
+![御屏 0.10.3 → 0.10.4 对比](benchmark/compare-0103-0104.png)
 
-**速度**
-- **等待引擎统一**：`computer_wait` 与 `computer_parse(waitText)` 共用 `src/vision-wait.js`（可中止、超时按剩余预算钳制、每轮重新授权），默认轮询 250/350ms → **150ms**。
-- **等待命中 → 紧接 `computer_find` 不再重抓重 OCR**：命中的那一帧写入短 TTL 帧缓存（TTL 1s → 3s），find 直接命中（0ms，5/5 次）。实测 555ms → 0ms。
-- **整屏截图常驻 PowerShell 助手**（`screen-capture.ps1 -Daemon`，首次调用才启动、空闲 60s 回收、崩溃自动回退一次性路径）：热抓取 653ms → 121ms。
-- **整屏 OCR 默认自适应 upscale**：长边 >1600 的整屏图默认 1x（1932ms → 275ms）；需要最高精度可显式传 `upscale:2`。
-- **WGC 原生像素哈希快速路径**：`CAP` 响应带 `hash`，`CAP|…|<expectedHash>` 命中时只回 `{unchanged:true,hash}`、不编码 PNG、不 Base64；新增 `CAPHASH` 只回哈希。未变帧轮询从整张抓图（170–230ms）降到 **57–139ms**（随机器负载浮动）。`computer_wait` 的 `changed`/文字等待已接入。
-- **OCR 整屏档 WinRT 解码缩放**：源图长边 ≥2500 时用 WinRT `BitmapTransform`（`Fant`）在解码阶段缩放，省掉「GDI+ 放大 → 再编码 PNG → 再解码」，整屏档 1495ms → 460ms（3.2×），相似度 0.87 → 0.89。
+![御屏 0.10.4 改进前 → 改进后对比](benchmark/perf-accuracy-stability-compare.png)
 
-**质量闸门（没有为速度让步）**
-- **OCR 窗口档（1440 / 1600 / 1928）默认仍走旧 GDI+ 路径**：WinRT 解码缩放实测窗口档相似度差在 0 ~ −0.05 间波动（native 两次都 −0.03），未稳定达标，不进默认白名单；`DSH_NATIVE_UIA_OCR_SCALE=legacy|winrt|auto` 可强制切换或复测，OCR 输出新增 `scaler` 字段（`winrt`/`gdi`/`none`）。
-- **WGC 抓帧默认 `legacy`**：与 0.9.9 **逐字节一致**、OCR 行文本一致率 1.0。单遍编码缩放（`DSH_NATIVE_UIA_WGC_SCALE=winrt`）快 1.3–3×，但换插值会让小字号行文本变化（1600 一致率 0.79、1440 为 0.57），默认关闭。
-- 完整的四档准确性数据见 `benchmark/results/ocr-accuracy.json`，WGC 逐字节/像素/OCR 对比见 `benchmark/results/capture-parity.json`。
+原始数据在 `benchmark/results/`。
 
-**多模态**
-- `computer_annotate` / `computer_screen`：当当前模型声明支持图片输入（`inputModalities` 含 `image`）时，把本次生成的 PNG 作为 `{type:'image', attachment}` 附在同一条工具结果里（`projectContent` 追加，文本内容不变），一次调用即可看图，不再多一轮 `read_image`。
-- `computer_parse` 新增 `includeImage`（默认 false），`waitText` 命中时附的是命中那一帧。
-- 宿主没有附件服务、模型不支持图片、图片超限、`saveImage` 失败或结果 `isError` 时自动退回纯文本，不报错；权限仍先经 `authorizeVisionWindow`。
-
-**架构与清理**
-- 工具层从 984 行单文件拆为门面 + `src/toolkit/{shared,ocr-tools,screen-tools,memory-tools,prompt}.js`；视觉层从 907 行拆出 `line-daemon.js` / `vision-format.js` / `vision-enrich.js`，`vision-daemon.js` 只做 `VisionDaemon` 编排。旧导出名全部保留。
-- 新增 `src/ocr-policy.js`（采集/OCR 策略单一来源：尺寸、upscale 分界、缓存提示、帧播种）与 `VisionDaemon.seedCache()`；工具层不再直接读写 `sparseCache`。
-- 删除未使用的导出/函数（`image-return` 的 `forget`/`supportsImages`/`noImageProjection`、`vision-daemon` 的多余 re-export、`ocr-policy` 未用常量），修正过时注释与硬编码路径。
-- 新增 `benchmark/`（A/B 与质量闸门脚本及原始数据）与 `docs/0.10.0-ocr-image-architecture-plan.md`（计划与实施结果）。
-
-**测试**
-- `verify` 35 → **36 项**（新增多模态图片回传检查）；`regression-guard` 12 节、`check-lease`、`smoke-kernel` 全过。
-- 新增 `scripts/image-return.test.mjs`（8 项）与 `scripts/hash-wait.test.mjs`（4 项）。
-
-**升级说明**
-- `npm i dsh-native-uia@0.10.0`（或从 GitHub Release 下载 `dsh-native-uia-0.10.0.tgz`）。
-- 新增可选环境变量：`DSH_NATIVE_UIA_OCR_SCALE=legacy|winrt|auto`、`DSH_NATIVE_UIA_WGC_SCALE=legacy|winrt|auto`；既有 `DSH_NATIVE_UIA_OCR_CACHE_MS`、`DSH_NATIVE_UIA_VISION_IDLE_MS`、`DSH_NATIVE_UIA_SCREEN_CAPTURE` 行为不变。
-- 默认行为相对 0.9.9 的变化只有：等待轮询更快、wait→find 复用缓存、整屏截图走常驻助手、整屏 OCR 默认 1x、等待未变帧只回哈希；窗口 OCR 与 WGC 抓帧的识别结果与 0.9.9 一致。
-
-### v0.9.9
-- 系统提示补全 `computer_screen`（参数、`px` 是虚拟屏幕全局坐标、桌面合成画面隐私提示）。
-- 整屏截图超时后先 `child.kill()` 并等子进程真正 `close` 再返回（1.5s 兜底），不再残留 PowerShell 或误报成功。
-
-## 性能对比图（0.9.9 → 0.10.0）
-
-两轮优化对比（每轮都以自己的 v0.9.9 基线测量；同机同窗）：
-
-![御屏两轮优化对比：0.9.9 → 第一轮 → 第二轮](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/05-rounds.png)
-
-0.9.9 与 0.10.0 的直接对比（含质量闸门数据）：
-
-![御屏 0.9.9 → 0.10.0 对比](https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.3/promo/06-before-after.png)
-
-图源文件与生成脚本位于 `benchmark/`（`make-round-chart.mjs`、`make-final-chart.mjs`），原始数据在 `benchmark/results/`。
 
 - **内核层（`kernel/`）**：内嵌 MIT 许可的官方 `dsh-computer-use` / `dsh-cua` / `dsh-cua-windows`（`0.3.0-rc.2`，含预编译 `dsh-cua-windows.exe` 与 `zod` 纯 ESM 运行时），并叠加内核级增益：`beforeDispatch` 守卫、`afterDispatch` 稀疏 UIA 树自动融合 OCR、授权卡主观意见透传、应用授权窗口绑定与在途急停。内嵌副本相对上游的本地补丁记录在 `kernel/UPSTREAM.md`，并通过 `engines.dsh = 0.3.0-rc.2` 锁定兼容的宿主版本。
 - **宿主复用层（`cordis.patch.yml`）**：直接复用 DSH 宿主内置的 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、授权轻提示、会话侧栏图标）、`frame-forwarding`（60fps GPU 零拷贝投屏传输层）、`app-cast`（实时投屏与右侧栏停靠）和 `cua-animations`（Direct3D12 逐窗高亮与点击落点波纹），**绝不重复造轮子**。`ui-cua` 由宿主 web-app 提供，御屏不再声明也不覆盖。`frame-forwarding` / `app-cast` / `cua-animations` 由御屏自有行 id 唯一挂载，宿主同名行用 `disabled: true` 覆盖关闭，因此不会产生第二个同模块实例，也不会被 DSH 卸载校验当成“别的配置仍在使用本组合包”；卸载后宿主行自动恢复。
@@ -104,11 +102,11 @@
   - **多模态图片回传（`image-return.js`）**：上面的工具原先只返回文本路径、要求模型再调一次 `read_image`。现在 `computer_annotate` 与 `computer_screen` 在**当前模型声明支持图片输入**时，会把本次生成的 PNG 作为 image block 附在同一条工具结果里（`projectContent` 追加，文本内容与前缀不变）；`computer_parse` 默认仍只回文本，传 `includeImage:true` 附带窗口截图，`waitText` 命中时附的是命中那一帧。判断走 `attachments.saveImage()` + `llm.resolveModelInfo(provider, model).inputModalities.includes('image')`：宿主没有附件服务、模型不支持图片、图片超限或保存失败时自动退回纯文本，不报错、不影响原有调用方与测试；权限仍先经 `authorizeVisionWindow`。
   - **采集/OCR 策略单一来源（`ocr-policy.js`）**：窗口 `maxDim=1600`、`find`/自动 OCR 对齐的 `maxDim=1440`、自适应 upscale 分界（长边 >1600 降到 1x、否则保持 2x）、短缓存命中提示与帧播种逻辑只在这一处定义；`yuping-tools.js` 与 `vision-enrich.js` 都从它取值，并保留原有导出名。`VisionDaemon.seedCache()` 是工具层写回短缓存的唯一入口。
   - **原生助手提速与质量闸门**：
-    - `ocr.exe`：新增 WinRT `BitmapTransform` 解码时缩放（`Fant`）作为**可选**路径，替代原先「GDI+ 放大 → 再编码 PNG → 再解码」。按重复测量的准确性闸门，只有整屏档（源图长边 ≥2500）在 `auto` 下默认启用（两次独立抓图均为 +0.02 相似度、约 3.1–3.3 倍快）；窗口档 1440/1600/1928 的相似度差在 0 ~ −0.05 间波动（native 1928 两次都稳定 −0.03），**默认仍走旧 GDI+ 路径**（`auto` 在窗口档与旧版文本一致）。可用 `DSH_NATIVE_UIA_OCR_SCALE=legacy|winrt|auto` 强制切换或复测；OCR 输出新增 `scaler` 字段（`winrt`/`gdi`/`none`）便于审计。闸门数据见 `benchmark/results/ocr-accuracy.json`。
-    - `wgc.exe`：抓帧响应附带原生像素哈希（`hash`），并支持 `CAP|…|<expectedHash>` 与 `CAPHASH`。等待轮询把上一次的哈希随请求发送，画面未变时助手只回 `{unchanged:true,hash}`、**不编码 PNG、不 Base64**（实测未变帧约 30–60ms，对比整张抓图 170–230ms），`changed`/文字等待的每轮成本因此大幅下降；`hash` 同时作为 `computer_wait` 的同帧判断依据（旧助手没有该字段时自动退回 PNG sha1）。另有 `BitmapEncoder.BitmapTransform` 单遍编码缩放作为**可选**路径（`DSH_NATIVE_UIA_WGC_SCALE=winrt`）：抓图快 1.3–3 倍，但换插值（双三次→Fant）会让部分小字号行 OCR 文本变化（1600 行文本一致率 0.79、1440 为 0.57），所以**默认 `legacy` 保持与 0.9.9 逐字节一致、OCR 行文本一致率 1.0**；数据见 `benchmark/results/capture-parity.json`。
+    - `ocr.exe`：窗口档默认走 GDI+ 直写 SoftwareBitmap（`UpscaleGdiToSoftwareBitmap`，不经 PNG 往返；`DSH_NATIVE_UIA_OCR_GDI_DIRECT=0` 可退回旧 `MaybeUpscale` 路径），输出与旧版文本一致。WinRT `BitmapTransform` 解码时缩放（`Fant`）作为**可选**路径，只有整屏档（源图长边 ≥2500）在 `auto` 下默认启用（两次独立抓图均为 +0.02 相似度、约 3 倍快）；窗口档 1440/1600/1928 的相似度差在 0 ~ −0.05 间波动，不进默认白名单。可用 `DSH_NATIVE_UIA_OCR_SCALE=legacy|winrt|auto` 强制切换或复测；OCR 输出新增 `scaler` 字段（`winrt`/`gdi`/`none`）便于审计。数据见 `benchmark/results/v0104-*.json`。
+    - `wgc.exe`：抓帧响应附带原生像素哈希（`hash`），并支持 `CAP|…|<expectedHash>` 与 `CAPHASH`。等待轮询把上一次的哈希随请求发送，画面未变时助手只回 `{unchanged:true,hash}`、**不编码 PNG、不 Base64**，`changed`/文字等待的每轮成本因此大幅下降；`hash` 同时作为 `computer_wait` 的同帧判断依据（旧助手没有该字段时自动退回 PNG sha1）。默认 `legacy` 走「SoftwareBitmap → GDI+ 单次 PNG」直连（`DownscaleSoftwareBitmapGdi`），不经中间 PNG 往返；另有 `BitmapEncoder.BitmapTransform` 单遍编码缩放作为**可选**路径（`DSH_NATIVE_UIA_WGC_SCALE=winrt`）：抓图快 1.3–3 倍，但换插值（双三次→Fant）会让部分小字号行 OCR 文本变化（1600 行文本一致率 0.79、1440 为 0.57），所以默认关闭。抓帧另有常驻暖会话（`DSH_NATIVE_UIA_WGC_SESSION=oneshot` 可关闭）；数据见 `benchmark/results/v0104-*.json`。
   - `notes.js` + `recipes.js`：跨会话每应用经验笔记（`computer_note`，自动回注系统提示）与半自动参数化 `cua_run_code` 配方库（`computer_recipe`），点击详情页 `native-uia` 组件标题即可打开专用管理面板，支持查看/编辑脚本、管理 `{{param}}` / `{{param|json}}` / `{{param|str}}` 参数模板、版本历史/回滚与 JSON 批量导入导出。笔记拒绝疑似密码/令牌/验证码；配方只保留最近 5 个历史版本。详情页两个面板共用 `/api/summary`：默认只返回轻量基础字段（含 `notesCount` / `recipesCount`），笔记与配方正文需 `?include=notes,recipes` 按需拉取，`plugins.bundle.config` 面板（`ConfigPanel`）只用基础字段。
   - `audit.js` + `redaction.js` + `doctor.js`：脱敏操作审计（`audit.jsonl`，文本参数只记录长度）、状态面板最近审计摘要，以及「环境自检」按钮（检查 Windows/WGC/OCR 助手、官方授权服务、在途急停服务和数据目录）。
-- **御屏外观与指示层（`client/client.js` + `worker/indicator-server.ps1`）**：设置页 1:1 胶囊预览 + 独立开关（氛围光 / 胶囊 / 薄云 / 截屏排除 / GPU 实时小屏 / 逐窗与点击动效），内置官方「已保存的应用权限」列表（应用图标、始终允许 / 始终拒绝 / 当前会话临时拒绝、「再次询问」撤销；读取失败会显示错误与重试，图标失败不缓存并在下次刷新重试），桌面顶部 172×44 DSH 鲸鱼控制胶囊 + 四边氛围光 + 默认关闭的 `WDA_EXCLUDEFROMCAPTURE` 截屏排除（开启前弹窗提示「开启后氛围光和胶囊会短暂消失」，确认后才启用）+ 40ms 全局 `Esc` 中断本轮操控（不锁定，之后重新发起照常走授权流程）。
+- **御屏外观与指示层（`client/client.js` + `worker/indicator-server.ps1`）**：设置页 1:1 胶囊预览 + 独立开关（氛围光 / 胶囊 / 薄云 / 截屏排除 / GPU 实时小屏 / 逐窗与点击动效），内置官方「已保存的应用权限」列表（应用图标、始终允许 / 始终拒绝 / 当前会话临时拒绝、「再次询问」撤销；读取失败会显示错误与重试，图标失败不缓存并在下次刷新重试），桌面顶部 172×44 DSH 鲸鱼控制胶囊 + 四边氛围光 + 默认关闭的 `WDA_EXCLUDEFROMCAPTURE` 截屏排除（开启前弹窗说明会一直显示在物理屏幕上但不出现在截屏和录屏中，确认后才启用；affinity 在窗口显示前设置，截屏不会让覆盖层消失）+ 40ms 全局 `Esc` 中断本轮操控（不锁定，之后重新发起照常走授权流程）。
 
 ## 目录架构（单一职责、零重复）
 
@@ -129,12 +127,13 @@ dsh-native-uia/
 │   ├── image-return.js       # 多模态图片回传：attachments.saveImage + projectContent 追加 image block
 │   ├── line-process.js       # CuaWorker/LineDaemon 共用的子进程 JSON 行传输：spawn/分帧/代际守卫
 │   ├── vision-wait.js        # 等待引擎：computer_wait 的文字出现/消失与画面变化轮询
-│   ├── yuping-tools.js       # 门面：re-export 旧导出名 + 组装 toolkit 下 7 个工具
+│   ├── yuping-tools.js       # 门面：re-export 旧导出名 + 组装 toolkit 下 8 个工具
 │   ├── toolkit/
 │   │   ├── shared.js         # 工具共享：授权检查、region 解析、截屏保留、文本匹配
 │   │   ├── ocr-tools.js      # computer_parse / computer_annotate / computer_find / computer_wait
 │   │   ├── screen-tools.js   # computer_screen（整屏/多显示器）
 │   │   ├── memory-tools.js   # computer_note / computer_recipe
+│   │   ├── popup-tools.js    # computer_popup（官方窗口列表之外的独立弹窗）
 │   │   └── prompt.js         # computer-use:yuping-enhancements 系统提示段
 │   ├── notes.js              # 跨会话应用经验笔记（~/.dsh/native-uia/notes/）
 │   ├── recipes.js            # 跨会话可复用配方库（~/.dsh/native-uia/recipes/）
@@ -170,6 +169,7 @@ dsh-native-uia/
 │   ├── test-real-machine.mjs # 实机全链路验收（真窗 WGC + 内存 OCR + 真画框 SoM + 指示层）
 │   ├── image-return.test.mjs # 多模态图片回传行为测试（支持/不支持图片、保存失败、超限、纯文本模型）
 │   ├── hash-wait.test.mjs    # 原生哈希快速路径行为测试（expectedHash、unchanged、旧助手回退）
+│   ├── install-uninstall.test.mjs # 安装/卸载回归：共享行所有权、bundle-in-use、install.mjs 往返
 │   └── install.mjs           # 注册/卸载到 DSH profiles
 ├── market/                   # DSH 插件市场索引
 └── promo/                    # 宣传图 PNG 随 npm 包发布；渲染脚本与网页源稿保留在仓库
@@ -181,10 +181,11 @@ dsh-native-uia/
 npm run check           # 静态解析、洁净度、peerDependencies、契约与安全校验
 npm run test:guard      # 守卫/急停 + OCR 工具授权 + find/wait + 笔记/配方治理 + 守护进程回归
 npm run test:lease      # 指示层租约 / 心跳 / settle() / resume() / 独立开关回归
+npm run test:install    # 安装/卸载回归：共享行不得触发 bundle-in-use，install.mjs 往返
 npm run smoke:kernel    # dsh-cua-windows.exe / wgc.exe / ocr.exe / indicator-server.ps1 冒烟
 npm run test:live       # 实机全链路测试（真窗 WGC + 内存直传 OCR + 真画框 SoM + Dashboard + 指示层）
 node scripts/image-return.test.mjs   # 多模态图片回传行为测试
 node scripts/hash-wait.test.mjs      # 原生哈希快速路径与旧助手回退行为测试
-node benchmark/ocr-accuracy.mjs      # OCR 准确性/耗时闸门（真实窗口，重复测量；写 benchmark/results/ocr-accuracy.json）
-node benchmark/capture-parity.mjs    # WGC 新旧二进制一致性 + 哈希协议 + 可选单遍缩放对比
+node benchmark/ab-v0104.mjs benchmark/results/v0104-after.json   # 性能/准确性/稳定性基准（真实窗口 + 真实助手）
+node benchmark/make-v0104-chart.mjs  # 从 results/v0104-{before,after}.json 渲染前后对比图
 ```

@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LineDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIPT } from './line-daemon.js';
+import { LineDaemon, PopupDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIPT } from './line-daemon.js';
 import { parseOcrLines, parseScreenCaptureStdout } from './vision-format.js';
 
 // Composition module for the 御屏 vision stack. The transport clients live in `line-daemon.js`,
@@ -77,6 +77,35 @@ export class VisionDaemon {
     // Lazily started (first `screenCapture`), never at plugin activation: full-desktop capture
     // is rare, so no PowerShell may be spawned just because the plugin loaded.
     this.screen = new ScreenDaemon({ spawnImpl: screenSpawnImpl, idleTimeoutMs: screenIdleTimeoutMs });
+    // Same reasoning as `screen`: never started at plugin activation, only by the first
+    // `computer_popup` call, then reaped after the idle window.
+    this.popup = new PopupDaemon({ idleTimeoutMs });
+  }
+
+  /**
+   * One `computer_popup` helper request through the resident daemon, with a one-shot fallback.
+   *
+   * The resident helper answers in ~1-3 ms instead of ~30-40 ms of cold start per call. If it
+   * cannot start (missing binary, blocked spawn) or crashes before answering, the same request is
+   * replayed once through the original one-shot path so behaviour never regresses; a caller-side
+   * timeout is *not* retried, because replaying a click would be a second click.
+   */
+  async popupCall(payload, { timeoutMs = 8000, oneShot } = {}) {
+    if (process.platform !== 'win32') return { ok: false, error: 'popup helpers require Windows' };
+    const budget = Math.max(500, Math.round(Number(timeoutMs) || 8000));
+    if (!this.disposed && this.popup.available && this.popup.stats.readyFailures < 2) {
+      try {
+        const answer = await this.popup.call(payload, budget);
+        if (answer && typeof answer === 'object') return answer;
+      } catch (error) {
+        if (error?.code === 'LINE_TIMEOUT') {
+          return { ok: false, error: `popup helper timed out after ${budget}ms`, code: 'TIMEOUT' };
+        }
+        // Start failure / crash / dispose before answering: fall through to one-shot.
+      }
+    }
+    if (typeof oneShot !== 'function') return { ok: false, error: 'popup helper unavailable' };
+    return oneShot(payload);
   }
 
   invalidateCache(hwnd) {
@@ -392,8 +421,8 @@ export class VisionDaemon {
       const hit = this.sparseCache.get(h);
       if (hit
         && hit.lang === effectiveLang
-        && hit.maxDim === maxDim
-        && hit.upscale === upscale) {
+        && hit.maxDim >= maxDim
+        && hit.upscale >= upscale) {
         const ageMs = Date.now() - hit.at;
         if (ageMs <= this.cacheTtlMs) {
           return { ok: true, cap: hit.cap, ocr: hit.ocr, cached: true, ageMs };
@@ -432,12 +461,14 @@ export class VisionDaemon {
     this.ocr.stop();
     // Sends QUIT and kills the generation: no powershell.exe may survive the plugin.
     this.screen.stop();
+    // Same for the popup helper: QUIT, then kill.
+    this.popup.stop();
   }
 }
 
 // Re-exports keep the historical import site (`./vision-daemon.js`) working for every public name
 // that other modules (src/index.js, scripts/verify.mjs, scripts/regression-guard.mjs,
 // scripts/test-real-machine.mjs) import from this file.
-export { LineDaemon, ScreenDaemon } from './line-daemon.js';
+export { LineDaemon, PopupDaemon, ScreenDaemon } from './line-daemon.js';
 export { formatOcrRows, textMatchScore } from './vision-format.js';
 export { enrichSparseState } from './vision-enrich.js';

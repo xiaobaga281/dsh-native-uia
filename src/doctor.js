@@ -20,6 +20,7 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   const required = [
     ['WGC 采集助手', 'worker/bin/wgc.exe'],
     ['WinRT OCR 助手', 'worker/bin/ocr.exe'],
+    ['独立弹窗助手', 'worker/bin/popup.exe'],
     ['桌面指示层脚本', 'worker/indicator-server.ps1'],
     ['Windows CUA helper', 'kernel/cua-windows/native/bin/win-x64/dsh-cua-windows.exe'],
   ];

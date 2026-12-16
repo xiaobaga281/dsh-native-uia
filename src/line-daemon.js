@@ -4,6 +4,7 @@
  * This module owns the transport/queue/handshake machinery only:
  *   - `LineDaemon`: one request at a time, ready line first, idle reaping, timeout -> stop+restart;
  *   - `ScreenDaemon`: the same client for `powershell.exe -File worker/screen-capture.ps1 -Daemon`.
+ *   - `PopupDaemon`: the same client for `worker/bin/popup.exe --daemon` (independent popups).
  *
  * `vision-daemon.js` composes these into `VisionDaemon` and re-exports both classes, so no caller
  * has to know the transport lives in its own module.
@@ -15,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { LineProcess } from './line-process.js';
 
 export const SCREEN_CAPTURE_SCRIPT = fileURLToPath(new URL('../worker/screen-capture.ps1', import.meta.url));
+export const POPUP_EXE = fileURLToPath(new URL('../worker/bin/popup.exe', import.meta.url));
 export const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
 
 /**
@@ -224,7 +226,13 @@ export class LineDaemon {
   }
 
   #pump() {
-    if (this.busy || this.queue.length === 0 || !this.transport.stdinWritable) return;
+    if (this.busy || this.queue.length === 0) return;
+    if (!this.transport.stdinWritable) {
+      const error = new Error(`${this.label} stdin closed`);
+      error.code = 'LINE_STOPPED';
+      this.stop(error);
+      return;
+    }
     this.#disarmIdle();
     const next = this.queue[0];
     this.busy = true;
@@ -242,6 +250,15 @@ export class LineDaemon {
   async call(payload, timeoutMs = 10000) {
     this.#disarmIdle();
     await this.#ensureStarted();
+    if (!this.transport.running || !this.transport.stdinWritable) {
+      const error = new Error(`${this.label} daemon stopped`);
+      error.code = 'LINE_STOPPED';
+      // Retire the wedged generation before throwing, exactly like #pump() does: without this a
+      // dead stdin with a still-alive child would keep `running === true` forever and every later
+      // call would fail here without ever reaching the restart path.
+      this.stop(error);
+      throw error;
+    }
     return new Promise((resolve, reject) => {
       const entry = { payload, resolve, reject, timer: null };
       entry.timer = setTimeout(() => {
@@ -301,6 +318,44 @@ export class ScreenDaemon extends LineDaemon {
       'screen',
       encodeScreenRequest,
       { idleTimeoutMs: resolveScreenIdleMs(idleTimeoutMs), spawnImpl, command: 'powershell.exe', stage: false },
+    );
+  }
+
+  /** Ask the helper to leave its loop before the transport kills it, so no orphan is left. */
+  stop(error) {
+    if (this.running) {
+      try { this.transport.writeLine('QUIT'); } catch { }
+    }
+    super.stop(error);
+  }
+}
+
+/**
+ * Resident helper for independent popup windows (`worker/bin/popup.exe --daemon`).
+ *
+ * The one-shot helper costs ~30-40 ms per call (process + CLR + GDI+ start) which dominated
+ * `computer_popup` list/capture round trips; the resident form answers in ~1-3 ms. The daemon
+ * keeps no per-window state between requests, so a stale handle simply fails its own request.
+ * Protocol (one line per request, one JSON line per answer):
+ *   LIST|<anchorHwnd>
+ *   CAP|<hwnd>|<maxDim>
+ *   CLICK|<hwnd>|<x>|<y>|<count>|<message|system>
+ */
+export class PopupDaemon extends LineDaemon {
+  constructor({ spawnImpl, idleTimeoutMs, exePath = POPUP_EXE } = {}) {
+    super(
+      exePath,
+      ['--daemon'],
+      'popup',
+      (p) => {
+        const cmd = String(p?.cmd ?? '').toUpperCase();
+        if (cmd === 'CLICK') {
+          return `CLICK|${p.hwnd}|${p.x}|${p.y}|${p.count ?? 1}|${p.system ? 'system' : 'message'}`;
+        }
+        if (cmd === 'CAP') return `CAP|${p.hwnd}|${p.maxDim ?? 1440}`;
+        return `LIST|${p?.hwnd ?? ''}`;
+      },
+      { idleTimeoutMs: resolveVisionIdleMs(idleTimeoutMs), spawnImpl },
     );
   }
 

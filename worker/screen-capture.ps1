@@ -42,9 +42,8 @@ $script:NativeReady = $false
 
 function Initialize-Native {
   if ($script:NativeReady) { return }
-  Add-Type -AssemblyName System.Windows.Forms
-  Add-Type -AssemblyName System.Drawing
-
+  # Opt into Per-Monitor V2 DPI awareness BEFORE loading System.Windows.Forms so Screen.Bounds
+  # and CopyFromScreen match physical desktop pixels across mixed-DPI multi-monitor setups.
   if (-not ('YuPingNative.Dpi' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -52,12 +51,23 @@ using System.Runtime.InteropServices;
 namespace YuPingNative {
   public static class Dpi {
     [DllImport("user32.dll", SetLastError = true)]
+    public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr ctx);
+    [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetProcessDPIAware();
   }
 }
 '@
   }
-  try { [void][YuPingNative.Dpi]::SetProcessDPIAware() } catch { }
+  $dpiSet = $false
+  try {
+    $res = [YuPingNative.Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+    if ($res -ne [IntPtr]::Zero) { $dpiSet = $true }
+  } catch { }
+  if (-not $dpiSet) {
+    try { [void][YuPingNative.Dpi]::SetProcessDPIAware() } catch { }
+  }
+  Add-Type -AssemblyName System.Windows.Forms
+  Add-Type -AssemblyName System.Drawing
   $script:NativeReady = $true
 }
 

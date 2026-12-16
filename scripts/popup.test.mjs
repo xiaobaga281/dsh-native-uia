@@ -1,0 +1,442 @@
+/**
+ * Regression + behavioral tests for the gain-layer `computer_popup` tool
+ * (`src/toolkit/popup-tools.js`) and its native helper contract.
+ *
+ * Run: node scripts/popup.test.mjs
+ *
+ * The tests use a mocked helper runner so no real WeChat window is needed. The helper binary
+ * contract itself is covered by the structural checks (and by manual live verification).
+ */
+import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+let failures = 0;
+let passed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    passed += 1;
+    console.log(`  ✅ ${name}`);
+  } catch (error) {
+    failures += 1;
+    console.error(`  ❌ ${name}: ${error?.message ?? error}`);
+  }
+}
+
+// Stub the host-only tool definition package so the module can be imported in plain Node.
+const hook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === '@deepseek-ai/dsh-tools') return { shortCircuit: true, url: 'dsh-stub://tools' };
+    return nextResolve(specifier, context);
+  },
+  load(url, context, nextLoad) {
+    if (url === 'dsh-stub://tools') {
+      return { shortCircuit: true, format: 'module', source: 'export function defineTool(def) { return def; }' };
+    }
+    return nextLoad(url, context);
+  },
+});
+
+const mod = await import('../src/toolkit/popup-tools.js');
+const {
+  popupOcrRows, findPopupTarget, choosePanelPopup, formatPopupWindowLine, registerPopupTools,
+  popupPayload, popupFailure, clickEffect, POPUP_ERROR_HINTS,
+} = mod;
+
+const LISTING = {
+  ok: true,
+  pid: 22308,
+  anchor: '854186',
+  windows: [
+    { hwnd: '5310158', title: 'Weixin', class: 'Qt51514QWindowToolSaveBits', rect: { x: 729, y: 467, w: 771, h: 771 }, client: { x: 729, y: 467, w: 771, h: 771 }, dpi: 144, owner: '0' },
+    { hwnd: '3804040', title: 'Weixin', class: 'Qt51514QWindowToolSaveBits', rect: { x: 1302, y: 842, w: 216, h: 252 }, client: { x: 1302, y: 842, w: 216, h: 252 }, dpi: 144, owner: '5310158' },
+    { hwnd: '854186', title: '微信', class: 'Qt51514QWindowIcon', rect: { x: 609, y: 320, w: 1342, h: 971 }, client: { x: 620, y: 320, w: 1320, h: 960 }, dpi: 144, owner: '0' },
+  ],
+};
+
+// A tiny valid PNG (1x1) is enough for the tool to write and attach.
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+function makeEnv(overrides = {}) {
+  const defs = {};
+  const dataDir = mkdtempSync(join(tmpdir(), 'yuping-popup-test-'));
+  const calls = { runner: [], audits: [], steps: [], ask: [], attach: 0, actionsDone: 0 };
+  const runner = overrides.runner ?? (async (args) => {
+    calls.runner.push(args);
+    if (args[0] === 'list') return LISTING;
+    if (args[0] === 'capture') return { ok: true, width: 771, height: 771, imageWidth: 771, imageHeight: 771, scale: 1, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
+    if (args[0] === 'click') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: Number(args[4]) };
+    return { ok: false, error: 'unexpected' };
+  });
+  const ctx = {
+    get: (name) => (name === 'cuaAccess'
+      ? {
+        authorizeWindowRead: async (sid, handle, windowId) => (
+          sid === 's1' && handle === 'h' && String(windowId) === '854186'
+            ? { id: 'a'.repeat(64), name: 'Weixin', executablePath: 'C:\\Weixin\\Weixin.exe' }
+            : undefined
+        ),
+      }
+      : name === 'userQuestions' && overrides.userQuestions ? overrides.userQuestions : undefined),
+    tools: { register: (def) => { defs[def.name] = def; return () => {}; } },
+  };
+  const vision = overrides.vision ?? {
+    ocrFile: async (filePath, opts) => {
+      calls.ocrFile = { filePath, opts };
+      return { ok: true, lines: [{ text: '最近使用', x: 60, y: 70, w: 100, h: 20, cx: 110, cy: 80 }], ms: 7 };
+    },
+  };
+  const store = {
+    pointerMode: overrides.pointerMode ?? 'background',
+    readOnly: overrides.readOnly === true,
+    killed: overrides.killed === true,
+    customApps: overrides.customApps ?? [],
+    customKeywords: overrides.customKeywords ?? [],
+    target: { appName: '微信' },
+    step: (s) => calls.steps.push(s),
+    actionDone: (n) => { calls.actionsDone += n; },
+  };
+  const audit = { record: (entry) => calls.audits.push(entry) };
+  const images = { project: () => undefined, attachFile: async () => { calls.attach += 1; return true; } };
+  const disposers = registerPopupTools(ctx, {
+    vision,
+    store,
+    audit,
+    captureDir: join(dataDir, 'captures'),
+    images,
+    // `useDaemon` exercises the resident-helper path: no injected runner, so the tool must reach
+    // `vision.popupCall` exactly as it does in production.
+    popupRunner: overrides.useDaemon === true ? undefined : runner,
+    popupOneShot: overrides.useDaemon === true ? runner : undefined,
+  });
+  const dispose = () => { for (const off of disposers) { try { off(); } catch { } } };
+  const execution = { agent: { id: 's1' } };
+  return { defs, calls, dataDir, dispose, execution, tool: defs.computer_popup };
+}
+
+await test('结构：computer_popup 注册、平台禁用开关与危险动作回退提示', async () => {
+  const src = readFileSync(join(ROOT, 'src/toolkit/popup-tools.js'), 'utf8');
+  for (const needle of [
+    "name: 'computer_popup'",
+    'DSH_NATIVE_UIA_POPUP',
+    'authorizeVisionWindow',
+    'confirmHighRisk',
+    'prunePopupCaptures',
+    'WM_MOUSEMOVE',
+  ]) {
+    assert(src.includes(needle), `popup-tools.js missing: ${needle}`);
+  }
+  const prompt = readFileSync(join(ROOT, 'src/toolkit/prompt.js'), 'utf8');
+  assert(prompt.includes('computer_popup('), 'system prompt should advertise computer_popup');
+  const helperSrc = readFileSync(join(ROOT, 'worker/bin/popup.cs'), 'utf8');
+  for (const needle of ['EnumWindows', 'IsWindowVisible', 'GetWindowThreadProcessId', 'GetClientRect', 'CopyFromScreen', 'WM_MOUSEMOVE', '0x0200', '0x0201', '0x0202', 'SendMessage', 'GetDpiForWindow']) {
+    assert(helperSrc.includes(needle), `popup.cs missing primitive: ${needle}`);
+  }
+  assert(!helperSrc.includes('SendInput'), 'helper must not inject raw SendInput keyboard/mouse sequences');
+  assert(helperSrc.includes('SetCursorPos') && helperSrc.includes('mouse_event') && helperSrc.includes('--system'), 'foreground system click path must exist');
+  const toolSrc = readFileSync(join(ROOT, 'src/toolkit/popup-tools.js'), 'utf8');
+  assert(toolSrc.includes("store?.pointerMode === 'foreground'"), 'system click must be gated by pointerMode foreground');
+  // The --system branch is the only place allowed to move the cursor; message branch must not.
+  const msgBranch = helperSrc.slice(helperSrc.indexOf('static string Click('), helperSrc.indexOf('static int Main('));
+  const sysIdx = msgBranch.indexOf('if (system) {');
+  const msgIdx = msgBranch.indexOf('IntPtr lp = new IntPtr');
+  assert(sysIdx > 0 && msgIdx > sysIdx, 'message branch must stay separate from the system branch');
+  assert(!msgBranch.slice(msgIdx).includes('SetCursorPos') && !msgBranch.slice(msgIdx).includes('mouse_event'), 'message-mode click must never touch the system cursor/buttons');
+});
+
+await test('纯函数：findPopupTarget 拒绝非数字/锚点/不在列表中的句柄', async () => {
+  assert.equal(findPopupTarget(LISTING, 'abc', '854186').ok, false);
+  assert.equal(findPopupTarget(LISTING, '854186', '854186').ok, false);
+  assert.equal(findPopupTarget(LISTING, '999', '854186').ok, false);
+  assert.equal(findPopupTarget(LISTING, '', '854186').ok, false);
+  const ok = findPopupTarget(LISTING, '5310158', '854186');
+  assert.equal(ok.ok, true);
+  assert.equal(ok.popup.class, 'Qt51514QWindowToolSaveBits');
+});
+
+await test('纯函数：popupOcrRows 将 OCR 图像坐标换算到客户区像素并保留 rel', async () => {
+  const rows = popupOcrRows([{ text: '最近使用', cx: 100, cy: 200 }], { width: 1000, height: 800, imageWidth: 500, imageHeight: 400 });
+  assert.equal(rows.rows[0], '#1 "最近使用"  px=(200,400)  rel=(200,500)');
+  const filtered = popupOcrRows([{ text: '最近使用', cx: 100, cy: 200 }, { text: '发送', cx: 400, cy: 300 }], { width: 1000, height: 800, imageWidth: 500, imageHeight: 400 }, { query: '发送' });
+  assert.equal(filtered.matchedCount, 1);
+  assert(filtered.rows[0].includes('px=(800,600)'));
+});
+
+await test('纯函数：choosePanelPopup 在悬停提示与主弹窗并存时自动改用最大主弹窗', async () => {
+  // Passing the small owned tooltip 3804040 must redirect to the 771x771 panel 5310158.
+  const fromTooltip = choosePanelPopup(LISTING.windows, '3804040', '854186');
+  assert.equal(fromTooltip.ok, true);
+  assert.equal(fromTooltip.popup.hwnd, '5310158');
+  assert.equal(fromTooltip.redirected, true);
+  const fromPanel = choosePanelPopup(LISTING.windows, '5310158', '854186');
+  assert.equal(fromPanel.popup.hwnd, '5310158');
+  assert.equal(fromPanel.redirected, false);
+  // Anchor itself (same area) never becomes a popup target.
+  assert.equal(choosePanelPopup(LISTING.windows, '854186', '854186').ok, true);
+  assert.equal(choosePanelPopup(LISTING.windows, '999', '854186').ok, false);
+  // Only the small tooltip is present -> stay on the requested tooltip rather than guessing.
+  const onlyTooltip = choosePanelPopup([LISTING.windows[1], LISTING.windows[2]], '3804040', '854186');
+  assert.equal(onlyTooltip.ok, true);
+  assert.equal(onlyTooltip.popup.hwnd, '3804040');
+});
+
+await test('行为：list → capture → click 全链路（授权、OCR 缩放、PNG 留存、审计与点击后不移动光标）', async () => {
+  const env = makeEnv();
+  try {
+    assert(env.tool, 'computer_popup not registered');
+    const list = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, env.execution);
+    assert(list.includes('独立弹窗'), `list output should mark popups: ${list}`);
+    assert(list.includes('5310158') && list.includes('854186'), 'list should show popup and anchor');
+    assert(list.includes('可作 popupWindowId'), 'list should teach popupWindowId');
+    assert(list.includes('主弹窗建议') && list.includes('主弹窗建议（面积最大、非瞬态提示）：popupWindowId=5310158'), `list should recommend the largest panel: ${list}`);
+    assert.equal(env.calls.audits.at(-1).decision, 'allowed');
+    assert.equal(env.calls.audits.at(-1).method, 'computer_popup');
+
+    // capture with a maxDim that downscales: OCR coordinates must map back to client pixels.
+    const captureRunner = async (args) => {
+      env2.calls.runner.push(args);
+      if (args[0] === 'list') return LISTING;
+      if (args[0] === 'capture') return { ok: true, width: 771, height: 771, imageWidth: 500, imageHeight: 500, scale: 500 / 771, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
+      return { ok: true };
+    };
+    env.dispose();
+    const env2 = makeEnv({ runner: captureRunner });
+    try {
+      const cap = await env2.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', maxDim: 500 }, env2.execution);
+      assert(cap.includes('弹窗截图'), `capture output: ${cap}`);
+      assert(env2.calls.ocrFile, 'OCR should have been called');
+      assert.equal(env2.calls.ocrFile.opts.upscale, 2);
+      // image cx=110 * (771/500) = 169.62 -> 170
+      assert(cap.includes('px=(170,123)'), `OCR row should be mapped back to 771px client pixels: ${cap}`);
+      assert(cap.includes('本次结果已附弹窗裁剪图'), 'capture should report attached image');
+      assert.equal(env2.calls.attach, 1);
+      const files = readdirSync(join(env2.dataDir, 'captures')).filter((f) => f.startsWith('popup-') && f.endsWith('.png'));
+      assert.equal(files.length, 1, 'capture should save popup-*.png');
+      assert.equal(env2.calls.audits.at(-1).windowId, '5310158', 'capture audit uses the popup HWND');
+
+      // element not in listing is rejected before capture
+      const missing = await env2.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '111' }, env2.execution);
+      assert(missing.includes('当前不可见'), `unlisted popup should be rejected: ${missing}`);
+      const anchor = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '854186', x: 1, y: 1 }, env2.execution);
+      assert(anchor.includes('不能是锚点主窗口'), `anchor as popup should be rejected: ${anchor}`);
+
+      const click = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 170, y: 123 }, env2.execution);
+      assert(click.includes('窗口消息') && click.includes('(170,123)'), `click output: ${click}`);
+      const clickCall = env2.calls.runner.find((c) => c[0] === 'click');
+      assert.deepEqual(clickCall, ['click', '5310158', '170', '123', '1'], `background-mode helper click args: ${JSON.stringify(clickCall)}`);
+      assert(click.includes('仅窗口消息'), 'background click must say it did not move the real cursor');
+      // Pointer mode foreground: same call must request the real system mouse branch (matching official CUA).
+      const fgEnv = makeEnv({ pointerMode: 'foreground' });
+      try {
+        const fgOut = await fgEnv.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 170, y: 123 }, fgEnv.execution);
+        const fgCall = fgEnv.calls.runner.find((c) => c[0] === 'click');
+      assert.deepEqual(fgCall, ['click', '5310158', '170', '123', '1', '--system'], `foreground helper click args: ${JSON.stringify(fgCall)}`);
+      assert(fgOut.includes('真实系统鼠标'), fgOut);
+      // Background mode must never add --system
+        assert(!clickCall.includes('--system'), 'background click must not request system input');
+      } finally { fgEnv.dispose(); rmSync(fgEnv.dataDir, { recursive: true, force: true }); }
+
+      // Passing the small tooltip HWND must be transparently redirected to the real panel.
+      const actionsBeforeRedirect = env2.calls.actionsDone;
+      const clicksBeforeRedirect = env2.calls.runner.filter((c) => c[0] === 'click').length;
+      const stepsBeforeRedirect = env2.calls.steps.length;
+      assert.equal(actionsBeforeRedirect, 1, 'first click counts as one action');
+      const tip = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '3804040', x: 86, y: 148 }, env2.execution);
+      assert(tip.includes('已自动改用主弹窗 5310158'), `tooltip click should redirect to panel: ${tip}`);
+      const lastClick = env2.calls.runner.filter((c) => c[0] === 'click').pop();
+      assert.equal(lastClick[1], '5310158', 'redirected click must target the real panel HWND');
+      assert.equal(env2.calls.actionsDone, actionsBeforeRedirect + 1, 'redirected click counts as one action');
+      assert.equal(env2.calls.runner.filter((c) => c[0] === 'click').length, clicksBeforeRedirect + 1, 'one helper click per tool click');
+      assert(env2.calls.steps.length > stepsBeforeRedirect, 'click records a store step');
+      assert(env2.calls.steps.some((s) => s.kind === 'cua' && s.label.includes('弹窗点击')), 'click records a store step');
+      assert.equal(env2.calls.audits.at(-1).decision, 'allowed');
+      assert.equal(env2.calls.audits.at(-1).windowId, '5310158');
+      const bad = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: -1, y: 2 }, env2.execution);
+      assert(bad.includes('非负整数'), `negative coordinates should be rejected: ${bad}`);
+      // No click call was made for the rejected coordinate
+      assert.equal(env2.calls.runner.filter((c) => c[0] === 'click').length, clicksBeforeRedirect + 1);
+    } finally { env2.dispose(); rmSync(env2.dataDir, { recursive: true, force: true }); }
+  } finally {
+    try { env.dispose(); } catch { }
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+await test('授权：未授权的 appHandle/会话被拒，任何动作都不调用助手', async () => {
+  const env = makeEnv();
+  try {
+    const wrongHandle = await env.tool.execute({ action: 'list', appHandle: 'nope', windowId: '854186' }, env.execution);
+    assert(wrongHandle.includes('未获准'), wrongHandle);
+    const noAgent = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, {});
+    assert(noAgent.includes('无法识别当前会话'), noAgent);
+    assert.equal(env.calls.runner.length, 0, 'helper must not run without authorization');
+    assert.equal(env.calls.audits.length, 0, 'unauthorized calls should not write allowed audit entries');
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('守卫：只读 / Esc 急停 / 自定义敏感应用都会拦截 click，且写入 blocked 审计', async () => {
+  const readOnly = makeEnv({ readOnly: true });
+  try {
+    const out = await readOnly.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 10, y: 10 }, readOnly.execution);
+    assert(out.includes('只读观察模式'), out);
+    assert.equal(readOnly.calls.runner.length, 0, 'readOnly click must not reach the helper');
+    assert.equal(readOnly.calls.audits.at(-1).decision, 'blocked');
+    assert.equal(readOnly.calls.audits.at(-1).code, 'READ_ONLY_MODE');
+    // list is still allowed in read-only mode (observation is harmless)
+    const list = await readOnly.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, readOnly.execution);
+    assert(list.includes('独立弹窗'));
+  } finally { readOnly.dispose(); rmSync(readOnly.dataDir, { recursive: true, force: true }); }
+
+  const killed = makeEnv({ killed: true });
+  try {
+    const out = await killed.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 10, y: 10 }, killed.execution);
+    assert(out.includes('HALTED_BY_USER') || out.includes('终止控制'), out);
+    assert.equal(killed.calls.runner.length, 0, 'halted click must not reach the helper');
+    assert.equal(killed.calls.audits.at(-1).decision, 'blocked');
+  } finally { killed.dispose(); rmSync(killed.dataDir, { recursive: true, force: true }); }
+
+  const sensitive = makeEnv({ customApps: ['Weixin'] });
+  try {
+    const out = await sensitive.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 10, y: 10 }, sensitive.execution);
+    assert(out.includes('敏感应用') && out.includes('USER_DENIED_HIGH_RISK'), out);
+    assert.equal(sensitive.calls.runner.length, 0, 'sensitive-app click must not reach the helper without confirmation');
+    assert.equal(sensitive.calls.audits.at(-1).decision, 'blocked');
+  } finally { sensitive.dispose(); rmSync(sensitive.dataDir, { recursive: true, force: true }); }
+});
+
+await test('环境变量 DSH_NATIVE_UIA_POPUP=0 禁用工具；capture 支持 ocr:false', async () => {
+  const prev = process.env.DSH_NATIVE_UIA_POPUP;
+  const env = makeEnv();
+  try {
+    process.env.DSH_NATIVE_UIA_POPUP = '0';
+    const off = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, env.execution);
+    assert(off.includes('环境变量禁用'), off);
+    assert.equal(env.calls.runner.length, 0);
+    delete process.env.DSH_NATIVE_UIA_POPUP;
+    const cap = await env.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', ocr: false }, env.execution);
+    assert(cap.includes('OCR：已关闭'), cap);
+    assert.equal(env.calls.ocrFile, undefined, 'ocr:false must skip OCR');
+  } finally {
+    if (prev === undefined) delete process.env.DSH_NATIVE_UIA_POPUP; else process.env.DSH_NATIVE_UIA_POPUP = prev;
+    env.dispose(); rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+await test('纯函数：popupPayload 把 argv 请求翻译成常驻行协议，两种路径语义一致', async () => {
+  assert.deepEqual(popupPayload(['list', '854186']), { cmd: 'list', hwnd: '854186' });
+  assert.deepEqual(popupPayload(['capture', '5310158', '1440']), { cmd: 'cap', hwnd: '5310158', maxDim: 1440 });
+  assert.deepEqual(popupPayload(['capture', '5310158']), { cmd: 'cap', hwnd: '5310158', maxDim: 1440 });
+  assert.deepEqual(popupPayload(['click', '5310158', '86', '148', '1']), {
+    cmd: 'click', hwnd: '5310158', x: 86, y: 148, count: 1, system: false,
+  });
+  assert.equal(popupPayload(['click', '5310158', '86', '148', '2', '--system']).system, true);
+  assert.equal(popupPayload(['click', '5310158', '86', '148', '2', '--system']).count, 2);
+});
+
+await test('错误码：每个失败码都有明确下一步，且文案不再是无出路的死胡同', async () => {
+  for (const code of ['NO_WINDOW', 'NOT_VISIBLE', 'OUT_OF_BOUNDS', 'NOT_FOREGROUND', 'CURSOR_BLOCKED', 'TIMEOUT', 'GEOMETRY', 'CAPTURE', 'ARGS', 'EXCEPTION']) {
+    assert(typeof POPUP_ERROR_HINTS[code] === 'string' && POPUP_ERROR_HINTS[code].length > 8, `missing hint for ${code}`);
+  }
+  const closed = popupFailure('弹窗点击失败（hwnd=1，x=2，y=3）', { ok: false, error: 'popup window is not visible', code: 'NOT_VISIBLE' });
+  assert(closed.includes('NOT_VISIBLE') && closed.includes('重新打开'), closed);
+  const fg = popupFailure('弹窗点击失败', { ok: false, error: 'not foreground', code: 'NOT_FOREGROUND' });
+  assert(fg.includes('activate()'), `foreground failure must name the remedy: ${fg}`);
+  // An unknown code still surfaces the raw reason rather than swallowing it.
+  const unknown = popupFailure('弹窗枚举失败', { ok: false, error: 'weird', code: 'ZZZ' });
+  assert(unknown.includes('weird') && unknown.includes('ZZZ'), unknown);
+});
+
+await test('效果信号：点击后弹窗关闭/仍打开/自动置前都会如实写进结果', async () => {
+  const closed = clickEffect({ closed: true });
+  assert(closed.includes('关闭'), closed);
+  const open = clickEffect({ closed: false });
+  assert(open.includes('仍然打开'), open);
+  const activated = clickEffect({ closed: true, activated: true });
+  assert(activated.includes('置前') && activated.includes('关闭'), activated);
+  assert(clickEffect({}).includes('getState'), 'no signal must still ask for verification');
+});
+
+await test('常驻优先：有 vision.popupCall 时走常驻，不启动一次性助手', async () => {
+  const seen = [];
+  const env = makeEnv({
+    useDaemon: true,
+    vision: {
+      popupCall: async (payload, opts) => {
+        seen.push({ payload, hasOneShot: typeof opts?.oneShot === 'function' });
+        if (payload.cmd === 'list') return LISTING;
+        if (payload.cmd === 'cap') return { ok: true, width: 771, height: 771, imageWidth: 771, imageHeight: 771, origin: { x: 729, y: 467 }, pngBase64: PNG_B64, source: 'printwindow' };
+        return { ok: true, hwnd: payload.hwnd, x: payload.x, y: payload.y, count: payload.count, closed: true };
+      },
+      ocrFile: async () => ({ ok: true, lines: [], ms: 3 }),
+    },
+  });
+  try {
+    const list = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, env.execution);
+    assert(list.includes('独立弹窗'), list);
+    const cap = await env.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158' }, env.execution);
+    assert(cap.includes('PrintWindow'), `capture must report the occlusion-free source: ${cap}`);
+    const click = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 86, y: 148 }, env.execution);
+    assert(click.includes('弹窗已在点击后关闭'), `click must report the observed effect: ${click}`);
+    // Each capture/click re-lists first so the target HWND is revalidated against the live window
+    // set (a popup that closed mid-turn must fail instead of clicking a recycled handle).
+    assert.deepEqual(seen.map((s) => s.payload.cmd), ['list', 'list', 'cap', 'list', 'click']);
+    assert.equal(seen.filter((s) => s.payload.cmd === 'click').length, 1, 'exactly one click request');
+    assert(seen.every((s) => s.hasOneShot), 'resident calls must carry the one-shot fallback');
+    assert.equal(env.calls.runner.length, 0, 'the injected runner must not be used when the daemon answers');
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('常驻失败回退：助手启动失败时改用一次性路径，且不重复点击', async () => {
+  let daemonCalls = 0;
+  const env = makeEnv({
+    useDaemon: true,
+    vision: {
+      popupCall: async (payload, opts) => {
+        daemonCalls += 1;
+        if (payload.cmd === 'list') return LISTING;
+        // A resident generation that cannot start must delegate to the one-shot path once.
+        if (payload.cmd === 'click') return opts.oneShot(['click', payload.hwnd, String(payload.x), String(payload.y), '1']);
+        return opts.oneShot(['capture', payload.hwnd, '1440']);
+      },
+      ocrFile: async () => ({ ok: true, lines: [], ms: 2 }),
+    },
+  });
+  try {
+    const click = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 5, y: 6 }, env.execution);
+    assert(click.includes('已向弹窗'), click);
+    assert.equal(daemonCalls, 2, 'one resident attempt for list and one for the click');
+    assert.equal(env.calls.runner.filter((c) => c[0] === 'click').length, 1, 'exactly one click helper call');
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('保留策略：prunePopupCaptures 仅清理 popup-*.png 并保留最新 N 张', async () => {
+  const shared = await import('../src/toolkit/shared.js');
+  const dir = mkdtempSync(join(tmpdir(), 'yuping-popup-prune-'));
+  try {
+    const old = Date.now() - 100000;
+    for (let i = 0; i < 6; i++) {
+      const p = join(dir, `popup-1-${i}.png`);
+      writeFileSync(p, 'x');
+      const t = new Date(old + i * 1000);
+      const { utimesSync } = await import('node:fs');
+      utimesSync(p, t, t);
+    }
+    writeFileSync(join(dir, 'screen-keep.png'), 'x');
+    writeFileSync(join(dir, 'window-keep-som.png'), 'x');
+    const removed = shared.prunePopupCaptures(dir, 2);
+    assert.equal(removed, 4, `expected 4 removed, got ${removed}`);
+    const left = readdirSync(dir).sort();
+    assert.deepEqual(left, ['popup-1-4.png', 'popup-1-5.png', 'screen-keep.png', 'window-keep-som.png']);
+    assert(shared.prunePopupCaptures(dir) >= 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+hook.deregister();
+console.log(`\n${passed} passed, ${failures} failed`);
+process.exitCode = failures === 0 ? 0 : 1;

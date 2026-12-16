@@ -6,6 +6,7 @@
  *   - `ocr-tools.js`   computer_parse / computer_annotate / computer_find / computer_wait
  *   - `screen-tools.js` computer_screen
  *   - `memory-tools.js` computer_note / computer_recipe
+ *   - `popup-tools.js`  computer_popup（官方窗口列表之外的独立弹窗）
  *   - `prompt.js`      the `computer-use:yuping-enhancements` system-prompt section
  *
  * This module only assembles them and keeps every export name existing callers (src/index.js,
@@ -16,10 +17,11 @@ import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createImageReturn } from './image-return.js';
-import { pruneCaptures, pruneScreenCaptures } from './toolkit/shared.js';
+import { pruneCaptures, prunePopupCaptures, pruneScreenCaptures } from './toolkit/shared.js';
 import { registerOcrTools } from './toolkit/ocr-tools.js';
 import { registerScreenTools } from './toolkit/screen-tools.js';
 import { registerMemoryTools } from './toolkit/memory-tools.js';
+import { registerPopupTools } from './toolkit/popup-tools.js';
 import { registerYupingPrompt } from './toolkit/prompt.js';
 
 // The OCR/capture policy lives in ocr-policy.js (single source of truth for sizes and upscale).
@@ -48,6 +50,7 @@ export {
   findUiaMatches,
   parseRegionSpec,
   pruneCaptures,
+  prunePopupCaptures,
   pruneScreenCaptures,
   sanitizeSystemPromptText,
 } from './toolkit/shared.js';
@@ -61,6 +64,7 @@ export {
  *   5. `computer_screen`: full visible desktop / multi-monitor PNG + optional OCR coordinates.
  *   6. `computer_note`: cross-session per-app experience notes (`notes/<app>.json`).
  *   7. `computer_recipe`: versioned reusable `cua_run_code` recipes (`recipes/<slug>.json`).
+ *   8. `computer_popup`: enumerate / crop / background-click independent popups of an authorized app.
  */
 export function registerYupingTools(ctx, {
   vision,
@@ -76,6 +80,7 @@ export function registerYupingTools(ctx, {
   try { mkdirSync(captureDir, { recursive: true }); } catch { }
   pruneCaptures(captureDir);
   pruneScreenCaptures(captureDir);
+  prunePopupCaptures(captureDir);
   // Multimodal image return: tools that opt in call `images.attach*()` from inside execute after
   // their normal text output is computed; `projectContent` appends the image block only when the
   // host has an attachment store and the current model route declares image input.
@@ -96,6 +101,7 @@ export function registerYupingTools(ctx, {
     ...registerOcrTools(ctx, deps),
     ...registerScreenTools(ctx, deps),
     ...registerMemoryTools(ctx, deps),
+    ...registerPopupTools(ctx, deps),
     ...registerYupingPrompt(ctx, deps),
   ];
 
