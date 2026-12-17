@@ -1,0 +1,103 @@
+{
+  "capturedAt": "2026-12-17T00:49:12.588Z",
+  "version": "0.10.7",
+  "window": {
+    "hwnd": 2950526,
+    "w": 1364,
+    "h": 907
+  },
+  "wgc": {
+    "cold1200Ms": 428,
+    "warm1200AvgMs": 63,
+    "warm1200MedMs": 64,
+    "warm1200Samples": [
+      64,
+      62,
+      64,
+      66,
+      61
+    ],
+    "warm1600AvgMs": 35,
+    "warm1600MedMs": 30,
+    "warm1600Samples": [
+      49,
+      37,
+      30,
+      30,
+      30
+    ],
+    "hashPollAvgMs": 1,
+    "hashPollSamples": [
+      2,
+      2,
+      1,
+      1,
+      1
+    ]
+  },
+  "ocr": {
+    "ocr1440AvgMs": 213,
+    "ocr1440MedMs": 213,
+    "ocr1440Samples": [
+      210,
+      215,
+      214,
+      213,
+      211
+    ],
+    "ocr1600AvgMs": 214,
+    "ocr1600MedMs": 213,
+    "ocr1600Samples": [
+      211,
+      213,
+      214,
+      223,
+      211
+    ],
+    "enSimilarity1600": 0.9071,
+    "zhSimilarity1600": 0.9688,
+    "cjkExact": true,
+    "cjkSpaced": false,
+    "buttonSplitAccurate": true,
+    "sampleCjkLine": "文件传输助手",
+    "sampleButtons": [
+      {
+        "text": "确定保存",
+        "cx": 103,
+        "cy": 754,
+        "w": 112
+      },
+      {
+        "text": "取消操作",
+        "cx": 883,
+        "cy": 754,
+        "w": 112
+      }
+    ]
+  },
+  "tools": {
+    "parseSingleAvgMs": 249,
+    "findAfterParseAvgMs": 0,
+    "parseFindCacheHits": 3,
+    "annotateSingleAvgMs": 299,
+    "findAfterAnnotateAvgMs": 0,
+    "annotateFindCacheHits": 3,
+    "exactFirst": true,
+    "rankTop2": [
+      "#1 \"提交\"  px=(675,234)  rel=(495,258)  score=1.00",
+      "#2 \"确认提交订单详情\"  px=(759,184)  rel=(556,203)  score=0.90"
+    ],
+    "waitTextAvgMs": 970,
+    "waitTextSamples": [
+      1001,
+      960,
+      948
+    ],
+    "parseWaitTextAvgMs": 956,
+    "parseWaitTextSamples": [
+      964,
+      959,
+      946
+    ]
+  }
+}

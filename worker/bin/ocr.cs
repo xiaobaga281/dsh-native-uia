@@ -14,6 +14,10 @@ using Windows.Media.Ocr;
 using Windows.Globalization;
 
 class OcrTool {
+  // The daemon resolves one request at a time on the main thread, so a single recognizer cache is
+  // all that is needed. The only client (LineDaemon) keeps exactly one request in flight and
+  // matches replies in order, so a worker pool would add threads and duplicate OcrEngine warm-up
+  // without adding throughput.
   static Dictionary<string, OcrEngine> s_engines = new Dictionary<string, OcrEngine>(StringComparer.OrdinalIgnoreCase);
 
   [ComImport]
@@ -103,12 +107,42 @@ class OcrTool {
     return eng;
   }
 
+  // ---------------------------------------------------------------------------
+  // Target long edge for upscaling.
+  //
+  // OcrEngine.MaxImageDimension (10000 on the benchmark host) is far above the useful resolution for
+  // upscaled window captures: past ~2048 the extra pixels mostly cost recognition time without
+  // improving small-text accuracy. DSH_NATIVE_UIA_OCR_MAX_EDGE overrides the target: unset ->
+  // DefaultTargetMaxEdge, 0 -> the engine's MaxImageDimension (old behaviour), any other positive
+  // value -> that ceiling (never above the engine limit). All upscale paths (GDI+ direct, WinRT
+  // decode-time scaling, MaybeUpscale fallback) read the same target, and effScale stays dw/sw so
+  // line/word coordinates keep dividing by the realized factor.
+  // ---------------------------------------------------------------------------
+  const string TargetMaxEdgeEnv = "DSH_NATIVE_UIA_OCR_MAX_EDGE";
+
+  /** Default target long edge; set to 0 to keep the old OcrEngine.MaxImageDimension behaviour. */
+  const int DefaultTargetMaxEdge = 2048;
+
+  /** Long-edge ceiling for the upscaled bitmap: env override, else the default, capped by the engine. */
+  static int OcrTargetMaxEdge() {
+    int engineMax = (int)OcrEngine.MaxImageDimension;
+    if (engineMax <= 0) engineMax = 2600;
+    int edge = DefaultTargetMaxEdge;
+    string raw = null;
+    try { raw = Environment.GetEnvironmentVariable(TargetMaxEdgeEnv); } catch { }
+    if (!string.IsNullOrEmpty(raw)) {
+      int parsed;
+      if (int.TryParse(raw.Trim(), out parsed) && parsed >= 0) edge = parsed;
+    }
+    if (edge <= 0 || edge > engineMax) return engineMax;
+    return edge;
+  }
+
   static byte[] MaybeUpscale(byte[] pngBytes, int requestedScale, out double effScale) {
     effScale = 1.0;
     if (requestedScale <= 1) return pngBytes;
     if (requestedScale > 3) requestedScale = 3;
-    int maxDim = (int)OcrEngine.MaxImageDimension;
-    if (maxDim <= 0) maxDim = 2600;
+    int maxDim = OcrTargetMaxEdge();
     try {
       using (var msIn = new MemoryStream(pngBytes))
       using (var src = Image.FromStream(msIn)) {
@@ -229,8 +263,7 @@ class OcrTool {
    */
   static SoftwareBitmap DecodeScaledWinRt(byte[] pngBytes, int requestedScale, string mode, out double effScale) {
     effScale = 1.0;
-    int maxDim = (int)OcrEngine.MaxImageDimension;
-    if (maxDim <= 0) maxDim = 2600;
+    int maxDim = OcrTargetMaxEdge();
     using (var stream = new InMemoryRandomAccessStream()) {
       using (var dw = new DataWriter(stream.GetOutputStreamAt(0))) {
         dw.WriteBytes(pngBytes);
@@ -281,8 +314,7 @@ class OcrTool {
       byte[] leg = MaybeUpscale(pngBytes, requestedScale, out effScale);
       return DecodeOriginal(leg);
     }
-    int maxDim = (int)OcrEngine.MaxImageDimension;
-    if (maxDim <= 0) maxDim = 2600;
+    int maxDim = OcrTargetMaxEdge();
     try {
       using (var msIn = new MemoryStream(pngBytes))
       using (var src = Image.FromStream(msIn)) {
@@ -541,6 +573,9 @@ class OcrTool {
     Console.InputEncoding = new UTF8Encoding(false);
     // Warm up default OCR engine on startup so the first call pays zero model-load latency.
     try { GetEngine("auto"); } catch { }
+    // Strictly one request at a time, in arrival order (the FIFO LineDaemon client relies on
+    // that). No background workers: they would only duplicate engine warm-up and, if replies
+    // ever interleaved, make an in-order protocol mis-associate them.
     Console.WriteLine("{\"ok\":true,\"ready\":true}");
     Console.Out.Flush();
     string line;
@@ -549,46 +584,50 @@ class OcrTool {
       if (line.Length == 0) continue;
       if (line == "QUIT") break;
       try {
-        // Protocol:
-        //   B64|<lang>|<upscale>|<base64Png>
-        //   FILE|<lang>|<upscale>|<path>
-        //   SOM|<lang>|<upscale>|<outPath>|<base64Png>
-        int p1 = line.IndexOf('|');
-        int p2 = p1 >= 0 ? line.IndexOf('|', p1 + 1) : -1;
-        int p3 = p2 >= 0 ? line.IndexOf('|', p2 + 1) : -1;
-        if (p1 < 0 || p2 < 0 || p3 < 0) {
-          Console.WriteLine("{\"ok\":false,\"error\":\"bad protocol line\"}");
-          Console.Out.Flush();
-          continue;
-        }
-        string mode = line.Substring(0, p1);
-        string lang = line.Substring(p1 + 1, p2 - p1 - 1);
-        int upscale = 1;
-        int.TryParse(line.Substring(p2 + 1, p3 - p2 - 1), out upscale);
-        string payload = line.Substring(p3 + 1);
-        byte[] bytes;
-        string somOut = null;
-        if (mode == "B64") {
-          bytes = Convert.FromBase64String(payload);
-        } else if (mode == "FILE") {
-          bytes = File.ReadAllBytes(payload);
-        } else if (mode == "SOM") {
-          int p4 = payload.IndexOf('|');
-          if (p4 < 0) { Console.WriteLine("{\"ok\":false,\"error\":\"bad SOM protocol line\"}"); Console.Out.Flush(); continue; }
-          somOut = payload.Substring(0, p4);
-          bytes = Convert.FromBase64String(payload.Substring(p4 + 1));
-        } else {
-          Console.WriteLine("{\"ok\":false,\"error\":\"unknown mode\"}");
-          Console.Out.Flush();
-          continue;
-        }
-        Console.WriteLine(RunOcrBytes(bytes, lang, upscale, somOut));
+        WriteDaemonReply(HandleDaemonLine(line));
       } catch (Exception e) {
-        Console.WriteLine("{\"ok\":false,\"error\":\"" + J(e.GetType().Name + ": " + e.Message) + "\"}");
+        WriteDaemonReply("{\"ok\":false,\"error\":\"" + J(e.GetType().Name + ": " + e.Message) + "\"}");
       }
-      Console.Out.Flush();
     }
     return 0;
+  }
+
+  static void WriteDaemonReply(string json) {
+    Console.WriteLine(json);
+    Console.Out.Flush();
+  }
+
+  /**
+   * One daemon request line -> one JSON reply string.
+   *   B64|<lang>|<upscale>|<base64Png>
+   *   FILE|<lang>|<upscale>|<path>
+   *   SOM|<lang>|<upscale>|<outPath>|<base64Png>
+   */
+  static string HandleDaemonLine(string line) {
+    int p1 = line.IndexOf('|');
+    int p2 = p1 >= 0 ? line.IndexOf('|', p1 + 1) : -1;
+    int p3 = p2 >= 0 ? line.IndexOf('|', p2 + 1) : -1;
+    if (p1 < 0 || p2 < 0 || p3 < 0) return "{\"ok\":false,\"error\":\"bad protocol line\"}";
+    string mode = line.Substring(0, p1);
+    string lang = line.Substring(p1 + 1, p2 - p1 - 1);
+    int upscale = 1;
+    int.TryParse(line.Substring(p2 + 1, p3 - p2 - 1), out upscale);
+    string payload = line.Substring(p3 + 1);
+    byte[] bytes;
+    string somOut = null;
+    if (mode == "B64") {
+      bytes = Convert.FromBase64String(payload);
+    } else if (mode == "FILE") {
+      bytes = File.ReadAllBytes(payload);
+    } else if (mode == "SOM") {
+      int p4 = payload.IndexOf('|');
+      if (p4 < 0) return "{\"ok\":false,\"error\":\"bad SOM protocol line\"}";
+      somOut = payload.Substring(0, p4);
+      bytes = Convert.FromBase64String(payload.Substring(p4 + 1));
+    } else {
+      return "{\"ok\":false,\"error\":\"unknown mode\"}";
+    }
+    return RunOcrBytes(bytes, lang, upscale, somOut);
   }
 
   static int Main(string[] args) {

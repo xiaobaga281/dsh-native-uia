@@ -7,8 +7,8 @@ const MAX_STDOUT_BUFFER = 64 * 1024 * 1024;
  * Shared low-level JSON-line child-process transport.
  *
  * Both `CuaWorker` (`worker/indicator-server.ps1`, id-keyed JSON-RPC) and `LineDaemon`
- * (native `wgc.exe` / `ocr.exe` helpers, serial request/response with a ready handshake) used to
- * implement this plumbing twice. It lives here once:
+ * (native `wgc.exe` / `ocr.exe` helpers, serial request/response with a ready handshake) build
+ * on this one implementation of the plumbing:
  *
  *   - `spawn` (with an injectable `spawnImpl` so tests never start a real child process);
  *   - UTF-8 stdout chunk buffering → complete lines → `JSON.parse`;

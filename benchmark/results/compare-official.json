@@ -1,0 +1,99 @@
+{
+  "generatedAt": "2026-12-17T06:07:02.922Z",
+  "title": "御屏 vs 官方 Computer Use",
+  "ours": {
+    "name": "dsh-native-uia",
+    "version": "0.10.7",
+    "kernel": "0.3.0-rc.3 (embedded official kernel)",
+    "tools": 10,
+    "parseMs": 249,
+    "annotateMs": 299,
+    "findValidatedMs": 27,
+    "parseRepeatMs": 3,
+    "waitTextMs": 970,
+    "parseWaitMs": 956,
+    "coldFirstMs": 601,
+    "readiness": {
+      "exactFirst": true,
+      "cjkExact": true,
+      "buttonSplitAccurate": true
+    }
+  },
+  "official": {
+    "name": "@deepseek-ai/dsh-cua",
+    "version": "0.3.0-rc.3",
+    "kernel": "@deepseek-ai/dsh-cua-windows 0.3.0-rc.3",
+    "tools": [
+      "cua",
+      "cua_run_code"
+    ],
+    "hasOcrTools": false,
+    "sharedMethods": 25,
+    "representedMethods": [
+      "getState",
+      "screenshot",
+      "click",
+      "typeText",
+      "invoke",
+      "drag",
+      "scroll",
+      "launchApp",
+      "performAction"
+    ]
+  },
+  "rows": [
+    {
+      "label": "computer_parse 单次",
+      "sub": "WGC 抓帧 + WinRT OCR → 文本与坐标",
+      "value": 249,
+      "unit": "ms",
+      "officialEquivalent": null,
+      "officialNote": "官方版无对应工具"
+    },
+    {
+      "label": "computer_annotate 单次",
+      "sub": "抓帧 + OCR + Set-of-Mark 画框存图",
+      "value": 299,
+      "unit": "ms",
+      "officialEquivalent": null,
+      "officialNote": "官方版无对应工具"
+    },
+    {
+      "label": "computer_parse 二次调用",
+      "sub": "画面未变 · 像素哈希校验命中缓存",
+      "value": 3,
+      "unit": "ms",
+      "officialEquivalent": null,
+      "officialNote": "官方版无对应工具"
+    },
+    {
+      "label": "computer_find（TTL 过期）",
+      "sub": "画面未变 · 像素哈希校验命中缓存",
+      "value": 27,
+      "unit": "ms",
+      "officialEquivalent": null,
+      "officialNote": "官方版无对应工具"
+    },
+    {
+      "label": "computer_wait 文本命中",
+      "sub": "含约 600 ms 的等待触发时间",
+      "value": 970,
+      "unit": "ms",
+      "officialEquivalent": null,
+      "officialNote": "官方版无对应工具"
+    },
+    {
+      "label": "computer_parse(waitText) 命中",
+      "sub": "含约 600 ms 的等待触发时间",
+      "value": 956,
+      "unit": "ms",
+      "officialEquivalent": null,
+      "officialNote": "官方版无对应工具"
+    }
+  ],
+  "notes": "官方版没有 OCR/标注/缓存/等待工具，相关行不绘制虚构的官方数值；核心 cua 方法由同一官方 rc.3 内核源码与原生助手执行，性能一致。",
+  "outputs": {
+    "png": "promo/out-compare/compare-official.png",
+    "html": "promo/out-compare/compare-official.html"
+  }
+}

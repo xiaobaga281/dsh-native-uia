@@ -7,7 +7,7 @@
  *   - `activeAgents`: Set<sessionId> — sessions that submitted at least one CUA operation.
  *   - `currentSessionId`: session whose target is currently shown by the desktop indicator.
  *   - `stateCache`: Map<agentId, Map<windowId, { tree, ts }>> — recent raw UIA snapshots, read by
- *     registerYupingTools() as optional context for computer_find (same Map interface as before).
+ *     registerYupingTools() as optional context for computer_find.
  *
  * All "reselect the current session" decisions go through the single private `#reselect()`
  * implementation so turn/end and agent/disposed can never drift apart.
@@ -34,8 +34,8 @@ export class SessionRegistry {
 
   /**
    * @param {{ setTarget?: (target: { windowId: string, hwnd: number, appName: string, title: string } | null) => void }} [options]
-   *   `setTarget` mirrors `store.setTarget` and is called at exactly the same moments as the
-   *   original inline `cua/operation-submit` / `ev.finished` bookkeeping did.
+   *   `setTarget` mirrors `store.setTarget` and is called whenever a recorded target becomes the
+   *   one shown by the desktop indicator.
    */
   constructor({ setTarget } = {}) {
     this.setTarget = typeof setTarget === 'function' ? setTarget : () => {};
@@ -45,7 +45,7 @@ export class SessionRegistry {
    * Record one `cua/operation-submit`: track the active agent (only when the event carried a raw
    * session id), update that session's target and decide whether it becomes/stays the current one.
    *
-   * Semantics preserved from the original inline code:
+   * Semantics:
    *   - a target with a non-empty `windowId` ALWAYS becomes current (and is shown via setTarget);
    *   - an appName-only target only becomes/stays current when `currentSessionId` is null or
    *     already this session (otherwise the map is updated silently);
@@ -88,9 +88,9 @@ export class SessionRegistry {
   /**
    * Second half of `cua/operation-submit`: when the finished promise resolves with a truthy
    * `windowId`, remember it as the session's target. `currentSessionId === sid` is the only case
-   * where the store is updated. `target` is the original event target; `fallbackTarget` is the
-   * `sessionTarget` returned by `beginOperation` (used when the session entry was removed while
-   * the operation was still in flight — the original code re-created it in that case too).
+   * where the store is updated. `target` is the event's target; `fallbackTarget` is the
+   * `sessionTarget` returned by `beginOperation`; it re-creates the entry when the session was
+   * removed while the operation was still in flight.
    *
    * @param {string} sid
    * @param {{ windowId?: unknown, appName?: unknown } | undefined} target
@@ -145,8 +145,8 @@ export class SessionRegistry {
 
   /**
    * `agent/disposed`: drop every trace of the agent. `beforeForget` runs right after the agent is
-   * removed from `activeAgents` and before the snapshots/targets are deleted, which lets the
-   * caller keep the original ordering (`clearSessionApprovals(agent)` at that exact point).
+   * removed from `activeAgents` and before the snapshots/targets are deleted, so the caller can
+   * run `clearSessionApprovals(agent)` at that exact point.
    *
    * @param {string} sid
    * @param {{ beforeForget?: () => void }} [options]
@@ -174,10 +174,10 @@ export class SessionRegistry {
   }
 
   /**
-   * Remember the latest raw UIA tree for an agent/window pair (from yupingEnrich). Same rules as
-   * the original inline `rememberState`: requires a truthy agentId and a string tree, resolves the
-   * windowId from result → request.params → result.focusedWindowId, refreshes LRU order by
-   * delete+set, then trims to 8 windows per agent and 64 agents in total.
+   * Remember the latest raw UIA tree for an agent/window pair (from yupingEnrich): requires a
+   * truthy agentId and a string tree, resolves the windowId from result → request.params →
+   * result.focusedWindowId, refreshes LRU order by delete+set, then trims to 8 windows per agent
+   * and 64 agents in total.
    *
    * @param {string} agentId
    * @param {{ params?: { windowId?: unknown } } | null | undefined} request

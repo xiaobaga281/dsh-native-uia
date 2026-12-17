@@ -38,6 +38,7 @@ export async function enrichSparseState(vision, request, result, {
       captureTimeoutMs: 4000,
       ocrTimeoutMs: 6000,
       useCache: true,
+      revalidate: true,
     });
     if (!res.ok) return result;
     const { cap, ocr, cached } = res;

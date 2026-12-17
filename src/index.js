@@ -669,6 +669,10 @@ export function apply(ctx, config = {}) {
     // Push persisted 御屏 preferences to ui-cua once the profile finishes booting.
     void prefs.syncAll();
 
+    // Warm the resident WGC/OCR helpers in the background: the first computer_parse then skips
+    // the daemon handshake and the WinRT engine load instead of paying them on the hot path.
+    void vision.prewarm?.();
+
     // Warm indicator process asynchronously without blocking plugin activation.
     if (process.platform === 'win32') {
       void indicator.call('ping', {}, { timeoutMs: 20000 })

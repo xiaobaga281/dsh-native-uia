@@ -4,7 +4,7 @@
  *
  * They share nothing with the vision pipeline except the tool-registration convention, so they
  * live in their own module. Both are optional: a host without the `notes`/`recipes` service
- * simply does not get the tool (same behaviour as before the split).
+ * simply does not get the tool.
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { INT, STR, text } from './shared.js';

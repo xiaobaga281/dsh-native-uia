@@ -2,7 +2,7 @@
  * Shared slug normalization for the cross-session stores (`notes.js` and `recipes.js`).
  *
  * Both stores name their JSON files after a normalized app/recipe name, so the rules live here
- * once. The two callers differ in exactly two historical details, kept as explicit options:
+ * once. The two callers differ in exactly two details, kept as explicit options:
  *   - notes strip a trailing `.exe` (`"Notepad.exe"` → `notepad`), recipes keep it
  *     (`"Notepad.exe"` → `notepad_exe`);
  *   - notes clamp to 64 characters, recipes to 72.
@@ -13,9 +13,9 @@
  * alphabet; sanitizing after the strip means a leftover `.` can never survive as a path separator.
  */
 
-/** Recipes clamp (unchanged from the pre-dedup `recipes.js` implementation). */
+/** Recipes clamp. */
 export const SLUG_MAX_LEN = 72;
-/** Notes clamp (unchanged from the pre-dedup `notes.js` implementation). */
+/** Notes clamp. */
 export const NOTE_SLUG_MAX_LEN = 64;
 
 /** Everything outside ASCII letters/digits, CJK ideographs, `_` and `-` collapses to `_`. */

@@ -1,23 +1,23 @@
 /**
  * Shared wait-polling engine for 御屏's waiting tools.
  *
- * `computer_wait` (until=text/text_gone/changed) and `computer_parse(waitText)` used to carry two
- * near-identical polling loops. Both now delegate their loop shell here so the hard parts cannot
- * drift apart: abort checks, remaining-budget math, per-round capture/OCR timeout clamping,
- * interruptible sleep, per-round consent re-check, and timeout fallback.
+ * `computer_wait` (until=text/text_gone/changed) and `computer_parse(waitText)` delegate their
+ * polling loop shell here, so both tools share one implementation of abort checks, remaining-budget
+ * math, per-round capture/OCR timeout clamping, interruptible sleep, per-round consent re-check,
+ * and timeout fallback.
  *
  * Tool-specific behavior is injected as hooks (no tool names or output text live in this module):
  *   - authorize(): re-check window read consent; a non-ok result ends the wait with its error.
  *   - poll({ captureTimeoutMs, ocrTimeoutMs, remainingMs, attempts, started }): do one round of
  *     capture/OCR only. Success side effects must NOT run here because an abort that lands while
- *     the native call is in flight must win over the round's outcome (same as the old loops).
+ *     the native call is in flight must win over the round's outcome.
  *   - onStep(step, { attempts, started }): classify the polled frame, run tool-specific side
  *     effects (cache invalidation, store.step/activity), and return `{ done: true, value }` to
  *     finish or `{ done: false }` to keep polling.
  *   - onTimeout({ elapsed, attempts, started }): build the tool's existing timeout output.
  *
- * All helpers keep their original behavior and are re-exported from yuping-tools.js so existing
- * importers (and verify.mjs) keep working unchanged.
+ * All helpers are re-exported from yuping-tools.js for the tool layer and importers such as
+ * verify.mjs.
  */
 
 export const WAIT_CANCELLED_TEXT = '等待已被取消（会话已中断）。';
@@ -90,7 +90,7 @@ export function pollIntervalMs(raw) {
 /**
  * Run one wait until a condition is met or `budgetMs` expires.
  *
- * Loop contract (identical for every caller; mirrors the two former hand-written loops):
+ * Loop contract (identical for every caller):
  *   1. before each round: return WAIT_CANCELLED_TEXT if aborted; if the overall budget is
  *      exhausted, return onTimeout(...); otherwise count the attempt and re-run authorize().
  *   2. after authorize (and again after the polled round): return WAIT_CANCELLED_TEXT if aborted.

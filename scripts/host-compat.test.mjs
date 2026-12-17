@@ -22,6 +22,7 @@ import {
   RC2_HOST, RC3_HOST, SUPPORTED_HOST_RANGE,
   detectHostVersion, hasNativeQuestionTimeout, isLegacyHostVersion,
   createQuestionTimeoutShim, installHostCompat,
+  versionSatisfiesRange, hostRangeCoversTestedHosts,
 } from '../src/host-compat.js';
 import { buildDoctorReport } from '../src/doctor.js';
 
@@ -94,10 +95,36 @@ async function test(name, fn) {
 }
 
 try {
-  await test('supported host range is exactly rc.2 || rc.3; legacy predicate', () => {
-    assert.equal(SUPPORTED_HOST_RANGE, '0.3.0-rc.2 || 0.3.0-rc.3');
+  await test('supported host range: rc.2 and rc.3 up to (not including) 0.4.0; legacy predicate', () => {
+    assert.equal(SUPPORTED_HOST_RANGE, '>=0.3.0-rc.2 <0.4.0');
     assert.equal(isLegacyHostVersion(RC2_HOST), true);
     assert.equal(isLegacyHostVersion(RC3_HOST), false);
+  });
+
+  await test('engines.dsh range covers rc.2/rc.3 and every 0.3.x below 0.4.0, rejects 0.4.0 and older lines', () => {
+    const range = SUPPORTED_HOST_RANGE;
+    for (const v of [RC2_HOST, RC3_HOST, '0.3.0', '0.3.1', '0.3.9']) {
+      assert.equal(versionSatisfiesRange(v, range), true, `${v} should be accepted by ${range}`);
+    }
+    for (const v of ['0.4.0', '0.4.1', '0.2.9', '0.3.0-rc.1', '1.0.0', 'garbage']) {
+      assert.equal(versionSatisfiesRange(v, range), false, `${v} should be rejected by ${range}`);
+    }
+    assert.equal(hostRangeCoversTestedHosts(range), true);
+    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.3 <0.4.0'), false, 'range dropping rc.2 must be reported');
+    assert.equal(hostRangeCoversTestedHosts('0.3.0-rc.2 || 0.3.0-rc.3'), true, 'the former exact list still covers both lines');
+    assert.equal(hostRangeCoversTestedHosts('<0.4.0'), true, 'an open lower bound also covers both tested lines');
+    assert.equal(hostRangeCoversTestedHosts(''), false);
+    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.2 <0.4.0 || >=0.4.0'), true);
+    // DSH matches engines.dsh with includePrerelease: <0.4.0 also admits the 0.4.0 prereleases.
+    assert.equal(versionSatisfiesRange('0.4.0-rc.1', range), true);
+    // An unparseable alternative invalidates the whole range in semver; the doctor must agree.
+    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.2 <0.4.0 || garbage'), false);
+    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.2 <0.4.0 ||'), true, 'empty alternative means *');
+    assert.equal(versionSatisfiesRange('0.3.1', '^0.3.0-rc.2'), true);
+    assert.equal(versionSatisfiesRange('0.4.0-rc.1', '^0.3.0-rc.2'), false, 'caret must not admit next-line prereleases');
+    assert.equal(versionSatisfiesRange('0.3.5', '0.3.x'), true);
+    assert.equal(hostRangeCoversTestedHosts(undefined), false);
+    assert.equal(hostRangeCoversTestedHosts(42), false);
   });
 
   await test('detectHostVersion reads profileContext.installAnchor', () => {

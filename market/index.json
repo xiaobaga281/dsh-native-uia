@@ -51,13 +51,13 @@
       },
       "icon": "icon.svg",
       "screenshots": [
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/01-cover.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/00-hero.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/02-vision.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/03-guard-memory.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/04-indicator.png"
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/01-cover.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/00-hero.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/02-vision.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/03-guard-memory.png",
+        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/04-indicator.png"
       ],
-      "listScreenshot": "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.6/promo/01-cover.png",
+      "listScreenshot": "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/01-cover.png",
       "author": "xiaobaga281",
       "homepage": "https://github.com/xiaobaga281/dsh-native-uia#readme",
       "repository": {
@@ -72,6 +72,13 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.10.7",
+          "publishTimestamp": 1797467942,
+          "source": {
+            "type": "npm"
+          }
+        },
         {
           "version": "0.10.6",
           "publishTimestamp": 1797439790,

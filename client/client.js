@@ -206,23 +206,24 @@ window.__ModuleLoader__.load({
         }
       }
       const tmp = new Float32Array(w * h);
+      // IndSmoke.Pixels current bake-time separable soften: wrapping X (±3, 7 taps), clamped Y (±2, 5 taps).
       for (let pass = 0; pass < 2; pass += 1) {
         for (let y = 0; y < h; y += 1) {
           const row = y * w;
           for (let x = 0; x < w; x += 1) {
             let s = 0;
-            for (let k = -2; k <= 2; k += 1) s += af[row + ((x + k + w) % w)];
-            tmp[row + x] = s / 5;
+            for (let k = -3; k <= 3; k += 1) s += af[row + ((x + k + w) % w)];
+            tmp[row + x] = s / 7;
           }
         }
         for (let x = 0; x < w; x += 1) {
           for (let y = 0; y < h; y += 1) {
             let s = 0;
-            for (let k = -1; k <= 1; k += 1) {
+            for (let k = -2; k <= 2; k += 1) {
               const yy = y + k < 0 ? 0 : (y + k >= h ? h - 1 : y + k);
               s += tmp[yy * w + x];
             }
-            af[y * w + x] = s / 3;
+            af[y * w + x] = s / 5;
           }
         }
       }
@@ -234,12 +235,19 @@ window.__ModuleLoader__.load({
       const img = ctx.createImageData(w, h);
       const data = img.data;
       const [cr, cg, cb] = rgb;
-      for (let i = 0; i < w * h; i += 1) {
-        const a = Math.min(255, Math.max(0, Math.round(af[i] * 255)));
-        data[i * 4] = cr;
-        data[i * 4 + 1] = cg;
-        data[i * 4 + 2] = cb;
-        data[i * 4 + 3] = a;
+      for (let y = 0; y < h; y += 1) {
+        // Top edge clearance (ny < 0.12) as in IndSmoke.Pixels; sub-1/255 noise becomes transparent.
+        const ny = h > 1 ? y / (h - 1) : 1;
+        const edgeClear = ny < 0.12 ? ny / 0.12 : 1;
+        for (let x = 0; x < w; x += 1) {
+          const i = y * w + x;
+          const a = Math.min(1, af[i] * edgeClear);
+          if (a <= 0.0005) continue;
+          data[i * 4] = cr;
+          data[i * 4 + 1] = cg;
+          data[i * 4 + 2] = cb;
+          data[i * 4 + 3] = Math.min(255, Math.max(0, Math.round(a * 255)));
+        }
       }
       ctx.putImageData(img, 0, 0);
       const url = cv.toDataURL('image/png');

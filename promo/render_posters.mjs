@@ -1,8 +1,8 @@
-// 御屏 · dsh-native-uia (v0.10.4) — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖）
-//   node promo/render_posters.mjs            重新生成 SVG/薄云/噪点资源并渲染全部 5 张宣传图
+// 御屏 · dsh-native-uia — 宣传图渲染器（无头 Edge + DevTools 协议，零第三方依赖；版本标识取自 promo/src）
+//   node promo/render_posters.mjs            重新生成鲸鱼 SVG 与 Silk Drift 薄云素材，并渲染全部 5 张宣传图
 //   node promo/render_posters.mjs 04-indicator 只重出指定的一张
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -64,9 +64,11 @@ function nextRand(st) {
 
 function generateWhaleSvgs() {
   const d = readFileSync(path.join(ROOT, 'worker', 'assets', 'dsh-whale.path'), 'utf8').trim();
-  const buildSvg = (stops) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="144.4 10.6 25.2 19.2" width="252" height="192">
+  // Same viewBox and gradient geometry as client/client.js WhaleMark (the tail-wag envelope and
+  // the bbox top-left -> bottom-right silver ramp used by the live capsule).
+  const buildSvg = (stops) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="144.6 9.6 25.4 20.6" width="254" height="206">
 <defs>
-<linearGradient id="g" x1="0" y1="0" x2="0.92" y2="1">
+<linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
 ${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('\n')}
 </linearGradient>
 </defs>
@@ -80,85 +82,6 @@ ${stops.map(([o, c]) => `<stop offset="${o}" stop-color="${c}"/>`).join('\n')}
     ['0.76', '#929EAD'],
     ['1.00', '#687482'],
   ]), 'utf8');
-
-  writeFileSync(path.join(ASSETS, 'whale-ink.svg'), buildSvg([
-    ['0.00', '#1E2126'],
-    ['0.26', '#2C3139'],
-    ['0.52', '#4A525D'],
-    ['0.76', '#747D89'],
-    ['1.00', '#9EA6B0'],
-  ]), 'utf8');
-}
-
-function generateGrainPng(file, size = 512, seed = 20261214) {
-  const st = { v: seed >>> 0 };
-  const rgba = Buffer.alloc(size * size * 4);
-  for (let i = 0; i < size * size; i += 1) {
-    const v = Math.floor(nextRand(st) * 256);
-    const a = Math.floor(nextRand(st) * 23);
-    rgba[i * 4] = v;
-    rgba[i * 4 + 1] = v;
-    rgba[i * 4 + 2] = v;
-    rgba[i * 4 + 3] = a;
-  }
-  writeFileSync(path.join(ASSETS, file), encodeRgbaPng(size, size, rgba));
-}
-
-function ensureStudioBackdrops() {
-  // High-craft procedural dark studio textures when external AI backdrop files are not provided
-  const obsidianPath = path.join(ASSETS, 'bg-obsidian.png');
-  if (!existsSync(obsidianPath)) {
-    const w = 1600, h = 900;
-    const st = { v: 90125 };
-    const rgba = Buffer.alloc(w * h * 4);
-    for (let y = 0; y < h; y += 1) {
-      const ny = y / h;
-      for (let x = 0; x < w; x += 1) {
-        const nx = x / w;
-        const dx1 = nx - 0.72, dy1 = ny - 0.32;
-        const rimCyan = Math.exp(-(dx1 * dx1 * 3.4 + dy1 * dy1 * 4.8));
-        const dx2 = nx - 0.30, dy2 = ny - 0.72;
-        const rimSilver = Math.exp(-(dx2 * dx2 * 2.6 + dy2 * dy2 * 3.8));
-        const sweep = Math.exp(-Math.pow((nx * 0.52 - ny * 0.85 + 0.14) * 3.2, 2)) * 0.35;
-        const micro = (nextRand(st) - 0.5) * 3.2;
-        const vig = 1 - Math.min(0.65, ((nx - 0.5) * (nx - 0.5) + (ny - 0.5) * (ny - 0.5)) * 1.15);
-        const r = Math.max(4, Math.min(255, Math.round((7 + rimCyan * 14 + rimSilver * 14 + sweep * 12) * vig + micro)));
-        const g = Math.max(5, Math.min(255, Math.round((9 + rimCyan * 28 + rimSilver * 17 + sweep * 16) * vig + micro)));
-        const b = Math.max(7, Math.min(255, Math.round((13 + rimCyan * 34 + rimSilver * 22 + sweep * 24) * vig + micro)));
-        const idx = (y * w + x) * 4;
-        rgba[idx] = r; rgba[idx + 1] = g; rgba[idx + 2] = b; rgba[idx + 3] = 255;
-      }
-    }
-    writeFileSync(obsidianPath, encodeRgbaPng(w, h, rgba));
-  }
-
-  const titaniumPath = path.join(ASSETS, 'bg-titanium.png');
-  if (!existsSync(titaniumPath)) {
-    const w = 1024, h = 1024;
-    const st = { v: 44109 };
-    const rgba = Buffer.alloc(w * h * 4);
-    const rowWave = new Float32Array(h);
-    for (let y = 0; y < h; y += 1) {
-      rowWave[y] = (nextRand(st) - 0.5) * 4.2 + Math.sin(y * 0.31) * 1.4 + Math.cos(y * 0.083) * 2.0;
-    }
-    for (let y = 0; y < h; y += 1) {
-      const ny = y / h;
-      const rw = rowWave[y];
-      for (let x = 0; x < w; x += 1) {
-        const nx = x / w;
-        const sweep = Math.exp(-Math.pow((nx * 0.72 + ny * 0.54 - 0.64) * 2.1, 2));
-        const vig = 1 - Math.min(0.72, ((nx - 0.5) * (nx - 0.5) + (ny - 0.5) * (ny - 0.5)) * 1.35);
-        const jitter = (nextRand(st) - 0.5) * 2.2;
-        const base = (8 + sweep * 22) * vig + rw * (0.45 + sweep * 0.55) + jitter;
-        const idx = (y * w + x) * 4;
-        rgba[idx] = Math.max(4, Math.min(255, Math.round(base * 0.90)));
-        rgba[idx + 1] = Math.max(5, Math.min(255, Math.round(base * 0.98)));
-        rgba[idx + 2] = Math.max(7, Math.min(255, Math.round(base * 1.14)));
-        rgba[idx + 3] = 255;
-      }
-    }
-    writeFileSync(titaniumPath, encodeRgbaPng(w, h, rgba));
-  }
 }
 
 function bakeSilkMistPng(file, w, h, seed, cellsX, cellsY, octaves, warpX, warpY, shear, ridgeMix, ridgePow, cut, gamma, peak, densPow, bottomFloor, rgb) {
@@ -255,55 +178,64 @@ function bakeSilkMistPng(file, w, h, seed, cellsX, cellsY, octaves, warpX, warpY
     const dens = topSmooth * Math.pow(ny, densPow);
     const floorLift = bottomFloor * Math.pow(ny, densPow + 1.1);
     for (let x = 0; x < w; x += 1) {
-      const ux = (x + 0.5) / w;
-      const edge = Math.min(1, Math.min(ux / 0.16, (1 - ux) / 0.16));
-      const ends = edge * edge * (3 - 2 * edge);
       let t = (fld[y * w + x] - lo) / span;
       if (t < 0) t = 0; else if (t > 1) t = 1;
       t = t * t * (3 - 2 * t);
       t = Math.pow(t, gamma);
-      af[y * w + x] = Math.min(1, Math.max(0, peak * ends * (dens * t + floorLift)));
+      af[y * w + x] = Math.min(1, Math.max(0, peak * (dens * t + floorLift)));
     }
   }
   const tmp = new Float32Array(w * h);
+  // IndSmoke.Pixels current bake-time separable soften: wrapping X (±3, 7 taps), clamped Y (±2, 5 taps).
   for (let pass = 0; pass < 2; pass += 1) {
     for (let y = 0; y < h; y += 1) {
       const row = y * w;
       for (let x = 0; x < w; x += 1) {
         let s = 0;
-        for (let k = -2; k <= 2; k += 1) s += af[row + ((x + k + w) % w)];
-        tmp[row + x] = s / 5;
+        for (let k = -3; k <= 3; k += 1) s += af[row + ((x + k + w) % w)];
+        tmp[row + x] = s / 7;
       }
     }
     for (let x = 0; x < w; x += 1) {
       for (let y = 0; y < h; y += 1) {
         let s = 0;
-        for (let k = -1; k <= 1; k += 1) {
+        for (let k = -2; k <= 2; k += 1) {
           const yy = y + k < 0 ? 0 : (y + k >= h ? h - 1 : y + k);
           s += tmp[yy * w + x];
         }
-        af[y * w + x] = s / 3;
+        af[y * w + x] = s / 5;
       }
     }
   }
   const rgba = Buffer.alloc(w * h * 4);
-  for (let i = 0; i < w * h; i += 1) {
-    rgba[i * 4] = rgb[0];
-    rgba[i * 4 + 1] = rgb[1];
-    rgba[i * 4 + 2] = rgb[2];
-    rgba[i * 4 + 3] = Math.min(255, Math.max(0, Math.round(af[i] * 255)));
+  for (let y = 0; y < h; y += 1) {
+    // Top edge clearance (ny < 0.12) as in IndSmoke.Pixels; drop sub-1/255 noise to transparent.
+    const ny = h > 1 ? y / (h - 1) : 1;
+    const edgeClear = ny < 0.12 ? ny / 0.12 : 1;
+    for (let x = 0; x < w; x += 1) {
+      const i = y * w + x;
+      const a = af[i] * edgeClear;
+      if (a <= 0.0005) continue;
+      rgba[i * 4] = rgb[0];
+      rgba[i * 4 + 1] = rgb[1];
+      rgba[i * 4 + 2] = rgb[2];
+      rgba[i * 4 + 3] = Math.min(255, Math.max(0, Math.round(Math.min(1, a) * 255)));
+    }
   }
   writeFileSync(path.join(ASSETS, file), encodeRgbaPng(w, h, rgba));
 }
 
 generateWhaleSvgs();
-generateGrainPng('grain.png');
-ensureStudioBackdrops();
-bakeSilkMistPng('mist-far.png', 512, 96, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 0.85, 1.65, 0.16, [216, 230, 248]);
-bakeSilkMistPng('mist-near.png', 512, 96, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 0.78, 1.75, 0.06, [242, 248, 255]);
-bakeSilkMistPng('mist-hero-far.png', 1024, 192, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 0.88, 1.65, 0.16, [216, 230, 248]);
-bakeSilkMistPng('mist-hero-near.png', 1024, 192, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 0.80, 1.75, 0.06, [242, 248, 255]);
-console.log('generated SVG, grain & Silk Drift mist assets');
+// Parameters mirror Get-MistTextures in worker/indicator-server.ps1 (acting phase, dark shell):
+// far bed 384x64, plus the two counter-phased near silk veils (near and nearB).
+bakeSilkMistPng('mist-far.png', 384, 64, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 1.00, 1.80, 0.16, [216, 230, 248]);
+bakeSilkMistPng('mist-near.png', 384, 64, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 1.00, 1.90, 0.06, [242, 248, 255]);
+bakeSilkMistPng('mist-nearb.png', 384, 64, 9157, 5.0, 2.4, 4, 0.32, 0.36, 0.26, 0.28, 1.7, 0.20, 1.20, 1.00, 1.88, 0.06, [242, 248, 255]);
+// Stopped phase (dark shell): the same three fields with the ember-rose palette from Get-MistPalette.
+bakeSilkMistPng('mist-far-stopped.png', 384, 64, 7309, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 1.00, 1.80, 0.16, [255, 116, 120]);
+bakeSilkMistPng('mist-near-stopped.png', 384, 64, 4421, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 1.00, 1.90, 0.06, [255, 196, 198]);
+bakeSilkMistPng('mist-nearb-stopped.png', 384, 64, 9157, 5.0, 2.4, 4, 0.32, 0.36, 0.26, 0.28, 1.7, 0.20, 1.20, 1.00, 1.88, 0.06, [255, 196, 198]);
+console.log('generated whale SVG & IndSmoke mist assets (far/near/nearB for acting + stopped)');
 
 function sizeOf(html) {
   const m = html.match(/class="poster([^"]*)"/);

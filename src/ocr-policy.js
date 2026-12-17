@@ -2,14 +2,10 @@
  * OCR / capture policy: the single source of truth for image sizes, OCR upscale choice,
  * cache keys and cache-hint wording.
  *
- * Before this module existed the same numbers lived in several places:
- *   - `maxDim: 1600` was hard-coded at five call sites in yuping-tools.js;
- *   - `FIND_MAX_DIM = 1440` (yuping-tools.js) and `maxDim: 1440` (vision-daemon.js's sparse-UIA
- *     auto OCR) were kept aligned only by a comment;
- *   - the adaptive upscale rule lived in yuping-tools.js while the auto-OCR path still passed a
- *     literal `upscale: 2`.
- * Keeping them here means a policy change is a one-line change and every caller (explicit tools
- * and automatic sparse-UIA enrichment) agrees, which is also what makes the short-TTL cache hit.
+ * Every caller reads the policy from here: `maxDim: 1600` for window captures, `FIND_MAX_DIM =
+ * 1440` shared by computer_find and sparse-UIA auto OCR, and the adaptive upscale rule used by
+ * both the explicit tools and automatic enrichment. A policy change is a one-line change and
+ * every caller agrees, which is also what makes the short-TTL cache hit.
  *
  * Pure functions only: no filesystem, no host services, no daemon instances.
  */
@@ -38,6 +34,9 @@ export function cacheHintFromResult(res) {
   const ageText = rawAge !== undefined && rawAge !== null && Number.isFinite(age)
     ? `数据年龄约 ${Math.max(0, Math.round(age))} ms`
     : '数据年龄未知';
+  if (res.validated === true) {
+    return `缓存命中 · ${ageText}（已用原生像素哈希确认当前帧与上次识别帧一致，直接复用 OCR 结果；fresh:true 可强制重新识别）。`;
+  }
   return `缓存命中 · ${ageText}（来自 VisionDaemon 短 TTL 缓存；如需最新画面请传 fresh:true）。`;
 }
 
@@ -104,17 +103,15 @@ export function findOcrOptions() {
  * Publish the frame that just satisfied a wait into VisionDaemon's short-TTL frame cache.
  *
  * `computer_wait` / `computer_parse(waitText)` already hold the exact capture + OCR that proved
- * the awaited state. Dropping it (`invalidateCache`) forced the immediately following
- * `computer_find` to re-grab and re-OCR (~600-1200ms). Instead the winning frame is stored under
- * the parameters `computer_find` / `enrichSparseState` look up (maxDim 1440, upscale 2), so the
- * next find reports `缓存命中 · 数据年龄约 0 ms` and skips capture entirely. `cap` keeps the real
- * capture dimensions, so every downstream coordinate conversion stays correct.
+ * the awaited state, so the winning frame is stored under the parameters `computer_find` /
+ * `enrichSparseState` look up (maxDim 1440, upscale 2). The next find reports
+ * `缓存命中 · 数据年龄约 0 ms` and skips capture entirely. `cap` keeps the real capture
+ * dimensions, so every downstream coordinate conversion stays correct.
  *
- * Only the caller's newest frame may be passed here: a frame older than the successful poll would
- * reintroduce exactly the staleness that invalidating was meant to prevent.
+ * Only the caller's newest frame may be passed here; an older frame must never be published.
  *
  * The cache itself belongs to VisionDaemon; this helper only validates the frame and delegates to
- * `vision.seedCache()` so the tool layer no longer touches the daemon's internal fields.
+ * `vision.seedCache()`, so the tool layer never touches the daemon's internal fields.
  */
 export function seedVisionFrameCache(vision, hwnd, { lang, cap, ocr } = {}) {
   const h = Number(hwnd);

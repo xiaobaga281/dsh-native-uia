@@ -808,14 +808,19 @@ await check('Dashboard 端口短暂占用后自动重试（DSH 快速重启场�
   }
 });
 
-// 7b. The vendored rc.3 kernel declares the two verified host lines, with a gain-layer rc.2 shim.
-await check('engines.dsh 声明 0.3.0-rc.2 || 0.3.0-rc.3，peerDependencies 不使用通配符', () => {
+// 7b. engines.dsh is widened to every 0.3.x host below 0.4.0 (the compat layer still covers rc.2).
+await check('engines.dsh 放开到 >=0.3.0-rc.2 <0.4.0，peerDependencies 不使用通配符', () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.engines?.dsh, '0.3.0-rc.2 || 0.3.0-rc.3', 'engines.dsh must declare the tested DSH rc.2/rc.3 range');
+  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.2 <0.4.0', 'engines.dsh must declare the rc.2..<0.4.0 range');
   const peers = Object.entries(pkg.peerDependencies ?? {});
   assert(peers.length > 0, 'peerDependencies missing');
   const wildcard = peers.filter(([, range]) => typeof range !== 'string' || range.trim() === '' || range.trim() === '*');
   assert.deepEqual(wildcard, [], `wildcard peer ranges remain: ${wildcard.map(([name]) => name).join(', ')}`);
+  for (const [name, range] of peers) {
+    if (name.startsWith('@deepseek-ai/dsh-') || name === '@deepseek-ai/dsh') {
+      assert.equal(range, pkg.engines?.dsh, `peer ${name} must use the same widened range as engines.dsh`);
+    }
+  }
   const compat = readFileSync(join(ROOT, 'src/host-compat.js'), 'utf8');
   for (const needle of ['ASK_TIMED_OUT', 'BAD_TIMEOUT', 'userQuestions', 'timeoutMs']) {
     assert(compat.includes(needle), `host-compat missing ${needle}`);

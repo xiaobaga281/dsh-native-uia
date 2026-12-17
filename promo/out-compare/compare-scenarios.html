@@ -1,0 +1,111 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>御屏 0.10.7 × 官方 Computer Use · 实际使用场景速度对比</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{width:1600px;background:#080b10}
+  body{font-family:"Microsoft YaHei UI","Segoe UI","PingFang SC",sans-serif;color:#e8edf5;padding:40px 52px 28px;background:#080b10}
+  .kicker{font-size:17px;letter-spacing:3px;color:#8ea0b8;margin-bottom:12px}
+  h1{font-size:44px;font-weight:800;letter-spacing:.5px;line-height:1.2}
+  h1 em{font-style:normal;color:#7ee0b8}h1 .x{color:#5c6b80;margin:0 12px}h1 .off{color:#ffd08a}
+  .sub{margin-top:10px;font-size:18px;color:#9fb0c6;line-height:1.5}
+  .facts{display:flex;gap:12px;margin-top:16px;flex-wrap:wrap}
+  .fact{border:1px solid #223243;border-radius:10px;padding:8px 14px;background:#0c131b;font-size:16px;color:#b8c9dc}
+  .fact b{color:#e8f3ff}
+  .scenario{margin-top:20px;border:1px solid #1d2b3a;border-radius:16px;background:#0b1118;padding:18px 24px 14px}
+  .sc-head{display:flex;align-items:baseline;gap:16px}
+  .sc-title{font-size:24px;font-weight:700}
+  .sc-cond{font-size:16px;color:#8ea0b8}
+  .row{display:grid;grid-template-columns:86px 520px 1fr 112px;gap:14px;align-items:center;margin-top:12px}
+  .who{font-size:19px;font-weight:700}
+  .row.off .who{color:#ffd08a}.row.ours .who{color:#7ee0b8}
+  .desc .head{font-size:18px;font-weight:600}
+  .desc .body{font-size:15px;color:#8ea0b8;margin-top:2px;line-height:1.4}
+  .track{height:26px;background:#0e1721;border-radius:8px;overflow:hidden;display:flex;align-items:center}
+  .bar{height:22px;border-radius:6px;min-width:5px}
+  .row.off .bar{background:linear-gradient(90deg,#c76b55,#f0a184)}
+  .row.ours .bar{background:linear-gradient(90deg,#2f8f6f,#7ee0b8)}
+  .time{font-size:21px;font-weight:800;text-align:right;white-space:nowrap}
+  .row.off .time{color:#ffcdbb}.row.ours .time{color:#c8f7e2}
+  .sc-foot{margin-top:10px;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+  .badge{font-size:16px;font-weight:700;color:#0b1118;background:#7ee0b8;border-radius:8px;padding:3px 12px}
+  .note{font-size:15px;color:#8ea0b8;line-height:1.45}
+  .parity{margin-top:20px;border:1px dashed #33485e;border-radius:16px;background:#0a1017;padding:16px 24px}
+  .parity .pt{font-size:20px;font-weight:700;color:#cfe0f2}
+  .parity .pd{font-size:16px;color:#9fb0c6;margin-top:6px;line-height:1.55}
+  .parity b{color:#e8f3ff}
+  footer{margin-top:16px;display:flex;justify-content:space-between;gap:24px;font-size:14.5px;color:#7d8ea4;line-height:1.55}
+</style></head><body>
+  <div class="kicker">御屏 · DSH-NATIVE-UIA &nbsp;/&nbsp; 实际使用场景速度对比</div>
+  <h1>御屏 0.10.7<span class="x">×</span><span class="off">官方 Computer Use 0.3.0-rc.3</span></h1>
+  <div class="sub">本机真机执行：自绘「订单确认」窗口 1652×1128（WinForms OnPaint 画字，UIA 只见 7 行窗口外壳）· 官方路径 = 官方 <b>cua</b> 内核 API，御屏路径 = <b>computer_*</b> 工具 + 同一 <b>cua</b> 内核 API</div>
+  <div class="facts">
+    <div class="fact">实测：<b>getAccessibilityTree</b> 49 ms → 7 行（业务文字 <b>0</b> 行）</div>
+    <div class="fact">实测：<b>cua screenshot</b> 299 ms（1923×1234 主窗口 505 ms）</div>
+    <div class="fact">实测：<b>click</b> 699 ms（内核同一 API）</div>
+    <div class="fact">本会话实测一次<b>模型往返</b>：中位 <b>30 s</b>（25 / 70.5 / 30 / 17 / 55.9 s，5 次）</div>
+  </div>
+
+  
+  <div class="scenario">
+    <div class="sc-head"><div class="sc-title">场景 A · 等界面出现「已完成」再继续</div><div class="sc-cond">点击「确认提交」后约 1.2 s 状态变为「已完成」；从发起等待到确认完成</div></div>
+    <div class="row off">
+      <div class="who">官方版</div>
+      <div class="desc"><div class="head">模型轮询：screenshot → 读图 → screenshot → 读图</div><div class="body">官方无等待工具；每轮 299 ms 截图 + 1 轮模型读图。先看到「处理中…」，下一轮才看到「已完成」→ 2 轮</div></div>
+      <div class="track"><div class="bar" style="width:100%"></div></div>
+      <div class="time">60.6 s</div>
+    </div>
+    <div class="row ours">
+      <div class="who">御屏</div>
+      <div class="desc"><div class="head">computer_wait(until:"text", text:"已完成") 一次调用</div><div class="body">970 ms 返回（含 600 ms 触发等待）；轮询与判定全在工具内，0 额外模型轮</div></div>
+      <div class="track"><div class="bar" style="width:1.6%"></div></div>
+      <div class="time">970 ms</div>
+    </div>
+    <div class="sc-foot"><span class="badge">约 62× 快</span><span class="note">官方 60.6 s 为推算 = 2 × (299 ms 截图 + 30 s 模型往返)；御屏 970 ms 为工具实测。</span></div>
+  </div>
+
+  
+  <div class="scenario">
+    <div class="sc-head"><div class="sc-title">场景 B · 画面没变，再确认一次同一条信息</div><div class="sc-cond">同一个自绘窗口，第二次读取同一屏文字与坐标（相对第一次，无任何画面变化）</div></div>
+    <div class="row off">
+      <div class="who">官方版</div>
+      <div class="desc"><div class="head">再 screenshot 299 ms，仍需 1 轮模型读图才能认字</div><div class="body">官方 getAccessibilityTree 只有窗口外壳（0 行业务文字）；没有缓存可复用，每次都得重新截图读数</div></div>
+      <div class="track"><div class="bar" style="width:100%"></div></div>
+      <div class="time">299 ms</div>
+    </div>
+    <div class="row ours">
+      <div class="who">御屏</div>
+      <div class="desc"><div class="head">computer_parse 第二次：3 ms（像素哈希校验命中）</div><div class="body">原生像素哈希与上次识别帧一致 → 直接返回同样的 10 行文字 + px/rel 坐标；computer_find TTL 过期校验命中 27 ms</div></div>
+      <div class="track"><div class="bar" style="width:1.2%"></div></div>
+      <div class="time">3 ms</div>
+    </div>
+    <div class="sc-foot"><span class="badge">工具耗时约 100× 快</span><span class="note">官方 299 ms 只是重新截图的工具耗时，要读出文字还得再加 1 轮模型读图（约 30 s）。</span></div>
+  </div>
+
+  
+  <div class="scenario">
+    <div class="sc-head"><div class="sc-title">场景 C · 盯着窗口看它变没变（每轮画面未变时）</div><div class="sc-cond">窗口静止时持续的「看一眼有没有变化」轮询（每次检查的代价）</div></div>
+    <div class="row off">
+      <div class="who">官方版</div>
+      <div class="desc"><div class="head">每轮一次 cua screenshot 299 ms</div><div class="body">官方内核没有「只比帧是否变化」的轻量接口；要发现变化只能不断截图（再交给模型看）</div></div>
+      <div class="track"><div class="bar" style="width:100%"></div></div>
+      <div class="time">299 ms</div>
+    </div>
+    <div class="row ours">
+      <div class="who">御屏</div>
+      <div class="desc"><div class="head">本轮只做原生像素哈希：1 ms</div><div class="body">computer_wait 内部：未变帧不编码 PNG、不 Base64、不 OCR；只有画面变了才走 OCR 判定文字条件</div></div>
+      <div class="track"><div class="bar" style="width:1.2%"></div></div>
+      <div class="time">1 ms</div>
+    </div>
+    <div class="sc-foot"><span class="badge">单轮约 299× 快</span><span class="note">两者均为工具实测：官方 getScreenshot 299 ms；御屏 hashPollAvgMs 1 ms（benchmark/results/compare-summary.json）。</span></div>
+  </div>
+
+  <div class="parity">
+    <div class="pt">持平项 · 可访问性正常的窗口：DSH 主窗口 1923×1234 读一次界面</div>
+    <div class="pd">官方 <b>getAccessibilityTree</b> <b>354 ms</b>（14 行）· <b>screenshot</b> <b>505 ms</b>；御屏内嵌同一 rc.3 内核与同一套 cua API，这类窗口两边耗时一致（不另测、不虚报）。
+    另外，首次在自绘界面找「确认提交」按钮时：官方 getAccessibilityTree 49 ms（0 行业务文字）→ screenshot 299 ms → 模型目测坐标；御屏 computer_parse 718 ms → 10 行文字 + 精确坐标（「确认提交」px=(1323,988)）→ 点击成功，状态变为「已完成」。两者都需要 1 轮模型处理，轮次相同；御屏工具侧多花约 370 ms，换来的是坐标由识别得出、无需视觉读图。</div>
+  </div>
+
+  <footer>
+    <div>数据来源：本会话真机实测（benchmark/results/scenarios-live-0107.json）· 复用/等待/哈希数据来自 benchmark/results/reuse-0107.json、compare-summary.json（同机同窗基准）<br>官方版 = DSH 0.3.0-rc.3 安装包内的 @deepseek-ai/dsh-cua 0.3.0-rc.3（只注册 cua / cua_run_code）</div>
+    <div style="text-align:right">脚本 scripts/bench-scenarios.mjs 由 JSON 计算生成 · 2026-12-17T01:35:00Z<br>「场景 A/B/C 官方」为模型用官方 cua 工具轮询的实际用法；含模型的总时长按本会话实测中位 30 s/轮 推算</div>
+  </footer>
+</body></html>

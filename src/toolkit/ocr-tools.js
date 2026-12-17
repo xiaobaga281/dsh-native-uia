@@ -31,9 +31,9 @@ import {
 } from './shared.js';
 
 /**
- * Stable identity of one captured frame. New helpers return a native pixel hash (computed on
- * the raw frame before any PNG encode); older helpers don't, so the previous sha1 of the PNG
- * bytes stays as a fallback. The scheme prefix keeps the two from ever comparing equal.
+ * Stable identity of one captured frame. Helpers that return a native pixel hash (computed on
+ * the raw frame before any PNG encode) use it; otherwise the sha1 of the PNG bytes is the
+ * fallback. The scheme prefix keeps the two from ever comparing equal.
  */
 function screenshotHash(cap) {
   if (typeof cap?.hash === 'string' && cap.hash) return `native:${cap.hash}`;
@@ -198,6 +198,7 @@ export function registerOcrTools(ctx, {
         captureTimeoutMs: 8000,
         ocrTimeoutMs: 15000,
         useCache: false,
+        revalidate: true,
       });
       if (!res.ok) {
         return res.stage === 'capture'
@@ -206,11 +207,15 @@ export function registerOcrTools(ctx, {
       }
       const { cap, ocr } = res;
       const { matchedCount, rows } = formatOcrRows(ocr.lines, cap, { limit, textMax: 80, query: q, region });
-      store.step({ label: `OCR 解析 ${rows.length} 行`, kind: 'ocr', status: 'passed', ms: Math.round(cap.ms + ocr.ms) });
+      // A validated cache hit skips capture and OCR entirely: report the wall-clock of this call,
+      // not the stored timings of the recognition that produced the cached frame.
+      const elapsed = Math.round(typeof res.totalMs === 'number' ? res.totalMs : cap.ms + ocr.ms);
+      const cacheTag = res.cached === true ? `（${res.validated === true ? '像素校验命中·复用缓存 OCR' : '缓存命中'}）` : '';
+      store.step({ label: `OCR 解析 ${rows.length} 行`, kind: 'ocr', status: 'passed', ms: elapsed });
       activity?.observe?.();
       const rectInfo = cap.rect ? `，物理区域=(${cap.rect.x},${cap.rect.y},${cap.rect.w}x${cap.rect.h})` : '';
       const qInfo = q ? `，筛选 "${args.query}" 命中 ${matchedCount}/${ocr.lines.length} 行` : `，识别 ${ocr.lines.length} 行`;
-      const head = `窗口 ${hwnd} 后台 ${cap.method.toUpperCase()}+OCR 解析：尺寸 ${cap.width}x${cap.height}${rectInfo}${regionLabel(region)}${qInfo}${matchedCount > limit ? `（仅展示前 ${limit} 行）` : ''}，耗时 ${Math.round(cap.ms + ocr.ms)}ms`;
+      const head = `窗口 ${hwnd} 后台 ${cap.method.toUpperCase()}+OCR 解析：尺寸 ${cap.width}x${cap.height}${rectInfo}${regionLabel(region)}${qInfo}${matchedCount > limit ? `（仅展示前 ${limit} 行）` : ''}，耗时 ${elapsed}ms${cacheTag}`;
       const tip = '提示：px=(x,y) 为窗口内相对像素坐标，rel=(rx,ry) 为 0..999 千分比坐标；可直接用于 cua 的 win.click({ x: rx, y: ry, relative: true })，与 UIA getState() 互补。';
       let imageNote = '';
       if (args.includeImage === true || String(args.includeImage ?? '').trim().toLowerCase() === 'true') {
@@ -316,6 +321,10 @@ export function registerOcrTools(ctx, {
         captureTimeoutMs: 8000,
         ocrTimeoutMs: 15000,
         useCache: captureOptions.useCache,
+        // An expired entry is still re-checked by native pixel hash: unchanged pixels mean the
+        // cached OCR is exactly what a fresh recognition would return, at a few ms instead of
+        // a full capture + OCR. `fresh:true` (useCache:false) opts out entirely.
+        revalidate: captureOptions.useCache,
       });
       if (!res.ok) {
         return res.stage === 'capture'
@@ -334,7 +343,7 @@ export function registerOcrTools(ctx, {
       const cached = states?.get(String(hwnd));
       const uiaFresh = cached && Date.now() - Number(cached.ts ?? 0) <= 120000;
       const uiaHits = uiaFresh ? findUiaMatches(cached.tree, query, Math.min(limit, 12)) : [];
-      const elapsed = Math.round(cap.ms + ocr.ms);
+      const elapsed = Math.round(typeof res.totalMs === 'number' ? res.totalMs : cap.ms + ocr.ms);
       store.step({ label: `视觉定位 "${query.slice(0, 16)}"`, kind: 'ocr', status: 'passed', ms: elapsed });
       activity?.observe?.();
       const lines = [];
@@ -386,8 +395,8 @@ export function registerOcrTools(ctx, {
       const region = parseRegionSpec(args.region);
       if (region?.error) return region.error;
       const timeoutMs = boundedInt(args.timeoutMs, 8000, 500, 30000);
-      // 150ms keeps the poll loop cheap (identical frames skip OCR) while cutting the
-      // "condition met -> tool returns" latency by 200ms versus the old 350ms default.
+      // 150ms keeps the poll loop cheap (identical frames skip OCR) while keeping the
+      // "condition met -> tool returns" latency low.
       const intervalMs = boundedInt(args.intervalMs, 150, 100, 5000);
       const lang = String(args.lang || 'auto').trim() || 'auto';
       const windowOptions = windowOcrOptions();

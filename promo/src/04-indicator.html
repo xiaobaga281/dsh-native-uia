@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>御屏 · 04 Indicator (v0.10.5)</title>
+  <title>御屏 · 04 Indicator (v0.10.7)</title>
   <link rel="stylesheet" href="poster.css">
   <link rel="stylesheet" href="pill.css">
 </head>
@@ -15,7 +15,7 @@
         <span class="sep">/</span>
         <span>DSH-NATIVE-UIA</span>
       </span>
-      <span class="page">04 / 04 · v0.10.5</span>
+      <span class="page">04 / 04 · v0.10.7</span>
     </div>
     <div class="masthead-rule"></div>
 
@@ -31,19 +31,28 @@
     <div class="wide-art">
       <div style="display:flex; flex-direction:column; align-items:center; gap:26px;">
         <div class="capsule" style="--u: 1.45">
-          <span class="mist"></span><span class="mist near"></span>
-          <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
-          <span class="brand">DSH</span><span class="state">正在操控电脑</span>
+          <div class="capsule-inner">
+            <div class="capsule-floor">
+              <div class="caustic"></div>
+              <div class="mist far"></div>
+              <div class="mist near"></div>
+              <div class="mist nearb"></div>
+            </div>
+            <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
+            <span class="brand">DSH</span><span class="state">正在操控电脑</span>
+          </div>
         </div>
-        <div class="capsule" style="--u: 1.45">
-          <span class="mist"></span><span class="mist near"></span>
-          <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
-          <span class="brand">DSH</span><span class="state">正在读取界面</span>
-        </div>
-        <div class="capsule" style="--u: 1.45">
-          <span class="mist"></span><span class="mist near"></span>
-          <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
-          <span class="brand">DSH</span><span class="state">已停止</span>
+        <div class="capsule stopped" style="--u: 1.45">
+          <div class="capsule-inner">
+            <div class="capsule-floor">
+              <div class="caustic"></div>
+              <div class="mist far"></div>
+              <div class="mist near"></div>
+              <div class="mist nearb"></div>
+            </div>
+            <div class="whale-slot"><img class="whale" src="../assets/whale-silver.svg" alt=""></div>
+            <span class="brand">DSH</span><span class="state">已停止</span>
+          </div>
         </div>
       </div>
     </div>
@@ -64,7 +73,7 @@
         <div class="cell">
           <div class="idx">03</div>
           <h3>胶囊薄云</h3>
-          <p>底部两层丝状密度场，可单独关闭。</p>
+          <p>底部三层丝状密度场（远层底床 + 两层近景丝絮），可单独关闭。</p>
         </div>
         <div class="cell">
           <div class="idx">04</div>
@@ -85,7 +94,7 @@
     </div>
 
     <div class="footer">
-      <div class="left"><b>御屏</b><span class="ver">v0.10.5</span> · MIT</div>
+      <div class="left"><b>御屏</b><span class="ver">v0.10.7</span> · MIT</div>
       <div class="right">CAPSULE · AMBIENT RING · ESC</div>
     </div>
 

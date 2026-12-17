@@ -146,8 +146,8 @@ export class Store {
     return true;
   }
 
-  // Single source for the session-level fields shared by `snapshot().session` and `summary()`.
-  // Keeping one builder prevents the two views from drifting apart (e.g. the missing `winAnim`).
+  // Single source for the session-level fields shared by `snapshot().session` and `summary()`;
+  // both views include `winAnim` and the rest of the session state.
   #sessionView() {
     return {
       running: this.running === true,

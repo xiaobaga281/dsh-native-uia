@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { RC2_HOST, RC3_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { hostRangeCoversTestedHosts, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -10,19 +10,19 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
  * permissions; a doctor must be safe to run when the desktop machinery is already broken.
  */
 export async function buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx } = {}) {
+  optional = typeof optional === 'function' ? optional : () => undefined;
   const checks = [];
   const add = (name, ok, detail = '', optionalCheck = false) => checks.push({
     name, ok: ok === true, detail: String(detail), ...(optionalCheck ? { optional: true } : {}),
   });
   add('Windows 平台', process.platform === 'win32', `${process.platform}/${process.arch}`);
   add('Node 版本', true, process.version);
-  // 宿主内核为 rc.3；增益层为 rc.2 宿主自动补偿审批超时。仅接受本次明确验证过的两个版本，
-  // 版本号只在这里之外的一处（host-compat.js）定义，避免三处各写一遍后互相漂移。
-  const SUPPORTED_DSH = [RC2_HOST, RC3_HOST];
+  // 宿主内核为 rc.3；增益层在缺少原生审批超时的宿主（rc.2）上自动补偿。engines.dsh 放开到
+  // <0.4.0（DSH 按 includePrerelease 匹配，也含 0.4.0 预发布）；自检确认声明范围仍覆盖已验证
+  // 的 rc.2 / rc.3 两条线。
   const declared = String(pkg.engines?.dsh ?? '').trim();
-  const declaredHosts = declared.split('||').map((v) => v.trim()).filter(Boolean);
-  const enginesOk = declaredHosts.length > 0 && declaredHosts.every((v) => SUPPORTED_DSH.includes(v));
-  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（宿主 rc.2 自动补偿；rc.3 原生）`);
+  const enginesOk = hostRangeCoversTestedHosts(declared);
+  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（覆盖 rc.2/rc.3；rc.2 自动补偿，rc.3 及后续按能力探测）`);
   const hostVersion = detectHostVersion(ctx);
   const uq = optional('userQuestions');
   const uqNative = hasNativeQuestionTimeout(uq);

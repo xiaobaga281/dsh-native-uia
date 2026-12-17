@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1600, initial-scale=1">
+<title>御屏扩展场景对比 · v0.10.6 → v0.10.7</title>
+<style>
+:root{
+  --bg:#050607; --panel:#080A0D; --panel-2:#0B0E12;
+  --line:rgba(198,214,232,.14); --line-soft:rgba(198,214,232,.07);
+  --ink:#E8EEF6; --ink-2:rgba(224,233,243,.76); --ink-3:rgba(206,219,233,.52);
+  --accent:#A6C9E8; --mint:#8FE3C6; --coral:#E89A8F; --amber:#E8C48F;
+  --before-a:#D98672; --before-b:#F2B29E;
+  --after-a:#3FB89A; --after-b:#98ECD4;
+  --sans:"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",system-ui,sans-serif;
+  --mono:"Cascadia Mono","Consolas","Courier New",monospace;
+  --serif:"Songti SC","SimSun","Noto Serif SC","Source Han Serif SC",Georgia,serif;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{background:var(--bg);}
+body{font-family:var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased;text-rendering:geometricPrecision;}
+.page{position:relative;width:1600px;display:flex;flex-direction:column;overflow:hidden;padding:30px 52px 20px;background:var(--bg);}
+.page::before{content:"";position:absolute;inset:0;background-image:linear-gradient(to right,var(--line-soft) 1px,transparent 1px),linear-gradient(to bottom,var(--line-soft) 1px,transparent 1px);background-size:80px 80px;opacity:.42;pointer-events:none;}
+.page::after{content:"";position:absolute;left:0;right:0;top:0;height:440px;background:radial-gradient(120% 100% at 78% 0%,rgba(166,201,232,.10),transparent 68%);pointer-events:none;}
+.page>*{position:relative;z-index:1}
+.head{display:flex;align-items:flex-end;justify-content:space-between;gap:36px;}
+.kicker{font-family:var(--mono);font-size:17px;line-height:1.3;letter-spacing:.16em;color:var(--accent);margin-bottom:9px;white-space:nowrap;}
+.kicker .dim{color:var(--ink-3);margin:0 6px;}
+h1{font-family:var(--serif);font-weight:400;font-size:52px;line-height:1.14;letter-spacing:.005em;color:var(--ink);white-space:nowrap;}
+h1 .arrow{font-family:var(--sans);font-weight:300;color:var(--ink-3);font-size:42px;padding:0 6px;}
+h1 .to-after{color:var(--accent);}
+.sub{margin-top:8px;font-size:19px;line-height:1.4;color:var(--ink-2);white-space:nowrap;}
+.sub .sep{color:var(--ink-3);margin:0 10px;}
+.head-kpi{flex:none;text-align:right;padding:10px 20px 11px;border:1px solid var(--line);border-radius:12px;background:linear-gradient(180deg,rgba(198,214,232,.05),rgba(198,214,232,.015));}
+.k-label{font-size:16px;line-height:1.3;color:var(--ink-2);letter-spacing:.05em;}
+.k-value{font-family:var(--mono);font-size:44px;font-weight:700;line-height:1.12;margin-top:2px;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.k-value .k-unit{font-family:var(--sans);font-size:20px;font-weight:500;color:var(--ink-2);margin-left:4px;}
+.k-sub{font-size:16px;line-height:1.35;color:var(--ink-3);margin-top:3px;white-space:nowrap;}
+.head-kpi.good .k-value{color:var(--mint);}
+.head-kpi.bad .k-value{color:var(--coral);}
+.head-kpi.zero .k-value{color:var(--ink-2);}
+.head-kpi.accent .k-value{color:var(--accent);}
+.legend{display:flex;align-items:center;gap:28px;margin-top:11px;height:28px;font-size:17px;color:var(--ink-2);white-space:nowrap;}
+.lg{display:flex;align-items:center;gap:10px;}
+.lg .ver{font-family:var(--mono);font-size:16px;color:var(--ink-3);}
+.sw{display:inline-block;width:28px;height:12px;border-radius:4px;}
+.sw.before{background:linear-gradient(90deg,var(--before-a),var(--before-b));}
+.sw.after{background:linear-gradient(90deg,var(--after-a),var(--after-b));}
+.legend .note{margin-left:auto;color:var(--ink-3);font-size:16px;letter-spacing:.01em;}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;}
+.chart{margin-top:11px;padding:8px 24px 5px;}
+.axis-row,.row{display:grid;grid-template-columns:352px minmax(0,1fr) 128px;column-gap:20px;align-items:center;}
+.axis-row{padding:2px 0 8px;border-bottom:1px solid var(--line);}
+.axis-label{font-size:17px;color:var(--ink-2);font-weight:600;white-space:nowrap;}
+.axis-label span{font-weight:400;font-size:16px;color:var(--ink-3);margin-left:8px;}
+.axis-track{position:relative;margin-left:46px;width:760px;height:22px;}
+.tick{position:absolute;top:0;font-family:var(--mono);font-size:16px;line-height:22px;color:var(--ink-3);white-space:nowrap;transform:translateX(-50%);}
+.axis-row .col-delta{text-align:right;font-size:16px;line-height:22px;color:var(--ink-3);letter-spacing:.08em;padding-right:12px;}
+.row{padding:5px 0;border-bottom:1px solid var(--line-soft);}
+.row:last-child{border-bottom:none;}
+.row-label{min-width:0;}
+.row-title{font-size:21px;font-weight:600;line-height:1.3;color:var(--ink);white-space:nowrap;}
+.row-sub{font-size:16px;line-height:1.35;color:var(--ink-3);margin-top:2px;white-space:nowrap;}
+.row-bars{position:relative;}
+.gl{position:absolute;left:46px;top:-2px;bottom:-2px;width:760px;pointer-events:none;}
+.gl i{position:absolute;top:0;bottom:0;width:1px;background:rgba(198,214,232,.06);}
+.bar-line{position:relative;display:flex;align-items:center;height:26px;}
+.bar-line+.bar-line{margin-top:6px;}
+.flag{flex:0 0 34px;height:24px;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:600;line-height:1;margin-right:12px;}
+.flag.before{color:#F5B9A6;background:rgba(232,154,143,.10);border:1px solid rgba(232,154,143,.32);}
+.flag.after{color:var(--mint);background:rgba(143,227,198,.09);border:1px solid rgba(143,227,198,.28);}
+.bar{flex:none;height:22px;border-radius:999px;}
+.bar.before{background:linear-gradient(90deg,var(--before-a),var(--before-b));}
+.bar.after{background:linear-gradient(90deg,var(--after-a),var(--after-b));box-shadow:0 0 14px rgba(143,227,198,.14);}
+.bar-val{margin-left:12px;font-size:21px;font-weight:600;line-height:1;color:var(--ink);white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:.01em;}
+.bar-val .unit{font-size:17px;font-weight:500;color:var(--ink-2);margin-left:2px;letter-spacing:0;}
+.delta{text-align:right;padding:5px 10px 5px 8px;border:1px solid transparent;border-radius:10px;}
+.delta-cap{font-size:16px;line-height:1.25;color:var(--ink-3);letter-spacing:.05em;margin-bottom:1px;}
+.delta-val{font-family:var(--mono);font-size:26px;font-weight:700;line-height:1.15;white-space:nowrap;font-variant-numeric:tabular-nums;}
+.delta.good{background:rgba(143,227,198,.07);border-color:rgba(143,227,198,.22);}
+.delta.good .delta-val{color:var(--mint);}
+.delta.bad{background:rgba(232,154,143,.08);border-color:rgba(232,154,143,.28);}
+.delta.bad .delta-val{color:var(--coral);}
+.delta.zero{background:rgba(198,214,232,.035);border-color:var(--line-soft);}
+.delta.zero .delta-val{color:var(--ink-2);}
+.delta.info{background:rgba(166,201,232,.06);border-color:rgba(166,201,232,.22);}
+.delta.info .delta-val{color:var(--accent);}
+.delta.na .delta-val{color:var(--ink-3);}
+.foot{display:flex;align-items:baseline;justify-content:space-between;gap:28px;margin-top:auto;padding-top:11px;font-size:16px;line-height:1.4;color:var(--ink-3);white-space:nowrap;}
+.foot b{color:var(--ink-2);font-weight:500;}
+
+.extra-page .head-kpi{min-width:252px;}
+.extra-page .row{grid-template-columns:400px minmax(0,1fr) 128px;}
+.extra-page .axis-row{grid-template-columns:400px minmax(0,1fr) 128px;}
+.extra-page .axis-track{width:680px;}
+.extra-page .gl{width:680px;}
+.extra-page .row-title{white-space:normal;overflow-wrap:anywhere;}
+.extra-page .row-sub{white-space:normal;overflow-wrap:anywhere;}
+.extra-page .row{padding:10px 0;}
+.extra-page .bar-line{height:28px;}
+.notes{margin-top:11px;display:flex;align-items:flex-start;gap:20px;padding:10px 22px 11px;}
+.notes-k{flex:none;font-size:17px;font-weight:600;color:var(--accent);letter-spacing:.08em;line-height:1.6;white-space:nowrap;}
+.notes ul{list-style:none;flex:1;min-width:0;}
+.notes li{position:relative;padding-left:16px;font-size:17px;line-height:1.6;color:var(--ink-2);white-space:normal;overflow-wrap:anywhere;}
+.notes li::before{content:"";position:absolute;left:2px;top:12px;width:5px;height:5px;border-radius:50%;background:var(--ink-3);}
+.page{height:675px;}</style>
+</head>
+<body>
+<div class="page extra-page">
+  <header class="head">
+    <div>
+      <div class="kicker">御屏 · DSH-NATIVE-UIA <span class="dim">/</span> 扩展场景对比</div>
+      <h1>御屏扩展场景对比 <span class="dot">·</span> v0.10.6 <span class="arrow">→</span> <span class="to-after">v0.10.7</span></h1>
+      <div class="sub">同机同窗真实基准<span class="sep">·</span>额外场景前后对比<span class="sep">·</span>ms 标降幅，非 ms 按原单位显示并标 ×N 倍数</div>
+    </div>
+    <div class="head-kpi accent">
+      <div class="k-label">额外场景</div>
+      <div class="k-value">3<span class="k-unit">个</span></div>
+      <div class="k-sub">ms 3 项 · 其他单位 0 项</div>
+    </div>
+  </header>
+
+  <div class="legend">
+    <div class="lg"><i class="sw before"></i>改进前 <span class="ver">v0.10.6</span></div>
+    <div class="lg"><i class="sw after"></i>改进后 <span class="ver">v0.10.7</span></div>
+    <div class="note">ms：降幅 = (前 − 后) ÷ 前 × 100% · 非 ms：×N = 前 ÷ 后 · 同一单位共用线性刻度</div>
+  </div>
+
+  <section class="panel chart">
+    <div class="axis-row">
+      <div class="axis-label">额外场景<span>按 JSON 原单位显示</span></div>
+      <div class="axis-track"></div>
+      <div class="col-delta">变化</div>
+    </div>
+
+    <div class="row">
+      <div class="row-label">
+        <div class="row-title">computer_parse 二次调用（画面未变）</div>
+        <div class="row-sub">改进前：每次全量抓帧+OCR重算；改进后：原生像素哈希确认与上次识别帧一致，直接复用缓存 OCR</div>
+      </div>
+      <div class="row-bars">
+        <div class="bar-line">
+          <span class="flag before">前</span>
+          <span class="bar before" style="width:289.1px"></span>
+          <span class="bar-val"><span class="num">307</span><span class="unit"> ms</span></span>
+        </div>
+        <div class="bar-line">
+          <span class="flag after">后</span>
+          <span class="bar after" style="width:3px"></span>
+          <span class="bar-val"><span class="num">3</span><span class="unit"> ms</span></span>
+        </div>
+      </div>
+      <div class="delta good">
+        <div class="delta-cap">降幅</div>
+        <div class="delta-val">−99%</div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-label">
+        <div class="row-title">computer_find（TTL 过期·画面未变）</div>
+        <div class="row-sub">改进前：缓存过期后重新抓帧+OCR（同 fresh:true）；改进后：哈希校验一致即命中缓存</div>
+      </div>
+      <div class="row-bars">
+        <div class="bar-line">
+          <span class="flag before">前</span>
+          <span class="bar before" style="width:275px"></span>
+          <span class="bar-val"><span class="num">292</span><span class="unit"> ms</span></span>
+        </div>
+        <div class="bar-line">
+          <span class="flag after">后</span>
+          <span class="bar after" style="width:25.4px"></span>
+          <span class="bar-val"><span class="num">27</span><span class="unit"> ms</span></span>
+        </div>
+      </div>
+      <div class="delta good">
+        <div class="delta-cap">降幅</div>
+        <div class="delta-val">−90.8%</div>
+      </div>
+    </div>
+
+    <div class="row">
+      <div class="row-label">
+        <div class="row-title">激活后首次 OCR（含助手冷启动）</div>
+        <div class="row-sub">改进前：首次调用才拉起 wgc/ocr 并加载 WinRT 引擎；改进后：插件激活时后台预热，首次调用直接可用</div>
+      </div>
+      <div class="row-bars">
+        <div class="bar-line">
+          <span class="flag before">前</span>
+          <span class="bar before" style="width:680px"></span>
+          <span class="bar-val"><span class="num">722</span><span class="unit"> ms</span></span>
+        </div>
+        <div class="bar-line">
+          <span class="flag after">后</span>
+          <span class="bar after" style="width:566px"></span>
+          <span class="bar-val"><span class="num">601</span><span class="unit"> ms</span></span>
+        </div>
+      </div>
+      <div class="delta good">
+        <div class="delta-cap">降幅</div>
+        <div class="delta-val">−16.8%</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel notes">
+    <div class="notes-k">说明</div>
+    <ul><li>同机同窗实测（benchmark/reuse-0107.mjs）。改进前数值取自同一轮内的旧路径等价调用（fresh:true / 未预热冷启动），非历史引用。并发单飞合并自 0.10.5 起已存在，不属于 0.10.7 的改进，因此不列入本对比。</li></ul>
+  </section>
+
+  <footer class="foot">
+    <div>数据 <b>after-extra.json</b> · 2026-12-17 08:50 UTC+8</div>
+    <div>scripts/bench-compare.mjs 依据 JSON 自动计算</div>
+  </footer>
+</div>
+<script>
+(() => {
+  try {
+    const q = (sel) => Array.from(document.querySelectorAll(sel));
+    const page = document.querySelector('.page');
+    const rect = page.getBoundingClientRect();
+    const px = (v) => Math.round(v * 100) / 100;
+    const name = (el) => {
+      let s = el.tagName.toLowerCase();
+      if (el.id) s += '#' + el.id;
+      if (el.classList && el.classList.length) s += '.' + Array.from(el.classList).join('.');
+      return s;
+    };
+    const all = Array.from(page.querySelectorAll('*'));
+    const directText = (el) => Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim());
+    let minFont = Infinity;
+    let minFontText = '';
+    let minFontEl = '';
+    for (const el of all) {
+      if (!directText(el)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+      const fs = parseFloat(cs.fontSize);
+      if (fs < minFont) {
+        minFont = fs;
+        minFontEl = name(el);
+        minFontText = el.textContent.trim().slice(0, 32);
+      }
+    }
+    const containers = q('.page, .head, h1, .sub, .kicker, .head-kpi, .legend, .panel, .axis-row, .row, .row-label, .row-bars, .bar-line, .bar-val, .delta, .acc, .acc-head, .acc-items, .tile, .tile-id, .tile-vals, .notes, .notes li, .foot');
+    const overflow = [];
+    for (const el of containers) {
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none') continue;
+      // 横向溢出才算溢出：字形 box 比 line-height 高 1~3px 属正常排版，不算截断；
+      // 页面纵向截断由下面的 outOfPage（最终高度 = 量测自然高度）保证。
+      if (el.scrollWidth > el.clientWidth + 1) {
+        overflow.push({
+          el: name(el), text: el.textContent.trim().slice(0, 28),
+          sw: el.scrollWidth, cw: el.clientWidth, sh: el.scrollHeight, ch: el.clientHeight,
+        });
+      }
+    }
+    const leaves = all.filter((el) => {
+      if (el.children.length) return false;
+      if (!directText(el)) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+    const overlaps = [];
+    for (let i = 0; i < leaves.length; i += 1) {
+      const a = leaves[i].getBoundingClientRect();
+      for (let j = i + 1; j < leaves.length; j += 1) {
+        const b = leaves[j].getBoundingClientRect();
+        const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+        const h = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+        if (w > 1.5 && h > 1.5 && w * h > 6) {
+          overlaps.push({
+            a: name(leaves[i]), b: name(leaves[j]),
+            textA: leaves[i].textContent.trim().slice(0, 24), textB: leaves[j].textContent.trim().slice(0, 24),
+            w: px(w), h: px(h),
+          });
+        }
+      }
+    }
+    const outOfPage = [];
+    for (const el of all) {
+      if (!directText(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0) continue;
+      if (r.left < -0.5 || r.right > rect.right + 0.5 || r.top < -0.5 || r.bottom > rect.bottom + 0.5) {
+        outOfPage.push({
+          el: name(el), text: el.textContent.trim().slice(0, 24),
+          l: px(r.left), r: px(r.right), t: px(r.top), b: px(r.bottom),
+        });
+      }
+    }
+    window.__layoutReport = {
+      pageW: px(rect.width), pageH: px(rect.height),
+      minFontPx: minFont === Infinity ? null : minFont, minFontEl, minFontText,
+      overflow: overflow.slice(0, 12), overlaps: overlaps.slice(0, 12), outOfPage: outOfPage.slice(0, 12),
+      rowCount: q('.row').length, leafCount: leaves.length,
+      viewport: [innerWidth, innerHeight],
+    };
+  } catch (e) {
+    window.__layoutReport = { error: String((e && e.stack) || e) };
+  }
+})();
+</script>
+</body>
+</html>

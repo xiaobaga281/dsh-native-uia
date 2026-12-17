@@ -23,24 +23,32 @@ export function text(value) {
 }
 
 /**
- * Keep only the most recent Set-of-Mark captures. These PNGs are full screenshots, so leaving
- * them forever leaks disk space and sensitive screen content. Only files this tool created are
- * considered; unrelated files in the directory are untouched.
+ * Delete all but the newest `keep` files matching `<prefix>*<suffix>` in `dir`, returning how many
+ * were removed. Only files whose name matches both ends are considered; unrelated files stay.
  */
-export function pruneCaptures(dir, keep = CAPTURE_KEEP) {
+function pruneCaptureFiles(dir, prefix, suffix, keep, fallbackKeep) {
   try {
     const entries = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isFile() && e.name.startsWith('window-') && e.name.endsWith('-som.png'))
+      .filter((e) => e.isFile() && e.name.startsWith(prefix) && e.name.endsWith(suffix))
       .map((e) => ({ name: e.name, mtimeMs: statSync(join(dir, e.name)).mtimeMs }))
       .sort((a, b) => b.mtimeMs - a.mtimeMs);
     let removed = 0;
-    for (const entry of entries.slice(Math.max(1, Number(keep) || CAPTURE_KEEP))) {
+    for (const entry of entries.slice(Math.max(1, Number(keep) || fallbackKeep))) {
       try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { /* 已被并发删除或仍被占用；跳过继续清理其余文件 */ }
     }
     return removed;
   } catch {
     return 0;
   }
+}
+
+/**
+ * Keep only the most recent Set-of-Mark captures. These PNGs are full screenshots, so leaving
+ * them forever leaks disk space and sensitive screen content. Only files this tool created are
+ * considered; unrelated files in the directory are untouched.
+ */
+export function pruneCaptures(dir, keep = CAPTURE_KEEP) {
+  return pruneCaptureFiles(dir, 'window-', '-som.png', keep, CAPTURE_KEEP);
 }
 
 /**
@@ -49,19 +57,7 @@ export function pruneCaptures(dir, keep = CAPTURE_KEEP) {
  * can delete the other tool's files.
  */
 export function pruneScreenCaptures(dir, keep = SCREEN_KEEP) {
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isFile() && e.name.startsWith('screen-') && e.name.endsWith('.png'))
-      .map((e) => ({ name: e.name, mtimeMs: statSync(join(dir, e.name)).mtimeMs }))
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    let removed = 0;
-    for (const entry of entries.slice(Math.max(1, Number(keep) || SCREEN_KEEP))) {
-      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { /* 已被并发删除或仍被占用；跳过继续清理其余文件 */ }
-    }
-    return removed;
-  } catch {
-    return 0;
-  }
+  return pruneCaptureFiles(dir, 'screen-', '.png', keep, SCREEN_KEEP);
 }
 
 /**
@@ -69,19 +65,7 @@ export function pruneScreenCaptures(dir, keep = SCREEN_KEEP) {
  * retention so each tool's cleanup only ever touches its own files.
  */
 export function prunePopupCaptures(dir, keep = POPUP_KEEP) {
-  try {
-    const entries = readdirSync(dir, { withFileTypes: true })
-      .filter((e) => e.isFile() && e.name.startsWith('popup-') && e.name.endsWith('.png'))
-      .map((e) => ({ name: e.name, mtimeMs: statSync(join(dir, e.name)).mtimeMs }))
-      .sort((a, b) => b.mtimeMs - a.mtimeMs);
-    let removed = 0;
-    for (const entry of entries.slice(Math.max(1, Number(keep) || POPUP_KEEP))) {
-      try { unlinkSync(join(dir, entry.name)); removed += 1; } catch { /* 已被并发删除或仍被占用；跳过继续清理其余文件 */ }
-    }
-    return removed;
-  } catch {
-    return 0;
-  }
+  return pruneCaptureFiles(dir, 'popup-', '.png', keep, POPUP_KEEP);
 }
 
 /** Region box in captured-image pixels; a `rel:` spec is 0..999 of the image size. */

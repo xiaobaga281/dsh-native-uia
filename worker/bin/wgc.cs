@@ -370,8 +370,49 @@ class WgcTool {
    * Replaces the old double-encode round-trip (EncodeNativePng -> Image.FromStream -> DownscalePng)
    * with the same GDI+ bicubic resampler on the pixels directly, so PNG bytes and OCR stay
    * identical. `DownscalePng` remains only as the error fallback.
+   *
+   * `DSH_NATIVE_UIA_WGC_FAST=0` restores the copy-through-GDI+-Bitmap path below; the default
+   * path reads the locked SoftwareBitmap plane in place (zero copy, byte-identical PNG output).
    */
+  static bool FastScaleEnabled() {
+    string raw = null;
+    try { raw = Environment.GetEnvironmentVariable("DSH_NATIVE_UIA_WGC_FAST"); } catch { }
+    raw = (raw ?? "").Trim();
+    return !(raw == "0" || string.Equals(raw, "false", StringComparison.OrdinalIgnoreCase) || string.Equals(raw, "off", StringComparison.OrdinalIgnoreCase));
+  }
+
   static byte[] DownscaleSoftwareBitmapGdi(SoftwareBitmap sb, int outW, int outH) {
+    int sw = sb.PixelWidth, sh = sb.PixelHeight;
+    int rowBytes = sw * 4;
+    using (BitmapBuffer buffer = sb.LockBuffer(BitmapBufferAccessMode.Read))
+    using (IMemoryBufferReference reference = buffer.CreateReference()) {
+      BitmapPlaneDescription desc = buffer.GetPlaneDescription(0);
+      IMemoryBufferByteAccess access = (IMemoryBufferByteAccess)reference;
+      IntPtr basePtr; uint capacity;
+      Marshal.ThrowExceptionForHR(access.GetBuffer(out basePtr, out capacity));
+      if (basePtr == IntPtr.Zero || desc.Stride < rowBytes || (long)desc.StartIndex + (long)desc.Stride * sh > (long)capacity) {
+        throw new InvalidOperationException("SoftwareBitmap buffer layout mismatch");
+      }
+      // GDI+ reads the locked SoftwareBitmap plane in place (Bgra8 premultiplied == 32bppPArgb).
+      // No intermediate Bitmap and no per-row managed buffer: the pixels are copied zero times.
+      using (Bitmap src = new Bitmap(sw, sh, desc.Stride, PixelFormat.Format32bppPArgb, IntPtr.Add(basePtr, desc.StartIndex))) {
+        using (Bitmap dst = new Bitmap(outW, outH, PixelFormat.Format32bppArgb)) {
+          using (Graphics g = Graphics.FromImage(dst)) {
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.DrawImage(src, new Rectangle(0, 0, outW, outH));
+          }
+          using (MemoryStream outMs = new MemoryStream()) {
+            dst.Save(outMs, ImageFormat.Png);
+            return outMs.ToArray();
+          }
+        }
+      }
+    }
+  }
+
+  /** Copy through a GDI+ Bitmap (the pre-0.10.7 path); fallback for `DSH_NATIVE_UIA_WGC_FAST=0`. */
+  static byte[] DownscaleSoftwareBitmapGdiCopy(SoftwareBitmap sb, int outW, int outH) {
     int sw = sb.PixelWidth, sh = sb.PixelHeight;
     int rowBytes = sw * 4;
     using (Bitmap src = new Bitmap(sw, sh, PixelFormat.Format32bppPArgb)) {
@@ -432,8 +473,15 @@ class WgcTool {
         // Transform unsupported for this frame: fall through to GDI+ path.
       }
     }
+    if (FastScaleEnabled()) {
+      try {
+        return DownscaleSoftwareBitmapGdi(sb, outW, outH);
+      } catch {
+        // Zero-copy view refused (unusual stride/layout): keep the same resampler with the copy.
+      }
+    }
     try {
-      return DownscaleSoftwareBitmapGdi(sb, outW, outH);
+      return DownscaleSoftwareBitmapGdiCopy(sb, outW, outH);
     } catch {
       return DownscalePng(EncodeNativePng(sb), maxDim, out outW, out outH);
     }

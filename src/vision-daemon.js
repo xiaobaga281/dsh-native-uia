@@ -29,14 +29,19 @@ function resolveCacheTtlMs(explicitMs) {
 /**
  * Single-flight key for `captureAndOcr`. `useCache` is intentionally NOT part of the key:
  * cache hits already return before joining a flight, while `useCache:false` callers share an
- * in-flight fresh capture with identical window/parameters.
+ * in-flight fresh capture with identical window/parameters. The per-call timeouts ARE part of
+ * the key: a flight is executed with the budgets of the caller that started it, so callers with
+ * different deadlines (e.g. sparse-UIA auto OCR 4000/6000 vs. computer_find 8000/15000) must
+ * never share one flight — the shorter deadline would otherwise cut the other caller off.
  */
-function visionFlightKey(hwnd, maxDim, lang, upscale) {
+function visionFlightKey(hwnd, maxDim, lang, upscale, captureTimeoutMs, ocrTimeoutMs) {
   const numeric = (value) => {
     const n = Number(value);
     return Number.isFinite(n) ? n : String(value);
   };
-  return JSON.stringify([hwnd, numeric(maxDim), lang, numeric(upscale)]);
+  return JSON.stringify([
+    hwnd, numeric(maxDim), lang, numeric(upscale), numeric(captureTimeoutMs), numeric(ocrTimeoutMs),
+  ]);
 }
 
 /** Each single-flight caller gets its own copy so one caller cannot mutate another's result/cache. */
@@ -87,7 +92,7 @@ export class VisionDaemon {
    *
    * The resident helper answers in ~1-3 ms instead of ~30-40 ms of cold start per call. If it
    * cannot start (missing binary, blocked spawn) or crashes before answering, the same request is
-   * replayed once through the original one-shot path so behaviour never regresses; a caller-side
+ * replayed once through the one-shot fallback path so behaviour never regresses; a caller-side
    * timeout is *not* retried, because replaying a click would be a second click.
    */
   async popupCall(payload, { timeoutMs = 8000, oneShot } = {}) {
@@ -135,8 +140,9 @@ export class VisionDaemon {
       lang: String(lang || 'auto').trim() || 'auto',
       maxDim,
       upscale,
-      cap,
-      ocr,
+      // Own copies: a later mutation by the caller must not silently rewrite the cached frame.
+      cap: cloneVisionResult(cap),
+      ocr: cloneVisionResult(ocr),
     };
     if (this.sparseCache.size >= 16) {
       const oldest = this.sparseCache.keys().next().value;
@@ -155,9 +161,30 @@ export class VisionDaemon {
     };
   }
 
+  /**
+   * Best-effort warm-up for the two helpers on the hot path (WGC capture + OCR).
+   *
+   * Starts both resident daemons in parallel and returns immediately: callers never wait for a
+   * handshake and never see a failure. A missing helper, a failed ready line or a synchronous
+   * throw is just a wasted warm-up. Repeated calls are harmless (`LineDaemon.start()` reuses the
+   * live generation's ready promise) and `dispose()` turns this into a no-op so an unload cannot
+   * respawn a child.
+   */
+  prewarm() {
+    if (this.disposed) return;
+    for (const daemon of [this.wgc, this.ocr]) {
+      try {
+        Promise.resolve(daemon.start()).catch(() => { /* warm-up is best-effort */ });
+      } catch {
+        // A synchronous start failure must not escape either (e.g. helper not found).
+      }
+    }
+  }
+
   async captureWindow(hwnd, { maxDim = 960, timeoutMs = 8000, expectedHash } = {}) {
     const h = Number(hwnd);
     if (!Number.isFinite(h) || h <= 0) return { ok: false, error: 'invalid hwnd' };
+    if (this.disposed) return { ok: false, error: 'vision daemon disposed' };
     const t0 = Date.now();
     const expected = typeof expectedHash === 'string' && /^[0-9a-f]{8,}$/i.test(expectedHash) ? expectedHash : undefined;
     const res = await this.wgc.call({ hwnd: h, maxDim, timeoutMs, expectedHash: expected }, timeoutMs);
@@ -204,7 +231,7 @@ export class VisionDaemon {
    * `outPath` is written by the helper itself; no PNG data crosses the pipe.
    *
    * The resident helper answers first (one cold start per idle window instead of one per call);
-   * a helper that cannot start, crashed, or was disposed falls back to the original one-shot
+ * a helper that cannot start, crashed, or was disposed falls back to the one-shot
    * `spawn('powershell.exe', ...)` path, so behaviour never regresses.
    */
   async screenCapture({ outPath, monitor = 'all', maxDim = 2560, timeoutMs = 20000 } = {}) {
@@ -274,7 +301,7 @@ export class VisionDaemon {
     }
   }
 
-  /** Original one-shot path: one `powershell.exe -File screen-capture.ps1` per capture. */
+  /** One-shot fallback: one `powershell.exe -File screen-capture.ps1` per capture. */
   async #screenCaptureOnce({ target, monitorArg, dim, budgetMs }) {
     const args = [
       '-NoProfile',
@@ -376,7 +403,7 @@ export class VisionDaemon {
   /**
    * Join the in-flight capture for `key`, or start it. The entry is removed in `finally`
    * (success, returned failure, or thrown error). `dispose()` cancels every entry so awaiters
-   * reject instead of hanging, and the underlying run can no longer write to the cache.
+ * reject instead of hanging; the cancelled run never writes to the cache.
    */
   #joinFlight(key, run) {
     const existing = this.inflight.get(key);
@@ -405,6 +432,28 @@ export class VisionDaemon {
     return promise;
   }
 
+  /**
+   * Capture + OCR one window while coalescing concurrent identical requests.
+   *
+   * Single-flight key: `hwnd` + effective `lang` + `maxDim` + `upscale` + the two call timeouts.
+   * `useCache` is NOT part of the key: a `useCache:true` call that hits the short-TTL cache
+   * returns immediately (without joining a flight), while every miss — and every `useCache:false`
+   * call — joins/creates the shared flight. `useCache:false` never returns a TTL hit; with
+   * `revalidate:true` it can still reuse an entry whose pixels the helper has just confirmed
+   * identical (`validated:true`), otherwise the flight captures fresh and publishes its frame.
+   *
+   * Result metadata: cache hits carry `cached:true, ageMs: Date.now() - hit.at, totalMs:0`;
+   * freshly computed successes carry `cached:false, ageMs:0, totalMs:<capture+OCR wall-clock>`.
+   * Every caller gets a private clone (including cache hits), so no caller can mutate another
+   * caller's result or the stored cache entry. Shared failures (`ok:false` or a thrown error)
+   * settle every waiter and are evicted from the in-flight table in `finally`.
+   *
+   * `revalidate: true` (opt-in) turns a stale cache entry into a pixel-exact, cheap check: the
+   * previous frame's native pixel hash (`cap.hash`) is sent with the capture request; when the
+   * helper reports the same hash, the cached OCR is still valid and is returned (`cached:true`,
+   * `validated:true`) without any PNG encoding or recognition pass. When the frame changed, the
+   * capture that answered the check is reused for OCR, so no round-trip is wasted.
+   */
   async captureAndOcr(hwnd, options = {}) {
     const {
       maxDim = 1440,
@@ -413,9 +462,11 @@ export class VisionDaemon {
       captureTimeoutMs = 4000,
       ocrTimeoutMs = 6000,
       useCache = false,
+      revalidate = false,
     } = options ?? {};
     const h = Number(hwnd);
     if (!Number.isFinite(h) || h <= 0) return { ok: false, stage: 'capture', error: 'invalid hwnd' };
+    if (this.disposed) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
     const effectiveLang = String(lang || 'auto').trim() || 'auto';
     if (useCache && this.cacheTtlMs > 0) {
       const hit = this.sparseCache.get(h);
@@ -425,18 +476,59 @@ export class VisionDaemon {
         && hit.upscale >= upscale) {
         const ageMs = Date.now() - hit.at;
         if (ageMs <= this.cacheTtlMs) {
-          return { ok: true, cap: hit.cap, ocr: hit.ocr, cached: true, ageMs };
+          return {
+            ok: true,
+            cap: cloneVisionResult(hit.cap),
+            ocr: cloneVisionResult(hit.ocr),
+            cached: true,
+            ageMs,
+            totalMs: 0,
+          };
         }
       }
     }
-    const key = visionFlightKey(h, maxDim, effectiveLang, upscale);
+    const key = `${visionFlightKey(h, maxDim, effectiveLang, upscale, captureTimeoutMs, ocrTimeoutMs)}${revalidate === true ? '|revalidate' : ''}`;
     const result = await this.#joinFlight(key, async (state) => {
       // dispose() may run between scheduling this flight and its first microtask.
       if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
-      const cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs });
+      const startedAt = Date.now();
+      let cap = null;
+      if (revalidate === true) {
+        const hit = this.sparseCache.get(h);
+        if (hit
+          && hit.lang === effectiveLang
+          && hit.maxDim >= maxDim
+          && hit.upscale >= upscale
+          && hit.ocr?.ok === true
+          && typeof hit.cap?.hash === 'string' && hit.cap.hash !== '') {
+          cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, expectedHash: hit.cap.hash });
+          if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+          if (cap.ok && cap.unchanged === true) {
+            // The pixels are identical, but the window may have moved since the cached frame was
+            // taken: `rect` stores that physical origin and would be stale, so omit it (px/rel
+            // coordinates are window-relative and stay correct). The outer cloneVisionResult()
+            // gives this caller its own deep copy; a shallow copy avoids cloning twice.
+            const { rect: _staleRect, ...capView } = hit.cap;
+            return {
+              ok: true,
+              cap: capView,
+              ocr: hit.ocr,
+              cached: true,
+              validated: true,
+              ageMs: Date.now() - hit.at,
+              totalMs: Date.now() - startedAt,
+            };
+          }
+        }
+      }
+      if (cap === null) cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs });
+      // A late capture from a disposed flight must not proceed to OCR (nor publish to the cache).
+      if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
       if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
       const ocr = await this.ocrBase64(cap.pngBase64, { lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs });
+      if (state.cancelled) return { ok: false, stage: 'ocr', error: 'vision daemon disposed' };
       if (!ocr.ok) return { ok: false, stage: 'ocr', error: ocr.error, cap, ocr };
+      const totalMs = Date.now() - startedAt;
       if (!state.cancelled && this.cacheTtlMs > 0) {
         if (this.sparseCache.size >= 16) {
           const oldest = this.sparseCache.keys().next().value;
@@ -444,7 +536,7 @@ export class VisionDaemon {
         }
         this.sparseCache.set(h, { at: Date.now(), lang: effectiveLang, maxDim, upscale, cap, ocr });
       }
-      return { ok: true, cap, ocr, cached: false, ageMs: 0 };
+      return { ok: true, cap, ocr, cached: false, ageMs: 0, totalMs };
     });
     return cloneVisionResult(result);
   }
@@ -466,9 +558,9 @@ export class VisionDaemon {
   }
 }
 
-// Re-exports keep the historical import site (`./vision-daemon.js`) working for every public name
-// that other modules (src/index.js, scripts/verify.mjs, scripts/regression-guard.mjs,
-// scripts/test-real-machine.mjs) import from this file.
+// Re-exports: every public name is available from this module (`./vision-daemon.js`), the import
+// site used by src/index.js, scripts/verify.mjs, scripts/regression-guard.mjs and
+// scripts/test-real-machine.mjs.
 export { LineDaemon, PopupDaemon, ScreenDaemon } from './line-daemon.js';
 export { formatOcrRows, textMatchScore } from './vision-format.js';
 export { enrichSparseState } from './vision-enrich.js';

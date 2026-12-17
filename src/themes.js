@@ -34,8 +34,8 @@ export const THEMES = Object.freeze([
  * never the silhouette.
  */
 export const STYLES = Object.freeze([
-  // `orb` keeps its historical id because settings.json persists it and the gates pin it; the label
-  // says what is actually drawn (the DSH whale cut out of a near-black shell).
+  // `orb` is the persisted style id (settings.json and the gates use it); the label says what is
+  // actually drawn (the DSH whale cut out of a near-black shell).
   Object.freeze({ id: 'orb', name: '深黑', hint: '深黑壳，白鲸直接画在壳上' }),
   Object.freeze({ id: 'wave', name: '声波', hint: '三根声波条' }),
   Object.freeze({ id: 'mark', name: '标块', hint: '浅色圆角块 + 深鲸' }),

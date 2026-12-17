@@ -9,7 +9,7 @@
  * `vision-daemon.js` composes these into `VisionDaemon` and re-exports both classes, so no caller
  * has to know the transport lives in its own module.
  */
-import { copyFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -21,23 +21,59 @@ export const POPUP_EXE = fileURLToPath(new URL('../worker/bin/popup.exe', import
 export const POWERSHELL = 'powershell.exe';
 const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
 
+/** Delete versioned helper copies left behind by a locked-destination staging (best effort). */
+function pruneVersionedCopies(runtimeDir, stem, keepName = '') {
+  try {
+    // Only `<stem>.<size>-<mtime>.exe` copies — never the plain `<stem>.exe`, whose name also
+    // starts with `<stem>.` and ends with `.exe`.
+    const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(`^${escaped}\\.\\d+-\\d+\\.exe$`, 'i');
+    for (const name of readdirSync(runtimeDir)) {
+      if (name !== keepName && pattern.test(name)) {
+        try { unlinkSync(join(runtimeDir, name)); } catch { /* still running: keep */ }
+      }
+    }
+  } catch { /* cleanup is optional */ }
+}
+
 /**
  * Copy a precompiled helper into `~/.dsh/native-uia/bin/` when newer so it launches at normal
  * Medium Integrity even if the plugin repo directory carries an inherited Low Mandatory Level
  * (which would otherwise cause Windows UIPI to block WGC and PrintWindow with E_ACCESSDENIED).
  */
-export function resolveRuntimeExe(srcPath) {
+export function resolveRuntimeExe(srcPath, runtimeDir = RUNTIME_BIN_DIR) {
   if (process.platform !== 'win32' || !existsSync(srcPath)) return srcPath;
   try {
-    mkdirSync(RUNTIME_BIN_DIR, { recursive: true });
-    const dest = join(RUNTIME_BIN_DIR, basename(srcPath));
+    mkdirSync(runtimeDir, { recursive: true });
+    const base = basename(srcPath);
+    const dest = join(runtimeDir, base);
     const srcSt = statSync(srcPath);
     let needCopy = true;
     if (existsSync(dest)) {
       const dstSt = statSync(dest);
       needCopy = dstSt.size !== srcSt.size || dstSt.mtimeMs < srcSt.mtimeMs;
     }
-    if (needCopy) copyFileSync(srcPath, dest);
+    if (needCopy) {
+      try {
+        copyFileSync(srcPath, dest);
+        // The old helper has exited or been replaced: drop any versioned copies staged while it
+        // was still locking `dest`, so the runtime directory does not accumulate them.
+        pruneVersionedCopies(runtimeDir, base.replace(/\.exe$/i, ''));
+        return dest;
+      } catch {
+        // A helper of the previous generation may still be running from `dest` (Windows keeps a
+        // running image locked). Stage this generation beside it under a content-stable name and
+        // launch that copy; otherwise the caller would fall back to the repo path, which can sit
+        // at Low Mandatory Level and be denied WGC/UIA access by UIPI.
+        const stem = base.replace(/\.exe$/i, '');
+        const versioned = join(runtimeDir, `${stem}.${srcSt.size}-${Math.round(srcSt.mtimeMs)}.exe`);
+        let staged = existsSync(versioned) && statSync(versioned).size === srcSt.size;
+        if (!staged) copyFileSync(srcPath, versioned);
+        // Best-effort cleanup of older versioned copies (locked ones are simply skipped).
+        pruneVersionedCopies(runtimeDir, stem, basename(versioned));
+        return versioned;
+      }
+    }
     return dest;
   } catch {
     return srcPath;
@@ -192,6 +228,10 @@ export class LineDaemon {
       clearTimeout(handshake.timer);
       this.startupReject = null;
       handshake.resolveReady(parsed);
+      // A prewarmed generation that never receives a request would otherwise stay resident
+      // forever: the idle timer is armed by the ready line as well as by a reply. A queued call
+      // disarms it right away (#ensureStarted / #pump run in the microtask that follows this resolve).
+      this.#armIdle();
       return;
     }
     const active = this.queue.shift();
@@ -309,8 +349,8 @@ export function encodeScreenRequest(payload) {
  * screen-capture.ps1 -Daemon` that pays the PowerShell launch + WinForms + DPI setup cost once
  * and then answers one capture per stdin line.
  *
- * Before this existed every `computer_screen` call spawned a fresh powershell (~250-300 ms of
- * cold start out of ~640 ms total). The one-shot helper stays as the fallback path.
+ * A fresh `powershell.exe` costs ~250-300 ms of cold start per call; this daemon pays it once.
+ * The one-shot helper remains the fallback path when the resident daemon cannot start.
  */
 export class ScreenDaemon extends LineDaemon {
   constructor({ spawnImpl, scriptPath = SCREEN_CAPTURE_SCRIPT, idleTimeoutMs } = {}) {

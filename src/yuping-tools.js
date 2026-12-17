@@ -40,12 +40,12 @@ export {
   windowOcrOptions,
 } from './ocr-policy.js';
 
-// The wait-polling helpers moved into the shared engine; keep the same named exports on this
-// module so existing callers (and verify.mjs) do not need to change their imports.
+// The wait-polling helpers live in vision-wait.js; this module re-exports them so callers
+// (and verify.mjs) can import them from the tool facade.
 export { WAIT_CANCELLED_TEXT, clampRoundTimeoutMs, pollIntervalMs, sleepAbortable, waitSleepMs } from './vision-wait.js';
 
-// Shared pure helpers keep their historical home here too (verify.mjs and regression-guard.mjs
-// import them from this module).
+// Shared pure helpers are also re-exported here because verify.mjs and regression-guard.mjs
+// import them from this module.
 export {
   findUiaMatches,
   parseRegionSpec,

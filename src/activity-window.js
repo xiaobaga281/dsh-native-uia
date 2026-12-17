@@ -93,9 +93,8 @@ export class ActivityWindow {
   observe() {
     /*
      * Official CUA lights a window for "reading or operating" it, so the first
-     * observation of a turn must show the overlay too. Returning early here made
-     * observation-only work (listApps, accessibility reads) invisible: the overlay
-     * never appeared before the first mutating action.
+     * observation of a turn must show the overlay too; observation-only work
+     * (listApps, accessibility reads) is not an exception.
      */
     if (!this.active) {
       this.claim();

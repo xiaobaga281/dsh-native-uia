@@ -1,0 +1,697 @@
+{
+  "date": "2026-12-17T00:17:20.289Z",
+  "task": "task-17 native helpers: OCR daemon review + WGC encode lossless optimization and real-machine parity",
+  "host": {
+    "os": "Windows (x64), .NET Framework 4.x csc.exe, WinMetadata.Shared, Node v24",
+    "logicalProcessors": 12,
+    "display": "primary 1707x1067 (GameViewer virtual display); test window client 1700x1120",
+    "note": "other teammates were running benchmarks concurrently; timings are single-shot RTTs and show session-to-session drift — paired A/B was used for the optimization decision"
+  },
+  "testWindow": {
+    "kind": "WinForms 1700x1120 client (native WGC window 1704x1167), white background, Microsoft YaHei UI",
+    "content": "9 small English labels 8/9/10/11/12/13/14/16/18pt, 4 CJK labels 13-14pt, 2 wide-gap CJK buttons, 9 extra small labels/paragraph lines (9-14pt CJK + English) to fill the wide window; static content"
+  },
+  "ocr": {
+    "date": "2026-12-17T00:14:37.123Z",
+    "protocol": "B64|<lang>|<upscale>|<base64Png> via --daemon (serial, one in flight)",
+    "png": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\out\\final\\new-legacy-1600.png",
+    "pngBytes": 280430,
+    "pngSha256_16": "d4093c9c6222d8e8",
+    "pngDesc": "real 1600x1095 WGC capture of the WinForms test window (out/final/new-legacy-1600.png)",
+    "lang": "auto",
+    "upscale": 2,
+    "old": {
+      "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\ocr-old.exe",
+      "exeSize": 20480,
+      "exeSha256_16": "00bb4ee4da878deb",
+      "ready": "{\"ok\":true,\"ready\":true}",
+      "warmupMs": [
+        586.817,
+        518.342
+      ],
+      "runsMs": [
+        508.088,
+        514.258,
+        484.924,
+        481.114,
+        487.082
+      ],
+      "meanMs": 495.093,
+      "medianMs": 487.082,
+      "minMs": 481.114,
+      "maxMs": 514.258
+    },
+    "new": {
+      "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\ocr-new.exe",
+      "exeSize": 20480,
+      "exeSha256_16": "a3daea6a06b42bb3",
+      "ready": "{\"ok\":true,\"ready\":true}",
+      "warmupMs": [
+        547.291,
+        482.945
+      ],
+      "runsMs": [
+        488.778,
+        479.485,
+        480.598,
+        478.75,
+        480.387
+      ],
+      "meanMs": 481.6,
+      "medianMs": 480.387,
+      "minMs": 478.75,
+      "maxMs": 488.778
+    },
+    "deltaMeanMs": -13.493,
+    "ocrResultsIdentical": true,
+    "ocrSimilarity": 1,
+    "identity": {
+      "textEqual": true,
+      "normalizedTextEqual": true,
+      "lineTextSetEqual": true,
+      "linesSequenceEqual": true,
+      "wordsSequenceEqual": true,
+      "lineCountEqual": true,
+      "wordCountEqual": true,
+      "langEqual": true,
+      "scaleEqual": true,
+      "maxLineBBoxDeltaPx": 0,
+      "meanLineSimilarity": 1,
+      "oldScaler": "gdi",
+      "newScaler": "gdi",
+      "ocrResultsIdentical": true
+    },
+    "resultSummary": {
+      "lines": 26,
+      "words": 201,
+      "textLength": 639,
+      "scalerOld": "gdi",
+      "scalerNew": "gdi"
+    },
+    "twoDaemonsConcurrent": {
+      "runsA": [
+        505.86,
+        499.869,
+        497.514,
+        488.261
+      ],
+      "meanA": 497.876,
+      "runsB": [
+        499.638,
+        498.529,
+        495.653,
+        491.994
+      ],
+      "meanB": 496.453,
+      "note": "two separate ocr.exe daemons, one B64 request in flight in each at the same time (wall clock per request)"
+    },
+    "decision": "single worker (B). src/line-daemon.js LineDaemon is a serial FIFO queue: busy=true, one request in flight, #onLine shifts the queue head and resolves it with the next stdout line (no ids). A 4-worker pool in ocr.exe therefore adds no throughput (only 4x OcrEngine warm-up/memory) and an out-of-order reply would be attributed to the wrong waiter. Thread pool, BlockingCollection, [ThreadStatic] t_engines, ReadConcurrency and WarmThreadEngines were removed; HandleDaemonLine/WriteDaemonReply refactor kept; ready line restored to {\"ok\":true,\"ready\":true}."
+  },
+  "wgc": {
+    "date": "2026-12-17T00:13:21.323Z",
+    "windowHwnd": "1902506",
+    "howMeasured": "each daemon (--daemon) warmed with 2 captures, then one warm-up + 5 measured CAP|<hwnd>|<maxDim>|6000 requests; RTT = performance.now() around stdin write → stdout line; same window and same maxDim for all variants; old/new measured sequentially",
+    "exes": {
+      "old": {
+        "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\wgc-old.exe",
+        "size": 29696,
+        "sha256_16": "757de7f2508e4c19"
+      },
+      "new": {
+        "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\wgc-new.exe",
+        "size": 30720,
+        "sha256_16": "45be7e3028902350"
+      },
+      "note": "worker/bin/wgc.cs compiled with worker/bin/build-wgc.ps1 to 30720 bytes. The pre-round wgc-pre.exe and the pre-optimization worker/bin/wgc.exe were byte-identical (sha 757de7f2508e4c19, 29696 bytes); EXEs were run from a Medium-IL %TEMP% copy because the repo tree carries a Low Mandatory Level label (see environmentNotes)."
+    },
+    "encodeModes": {
+      "legacy_default": {
+        "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\wgc-new.exe",
+        "exeSize": 30720,
+        "exeSha256_16": "45be7e3028902350",
+        "env": {},
+        "coldMs": 413.431,
+        "warm": {
+          "1200": {
+            "runs": [
+              64.141,
+              60.606,
+              61.876,
+              62.629,
+              62.204
+            ],
+            "mean": 62.291,
+            "median": 62.204,
+            "min": 60.606,
+            "max": 64.141,
+            "p95": 64.141
+          },
+          "1440": {
+            "runs": [
+              78.76,
+              81.066,
+              74.829,
+              77.614,
+              79.719
+            ],
+            "mean": 78.398,
+            "median": 78.76,
+            "min": 74.829,
+            "max": 81.066,
+            "p95": 81.066
+          },
+          "1600": {
+            "runs": [
+              93.799,
+              96.275,
+              91.528,
+              93.501,
+              89.287
+            ],
+            "mean": 92.878,
+            "median": 93.501,
+            "min": 89.287,
+            "max": 96.275,
+            "p95": 96.275
+          }
+        },
+        "pngBytes": {
+          "1200": 188601,
+          "1440": 243036,
+          "1600": 280430
+        },
+        "outDims": {
+          "1200": "1200x821",
+          "1440": "1440x986",
+          "1600": "1600x1095"
+        },
+        "native": {
+          "1200": "1704x1167",
+          "1440": "1704x1167",
+          "1600": "1704x1167"
+        },
+        "scaleMode": {
+          "1200": "legacy",
+          "1440": "legacy",
+          "1600": "legacy"
+        },
+        "description": "new default: GDI+ HighQualityBicubic -> single PNG encode, zero-copy SoftwareBitmap view; PNG bytes identical to old"
+      },
+      "legacy_old": {
+        "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\wgc-old.exe",
+        "exeSize": 29696,
+        "exeSha256_16": "757de7f2508e4c19",
+        "env": {},
+        "coldMs": 456.293,
+        "warm": {
+          "1200": {
+            "runs": [
+              74.507,
+              62.284,
+              62.765,
+              76.896,
+              65.574
+            ],
+            "mean": 68.405,
+            "median": 65.574,
+            "min": 62.284,
+            "max": 76.896,
+            "p95": 76.896
+          },
+          "1440": {
+            "runs": [
+              90.079,
+              92.648,
+              87.111,
+              79.689,
+              76.205
+            ],
+            "mean": 85.146,
+            "median": 87.111,
+            "min": 76.205,
+            "max": 92.648,
+            "p95": 92.648
+          },
+          "1600": {
+            "runs": [
+              92.011,
+              92.182,
+              95.652,
+              93.657,
+              92.504
+            ],
+            "mean": 93.201,
+            "median": 92.504,
+            "min": 92.011,
+            "max": 95.652,
+            "p95": 95.652
+          }
+        },
+        "pngBytes": {
+          "1200": 188601,
+          "1440": 243036,
+          "1600": 280430
+        },
+        "outDims": {
+          "1200": "1200x821",
+          "1440": "1440x986",
+          "1600": "1600x1095"
+        },
+        "native": {
+          "1200": "1704x1167",
+          "1440": "1704x1167",
+          "1600": "1704x1167"
+        },
+        "scaleMode": {
+          "1200": "legacy",
+          "1440": "legacy",
+          "1600": "legacy"
+        }
+      },
+      "winrt_optin": {
+        "exe": "C:\\Users\\25616\\AppData\\Local\\Temp\\yp-native2\\bin\\wgc-new.exe",
+        "exeSize": 30720,
+        "exeSha256_16": "45be7e3028902350",
+        "env": {
+          "DSH_NATIVE_UIA_WGC_SCALE": "winrt"
+        },
+        "coldMs": 377.113,
+        "warm": {
+          "1200": {
+            "runs": [
+              48.085,
+              46.856,
+              44.788,
+              46.009,
+              46.367
+            ],
+            "mean": 46.421,
+            "median": 46.367,
+            "min": 44.788,
+            "max": 48.085,
+            "p95": 48.085
+          },
+          "1440": {
+            "runs": [
+              44.879,
+              48.517,
+              51.38,
+              42.61,
+              45.917
+            ],
+            "mean": 46.661,
+            "median": 45.917,
+            "min": 42.61,
+            "max": 51.38,
+            "p95": 51.38
+          },
+          "1600": {
+            "runs": [
+              56.05,
+              64.679,
+              60.96,
+              70.247,
+              61.6
+            ],
+            "mean": 62.707,
+            "median": 61.6,
+            "min": 56.05,
+            "max": 70.247,
+            "p95": 70.247
+          }
+        },
+        "pngBytes": {
+          "1200": 171553,
+          "1440": 216868,
+          "1600": 251247
+        },
+        "outDims": {
+          "1200": "1200x821",
+          "1440": "1440x986",
+          "1600": "1600x1095"
+        },
+        "native": {
+          "1200": "1704x1167",
+          "1440": "1704x1167",
+          "1600": "1704x1167"
+        },
+        "scaleMode": {
+          "1200": "winrt",
+          "1440": "winrt",
+          "1600": "winrt"
+        },
+        "description": "DSH_NATIVE_UIA_WGC_SCALE=winrt: BitmapTransform(Fant) single-pass encode; faster but fails OCR parity"
+      }
+    },
+    "captureParity": {
+      "legacyNewVsOld": {
+        "1200": {
+          "meanAbsDiffPerChannel": 0,
+          "meanAbsDiffRgb": 0,
+          "maxAbsDiff": 0,
+          "pixelsDifferingPct": 0,
+          "pngBytesEqual": true,
+          "pngBytesOldNew": [
+            188601,
+            188601
+          ],
+          "ocrLinesOldNew": [
+            26,
+            26
+          ],
+          "ocrLineTextsIdenticalInOrder": true,
+          "ocrLineTextMultisetEqual": true,
+          "ocrTextMismatchLines": 0,
+          "meanLineSimilarity": 1,
+          "maxBBoxDeltaPx": 0,
+          "meanBBoxDeltaPx": 0,
+          "bboxWithin2Px": true,
+          "dimsRectNativeEqual": true
+        },
+        "1440": {
+          "meanAbsDiffPerChannel": 0,
+          "meanAbsDiffRgb": 0,
+          "maxAbsDiff": 0,
+          "pixelsDifferingPct": 0,
+          "pngBytesEqual": true,
+          "pngBytesOldNew": [
+            243036,
+            243036
+          ],
+          "ocrLinesOldNew": [
+            26,
+            26
+          ],
+          "ocrLineTextsIdenticalInOrder": true,
+          "ocrLineTextMultisetEqual": true,
+          "ocrTextMismatchLines": 0,
+          "meanLineSimilarity": 1,
+          "maxBBoxDeltaPx": 0,
+          "meanBBoxDeltaPx": 0,
+          "bboxWithin2Px": true,
+          "dimsRectNativeEqual": true
+        },
+        "1600": {
+          "meanAbsDiffPerChannel": 0,
+          "meanAbsDiffRgb": 0,
+          "maxAbsDiff": 0,
+          "pixelsDifferingPct": 0,
+          "pngBytesEqual": true,
+          "pngBytesOldNew": [
+            280430,
+            280430
+          ],
+          "ocrLinesOldNew": [
+            26,
+            26
+          ],
+          "ocrLineTextsIdenticalInOrder": true,
+          "ocrLineTextMultisetEqual": true,
+          "ocrTextMismatchLines": 0,
+          "meanLineSimilarity": 1,
+          "maxBBoxDeltaPx": 0,
+          "meanBBoxDeltaPx": 0,
+          "bboxWithin2Px": true,
+          "dimsRectNativeEqual": true
+        }
+      },
+      "winrtVsOld": {
+        "1200": {
+          "meanAbsDiffPerChannel": 0.85112,
+          "meanAbsDiffRgb": 1.08506,
+          "maxAbsDiff": 91,
+          "pixelsDifferingPct": 7.3608,
+          "pngBytesEqual": false,
+          "pngBytesOldNew": [
+            188601,
+            171553
+          ],
+          "ocrLinesOldNew": [
+            26,
+            26
+          ],
+          "ocrLineTextsIdenticalInOrder": false,
+          "ocrLineTextMultisetEqual": false,
+          "ocrTextMismatchLines": 5,
+          "meanLineSimilarity": 0.9817,
+          "maxBBoxDeltaPx": 22,
+          "meanBBoxDeltaPx": 1.231,
+          "bboxWithin2Px": false,
+          "dimsRectNativeEqual": true
+        },
+        "1440": {
+          "meanAbsDiffPerChannel": 0.99947,
+          "meanAbsDiffRgb": 1.28845,
+          "maxAbsDiff": 102,
+          "pixelsDifferingPct": 6.8508,
+          "pngBytesEqual": false,
+          "pngBytesOldNew": [
+            243036,
+            216868
+          ],
+          "ocrLinesOldNew": [
+            26,
+            25
+          ],
+          "ocrLineTextsIdenticalInOrder": false,
+          "ocrLineTextMultisetEqual": false,
+          "ocrTextMismatchLines": 3,
+          "meanLineSimilarity": 0.9929,
+          "maxBBoxDeltaPx": 1,
+          "meanBBoxDeltaPx": 0.6,
+          "bboxWithin2Px": true,
+          "dimsRectNativeEqual": true
+        },
+        "1600": {
+          "meanAbsDiffPerChannel": 1.05738,
+          "meanAbsDiffRgb": 1.38439,
+          "maxAbsDiff": 106,
+          "pixelsDifferingPct": 6.48,
+          "pngBytesEqual": false,
+          "pngBytesOldNew": [
+            280430,
+            251247
+          ],
+          "ocrLinesOldNew": [
+            26,
+            26
+          ],
+          "ocrLineTextsIdenticalInOrder": false,
+          "ocrLineTextMultisetEqual": false,
+          "ocrTextMismatchLines": 5,
+          "meanLineSimilarity": 0.9907,
+          "maxBBoxDeltaPx": 9,
+          "meanBBoxDeltaPx": 1,
+          "bboxWithin2Px": false,
+          "dimsRectNativeEqual": true
+        }
+      },
+      "gate": {
+        "criteria": "OCR line texts identical + per-line bbox delta <= 2px + mean per-pixel abs diff < 1.5/255",
+        "legacyPass": true,
+        "winrtPass": false
+      }
+    },
+    "winrtOtherInterpolationsProbe": {
+      "note": "same encoder path with BitmapInterpolationMode.Cubic / .Linear (temp builds, not shipped); all fail the text gate as well",
+      "cubic": {
+        "timingsMeanMs": {
+          "1200": 48.588,
+          "1440": 61.833,
+          "1600": 74.267
+        },
+        "pngBytes": {
+          "1200": 174425,
+          "1440": 238955,
+          "1600": 286288
+        },
+        "parity": {
+          "1200": {
+            "meanAbsDiff": 0.80089,
+            "maxAbsDiff": 132,
+            "ocrTextMismatchLines": 6,
+            "maxBBoxDeltaPx": 22,
+            "lineSequenceEqual": false,
+            "meanLineSimilarity": 0.9825
+          },
+          "1440": {
+            "meanAbsDiff": 0.64687,
+            "maxAbsDiff": 94,
+            "ocrTextMismatchLines": 2,
+            "maxBBoxDeltaPx": 12,
+            "lineSequenceEqual": false,
+            "meanLineSimilarity": 0.994
+          },
+          "1600": {
+            "meanAbsDiff": 0.59668,
+            "maxAbsDiff": 77,
+            "ocrTextMismatchLines": 3,
+            "maxBBoxDeltaPx": 29,
+            "lineSequenceEqual": false,
+            "meanLineSimilarity": 0.9934
+          }
+        }
+      },
+      "linear": {
+        "timingsMeanMs": {
+          "1200": 40.676,
+          "1440": 46.354,
+          "1600": 45.809
+        },
+        "pngBytes": {
+          "1200": 160880,
+          "1440": 218342,
+          "1600": 261046
+        },
+        "parity": {
+          "1200": {
+            "meanAbsDiff": 0.64792,
+            "maxAbsDiff": 121,
+            "ocrTextMismatchLines": 8,
+            "maxBBoxDeltaPx": 22,
+            "lineSequenceEqual": false,
+            "meanLineSimilarity": 0.9733
+          },
+          "1440": {
+            "meanAbsDiff": 0.61802,
+            "maxAbsDiff": 80,
+            "ocrTextMismatchLines": 3,
+            "maxBBoxDeltaPx": 12,
+            "lineSequenceEqual": false,
+            "meanLineSimilarity": 0.9927
+          },
+          "1600": {
+            "meanAbsDiff": 0.60304,
+            "maxAbsDiff": 72,
+            "ocrTextMismatchLines": 3,
+            "maxBBoxDeltaPx": 29,
+            "lineSequenceEqual": false,
+            "meanLineSimilarity": 0.9879
+          }
+        }
+      }
+    },
+    "optimizations": {
+      "adopted": {
+        "name": "zero-copy GDI+ source view (DownscaleSoftwareBitmapGdi)",
+        "change": "Read the locked SoftwareBitmap plane in place via new Bitmap(sw, sh, desc.Stride, Format32bppPArgb, planePtr) and draw with the same GDI+ HighQualityBicubic / PixelOffsetMode.HighQuality into Format32bppArgb destination; removed the per-row Marshal.Copy into an intermediate GDI+ Bitmap. PNG encode (Bitmap.Save ImageFormat.Png) unchanged.",
+        "parity": "byte-identical PNG at 1200/1440/1600 (pngBytesEqual=true), mean per-pixel diff 0.0, OCR 26/26 lines identical, max bbox delta 0px, sizes/rect/nativeWidth unchanged",
+        "envFallback": "DSH_NATIVE_UIA_WGC_FAST=0 restores the copy-through-GDI+ path (DownscaleSoftwareBitmapGdiCopy); fallback also automatic on exception",
+        "abSameExeFastVsFast0": {
+          "1200": {
+            "fastMeanMs": 66.017,
+            "fastMedianMs": 65.114,
+            "fast0MeanMs": 69.315,
+            "fast0MedianMs": 67.412,
+            "pairedMeanFastMinusFast0Ms": -3.298
+          },
+          "1440": {
+            "fastMeanMs": 77.331,
+            "fastMedianMs": 77.228,
+            "fast0MeanMs": 77.751,
+            "fast0MedianMs": 77.591,
+            "pairedMeanFastMinusFast0Ms": -0.421
+          },
+          "1600": {
+            "fastMeanMs": 92.02,
+            "fastMedianMs": 92.908,
+            "fast0MeanMs": 94.892,
+            "fast0MedianMs": 95.065,
+            "pairedMeanFastMinusFast0Ms": -2.873
+          },
+          "note": "paired/interleaved A/B, same new wgc.exe, 12 reps per dim alternating order; negative = fast default faster"
+        },
+        "abBaselineNewExeVsZeroCopyVariant": {
+          "1200": {
+            "aMeanMs": 68.362,
+            "bMeanMs": 66.488,
+            "pairedMeanBMinusAMs": -1.874
+          },
+          "1440": {
+            "aMeanMs": 82.745,
+            "bMeanMs": 80.419,
+            "pairedMeanBMinusAMs": -2.326
+          },
+          "1600": {
+            "aMeanMs": 101.391,
+            "bMeanMs": 96.027,
+            "pairedMeanBMinusAMs": -5.364
+          },
+          "note": "interleaved A/B before committing, 12 reps per dim; A = byte-identical pre-optimization exe (== wgc-pre.exe), B = zero-copy variant; negative = B faster"
+        }
+      },
+      "rejected": {
+        "pngCompressionLevel": {
+          "test": "Bitmap.Save with ImageCodecInfo(image/png)+EncoderParameters(Encoder.Compression, 0..9) vs default, 1600x1095 decoded baseline PNG, 5 reps each, same exe",
+          "result": "GDI+ PNG encoder ignores Encoder.Compression: byte size identical 280417 for default and levels 0..9; mean save time 23.2-24.9ms, no difference",
+          "levelMeanMs": {
+            "0": 23.4,
+            "1": 23.5,
+            "2": 24.5,
+            "3": 23.6,
+            "4": 23.6,
+            "5": 24,
+            "6": 24.9,
+            "7": 23.8,
+            "8": 24,
+            "9": 24.1,
+            "-1_default": 23.2
+          },
+          "bytesAllLevels": 280417,
+          "verdict": "not usable (parameter silently ignored)"
+        },
+        "customDeflatePngEncoder": {
+          "test": "temp prototype: LockBits BGRA -> RGBA reorder -> PNG row filter -> DeflateStream(CompressionLevel.Fastest) -> IHDR/IDAT/IEND (CRC32/Adler32), 1600x1095, 3 timed reps after warm-up",
+          "gdiPlusSaveReferenceMs": 21.3,
+          "results": {
+            "none": {
+              "meanMs": 23.6,
+              "bytes": 319309
+            },
+            "sub": {
+              "meanMs": 31.6,
+              "bytes": 361494
+            },
+            "up": {
+              "meanMs": 31.1,
+              "bytes": 347988
+            },
+            "paeth": {
+              "meanMs": 55.6,
+              "bytes": 348612
+            },
+            "adaptive": {
+              "meanMs": 40.7,
+              "bytes": 345466
+            }
+          },
+          "verdict": "not adopted: slower than GDI+ Save and 14-33% larger on .NET Framework DeflateStream"
+        },
+        "gdiPlusInterpolationDowngrade": "not tested as default candidate because WinRT Cubic/Linear/Fant all fail the OCR text gate; keeping HighQualityBicubic"
+      },
+      "stageBreakdownBaselineMs": {
+        "note": "instrumented temp copy of the pre-optimization wgc.cs; 21 captures after a cold first call (1200/1440/1600 interleaved in the run); values vary with concurrent load",
+        "acquireFrameInclHash": "12-27 (cold first call: 310)",
+        "copy": "2.4-3.7",
+        "drawAndAlloc": "30-51",
+        "pngSave": "12.3-22.6",
+        "toArray": "0.0-0.1",
+        "conclusion": "GDI+ HighQualityBicubic DrawImage is the largest encode-side cost (30-51ms), PNG Save 12-23ms. WinRT Fant would cut both but breaks small-text OCR parity; zero-copy removes the only safe copy (measured ~2-3ms)."
+      }
+    }
+  },
+  "environmentNotes": {
+    "lowIntegrityRepoTree": {
+      "finding": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\worker\\bin\\wgc.exe inherits Mandatory Label\\Low Mandatory Level from its directory ACL. A process launched from a Low-IL executable is Low integrity and Windows UIPI blocks Windows Graphics Capture and PrintWindow for the Medium-IL test window: {\"ok\":false,\"code\":\"printwindow_failed\",\"error\":\"PrintWindow failed after WGC error: 拒绝访问。\\r\\n\\r\\nYou do not have permission to capture the given window.\"}",
+      "evidence": "icacls <repo>\\worker\\bin\\wgc.exe → \"Mandatory Label\\Low Mandatory Level:(I)(NW)\"; same bytes copied to %TEMP% (icacls shows no Low label) capture fine; copy to D:\\yp-wgc-test also fine; old wgc-pre.exe copied back into the repo worker\\bin also fails → it is the path/ACL, not the binary (sha256 identical).",
+      "runtimeImpact": "None via VisionDaemon: src/line-daemon.js resolveRuntimeExe() copies each helper to %USERPROFILE%\\.dsh\\native-uia\\bin (Medium IL) when missing/size/mtime changed, with a comment naming this Low-Mandatory-Level UIPI issue (verified: ~/.dsh/native-uia/bin/wgc.exe exists and has no Low label). Only direct launches from the repo path (ad-hoc benchmarks, CLI tests) are affected; our benchmarks used byte-identical %TEMP% copies."
+    }
+  },
+  "tests": {
+    "verify": "node scripts/verify.mjs → 40 项通过，0 项失败 (exit 0)",
+    "regressionGuard": "node scripts/regression-guard.mjs → 全部通过 (exit 0)",
+    "checkLease": "node scripts/check-lease.mjs → 全部通过 (exit 0)",
+    "rebuild": "worker/bin/build-ocr.ps1 → ocr.exe 20480 bytes; ready {\"ok\":true,\"ready\":true}; worker/bin/build-wgc.ps1 → wgc.exe 30720 bytes; ready {\"ready\":true,\"wgc\":true}"
+  },
+  "conclusion": "winrt/Fant (and Cubic/Linear) fail OCR text parity → default stays legacy GDI+ pixels. Lossless zero-copy view adopted (byte-identical PNGs; ~2-3ms paired gain). GDI+ PNG compression level is ignored; a DeflateStream Fastest PNG writer was slower and larger. OCR stays single-worker because LineDaemon is strictly serial FIFO."
+}
