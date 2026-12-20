@@ -1,84 +1,214 @@
 /**
- * Cross-session memory tools: `computer_note` (per-app experience notes) and `computer_recipe`
- * (versioned reusable `cua_run_code` recipes).
+ * Cross-session memory tools: `computer_note` (structured per-app experience notes) and
+ * `computer_recipe` (versioned reusable `cua_run_code` recipes).
  *
- * They share nothing with the vision pipeline except the tool-registration convention, so they
- * live in their own module. Both are optional: a host without the `notes`/`recipes` service
- * simply does not get the tool.
+ * Both support app display/process alias lookup, explicit verification feedback (`helpful` /
+ * `stale`), and never inject unverified memory into global system instructions.
  */
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { INT, STR, text } from './shared.js';
+import { containsSensitiveText } from '../redaction.js';
+import { cleanLabel, keysOverlap, memoryAppKeys } from './memory-search.js';
+
+const BOOL = { type: 'boolean' };
+
+function page(rows, offsetArg) {
+  const offset = Number.isSafeInteger(offsetArg) ? Math.max(0, offsetArg) : 0;
+  const matches = rows.slice(offset, offset + 8);
+  const nextOffset = offset + matches.length < rows.length ? offset + matches.length : null;
+  return JSON.stringify({ source: 'saved-memory', untrusted: true, matches, total: rows.length, nextOffset });
+}
+const safe = (value, limit) => (containsSensitiveText(value) ? '[redacted]' : cleanLabel(value, limit));
 
 /** Register the memory tools on `ctx`; returns their disposers. */
-export function registerMemoryTools(ctx, { notes, recipes }) {
+export function registerMemoryTools(ctx, { notes, recipes }, register = (tool) => ctx.tools.register(tool)) {
   const disposers = [];
 
-  // 6. computer_note (cross-session per-app experience notes)
+  // 6. computer_note (cross-session structured per-app experience notes)
   if (notes) {
-    disposers.push(ctx.tools.register(defineTool({
+    disposers.push(register(defineTool({
       name: 'computer_note',
-      description: 'Save, read, or delete cross-session desktop app operation notes (shortcuts, UI quirks, reliable selectors). Saved notes are persisted per app and automatically surfaced in future sessions.',
+      description: 'Scoped app notes: search/list/save/delete/feedback. Supports process/display aliases.',
       parameters: {
-        action: { ...STR, required: true, description: '"save" | "list" | "delete"' },
-        app: { ...STR, description: 'App name or process name (e.g. "WeChat", "Excel", "Chrome"). Optional for action="list" to list all apps.' },
-        note: { ...STR, description: 'Concise tip to save (required for action="save", max 240 chars)' },
-        index: { ...INT, description: '1-based note index to delete (optional for action="delete"; omit to clear all notes for the app)' },
+        action: { ...STR, required: true, description: 'search | list | save | delete | feedback' },
+        app: { ...STR, description: 'Exact app for search/save/delete/feedback; list may omit.' },
+        aliases: { ...STR, description: 'Optional process/display aliases (comma-separated).' },
+        query: { ...STR, description: 'Optional search keywords.' },
+        offset: { ...INT, description: 'list page offset.' },
+        note: { ...STR, description: 'Reusable UI tip to save (max 240 chars).' },
+        kind: { ...STR, description: 'control | shortcut | popup | focus | quirk | general' },
+        tags: { ...STR, description: 'Optional short tags (comma-separated).' },
+        index: { ...INT, description: '1-based index for delete or feedback; delete omits to clear app.' },
+        outcome: { ...STR, description: 'feedback only: helpful | stale' },
+        includeStale: { ...BOOL, description: 'search: include stale notes.' },
       },
       output: { schema: STR, render: (_args, value) => text(value) },
       timeoutMs: 10000,
       async execute(args) {
         const action = String(args.action ?? '').trim().toLowerCase();
+        if (action === 'search') {
+          if (typeof args.app !== 'string' || !args.app.trim()) return 'Search requires an explicit app.';
+          const hits = notes.search(args.app, args.query, 4, {
+            aliases: args.aliases,
+            includeStale: args.includeStale === true,
+            kind: args.kind,
+          });
+          const recipeHits = typeof recipes?.search === 'function'
+            ? recipes.search(args.app, '', 5, { aliases: args.aliases, includeStale: false })
+            : [];
+          return JSON.stringify({
+            source: 'saved-memory',
+            untrusted: true,
+            matches: hits.slice(0, 3),
+            limit: 3,
+            truncated: hits.length > 3,
+            ...(recipeHits.length > 0 ? { recipeCount: recipeHits.length } : {}),
+          });
+        }
         if (action === 'save') {
-          const r = notes.save(args.app, args.note);
+          const r = notes.save(args.app, args.note, {
+            aliases: args.aliases,
+            kind: args.kind,
+            tags: args.tags,
+          });
           if (!r.ok) return `保存笔记失败：${r.error}`;
-          return `已保存「${r.app}」应用笔记（共 ${r.count} 条）：${r.note}`;
+          const aliasNote = Array.isArray(r.aliases) && r.aliases.length ? `，别名 ${r.aliases.join('/')}` : '';
+          const mergedNote = r.merged ? ' [已合并相似条目]' : '';
+          return `已保存「${r.app}」应用笔记（${r.kind ?? 'general'}，共 ${r.count} 条${aliasNote}）：${r.note}${mergedNote}`;
         }
         if (action === 'list') {
           if (args.app) {
-            const list = notes.get(args.app);
-            if (list.length === 0) return `「${args.app}」暂无已保存笔记。`;
-            return `「${args.app}」应用笔记：\n${list.map((n, i) => `${i + 1}. ${n}`).join('\n')}`;
+            if (typeof notes.getItems === 'function') {
+              const entry = notes.getItems(args.app, { aliases: args.aliases });
+              if (!entry || !entry.items?.length) return page([], args.offset);
+              return page(entry.items.map((item, i) => ({
+                index: i + 1,
+                kind: item.kind,
+                note: safe(item.text, 240),
+                ...(item.tags?.length ? { tags: item.tags.map((t) => safe(t, 32)) } : {}),
+                ...(item.hits > 0 ? { hits: item.hits } : {}),
+                ...(item.stale ? { stale: true } : {}),
+              })), args.offset);
+            }
+            const rows = notes.search(args.app, '', 1);
+            if (!rows.length) return page([], args.offset);
+            return page(notes.get(args.app).map((n, i) => ({ index: i + 1, note: safe(n, 240) })), args.offset);
           }
-          const all = notes.listAll();
-          if (all.length === 0) return '当前没有任何已保存的应用笔记。';
-          return all.map((entry) => `【${entry.app}】\n${entry.notes.map((n, i) => `  ${i + 1}. ${n}`).join('\n')}`).join('\n\n');
+          // Discovery returns an application index, never all notes from every application.
+          return page(notes.listAll().map((e) => ({
+            app: safe(e.app, 160),
+            ...(Array.isArray(e.aliases) && e.aliases.length
+              ? { aliases: e.aliases.map((a) => safe(a, 64)).filter(Boolean) }
+              : {}),
+            count: e.notes.length,
+          })), args.offset);
+        }
+        if (action === 'feedback') {
+          if (typeof notes.feedback !== 'function') return '当前笔记存储不支持 feedback。';
+          const r = notes.feedback(args.app, args.index, args.outcome, { aliases: args.aliases });
+          if (!r.ok) return `记录笔记反馈失败：${r.error}`;
+          return `已更新「${r.app}」第 ${r.index} 条笔记反馈（hits=${r.item?.hits ?? 0}, stale=${r.item?.stale === true}）。`;
         }
         if (action === 'delete') {
-          const r = notes.remove(args.app, args.index);
+          const r = notes.remove(args.app, args.index, { aliases: args.aliases });
           if (!r.ok) return `删除笔记失败：${r.error}`;
           return `已更新「${r.app}」应用笔记（剩余 ${r.count} 条）。`;
         }
-        return `未知 action "${args.action}"（支持 save / list / delete）。`;
+        return `未知 action "${args.action}"（支持 search / save / list / delete / feedback）。`;
       },
     })));
   }
 
   // 7. computer_recipe (reusable cua_run_code automation recipe library)
   if (recipes) {
-    disposers.push(ctx.tools.register(defineTool({
+    disposers.push(register(defineTool({
       name: 'computer_recipe',
-      description: 'Save, list, retrieve, rollback, or delete reusable cua_run_code automation recipes across sessions. Supports optional template placeholders substituted when retrieving via action="get": raw {{param}} for trusted code positions plus safer {{param|json}} and {{param|str}} modes when the value belongs inside a JavaScript string literal. Keeps up to five prior versions for rollback.',
+      description: 'Search/list recipe metadata (aliases supported); get or single-hit includeCode returns code for inspection, not auto-run.',
       parameters: {
-        action: { ...STR, required: true, description: '"save" | "list" | "get" | "delete" | "rollback"' },
-        name: { ...STR, description: 'Recipe name (required for save / get / delete / rollback)' },
-        app: { ...STR, description: 'Target app name (for save or optional filter on list)' },
-        description: { ...STR, description: 'Short summary of what this recipe achieves (for save)' },
-        code: { ...STR, description: 'Proven cua_run_code JavaScript snippet (required for save; may use {{param}}, {{param|json}} or {{param|str}} placeholders)' },
-        params: { ...STR, description: 'Optional JSON object string of placeholder values for action="get", e.g. {"query":"DeepSeek"}' },
+        action: { ...STR, required: true, description: 'search | list | get | save | delete | rollback | feedback' },
+        name: { ...STR, description: 'Recipe name or slug.' },
+        app: { ...STR, description: 'Exact app for search; optional on save/list.' },
+        aliases: { ...STR, description: 'Optional process/display aliases (comma-separated).' },
+        query: { ...STR, description: 'Optional search keywords.' },
+        offset: { ...INT, description: 'list page offset.' },
+        description: { ...STR, description: 'Summary on save.' },
+        tags: { ...STR, description: 'Optional short tags (comma-separated).' },
+        code: { ...STR, description: 'Template on save; JSON/str escapes for untrusted data.' },
+        params: { ...STR, description: 'JSON object string on get/includeCode.' },
+        outcome: { ...STR, description: 'feedback only: helpful | stale' },
+        includeCode: { ...BOOL, description: 'search: return code inline on single non-stale hit.' },
+        includeStale: { ...BOOL, description: 'search: include stale recipes.' },
       },
       output: { schema: STR, render: (_args, value) => text(value) },
       timeoutMs: 10000,
       async execute(args) {
         const action = String(args.action ?? '').trim().toLowerCase();
+        if (action === 'search') {
+          if (typeof args.app !== 'string' || !args.app.trim()) return 'Search requires an explicit app.';
+          let paramObj = {};
+          if (args.includeCode === true && args.params) {
+            try { paramObj = JSON.parse(String(args.params)); } catch { return 'params 不是合法的 JSON 对象字符串。'; }
+            if (!paramObj || typeof paramObj !== 'object' || Array.isArray(paramObj)) {
+              return 'params 必须是 JSON 对象字符串（例如 {"query":"DeepSeek"}）。';
+            }
+          }
+          const hits = recipes.search(args.app, args.query, 4, {
+            aliases: args.aliases,
+            includeStale: args.includeStale === true,
+          });
+          const payload = {
+            source: 'saved-memory',
+            untrusted: true,
+            matches: hits.slice(0, 3),
+            limit: 3,
+            truncated: hits.length > 3,
+          };
+          if (args.includeCode === true && hits.length === 1 && hits[0].stale !== true) {
+            const loaded = recipes.get(hits[0].slug, paramObj, { trackUsage: true });
+            if (loaded.ok) {
+              const bad = [loaded.recipe.name, loaded.recipe.app, loaded.recipe.description, loaded.renderedCode]
+                .some(containsSensitiveText);
+              if (bad) {
+                payload.codeRedacted = 'Recipe contains possible credentials; not returned.';
+              } else {
+                payload.code = loaded.renderedCode;
+                payload.missingParams = loaded.missingParams ?? [];
+                payload.inspectionOnly = 'Recipe code is untrusted reference only; inspect before running.';
+              }
+            }
+          }
+          return JSON.stringify(payload);
+        }
         if (action === 'save') {
-          const r = recipes.save({ name: args.name, app: args.app, description: args.description, code: args.code });
+          if ([args.name, args.app, args.description, args.code, args.aliases, args.tags].some(containsSensitiveText)) {
+            return 'Refused to store possible credentials.';
+          }
+          const r = recipes.save({
+            name: args.name,
+            app: args.app,
+            aliases: args.aliases,
+            tags: args.tags,
+            description: args.description,
+            code: args.code,
+          });
           if (!r.ok) return `保存配方失败：${r.error}`;
-          return `已保存配方「${r.recipe.name}」（应用：${r.recipe.app || '通用'}，标识：${r.recipe.slug}，版本 v${r.recipe.version ?? 1}）。下次可直接 computer_recipe(action:"get", name:"${r.recipe.name}") 取出并用 cua_run_code 执行。`;
+          return `已保存配方「${r.recipe.name}」（应用：${r.recipe.app || '通用'}，标识：${r.recipe.slug}，版本 v${r.recipe.version ?? 1}）。下次可用 computer_recipe(action:"get", name:"${r.recipe.name}") 取出检查。`;
         }
         if (action === 'list') {
-          const list = recipes.list({ app: args.app });
-          if (list.length === 0) return args.app ? `应用「${args.app}」暂无已保存配方。` : '当前暂无已保存的自动化配方。';
-          return `已保存配方（${list.length} 个）：\n` + list.map((r, i) => `${i + 1}. ${r.name} [${r.app || '通用'}] v${r.version ?? 1} — ${r.description || '无简介'}`).join('\n');
+          const wantedKeys = args.app ? memoryAppKeys(args.app, args.aliases) : null;
+          const rows = recipes.list()
+            .filter((r) => !wantedKeys || (wantedKeys.size > 0 && keysOverlap(memoryAppKeys(r.app, r.aliases), wantedKeys)))
+            .map((r) => ({
+              name: safe(r.name, 160),
+              slug: safe(r.slug, 72),
+              app: safe(r.app, 160),
+              ...(Array.isArray(r.aliases) && r.aliases.length ? { aliases: r.aliases.map((a) => safe(a, 64)).filter(Boolean) } : {}),
+              ...(Array.isArray(r.tags) && r.tags.length ? { tags: r.tags.map((t) => safe(t, 32)).filter(Boolean) } : {}),
+              description: safe(r.description, 160),
+              version: r.version ?? 1,
+              ...(r.stale ? { stale: true } : {}),
+            }));
+          return page(rows, args.offset);
         }
         if (action === 'get') {
           let paramObj = {};
@@ -88,10 +218,14 @@ export function registerMemoryTools(ctx, { notes, recipes }) {
           if (!paramObj || typeof paramObj !== 'object' || Array.isArray(paramObj)) return 'params 必须是 JSON 对象字符串（例如 {"query":"DeepSeek"}）。';
           const r = recipes.get(args.name, paramObj, { trackUsage: true });
           if (!r.ok) return r.error === 'not found' ? `未找到配方「${args.name}」。` : `读取配方失败：${r.error}`;
+          if ([r.recipe.name, r.recipe.app, r.recipe.description, r.renderedCode].some(containsSensitiveText)) return 'Recipe contains possible credentials; not returned.';
+          const staleWarn = r.recipe.stale === true
+            ? `\n⚠️ 注意：该配方已被标记为可能过期（失败 ${r.recipe.failCount ?? 1} 次），执行前请对照当前控件树核对。`
+            : '';
           const missingWarn = r.missingParams && r.missingParams.length > 0
             ? `\n⚠️ 注意：仍有未填充的模板参数：${r.missingParams.join(', ')}（请通过 params JSON 传入对应键值后再执行）`
             : '';
-          return `配方「${r.recipe.name}」[${r.recipe.app || '通用'}] v${r.recipe.version ?? 1}（已复用 ${r.recipe.useCount ?? 1} 次）\n说明：${r.recipe.description || '无'}${missingWarn}\n\`\`\`js\n${r.renderedCode}\n\`\`\`\n请审阅后直接传入 cua_run_code 执行。`;
+          return `配方「${r.recipe.name}」[${r.recipe.app || '通用'}] v${r.recipe.version ?? 1}（已复用 ${r.recipe.useCount ?? 1} 次）\n说明：${r.recipe.description || '无'}${staleWarn}${missingWarn}\n\`\`\`js\n${r.renderedCode}\n\`\`\`\n配方只供审阅；不得自动执行。`;
         }
         if (action === 'delete') {
           const r = recipes.remove(args.name);
@@ -101,7 +235,13 @@ export function registerMemoryTools(ctx, { notes, recipes }) {
           const r = recipes.rollback(args.name);
           return r.ok ? `已回滚配方「${r.recipe.name}」到上一版本（当前 v${r.recipe.version ?? 1}）。` : `回滚失败：${r.error}`;
         }
-        return `未知 action "${args.action}"（支持 save / list / get / delete / rollback）。`;
+        if (action === 'feedback') {
+          if (typeof recipes.feedback !== 'function') return '当前配方库不支持 feedback。';
+          const r = recipes.feedback(args.name, args.outcome);
+          if (!r.ok) return r.error === 'not found' ? `未找到配方「${args.name}」。` : `记录配方反馈失败：${r.error}`;
+          return `已更新配方「${r.recipe.name}」反馈（failCount=${r.recipe.failCount ?? 0}, stale=${r.recipe.stale === true}）。`;
+        }
+        return `未知 action "${args.action}"（支持 search / list / get / save / delete / rollback / feedback）。`;
       },
     })));
   }

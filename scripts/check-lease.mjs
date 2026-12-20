@@ -93,11 +93,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const indicator = fakeIndicator();
   const activity = new ActivityWindow({ indicator, leaseMs: 300, beatMs: 60 });
   activity.claim();
-  await activity.end({ reason: 'kill' });
+  await activity.end({ reason: 'kill', emergency: true });
   assert.equal(activity.active, false);
   assert.equal(activity.phase, 'stopped');
   const stopped = indicator.calls.find((c) => c.cmd === 'phase' && c.args.phase === 'stopped');
   assert(stopped !== undefined);
+  assert.equal(stopped.args.emergency, true, 'emergency stops must skip the return sweep');
   assert.equal(indicator.calls.filter((c) => c.cmd === 'phase').length, 1);
 
   activity.claim();
@@ -264,6 +265,30 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   await sleep(30);
   assert.equal(activity.active, false);
   console.log('✅ 9. 新 turn 的 resume() 取消待执行的 settle 计时并恢复 acting');
+}
+
+// An operation can arrive before turn/start. It must independently cancel the old hold.
+for (const entry of ['claim', 'observe']) {
+  const indicator = fakeIndicator();
+  const activity = new ActivityWindow({ indicator, leaseMs: 1000, beatMs: 35, resolveTargetHwnd: () => 42 });
+  activity.claim();
+  await activity.settle({ holdMs: 80 });
+  const before = indicator.calls.length;
+  activity[entry]({ visible: true });
+  assert.equal(activity.phase, 'acting');
+  assert.equal(activity.graceTimer, null);
+  assert.ok(activity.timer && activity.heartbeat);
+  const first = indicator.calls[before];
+  if (entry === 'observe') assert.equal(first.args.targetHwnd, 42);
+  else assert.equal(first.args.mode, 'foreground');
+  assert.equal(await activity.resume(), false, 'late turn/start must not resume twice');
+  await sleep(140);
+  assert.equal(activity.active, true);
+  assert.equal(indicator.calls.filter(c => c.cmd === 'show').length, 1);
+  assert(!indicator.calls.some(c => c.args?.phase === 'stopped'));
+  assert(indicator.calls.slice(before + 1).some(c => c.cmd === 'beat'));
+  await activity.end();
+  console.log(`✅ ${entry} 独立取消旧收尾并恢复心跳，不重复显示`);
 }
 
 console.log('\n🎉 test:lease 全部通过');

@@ -137,7 +137,7 @@ try {
   assert.equal(notes.save('WeChat.exe', 'Ctrl+F 定位搜索框最稳').ok, true);
   assert.equal(notes.save('WeChat', 'Ctrl+F 定位搜索框最稳').count, 1, 'duplicate note was not deduped');
   assert.equal(notes.save('WeChat', '发送前检查当前聊天标题').count, 2);
-  assert(notes.promptSummary().includes('Ctrl+F'), 'notes promptSummary missing saved note');
+  assert(notes.promptSummary(3, {activeApp:'WeChat'}).includes('Ctrl+F'), 'notes promptSummary missing saved note');
   assert.equal(notes.remove('WeChat', 1).count, 1);
 
   const recipes = new RecipeLibrary(workDir, { maxKeep: 5 });
@@ -152,7 +152,7 @@ try {
   const fetched = recipes.get('搜索联系人', { query: 'DeepSeek' });
   assert.equal(fetched.ok, true);
   assert(fetched.renderedCode.includes('typeText("DeepSeek")'), `template substitution failed: ${fetched.renderedCode}`);
-  assert(recipes.promptSummary().includes('搜索联系人'), 'recipes promptSummary missing saved recipe');
+  assert(recipes.promptSummary(3, {activeApp:'WeChat'}).includes('搜索联系人'), 'recipes promptSummary missing saved recipe');
   const exported = recipes.exportAll();
   assert.equal(exported.format, 'yuping-recipes-v1');
   assert.equal(exported.recipes.length, 1);
@@ -189,6 +189,7 @@ try {
   store.running = true;
   let grants = [{ id: 'a'.repeat(64), name: 'Notepad', decision: 'always_allow' }];
   const dash = new Dashboard({
+    token: 'fixture-only-machine-diagnostic-token',
     host: '127.0.0.1',
     port: 0,
     store,
@@ -217,7 +218,7 @@ try {
   });
   const baseUrl = await dash.listen();
   try {
-    const s1 = await (await fetch(`${baseUrl}/api/summary`)).json();
+    const s1 = await (await fetch(`${baseUrl}/api/summary`, { headers: { 'x-dsh-cua-token': dash.token } })).json();
     assert.equal(s1.appGrants.length, 1);
     assert.equal(s1.notesCount, 1);
     assert.equal(s1.recipesCount, 1);
@@ -225,7 +226,7 @@ try {
     const writeHeaders = {
       'content-type': 'application/json',
       'x-dsh-cua': '1',
-      'x-dsh-cua-token': s1.apiToken,
+      'x-dsh-cua-token': dash.token,
     };
 
     const rev = await fetch(`${baseUrl}/api/action`, {
@@ -254,7 +255,7 @@ try {
     assert.equal(impRecRes.ok, true);
     assert.equal(impRecRes.imported, 1);
 
-    const s2 = await (await fetch(`${baseUrl}/api/summary`)).json();
+    const s2 = await (await fetch(`${baseUrl}/api/summary`, { headers: { 'x-dsh-cua-token': dash.token } })).json();
     assert.equal(s2.appGrants.length, 0, 'revoke_grant did not clear appGrants');
     assert.equal(s2.winAnim, false, 'anim toggle did not persist in store');
     console.log('✅ 6. Dashboard 回环服务（授权撤销 + 动效开关 + 配方在线编辑/批量导入）验证通过');

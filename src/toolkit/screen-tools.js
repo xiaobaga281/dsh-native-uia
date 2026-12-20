@@ -75,24 +75,28 @@ export function registerScreenTools(ctx, {
   audit,
   captureDir,
   images,
-}) {
+}, register = (tool) => ctx.tools.register(tool)) {
   const disposers = [];
 
   // 5. computer_screen (visible desktop / multi-monitor PNG + optional OCR coordinates)
-  disposers.push(ctx.tools.register(defineTool({
+  disposers.push(register(defineTool({
     name: 'computer_screen',
-    description: 'Capture the currently visible desktop as a PNG: every monitor when monitor="all" (virtual-screen union, negative origins supported), or one primary/numbered monitor. WARNING: this is the desktop composite, not a per-application window capture — it includes whatever windows are layered on top, so other apps and sensitive content may appear; only call it when the user is aware the whole visible desktop is captured. Prefer computer_parse/computer_annotate for a specific authorized app window. Optionally runs local WinRT OCR and returns each text line as #n "text" px=(x,y) rel=(rx,ry), where px is a virtual-screen global pixel coordinate and rel is 0..999 of the captured image. Disabled when DSH_NATIVE_UIA_SCREEN_CAPTURE=0.',
+    description: 'Visible desktop composite may include other apps or sensitive content. Capture only with the user aware; prefer per-window OCR. Output px is virtual-screen global.',
     parameters: {
-      monitor: { ...STR, description: '"all" (default; union of all displays), "primary", or a 1-based monitor index ("1", "2", ...)' },
-      maxDim: { ...INT, description: 'Longest output edge in pixels (default 2560, range 256..7680); never upscales' },
-      upscale: { ...INT, description: 'Optional OCR upscale override 1..3. Default is adaptive: 1 when the OCR image long edge (min(maxDim, output edge)) exceeds 1600, else 2 — big desktop PNGs gain nothing from 2x.' },
-      ocr: { type: 'boolean', description: 'Run local WinRT OCR on the saved PNG (default true)' },
-      query: { ...STR, description: 'Optional case-insensitive text filter to return only matching OCR lines' },
-      lang: { ...STR, description: 'OCR language tag (default auto; also accepts zh-Hans-CN, en-US)' },
-      region: { ...STR, description: 'Optional region "x,y,w,h" in captured-image pixels (or "rel:x,y,w,h" 0..999) used to filter OCR lines' },
+      monitor: { ...STR, description: 'all (default), primary, or 1-based display index.' },
+      maxDim: { ...INT, description: 'Longest output edge, 256..7680 (default 2560).' },
+      upscale: { ...INT, description: 'OCR scale 1..3 (default adaptive).' },
+      ocr: { type: 'boolean', description: 'Return local OCR (default true).' },
+      query: { ...STR, description: 'Case-insensitive text filter.' },
+      lang: { ...STR, description: 'OCR language (default auto).' },
+      region: { ...STR, description: 'Captured-image x,y,w,h in px or rel:x,y,w,h (0..999).' },
+      detail: { type: 'string', enum: ['minimal', 'compact', 'full'] },
+      maxLines: { ...INT, description: 'Maximum OCR lines.' },
+      includeImage: { type: 'boolean', description: 'Attach image (default false).' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     projectContent: images.project,
+    finalizeContent: images.finalize,
     timeoutMs: 40000,
     async execute(args, execution) {
       if (String(process.env.DSH_NATIVE_UIA_SCREEN_CAPTURE ?? '').trim() === '0') {
@@ -160,11 +164,12 @@ export function registerScreenTools(ctx, {
       } else if (!ocr) {
         lines.push(`OCR：失败（${ocrError || '未知错误'}）；PNG 已保存，可调用 read_image 查看。`);
       } else {
-        const hits = formatScreenRows(ocr.lines, shot, { limit: 200, textMax: 100, query, region });
+        const limit = args.detail === 'minimal' ? 0 : boundedInt(args.maxLines, args.detail === 'full' ? 200 : 25, 1, 300);
+        const hits = formatScreenRows(ocr.lines, shot, { limit, textMax: 100, query, region });
         const matchedInfo = query
           ? `筛选 "${query}" 命中 ${hits.matchedCount}/${ocr.lines.length} 行`
           : `识别 ${ocr.lines.length} 行${region ? `，区域内 ${hits.regionCount} 行` : ''}`;
-        const trimmed = hits.matchedCount > 200 ? '（仅展示前 200 行）' : '';
+        const trimmed = hits.matchedCount > limit ? `（展示 ${hits.rows.length}/${hits.matchedCount} 行；可按 query 或增加 maxLines）` : '';
         const regionInfo = region
           ? `，区域=${region.relative ? 'rel:' : ''}(${region.x},${region.y},${region.w}x${region.h})`
           : '';
@@ -172,7 +177,7 @@ export function registerScreenTools(ctx, {
           ? `自适应，OCR 图长边 ${ocrLongEdge} ${ocrLongEdge > OCR_UPSCALE_SPLIT_LONG_EDGE ? '>' : '≤'} ${OCR_UPSCALE_SPLIT_LONG_EDGE}`
           : '手动指定';
         lines.push(`OCR：${matchedInfo}${regionInfo}${trimmed}：`);
-        lines.push(hits.rows.join('\n') || '（未识别到文字）');
+        lines.push(hits.rows.join('\n') || (hits.matchedCount ? '（省略行文本）' : '（未识别到文字）'));
         lines.push(`OCR 参数：upscale=${upscale}（${scaleNote}），OCR 耗时 ${Math.round(Number(ocr.ms ?? 0))}ms。`);
       }
       lines.push('提示：px=(x,y) 是虚拟屏幕全局像素坐标（含所有显示器与负坐标原点）；rel=(rx,ry) 是本次抓取图像的 0..999 千分比坐标。可用 read_image 查看该 PNG；按 px 点击时请确认与当前目标窗口/屏幕坐标一致，若需某应用窗口内的精确控件请改用 computer_parse / computer_annotate。');
@@ -201,11 +206,17 @@ export function registerScreenTools(ctx, {
       });
       // Full-desktop capture: when the current model accepts images, append the PNG so the model
       // sees it in this same tool result (no extra read_image round-trip). Text stays untouched.
-      const attached = await images.attachFile(execution, savedPath, {
+      // User activated the desktop-wide capability, not an application HWND grant.
+      // The scoped tool wrapper verifies the activation again before final delivery.
+      const stillRunning=()=>!execution?.signal?.aborted;
+      images?.protect?.(execution,stillRunning);
+      const attached = args.includeImage === true && !region && await images.attachFile(execution, savedPath, {
+        canPublish:stillRunning,
         width: imageWidth,
         height: imageHeight,
         name: `screen-${shot.monitor ?? monitor}.png`,
       });
+      if (args.includeImage === true && region) lines.push('区域模式不附整屏图。');
       if (attached) lines.push('（本次结果已附整屏图像，可直接查看。）');
       return lines.join('\n');
     },

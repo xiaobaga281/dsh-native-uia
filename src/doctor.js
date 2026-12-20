@@ -1,6 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { hostRangeCoversTestedHosts, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { resolveAnimatorExe } from './pointers/border-relay.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -9,7 +10,7 @@ const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url),
  * Lightweight local self-check. It deliberately does not launch native helpers or request
  * permissions; a doctor must be safe to run when the desktop machinery is already broken.
  */
-export async function buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx } = {}) {
+export async function buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx, kernelLifecycle } = {}) {
   optional = typeof optional === 'function' ? optional : () => undefined;
   const checks = [];
   const add = (name, ok, detail = '', optionalCheck = false) => checks.push({
@@ -17,12 +18,9 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   });
   add('Windows 平台', process.platform === 'win32', `${process.platform}/${process.arch}`);
   add('Node 版本', true, process.version);
-  // 宿主内核为 rc.3；增益层在缺少原生审批超时的宿主（rc.2）上自动补偿。engines.dsh 放开到
-  // <0.4.0（DSH 按 includePrerelease 匹配，也含 0.4.0 预发布）；自检确认声明范围仍覆盖已验证
-  // 的 rc.2 / rc.3 两条线。
   const declared = String(pkg.engines?.dsh ?? '').trim();
   const enginesOk = hostRangeCoversTestedHosts(declared);
-  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（覆盖 rc.2/rc.3；rc.2 自动补偿，rc.3 及后续按能力探测）`);
+  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（覆盖 rc.2～rc.4；rc.2 自动补偿，rc.3/rc.4 及后续按能力探测）`);
   const hostVersion = detectHostVersion(ctx);
   const uq = optional('userQuestions');
   const uqNative = hasNativeQuestionTimeout(uq);
@@ -38,6 +36,7 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
     ['WGC 采集助手', 'worker/bin/wgc.exe'],
     ['WinRT OCR 助手', 'worker/bin/ocr.exe'],
     ['独立弹窗助手', 'worker/bin/popup.exe'],
+    ['多路虚拟鼠标助手', 'worker/bin/pointerhost.exe'],
     ['桌面指示层脚本', 'worker/indicator-server.ps1'],
     ['Windows CUA helper', 'kernel/cua-windows/native/bin/win-x64/dsh-cua-windows.exe'],
   ];
@@ -79,6 +78,11 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
     'cuaInputPreference（缺失会静默关闭审批超时并禁止系统键鼠）', true);
   add('实时预览可用', prefs?.gpuCastAvailable?.() === true, 'app-cast（可选）', true);
   add('窗口动效可用', prefs?.winAnimAvailable?.() === true, 'cua-animations（可选）', true);
+  add('官方边框动画助手', Boolean(resolveAnimatorExe()), 'dsh-cua-animator.exe（可选）', true);
+  if (kernelLifecycle && typeof kernelLifecycle.snapshot === 'function') {
+    const snap = kernelLifecycle.snapshot();
+    add('当前内核提供者', true, `${snap.owner} / ${snap.state}${snap.detail ? ` — ${snap.detail}` : ''}`);
+  }
   add('当前模式', true, store?.readOnly === true ? '只读观察（仅观察）' : '完整操控（受守卫约束）');
   add('急停状态', true, store?.killed === true ? '已中止本轮操控' : '正常');
 

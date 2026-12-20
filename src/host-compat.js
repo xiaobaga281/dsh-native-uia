@@ -17,6 +17,7 @@ import { join } from 'node:path';
 
 export const RC2_HOST = '0.3.0-rc.2';
 export const RC3_HOST = '0.3.0-rc.3';
+export const RC4_HOST = '0.3.0-rc.4';
 /** Declared in package.json engines.dsh: the tested rc lines up to (not including) 0.4.0. */
 export const SUPPORTED_HOST_RANGE = '>=0.3.0-rc.2 <0.4.0';
 
@@ -162,13 +163,39 @@ function unwrapHostService(service) {
   return service;
 }
 
-/** True only when the live host service already implements `ask({ timeoutMs })`. */
+/**
+ * True only when the live host service already implements `ask({ timeoutMs })`.
+ *
+ * Two independent probes, either is sufficient:
+ *   1. Structural: rc.3+ services also expose `askTimed` (the foreground timed wait the client
+ *      attaches to) and `holdTimeout` on the same instance. A minified or renamed `ask` cannot
+ *      hide them. Only own/prototype members count; an rc.2 service has neither.
+ *   2. Textual: the rc.3 `ask` source branches on `request.timeoutMs`. Kept as the fallback
+ *      because some test doubles and older rc.3 builds expose only `ask`.
+ * A service already wrapped by this compat layer is never "native": that would make the shim
+ * report itself as the host capability and skip installing on the next reload.
+ */
 export function hasNativeQuestionTimeout(service) {
   service = unwrapHostService(service);
   if (!service || typeof service.ask !== 'function') return false;
   if (service.ask.__yupingRc2Compat === true) return false;
+  if (hasTimedAskSurface(service)) return true;
   try {
     return /request\.timeoutMs|\.timeoutMs\s*===?\s*void 0/.test(Function.prototype.toString.call(service.ask));
+  } catch {
+    return false;
+  }
+}
+
+/** Own or prototype members that only the timed-wait generation of the service defines. */
+function hasTimedAskSurface(service) {
+  try {
+    const proto = Object.getPrototypeOf(service);
+    const own = Object.prototype.hasOwnProperty.call(service, 'askTimed')
+      || Object.prototype.hasOwnProperty.call(service, 'holdTimeout');
+    const inherited = proto !== null && proto !== Object.prototype
+      && typeof proto.askTimed === 'function' && typeof proto.holdTimeout === 'function';
+    return own || inherited;
   } catch {
     return false;
   }
@@ -236,8 +263,8 @@ export function installHostCompat({ ctx, optional, logger, errorClass: UserQuest
     ? optional
     : (name) => { try { return typeof ctx?.get === 'function' ? ctx.get(name) : undefined; } catch { return undefined; } };
 
-  // rc.3 (and any host advertising the capability) uses its native deadline.
-  if (version === RC3_HOST) {
+  // rc.3 / rc.4 (and any host advertising the capability) uses its native deadline.
+  if (version === RC3_HOST || version === RC4_HOST) {
     logger?.(`宿主 DSH ${version}：使用宿主原生 userQuestions.timeoutMs`, 'info');
     return {
       hostVersion: version,

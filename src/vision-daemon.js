@@ -1,9 +1,14 @@
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { sleepAbortable } from './vision-wait.js';
 import { LineDaemon, POWERSHELL, PopupDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIPT } from './line-daemon.js';
-import { parseOcrLines, parseScreenCaptureStdout } from './vision-format.js';
+import { allowsAutomaticOcrSecondary, detectedOcrResources, OCR_RESOURCE_SAMPLE_MS,
+  OCR_SECONDARY_IDLE_MS, OCR_SECONDARY_RETRY_MS, resolveOcrWorkerPolicy } from './ocr-pool-policy.js';
+import { formatOcrRows, parseOcrLines, parseScreenCaptureStdout, resolveRegionBounds } from './vision-format.js';
+import { sameScope } from './observation-results.js';
 
 // Composition module for the 御屏 vision stack. The transport clients live in `line-daemon.js`,
 // the pure OCR/region formatting in `vision-format.js` and the sparse-UIA fallback in
@@ -14,6 +19,27 @@ import { parseOcrLines, parseScreenCaptureStdout } from './vision-format.js';
 const BIN_DIR = fileURLToPath(new URL('../worker/bin/', import.meta.url));
 const WGC_EXE = join(BIN_DIR, 'wgc.exe');
 const OCR_EXE = join(BIN_DIR, 'ocr.exe');
+const isWindowHandle = (value) => Number.isInteger(value) && value > 0 && value <= 0xffff_ffff;
+
+/** Compute a padded crop on the encoded pixel grid, then keep the original output coordinates. */
+export function computeOcrCrop(cap, region) {
+  const { width, height, imageWidth, imageHeight } = cap ?? {};
+  if (![width, height, imageWidth, imageHeight].every(n => Number.isInteger(n) && n > 0)) return null;
+  const bounds = resolveRegionBounds(region, cap);
+  if (!bounds) return null;
+  const inside = { x1: Math.max(0, bounds.x1), y1: Math.max(0, bounds.y1),
+    x2: Math.min(width, bounds.x2), y2: Math.min(height, bounds.y2) };
+  if (inside.x2 <= inside.x1 || inside.y2 <= inside.y1) return null;
+  const sx = imageWidth / width, sy = imageHeight / height;
+  // A little surrounding text avoids changing line segmentation right at the requested edge.
+  const pad = 32;
+  const left = Math.max(0, Math.floor(inside.x1 * sx) - pad);
+  const top = Math.max(0, Math.floor(inside.y1 * sy) - pad);
+  const right = Math.min(imageWidth, Math.ceil(inside.x2 * sx) + pad);
+  const bottom = Math.min(imageHeight, Math.ceil(inside.y2 * sy) + pad);
+  if ((right - left) * (bottom - top) > imageWidth * imageHeight * 0.65) return null;
+  return [left, top, right - left, bottom - top];
+}
 
 function resolveCacheTtlMs(explicitMs) {
   // 3s default: the frame a successful wait publishes is only useful if the model's next tool
@@ -44,15 +70,38 @@ function visionFlightKey(hwnd, maxDim, lang, upscale, captureTimeoutMs, ocrTimeo
   ]);
 }
 
-/** Each single-flight caller gets its own copy so one caller cannot mutate another's result/cache. */
+function entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled = false) {
+  if (entry.upscale < upscale) return false;
+  if (entry.maxDim >= maxDim) return true;
+  if (!allowUnscaled) return false;
+  const cap = entry.cap;
+  const w = cap?.width, h = cap?.height, iw = cap?.imageWidth, ih = cap?.imageHeight;
+  return [w, h, iw, ih].every((n) => Number.isInteger(n) && n > 0)
+    && iw >= w && ih >= h
+    && Math.max(w, h) < entry.maxDim;
+}
+
+/**
+ * Copy plain objects/arrays while reusing immutable primitive/string references so multi-MB
+ * `pngBase64` strings are never byte-copied by `structuredClone`.
+ */
 function cloneVisionResult(result) {
   if (result === null || typeof result !== 'object') return result;
-  try {
-    if (typeof structuredClone === 'function') return structuredClone(result);
-  } catch {
-    // Fall through to the JSON copy for non-cloneable stub results.
-  }
-  return JSON.parse(JSON.stringify(result));
+  if (Array.isArray(result)) return result.map(cloneVisionResult);
+  const out = {};
+  for (const key of Object.keys(result)) out[key] = cloneVisionResult(result[key]);
+  return out;
+}
+
+function stripCapImage(cap) {
+  if (!cap || typeof cap !== 'object') return cap;
+  const { pngBase64: _img, shm: _shm, ...meta } = cap;
+  return cloneVisionResult(meta);
+}
+
+function isShmFallbackError(err) {
+  const s = String(err ?? '');
+  return s.includes('shm_open_failed') || s.includes('unknown mode');
 }
 
 /**
@@ -60,25 +109,66 @@ function cloneVisionResult(result) {
  * (Live window streaming is owned exclusively by `@deepseek-ai/dsh-app-cast` via GPU shared textures.)
  */
 export class VisionDaemon {
-  constructor({ idleTimeoutMs, cacheTtlMs, screenIdleTimeoutMs, screenSpawnImpl } = {}) {
+  constructor({ idleTimeoutMs, cacheTtlMs, screenIdleTimeoutMs, screenSpawnImpl, ocrWorkers, ocrConcurrency, ocrResources = detectedOcrResources, ocrWorkerFactory, metrics } = {}) {
+    this.metrics = metrics;
     this.cacheTtlMs = resolveCacheTtlMs(cacheTtlMs);
     this.sparseCache = new Map();
+    // Scope-owned frame cache: keyed by the host-issued observation binding (a Symbol), never by
+    // HWND alone. A hit additionally requires sameScope() against the stored scope, so another
+    // agent/consent/provider generation can never borrow a frame across grants.
+    this.scopedFrames = new Map();
+    this.scopedInflight = new Map();
     this.inflight = new Map();
+    this.frameVersions = new Map();
+    this.globalFrameVersion = 0;
+    this.mutationVersion = 0;
     this.disposed = false;
     // The one-shot screen path shares the injected spawner so tests can exercise both paths
     // without starting a real PowerShell.
     this.screenSpawnImpl = typeof screenSpawnImpl === 'function' ? screenSpawnImpl : spawn;
+    this.freshCaptureLeases = new Set();
     this.wgc = new LineDaemon(WGC_EXE, ['--daemon'], 'wgc', (p) => {
       // The optional 5th field is the hash of the frame the caller already holds. A helper that
       // understands it answers `{unchanged:true,hash}` without encoding a PNG when the pixels
       // match; an older helper ignores the extra field and returns a full capture as before.
-      const base = `CAP|${p.hwnd}|${p.maxDim}|${p.timeoutMs}`;
+      if (p.dropLease) return 'CAPV2DROP|' + p.dropLease;
+      if (p.releaseShm) return 'SHMREL|' + p.releaseShm;
+      if (p.lease) {
+        const fields = [p.tryCapture ? 'CAPV2TRY' : 'CAPV2', p.hwnd, p.maxDim, p.timeoutMs, p.mode, p.lease.id, p.pathBase64,
+          p.lease.sessionGeneration ?? '', p.lease.sequence ?? '', p.expectedHash ?? ''];
+        if (p.tryCapture) fields.push(p.attemptId, p.resumeGeneration ?? '');
+        return fields.join('|');
+      }
+      const cmd = p.preferRaw ? 'CAPRAW' : 'CAP';
+      const base = `${cmd}|${p.hwnd}|${p.maxDim}|${p.timeoutMs}`;
       return p.expectedHash ? `${base}|${p.expectedHash}` : base;
     }, { idleTimeoutMs });
-    this.ocr = new LineDaemon(OCR_EXE, ['--daemon'], 'ocr', (p) => {
+    this.ocrPolicy = resolveOcrWorkerPolicy({ ocrWorkers, ocrConcurrency, envWorkers: process.env.DSH_NATIVE_UIA_OCR_WORKERS });
+    this.ocrWorkerLimit = this.ocrPolicy.mode === 1 ? 1 : 2;
+    this.ocrReadResources = ocrResources;
+    this.ocrResourceCheckUntil = 0;
+    this.ocrAutoAllowsTwo = false;
+    this.ocrSecondaryBlockedUntil = 0;
+    this.ocrQueue = [];
+    this.ocrQueueBytes = 0;
+    this.ocrBusy = new Map();
+    this.makeOcrWorker = ocrWorkerFactory ?? ((name) => new LineDaemon(OCR_EXE, ['--daemon'], name, (p) => {
+      if (p.shm) {
+        const s = p.shm;
+        const tail = `${s.name}|${s.width}|${s.height}|${s.stride}|${s.bytes}`;
+        return p.roi
+          ? `SHMR|${p.lang}|${p.upscale}|${p.roi.join(',')}|${tail}`
+          : `SHM|${p.lang}|${p.upscale}|${tail}`;
+      }
+      if (p.roiHashMode) return `B64RH|${p.lang}|${p.upscale}|${p.roi.join(',')}|${p.expectedRoiHash ?? ''}|${p.base64}`;
+      if (p.roi) return `B64R|${p.lang}|${p.upscale}|${p.roi.join(',')}|${p.base64}`;
       if (p.somOut) return `SOM|${p.lang}|${p.upscale}|${p.somOut}|${p.base64}`;
       return `${p.base64 ? 'B64' : 'FILE'}|${p.lang}|${p.upscale}|${p.base64 ?? p.path}`;
-    }, { idleTimeoutMs });
+    }, { idleTimeoutMs: name === 'ocr-secondary' && this.ocrPolicy.mode === 'auto' &&
+      idleTimeoutMs === undefined && process.env.DSH_NATIVE_UIA_VISION_IDLE_MS === undefined
+      ? OCR_SECONDARY_IDLE_MS : idleTimeoutMs }));
+    this.ocr = this.makeOcrWorker('ocr');
+    this.ocrSecondary = null;
     // Lazily started (first `screenCapture`), never at plugin activation: full-desktop capture
     // is rare, so no PowerShell may be spawned just because the plugin loaded.
     this.screen = new ScreenDaemon({ spawnImpl: screenSpawnImpl, idleTimeoutMs: screenIdleTimeoutMs });
@@ -91,34 +181,68 @@ export class VisionDaemon {
    * One `computer_popup` helper request through the resident daemon, with a one-shot fallback.
    *
    * The resident helper answers in ~1-3 ms instead of ~30-40 ms of cold start per call. If it
-   * cannot start (missing binary, blocked spawn) or crashes before answering, the same request is
- * replayed once through the one-shot fallback path so behaviour never regresses; a caller-side
-   * timeout is *not* retried, because replaying a click would be a second click.
+   * cannot start (missing binary, blocked spawn) observations can use the one-shot fallback.
+   * A click whose dispatch is uncertain is never replayed; read fresh state before deciding
+   * whether another click is needed.
    */
-  async popupCall(payload, { timeoutMs = 8000, oneShot } = {}) {
-    if (process.platform !== 'win32') return { ok: false, error: 'popup helpers require Windows' };
+  async popupCall(payload, { timeoutMs = 8000, oneShot, beforeSend } = {}) {
+    if (process.platform !== 'win32') return { ok: false, phase: 'not-dispatched', error: 'popup helpers require Windows' };
+    if (this.disposed) return { ok: false, phase: 'not-dispatched', error: 'popup helper disposed' };
+    const isWrite = payload?.cmd === 'click';
+    const assertSend = () => {
+      try { beforeSend?.(); }
+      catch (error) {
+        throw Object.assign(new Error(error?.message ?? 'Popup input stopped before dispatch'), {
+          code: error?.code ?? 'NOT_DISPATCHED', beforeDispatch: true,
+        });
+      }
+    };
+    const unknownOutcome = () => ({ ok: false, phase: 'unknown', code: 'OUTCOME_UNKNOWN', error: '助手未确认点击结果；请重新观察，不要自动重试。' });
     const budget = Math.max(500, Math.round(Number(timeoutMs) || 8000));
     if (!this.disposed && this.popup.available && this.popup.stats.readyFailures < 2) {
       try {
-        const answer = await this.popup.call(payload, budget);
-        if (answer && typeof answer === 'object') return answer;
+        const answer = await this.popup.call(payload, budget, { beforeSend: assertSend });
+        if (answer && typeof answer.ok === 'boolean') return isWrite ? { ...answer, phase: 'terminal' } : answer;
+        if (isWrite) return unknownOutcome();
       } catch (error) {
+        if (error?.beforeDispatch) return { ok: false, code: error.code, error: error.message, beforeDispatch: true };
         if (error?.code === 'LINE_TIMEOUT') {
-          return { ok: false, error: `popup helper timed out after ${budget}ms`, code: 'TIMEOUT' };
+          return { ok: false, phase: error.notSent === true ? 'not-dispatched' : 'unknown',
+            error: `popup helper timed out after ${budget}ms`, code: 'TIMEOUT' };
         }
-        // Start failure / crash / dispose before answering: fall through to one-shot.
+        if (isWrite && error?.notSent !== true) return unknownOutcome();
+        if (isWrite && ['LINE_WRITE_FAILED', 'LINE_RETIRED'].includes(error?.code) && error.notSent === true) {
+          return { ok: false, phase: 'not-dispatched', code: error.code, error: error.message };
+        }
+        // Reads and requests known not to have entered the transport may fall back.
       }
     }
-    if (typeof oneShot !== 'function') return { ok: false, error: 'popup helper unavailable' };
+    if (this.disposed || typeof oneShot !== 'function') return { ok: false, phase: 'not-dispatched', error: 'popup helper unavailable' };
+    try { assertSend(); }
+    catch (error) { return { ok: false, code: error.code, error: error.message, beforeDispatch: true }; }
     return oneShot(payload);
   }
 
+  frameVersion(hwnd) {
+    return this.globalFrameVersion + ':' + (this.frameVersions.get(Number(hwnd)) ?? 0);
+  }
+
   invalidateCache(hwnd) {
+    this.mutationVersion += 1;
     const h = Number(hwnd);
-    if (Number.isFinite(h) && h > 0) {
+    if (Number.isFinite(h) && h > 0 && (this.frameVersions.has(h) || this.frameVersions.size < 128)) {
+      this.frameVersions.set(h, this.mutationVersion);
       this.sparseCache.delete(h);
+      for (const [binding, entry] of this.scopedFrames) if (entry.hwnd === h) this.scopedFrames.delete(binding);
+      for (const [binding, entry] of this.scopedInflight) if (entry.hwnd === h) this.scopedInflight.delete(binding);
     } else {
+      // On overflow advance the global epoch before forgetting per-window revisions: an old
+      // flight may still exist and must never match a reused initial version.
+      this.globalFrameVersion = this.mutationVersion;
+      this.frameVersions.clear();
       this.sparseCache.clear();
+      this.scopedFrames.clear();
+      this.scopedInflight.clear();
     }
   }
 
@@ -129,12 +253,14 @@ export class VisionDaemon {
    * method instead of writing `sparseCache` directly, so the cache's shape and bounds stay
    * owned here.
    */
-  seedCache(hwnd, { lang, cap, ocr, maxDim = 1440, upscale = 2 } = {}) {
+  seedCache(hwnd, { lang, cap, ocr, maxDim = 1440, upscale = 2, version, replace = false } = {}) {
     const h = Number(hwnd);
     if (!Number.isFinite(h) || h <= 0) return false;
     if (!cap || cap.ok === false) return false;
     if (!ocr || ocr.ok === false || !Array.isArray(ocr.lines) || ocr.lines.length === 0) return false;
-    if (!(this.cacheTtlMs > 0)) return false;
+    if (this.disposed || !(this.cacheTtlMs > 0)) return false;
+    if (version !== undefined && version !== this.frameVersion(h)) return false;
+    if (replace) this.invalidateCache(h);
     const entry = {
       at: Date.now(),
       lang: String(lang || 'auto').trim() || 'auto',
@@ -152,12 +278,84 @@ export class VisionDaemon {
     return true;
   }
 
+  /**
+   * Scope-owned frame lookup. Only the exact live grant that seeded the entry may hit: the key
+   * is the host-issued binding Symbol, and sameScope() also re-checks agent/provider/app/handle/
+   * window/frame-version/signal identity. A stale grant or another session therefore misses
+   * (never falls back to the HWND-only sparseCache).
+   */
+  scopedFrame(scope, hwnd, { lang = 'auto', maxDim = 1440, upscale = 2, allowUnscaled = false } = {}) {
+    const h = Number(hwnd);
+    if (!scope?.binding || this.disposed || !(this.cacheTtlMs > 0)) return null;
+    const entry = this.scopedFrames.get(scope.binding);
+    if (!entry || entry.hwnd !== h) return null;
+    if (!sameScope(scope, entry.scope)) return null;
+    const effectiveLang = String(lang || 'auto').trim() || 'auto';
+    if (entry.lang !== effectiveLang || !entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled)) return null;
+    const ageMs = Date.now() - entry.at;
+    if (!(ageMs >= 0) || ageMs > this.cacheTtlMs) return null;
+    return { ok: true, cap: cloneVisionResult(entry.cap), ocr: cloneVisionResult(entry.ocr), cached: true, ageMs, totalMs: 0 };
+  }
+
+  /**
+   * Expired scoped frame that may still be verified by its native pixel hash (revalidate).
+   * Only a sameScope()-matching grant can obtain it, and only the caller's own captureWindow
+   * expectedHash check decides whether the OCR is still valid.
+   */
+  scopedStaleFrame(scope, hwnd, { lang = 'auto', maxDim = 1440, upscale = 2, allowUnscaled = false } = {}) {
+    const h = Number(hwnd);
+    if (!scope?.binding || this.disposed || !(this.cacheTtlMs > 0)) return null;
+    const entry = this.scopedFrames.get(scope.binding);
+    if (!entry || entry.hwnd !== h) return null;
+    if (!sameScope(scope, entry.scope)) return null;
+    const effectiveLang = String(lang || 'auto').trim() || 'auto';
+    if (entry.lang !== effectiveLang || !entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled)) return null;
+    if (typeof entry.cap?.hash !== 'string' || entry.cap.hash === '') return null;
+    const ageMs = Date.now() - entry.at;
+    if (ageMs <= this.cacheTtlMs) return null; // still fresh → scopedFrame handles it
+    return { cap: cloneVisionResult(entry.cap), ocr: cloneVisionResult(entry.ocr), ageMs };
+  }
+
+  /** Refresh a scoped entry after its native pixel hash proved the frame is unchanged. */
+  refreshScopedFrame(scope, hwnd) {
+    const entry = scope?.binding ? this.scopedFrames.get(scope.binding) : null;
+    if (!entry || entry.hwnd !== Number(hwnd) || !sameScope(scope, entry.scope)) return false;
+    entry.at = Date.now();
+    return true;
+  }
+
+  /**
+   * Publish a just-observed frame for its own grant only. Stored under scope.binding; the entry
+   * is dropped by invalidateCache(hwnd)/dispose like the shared cache, and never becomes visible
+   * to a different agent, consent or provider generation.
+   */
+  seedScopedFrame(scope, hwnd, { lang = 'auto', cap, ocr, maxDim = 1440, upscale = 2, keepImage = true } = {}) {
+    const h = Number(hwnd);
+    if (!scope?.binding || this.disposed || !(this.cacheTtlMs > 0)) return false;
+    if (!cap || cap.ok === false || !ocr || ocr.ok === false || !Array.isArray(ocr.lines) || ocr.lines.length === 0) return false;
+    if (scope.version !== this.frameVersion(h)) return false;
+    if (this.scopedFrames.size >= 64 && !this.scopedFrames.has(scope.binding)) {
+      const oldest = this.scopedFrames.keys().next().value;
+      if (oldest !== undefined) this.scopedFrames.delete(oldest);
+    }
+    this.scopedFrames.set(scope.binding, {
+      at: Date.now(), hwnd: h, scope,
+      lang: String(lang || 'auto').trim() || 'auto', maxDim, upscale,
+      cap: keepImage ? cloneVisionResult(cap) : stripCapImage(cap), ocr: cloneVisionResult(ocr),
+    });
+    return true;
+  }
+
   status() {
     return {
       wgcAvailable: this.wgc.available,
       ocrAvailable: this.ocr.available,
       wgcRunning: this.wgc.running,
-      ocrRunning: this.ocr.running,
+      ocrRunning: this.ocr.running || Boolean(this.ocrSecondary?.running),
+      ocrWorkers: { configured: this.ocrWorkerLimit, mode: this.ocrPolicy.mode,
+        effective: this.#effectiveOcrLimit(), source: this.ocrPolicy.source,
+        running: Number(Boolean(this.ocr.running)) + Number(Boolean(this.ocrSecondary?.running)),
+        active: this.ocrBusy.size, queued: this.ocrQueue.length },
     };
   }
 
@@ -181,17 +379,45 @@ export class VisionDaemon {
     }
   }
 
-  async captureWindow(hwnd, { maxDim = 960, timeoutMs = 8000, expectedHash } = {}) {
+  releaseShm(shm) {
+    const id = String(shm?.id ?? '').trim();
+    if (!id || this.disposed || !this.wgc.running) return;
+    try {
+      void this.wgc.call({ releaseShm: id }, 1000, { existingOnly: true }).catch(() => {});
+    } catch { /* best-effort; wgc.exe also idle-reaps shm leases after 10s */ }
+  }
+
+  async captureWindow(hwnd, { maxDim = 960, timeoutMs = 8000, expectedHash, preferRaw = false, signal, beforeSend } = {}) {
     const h = Number(hwnd);
-    if (!Number.isFinite(h) || h <= 0) return { ok: false, error: 'invalid hwnd' };
+    if (!isWindowHandle(h)) return { ok: false, error: 'invalid hwnd' };
     if (this.disposed) return { ok: false, error: 'vision daemon disposed' };
     const t0 = Date.now();
     const expected = typeof expectedHash === 'string' && /^[0-9a-f]{8,}$/i.test(expectedHash) ? expectedHash : undefined;
-    const res = await this.wgc.call({ hwnd: h, maxDim, timeoutMs, expectedHash: expected }, timeoutMs);
+    const wantRaw = preferRaw === true && this.wgc.running && this.wgc.readyInfo?.capRaw === true
+      && this.ocr.running && this.ocr.readyInfo?.shm === true;
+    const verify = signal || typeof beforeSend === 'function' ? () => {
+      if (signal?.aborted) throw Object.assign(new Error('窗口读取已取消。'), {code:'CANCELLED'});
+      beforeSend?.();
+    } : undefined;
+    verify?.();
+    let res = await this.wgc.call({ hwnd: h, maxDim, timeoutMs, expectedHash: expected, ...(wantRaw ? { preferRaw: true } : {}) }, timeoutMs,
+      verify ? { beforeSend: verify } : undefined);
+    if (wantRaw && res && res.ok === false && res.code === 'shm_full') {
+      verify?.();
+      res = await this.wgc.call({ hwnd: h, maxDim, timeoutMs, expectedHash: expected }, timeoutMs,
+        verify ? { beforeSend: verify } : undefined);
+    }
+    try {
+      verify?.(); // Discard late input after a send; never claim native capture was aborted.
+    } catch (error) {
+      if (res?.shm) this.releaseShm(res.shm);
+      throw error;
+    }
+
     const ms = Date.now() - t0;
     // Fast path: the helper compared the native pixel hash itself and skipped PNG encode/Base64.
     // `ms` is kept so callers can see how cheap a same-frame poll was.
-    if (res && res.ok === true && res.unchanged === true && !res.pngBase64) {
+    if (res && res.ok === true && res.unchanged === true && !res.pngBase64 && !res.shm) {
       return {
         ok: true,
         unchanged: true,
@@ -201,7 +427,15 @@ export class VisionDaemon {
         ms,
       };
     }
-    if (!res || res.ok !== true || !res.pngBase64) {
+    const validShm = res && res.ok === true && res.shm
+      && typeof res.shm.name === 'string' && /^Local\\yp_bgra_\d+_\d+_[0-9a-f]{16}$/.test(res.shm.name)
+      && typeof res.shm.id === 'string' && /^[0-9a-f]{16}$/.test(res.shm.id)
+      && Number.isInteger(res.shm.width) && res.shm.width > 0
+      && Number.isInteger(res.shm.height) && res.shm.height > 0
+      && Number.isInteger(res.shm.stride) && res.shm.stride >= res.shm.width * 4
+      && Number.isInteger(res.shm.bytes) && res.shm.bytes === 16 + res.shm.stride * res.shm.height;
+    if (!res || res.ok !== true || (!res.pngBase64 && !validShm)) {
+      if (res?.shm) this.releaseShm(res.shm);
       return { ok: false, error: res?.error ?? 'wgc capture failed', ms };
     }
     const imageWidth = Number(res.width ?? 0);
@@ -217,11 +451,195 @@ export class VisionDaemon {
       imageWidth,
       imageHeight,
       rect: res.rect ?? null,
-      pngBase64: String(res.pngBase64),
+      ...(validShm ? { shm: res.shm } : { pngBase64: String(res.pngBase64) }),
       // Native pixel hash (new helper) for the next poll's expectedHash; older helpers omit it.
       ...(typeof res.hash === 'string' && res.hash ? { hash: res.hash } : {}),
       ms,
     };
+  }
+
+  /** Strict native freshness path. Never rewrite this request to legacy CAP or use a cached frame. */
+  async captureWindowFresh(hwnd, { lease, maxDim = 960, timeoutMs = 8000, mode = 'image',
+    expectedHash, beforeSend, recheck, signal, deadlineMs } = {}) {
+    const h = Number(hwnd);
+    const fail = (code, error) => {
+      // One logical failed capture, not one counter per PENDING retry.
+      if (code === 'no_fresh_frame') this.metrics?.increment?.('wgcNoFreshFrames');
+      return { ok: false, code, error, fresh: false };
+    };
+    const hex32 = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/i.test(s);
+    const hex16 = (s) => typeof s === 'string' && /^[0-9a-f]{16}$/i.test(s);
+    const sequence = (n) => Number.isSafeInteger(n) && n > 0;
+    const prior = lease?.sessionGeneration != null || lease?.sequence != null;
+    if (this.disposed || !Number.isInteger(h) || h <= 0 || h > 0xffffffff || !hex32(lease?.id)
+      || typeof lease?.executablePath !== 'string' || !/^(?:[a-z]:[\\/]|\\\\)/i.test(lease.executablePath)
+      || lease.executablePath.length > 32767 || /[\u0000\r\n]/.test(lease.executablePath)
+      || !['hash', 'image'].includes(mode)
+      || prior && !(hex32(lease.sessionGeneration) && sequence(lease.sequence))) {
+      return fail('fresh_capture_unavailable', '缺少受支持的授权窗口采帧租约。');
+    }
+    const leaseKey = lease.id.toLowerCase();
+    if (this.freshCaptureLeases.has(leaseKey) || this.freshCaptureLeases.size >= 64) {
+      return fail('capture_in_progress', '该采帧租约已有请求在途，或同时待处理的请求达到上限。');
+    }
+    const version = this.frameVersion(h), started = performance.now();
+    const cutoff = Number.isFinite(deadlineMs) ? Math.min(deadlineMs, started + timeoutMs) : started + timeoutMs;
+    let ended = false, requestInFlight = false, pendingWire = null;
+    const deadlineError = () => Object.assign(new Error('native capture deadline'), {
+      code: requestInFlight ? 'transport_timeout' : 'no_fresh_frame',
+    });
+    const assertCurrent = () => {
+      if (ended || this.disposed || signal?.aborted || version !== this.frameVersion(h)) {
+        throw Object.assign(new Error('采帧请求失效'), { code: 'FRAME_INVALIDATED' });
+      }
+      if (performance.now() >= cutoff) throw deadlineError();
+      beforeSend?.();
+    };
+    if (!Number.isFinite(cutoff) || cutoff - started < 5) return fail('no_fresh_frame', '没有剩余的采帧时间。');
+    const priorHash = prior && hex16(expectedHash) ? expectedHash.toLowerCase() : undefined;
+    const requestLease = { id: leaseKey, ...(prior ? { sessionGeneration: lease.sessionGeneration.toLowerCase(), sequence: lease.sequence } : {}) };
+    const requestedDim = Math.max(128, Math.min(2560, Math.round(maxDim) || 960));
+    const attemptId = randomUUID().replaceAll('-', '');
+    const pathBase64 = Buffer.from(lease.executablePath, 'utf8').toString('base64');
+    const lifetime = new AbortController();
+    const userAbort = () => lifetime.abort(Object.assign(new Error('capture cancelled'), { code: 'FRAME_INVALIDATED' }));
+    const queuedStop = new Promise((_, reject) => lifetime.signal.addEventListener('abort', () => reject(lifetime.signal.reason), { once:true }));
+    // A pre-send authorization callback may synchronously abort and throw before any race
+    // attaches; intentionally observe the stop promise even on that early exit.
+    void queuedStop.catch(() => {});
+    const cutoffTimer = setTimeout(() => lifetime.abort(deadlineError()), Math.max(1, Math.ceil(cutoff - performance.now())));
+    signal?.addEventListener('abort',userAbort,{once:true});
+    // Active-only lease: no two callers can advance the same proved sequence.
+    this.freshCaptureLeases.add(leaseKey);
+    try {
+      // A native command has its own watchdog. If the caller expires first, retain the
+      // untagged FIFO slot until its reply drains; only an actually unresponsive child
+      // retires the transport and all its leases.
+      let res, resumeGeneration;
+      let tryUsed = false;
+      let pendingRetries = 0;
+      for (;;) {
+        assertCurrent();
+        if (resumeGeneration !== undefined && recheck) {
+          await Promise.race([queuedStop, Promise.resolve().then(() => { assertCurrent(); return recheck(); })]);
+          assertCurrent();
+        }
+        const remaining = Math.floor(cutoff - performance.now());
+        if (remaining <= 5) throw deadlineError();
+        // In-flight is set only on actual send; pending/idle/queued sleep doesn't imply a
+        // stalled helper. beforeSend also runs if this old operation expires while queued.
+        const request = { hwnd:h, maxDim:requestedDim, timeoutMs:remaining, mode, lease:requestLease,
+          expectedHash:priorHash, pathBase64, attemptId, resumeGeneration, tryCapture:false };
+        const queuedAt = performance.now();
+        let sentAt;
+        const wire = this.wgc.call(request, Math.max(1000, remaining), {
+          beforeSend: (readyInfo) => {
+            assertCurrent();
+            request.tryCapture = tryUsed = readyInfo?.capV2Try === true;
+            if (resumeGeneration !== undefined && !request.tryCapture)
+              throw Object.assign(new Error('pending native generation retired'),{code:'window_changed'});
+            const left = Math.floor(cutoff - performance.now());
+            const slack = Math.max(5,Math.min(25,Math.ceil(left / 8)));
+            request.timeoutMs = Math.min(30000,left - slack);
+            if (request.timeoutMs <= 0) throw deadlineError();
+            requestInFlight = true;
+            sentAt = performance.now();
+            this.metrics?.elapsed?.('wgc.queue',queuedAt);
+            const child = this.wgc.proc;
+            if (child) {
+              if (this.lastMeasuredWgcChild && this.lastMeasuredWgcChild !== child)
+                this.metrics?.increment?.('wgcRestarts');
+              this.lastMeasuredWgcChild = child;
+            }
+          },
+        });
+        const recordIpc = (failed) => {
+          if (sentAt !== undefined) this.metrics?.elapsed?.('wgc.ipc',sentAt,failed);
+        };
+        // This is a wire round trip (not frame wait, GPU copy or encode). Even when the
+        // caller expires before a reply, track the actual IPC retirement or completed reply.
+        pendingWire = wire;
+        const drained = () => {
+          if (pendingWire !== wire) return;
+          pendingWire = null;
+          if (ended) this.freshCaptureLeases.delete(leaseKey);
+        };
+        // Keep the same-lease reservation until a potentially dispatched, late reply is drained.
+        void wire.then(value => recordIpc(!(value?.ok === true || value?.code === 'fresh_pending')),
+          () => recordIpc(true)).finally(drained).catch(() => {});
+        res = await Promise.race([queuedStop, wire]);
+        if (pendingWire === wire) pendingWire = null;
+        requestInFlight = false;
+        assertCurrent();
+        if (res?.pending !== true && res?.code !== 'fresh_pending') break;
+        // A PENDING receipt only grants continuity for this lease/attempt. It cannot stand
+        // for a verified frame, an unchanged receipt, pixels, an OCR result or its sequence.
+        if (!tryUsed || res?.ok !== false || res.fresh !== false || res.pending !== true ||
+            res.code !== 'fresh_pending' || res.hwnd !== h || res.leaseId !== leaseKey ||
+            res.attemptId !== attemptId || !hex32(res.attemptGeneration) ||
+            (prior && res.attemptGeneration !== requestLease.sessionGeneration) ||
+            (resumeGeneration !== undefined && res.attemptGeneration !== resumeGeneration) ||
+            Object.keys(res).some(key => !['ok','fresh','pending','code','hwnd','leaseId','attemptId','attemptGeneration'].includes(key))) {
+          return fail('no_fresh_frame', '助手没有提供有效的待取帧回执。');
+        }
+        resumeGeneration = res.attemptGeneration;
+        // Yield outside the native FIFO with short progressive backoff so we catch the next vsync.
+        pendingRetries += 1;
+        const retryDelayMs = pendingRetries === 1 ? 8 : pendingRetries === 2 ? 12 : 16;
+        await sleepAbortable(Math.min(retryDelayMs, Math.max(1, cutoff - performance.now())), lifetime.signal);
+      }
+      if (tryUsed && res?.ok === true && (res.attemptId !== attemptId || res.method !== 'wgc' ||
+          res.sequence !== (prior ? requestLease.sequence + 1 : 1) ||
+          (resumeGeneration !== undefined && res.sessionGeneration !== resumeGeneration))) {
+        return fail('no_fresh_frame','助手没有提供与请求匹配的新帧凭据。');
+      }
+      if (res?.ok !== true) {
+        const code = res?.code === 'bad_arg' || res?.code === 'unknown_mode' ? 'fresh_capture_unavailable'
+          : typeof res?.code === 'string' ? res.code : 'no_fresh_frame';
+        return fail(code, '未能确认目标窗口的实时画面。');
+      }
+      if (res.fresh !== true || res.hwnd !== h || res.leaseId !== requestLease.id.toLowerCase()
+        || res.hashScheme !== 'wgc-bgra-mix64-v1' || !hex16(res.hash)
+        || !hex32(res.sessionGeneration) || !sequence(res.sequence)
+        || prior && (res.sessionGeneration !== requestLease.sessionGeneration || res.sequence <= requestLease.sequence)
+        || res.unchanged === true && (!priorHash || res.hash.toLowerCase() !== priorHash
+          || res.sessionGeneration !== requestLease.sessionGeneration)) {
+        return fail('no_fresh_frame', '助手没有提供可验证的新帧回执。');
+      }
+      const { width: imageWidth, height: imageHeight, rect, pngBase64 } = res;
+      if (![rect?.w, rect?.h].every((n) => Number.isInteger(n) && n > 0)
+        || !Number.isInteger(rect.x) || !Number.isInteger(rect.y)) {
+        return fail('no_fresh_frame', '助手没有提供真实窗口几何。');
+      }
+      const receipt = { ok: true, fresh: true, hwnd: h, leaseId: res.leaseId, method: 'wgc', sessionGeneration: res.sessionGeneration,
+        sequence: res.sequence, hashScheme: res.hashScheme, hash: res.hash.toLowerCase(), width: rect.w, height: rect.h, rect,
+        ...(res.unchanged === true ? { unchanged: true } : {}), ms: Math.round(performance.now() - started) };
+      if (mode === 'hash' || res.unchanged === true) return receipt;
+      if (![imageWidth, imageHeight].every((n) => Number.isInteger(n) && n > 0 && n <= requestedDim)
+        || typeof pngBase64 !== 'string' || !pngBase64 || pngBase64.length > 64 * 1024 * 1024) {
+        return fail('no_fresh_frame', '助手没有提供完整且可校验的实时图像。');
+      }
+      return { ...receipt, imageWidth, imageHeight, pngBase64 };
+    } catch (error) {
+      const code = error?.code === 'LINE_TIMEOUT' ? (error.notSent ? 'transport_timeout' : 'worker_unresponsive')
+        : ['FRAME_INVALIDATED','transport_timeout','window_changed','worker_unresponsive'].includes(error?.code)
+          ? error.code : 'no_fresh_frame';
+      return fail(code, '采帧未完成或有效性已经改变。');
+    } finally {
+      ended = true;
+      clearTimeout(cutoffTimer);
+      signal?.removeEventListener('abort',userAbort);
+      if (!pendingWire) this.freshCaptureLeases.delete(leaseKey);
+    }
+  }
+
+  // Dropping a finished lease is best effort and never launches a helper just for cleanup.
+  async releaseFreshWindow(leaseId) {
+    if (this.disposed || !/^[0-9a-f]{32}$/i.test(String(leaseId)) || !this.wgc.running) return false;
+    try {
+      const result = await this.wgc.call({ dropLease: leaseId.toLowerCase() }, 1000, { existingOnly: true });
+      return result?.ok === true && result.dropped === true;
+    } catch { return false; }
   }
 
   /**
@@ -382,21 +800,235 @@ export class VisionDaemon {
     return { ...result, method: 'screen', ms };
   }
 
-  async ocrBase64(pngBase64, { lang = 'auto', upscale = 2, timeoutMs = 15000 } = {}) {
+  #effectiveOcrLimit(refresh = false) {
+    if (this.ocrPolicy.mode === 1) return 1;
+    const now = performance.now();
+    if (now < this.ocrSecondaryBlockedUntil) return 1;
+    if (this.ocrPolicy.mode === 2) return 2;
+    if (refresh && now >= this.ocrResourceCheckUntil) {
+      this.ocrAutoAllowsTwo = allowsAutomaticOcrSecondary(this.ocrReadResources);
+      this.ocrResourceCheckUntil = now + OCR_RESOURCE_SAMPLE_MS;
+    }
+    return this.ocrAutoAllowsTwo ? 2 : 1;
+  }
+
+  #retireOcrSecondary() {
+    const worker = this.ocrSecondary;
+    this.ocrSecondary = null;
+    this.ocrSecondaryBlockedUntil = performance.now() + OCR_SECONDARY_RETRY_MS;
+    try { worker?.stop(); } catch { /* do not interrupt the primary queue */ }
+  }
+
+  #removeOcrQueueAt(index, failed = false) {
+    const [task] = this.ocrQueue.splice(index, 1);
+    this.ocrQueueBytes -= task.size;
+    if (task.queuedAt !== undefined) this.metrics?.elapsed?.('ocr.queue', task.queuedAt, failed);
+    return task;
+  }
+
+  #drainOcr() {
+    if (this.disposed) return;
+    while (this.ocrQueue.length > 0) {
+      const next = this.ocrQueue[0];
+      let worker = !this.ocrBusy.has(this.ocr) ? this.ocr : null;
+      if (!worker && !next.fallbackUsed && this.#effectiveOcrLimit(true) === 2) {
+        try { this.ocrSecondary ??= this.makeOcrWorker('ocr-secondary'); }
+        catch (error) {
+          this.#retireOcrSecondary();
+          if (next.payload.somOut !== undefined) {
+            this.#removeOcrQueueAt(0, true).fail(error);
+            continue;
+          }
+          // The helper could not be constructed, so no read was sent. Reuse only the primary.
+          next.fallbackUsed = true;
+          return;
+        }
+        if (!this.ocrBusy.has(this.ocrSecondary)) worker = this.ocrSecondary;
+      }
+      if (!worker) return;
+      const task = this.#removeOcrQueueAt(0);
+      task.worker = worker;
+      this.ocrBusy.set(worker, task);
+      void this.#runOcr(worker, task);
+    }
+  }
+
+  async #runOcr(worker, task) {
+    const second = worker === this.ocrSecondary;
+    try {
+      // The native FIFO timeout starts after its handshake. The task-wide deadline and
+      // cancellation below cover queueing, process startup and execution together.
+      const call = Promise.resolve().then(() => {
+        task.beforeSend();
+        const response = worker.call(task.payload, Math.max(1, Math.floor(task.deadline - performance.now())),
+          { beforeSend: task.beforeSend });
+        this.metrics?.highWater?.('ocrWorkerCount', Number(Boolean(this.ocr.running)) + Number(Boolean(this.ocrSecondary?.running)));
+        return response;
+      });
+      const result = await Promise.race([call, task.cancelled]);
+      if (!task.done) {
+        task.ensureBudget();
+        task.complete(result);
+      }
+    } catch (error) {
+      if (!task.done) {
+        const startupFailure = second && error?.startupFailure === true && error.notSent === true;
+        if (startupFailure) this.#retireOcrSecondary();
+        if (startupFailure && !task.fallbackUsed && task.payload.somOut === undefined &&
+            this.ocrQueue.length < 8 && this.ocrQueueBytes + task.size <= 24 * 1024 * 1024) {
+          // Redo of a proven-undispatched observation only. Keep the exact same absolute
+          // deadline, abort hook, authorization gate, payload and promise on the primary.
+          task.fallbackUsed = true;
+          task.queuedAt = this.metrics?.now?.();
+          this.ocrQueue.unshift(task);
+          this.ocrQueueBytes += task.size;
+          this.metrics?.highWater?.('ocrQueueHighWatermark', this.ocrQueue.length);
+        } else task.fail(error);
+      }
+    } finally {
+      task.worker = null;
+      this.ocrBusy.delete(worker);
+      this.#drainOcr();
+    }
+  }
+
+  #queueOcr(payload, { timeoutMs, signal, deadlineMs, beforeSend } = {}) {
+    const lang = String(payload.lang ?? 'auto');
+    const unsafeField = (value) => value != null && (typeof value !== 'string' || /[\u0000\r\n|]/.test(value));
+    if (lang.length > 64 || !/^[a-z][a-z0-9]{0,7}(?:-[a-z0-9]{1,8})*$/i.test(lang)
+      || [payload.base64, payload.path, payload.somOut].some(unsafeField)
+      || (payload.shm && (typeof payload.shm.name !== 'string' || !/^Local\\yp_bgra_\d+_\d+_[0-9a-f]{16}$/.test(payload.shm.name)))) {
+      return Promise.reject(Object.assign(new Error('OCR 语言或输入字段格式无效。'), { code: 'OCR_INVALID_ARGUMENT' }));
+    }
+    payload = { ...payload, lang, upscale: Math.max(1, Math.min(3, Math.trunc(Number(payload.upscale) || 1))) };
+    const timeout = () => Object.assign(new Error('OCR 任务已超时或取消。'), { code: 'OCR_QUEUE_TIMEOUT' });
+    if (this.disposed) return Promise.reject(Object.assign(new Error('vision daemon disposed'), { code: 'VISION_DAEMON_DISPOSED' }));
+    const now = performance.now();
+    const duration = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 15000;
+    const deadline = Math.min(now + duration, Number.isFinite(deadlineMs) ? deadlineMs : Infinity);
+    const ensureBudget = () => {
+      if (this.disposed || signal?.aborted || performance.now() >= deadline) throw timeout();
+    };
+    if (signal?.aborted || deadline <= now) return Promise.reject(timeout());
+    return new Promise((resolve, reject) => {
+      let timer, unblock;
+      const cancelled = new Promise((settle) => { unblock = settle; });
+      const size = payload.shm
+        ? Math.min(Number(payload.shm.bytes) || 0, 4 * 1024 * 1024)
+        : 2 * (payload.base64?.length ?? 0);
+      const settle = (fn, value) => {
+        if (task.done) return;
+        task.done = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abandon);
+        fn(value);
+      };
+      const task = {
+        payload, deadline, size, ensureBudget, cancelled, queuedAt: this.metrics?.now?.(), worker: null, fallbackUsed: false, done: false,
+        beforeSend() { ensureBudget(); beforeSend?.(); },
+        complete: value => settle(resolve, value),
+        fail: error => settle(reject, error),
+        cancel: (error, stop = true) => {
+          if (task.done) return;
+          const index = this.ocrQueue.indexOf(task);
+          if (index >= 0) this.#removeOcrQueueAt(index, true);
+          task.fail(error);
+          unblock();
+          // Never reuse a FIFO with a possibly late untagged reply. Only this worker is retired.
+          if (stop && task.worker) {
+            try { task.worker.stop(error); } catch { /* local cancellation still settles */ }
+          }
+        },
+      };
+      const abandon = () => task.cancel(timeout());
+      this.ocrQueue.push(task);
+      this.ocrQueueBytes += size;
+      timer = setTimeout(abandon, Math.min(2_147_483_647, Math.max(1, deadline - now)));
+      timer.unref?.();
+      signal?.addEventListener('abort', abandon, { once: true });
+      this.#drainOcr();
+      if (!task.worker && !task.done && (this.ocrQueue.length > 8 || this.ocrQueueBytes > 24 * 1024 * 1024)) {
+        task.cancel(Object.assign(new Error('OCR 已达到排队上限，请稍后重试。'), { code: 'OCR_BUSY' }));
+      }
+      this.metrics?.highWater?.('ocrQueueHighWatermark', this.ocrQueue.length);
+    });
+  }
+
+  async ocrBase64(pngBase64, { lang = 'auto', upscale = 2, timeoutMs = 15000, signal, deadlineMs, beforeSend } = {}) {
     const t0 = Date.now();
-    const res = await this.ocr.call({ base64: String(pngBase64), lang, upscale }, timeoutMs);
+    const res = await this.#queueOcr({ base64: String(pngBase64), lang, upscale }, { timeoutMs, signal, deadlineMs, beforeSend });
     return { ...parseOcrLines(res), ms: Date.now() - t0 };
   }
 
-  async annotateBase64(pngBase64, outPath, { lang = 'auto', upscale = 2, timeoutMs = 15000 } = {}) {
+  /** Window-only OCR with optional local ROI; never publishes cropped observations as whole frames. */
+  async ocrWindowFrame(cap, { region, query, lang = 'auto', upscale = 2, timeoutMs = 15000,
+    signal, deadlineMs, beforeSend, waitLocalOnly = false, expectedRoiHash = undefined } = {}) {
+    const regionCrop = computeOcrCrop(cap, region);
+    const shm = cap?.shm ?? null;
+    const base64 = shm ? '' : String(cap?.pngBase64 ?? '');
+    const started = performance.now();
+    const deadline = Math.min(Number.isFinite(deadlineMs) ? deadlineMs : Infinity, started + timeoutMs);
+    const io = { timeoutMs, deadlineMs: deadline, signal, beforeSend };
+    if (!regionCrop) {
+      if (!shm) return this.ocrBase64(base64, { lang, upscale, ...io });
+      const res = await this.#queueOcr({ shm, lang, upscale }, io);
+      return { ...parseOcrLines(res), ms: Math.round(performance.now() - started) };
+    }
+    const useRoiHash = !shm && expectedRoiHash !== undefined && this.ocr.running && this.ocr.readyInfo?.roiHash === true;
+    const validPrevHash = typeof expectedRoiHash === 'string' && /^[0-9a-f]{16}$/.test(expectedRoiHash) ? expectedRoiHash : '';
+    const result = await this.#queueOcr(
+      shm ? { shm, lang, upscale, roi: regionCrop }
+        : useRoiHash ? { base64, lang, upscale, roi: regionCrop, roiHashMode: true, expectedRoiHash: validPrevHash }
+          : { base64, lang, upscale, roi: regionCrop },
+      io,
+    );
+    const applied = Array.isArray(result?.roi) && result.roi.length === 4 && result.roi.every((n, i) => n === regionCrop[i]);
+    const roiHash = typeof result?.roiHash === 'string' && /^[0-9a-f]{16}$/.test(result.roiHash) ? result.roiHash : undefined;
+    const roiKey = regionCrop.join(',');
+    if (result?.ok === true && applied && result.roiUnchanged === true && useRoiHash) {
+      return { ok: true, lines: [], roiApplied: true, roiUnchanged: true, roiKey, ...(roiHash ? { roiHash } : {}),
+        ms: Math.round(performance.now() - started) };
+    }
+    if (result?.ok === true && applied) {
+      const [left, top, w, h] = regionCrop;
+      const parsed = parseOcrLines(result);
+      // Do not treat words touching an artificial crop edge as complete; recover with the full
+      // frame only while this existing authorization/deadline still permits another read.
+      const clipped = parsed.lines.some(l =>
+        left > 0 && l.x <= 2 || top > 0 && l.y <= 2
+        || left + w < cap.imageWidth && l.x + l.w >= w - 2
+        || top + h < cap.imageHeight && l.y + l.h >= h - 2);
+      const translated = parsed.lines.map(l => ({ ...l, x: l.x + left, y: l.y + top, cx: l.cx + left, cy: l.cy + top }));
+      if (!clipped && formatOcrRows(translated, cap, { region, query, limit: 1 }).matchedCount > 0) {
+        return { ...parsed, lines: translated, ms: Math.round(performance.now() - started), roiApplied: true,
+          roiKey, ...(roiHash ? { roiHash } : {}) };
+      }
+      // Only positive waits opt in. A regional miss or edge-clipped line can never prove
+      // absence. Its caller obtains a fresh whole-image OCR after bounded negative polls.
+      if (waitLocalOnly) return { ...parsed, lines: [], roiApplied: true, roiInconclusive: true,
+        roiKey, ...(!clipped && roiHash ? { roiHash } : {}), ms: Math.round(performance.now() - started) };
+    } else if (result?.error && result.error !== 'unknown mode' && result.ok === false && applied) {
+      return { ...parseOcrLines(result), ms: Math.round(performance.now() - started) };
+    } else if (shm && result?.ok === false && isShmFallbackError(result.error)) {
+      return { ...parseOcrLines(result), ms: Math.round(performance.now() - started) };
+    }
+    // Older helpers do not understand B64R. No automatic retry on a thrown transport ambiguity:
+    // only a completed request with weak/no recognition evidence can take this full-image path.
+    const full = shm
+      ? parseOcrLines(await this.#queueOcr({ shm, lang, upscale }, io))
+      : await this.ocrBase64(base64, { lang, upscale, ...io });
+    return { ...full, ms: Math.round(performance.now() - started) };
+  }
+
+  async annotateBase64(pngBase64, outPath, { lang = 'auto', upscale = 2, timeoutMs = 15000, signal, beforeSend } = {}) {
     const t0 = Date.now();
-    const res = await this.ocr.call({ base64: String(pngBase64), somOut: String(outPath), lang, upscale }, timeoutMs);
+    const res = await this.#queueOcr({ base64: String(pngBase64), somOut: String(outPath), lang, upscale }, { timeoutMs, signal, beforeSend });
     return { ...parseOcrLines(res), ms: Date.now() - t0 };
   }
 
-  async ocrFile(imagePath, { lang = 'auto', upscale = 2, timeoutMs = 15000 } = {}) {
+  async ocrFile(imagePath, { lang = 'auto', upscale = 2, timeoutMs = 15000, signal, beforeSend } = {}) {
     const t0 = Date.now();
-    const res = await this.ocr.call({ path: String(imagePath), lang, upscale }, timeoutMs);
+    const res = await this.#queueOcr({ path: String(imagePath), lang, upscale }, { timeoutMs, signal, beforeSend });
     return { ...parseOcrLines(res), ms: Date.now() - t0 };
   }
 
@@ -463,12 +1095,22 @@ export class VisionDaemon {
       ocrTimeoutMs = 6000,
       useCache = false,
       revalidate = false,
+      region = null, query = '',
+      // A visibility boundary may not borrow an HWND-only entry from another grant.
+      privateRead = false, scope = null, needPng = true, signal, beforeSend,
     } = options ?? {};
+    const scopedRead = privateRead || Boolean(signal) || typeof beforeSend === 'function';
     const h = Number(hwnd);
-    if (!Number.isFinite(h) || h <= 0) return { ok: false, stage: 'capture', error: 'invalid hwnd' };
+    if (!isWindowHandle(h)) return { ok: false, stage: 'capture', error: 'invalid hwnd' };
     if (this.disposed) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+    const version = this.frameVersion(h);
+    const interrupted = () => ({
+      ok: false, stage: 'capture', code: 'FRAME_INVALIDATED',
+      error: '窗口画面在识别期间失效，请重新观察当前状态',
+    });
     const effectiveLang = String(lang || 'auto').trim() || 'auto';
-    if (useCache && this.cacheTtlMs > 0) {
+    if (signal?.aborted) return interrupted();
+    if (!scopedRead && !region && useCache && revalidate !== true && this.cacheTtlMs > 0) {
       const hit = this.sparseCache.get(h);
       if (hit
         && hit.lang === effectiveLang
@@ -487,13 +1129,40 @@ export class VisionDaemon {
         }
       }
     }
-    const key = `${visionFlightKey(h, maxDim, effectiveLang, upscale, captureTimeoutMs, ocrTimeoutMs)}${revalidate === true ? '|revalidate' : ''}`;
-    const result = await this.#joinFlight(key, async (state) => {
+    const wantPng = needPng !== false;
+    const canShareScoped = Boolean(scope?.binding) && !region
+      && typeof scope.current === 'function' && scope.current() && scope.version === version;
+    const awaitScoped = async (promise) => {
+      if (!signal) return promise;
+      let onAbort;
+      const aborted = new Promise((resolve) => {
+        onAbort = () => resolve(interrupted());
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      try { return await Promise.race([promise, aborted]); }
+      finally { signal.removeEventListener('abort', onAbort); }
+    };
+    if (canShareScoped) {
+      const existing = this.scopedInflight.get(scope.binding);
+      if (existing && existing.hwnd === h && existing.version === version
+        && existing.lang === effectiveLang && existing.maxDim >= maxDim && existing.upscale >= upscale
+        && (!wantPng || existing.needPng)
+        && sameScope(existing.scope, scope)) {
+        const shared = await awaitScoped(existing.promise);
+        if (signal?.aborted || !scope.current() || version !== this.frameVersion(h)) return interrupted();
+        return cloneVisionResult(shared);
+      }
+    }
+    const key = version + '|' + visionFlightKey(h, maxDim, effectiveLang, upscale, captureTimeoutMs, ocrTimeoutMs)
+      + (revalidate === true || revalidate === 'stale' ? '|revalidate' : '')
+      + (region || scopedRead ? '|unshared:' + randomUUID() : '');
+    const flightPromise = this.#joinFlight(key, async (state) => {
       // dispose() may run between scheduling this flight and its first microtask.
       if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+      if (version !== this.frameVersion(h)) return interrupted();
       const startedAt = Date.now();
       let cap = null;
-      if (revalidate === true) {
+      if (!scopedRead && !region && (revalidate === true || revalidate === 'stale')) {
         const hit = this.sparseCache.get(h);
         if (hit
           && hit.lang === effectiveLang
@@ -503,6 +1172,7 @@ export class VisionDaemon {
           && typeof hit.cap?.hash === 'string' && hit.cap.hash !== '') {
           cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, expectedHash: hit.cap.hash });
           if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+          if (version !== this.frameVersion(h)) return interrupted();
           if (cap.ok && cap.unchanged === true) {
             // The pixels are identical, but the window may have moved since the cached frame was
             // taken: `rect` stores that physical origin and would be stale, so omit it (px/rel
@@ -521,15 +1191,34 @@ export class VisionDaemon {
           }
         }
       }
-      if (cap === null) cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs });
+      if (cap === null) cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, preferRaw: needPng !== true, signal, beforeSend });
       // A late capture from a disposed flight must not proceed to OCR (nor publish to the cache).
-      if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+      if (state.cancelled) { if (cap?.shm) this.releaseShm(cap.shm); return { ok: false, stage: 'capture', error: 'vision daemon disposed' }; }
+      if (signal?.aborted || version !== this.frameVersion(h)) { if (cap?.shm) this.releaseShm(cap.shm); return interrupted(); }
       if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
-      const ocr = await this.ocrBase64(cap.pngBase64, { lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs });
+      let ocr;
+      try {
+        ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal, beforeSend });
+        if (cap.shm && !ocr.ok && isShmFallbackError(ocr.error) && !state.cancelled && !signal?.aborted && version === this.frameVersion(h)) {
+          this.releaseShm(cap.shm);
+          delete cap.shm;
+          cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, preferRaw: false, signal, beforeSend });
+          if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
+          if (signal?.aborted || version !== this.frameVersion(h)) return interrupted();
+          if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
+          ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal, beforeSend });
+        }
+      } finally {
+        if (cap?.shm) {
+          this.releaseShm(cap.shm);
+          delete cap.shm;
+        }
+      }
       if (state.cancelled) return { ok: false, stage: 'ocr', error: 'vision daemon disposed' };
+      if (signal?.aborted || version !== this.frameVersion(h)) return interrupted();
       if (!ocr.ok) return { ok: false, stage: 'ocr', error: ocr.error, cap, ocr };
       const totalMs = Date.now() - startedAt;
-      if (!state.cancelled && this.cacheTtlMs > 0) {
+      if (!state.cancelled && !scopedRead && !region && this.cacheTtlMs > 0) {
         if (this.sparseCache.size >= 16) {
           const oldest = this.sparseCache.keys().next().value;
           if (oldest !== undefined) this.sparseCache.delete(oldest);
@@ -538,19 +1227,29 @@ export class VisionDaemon {
       }
       return { ok: true, cap, ocr, cached: false, ageMs: 0, totalMs };
     });
-    return cloneVisionResult(result);
+    if (canShareScoped && !signal) {
+      this.scopedInflight.set(scope.binding, { scope, hwnd: h, version, lang: effectiveLang, maxDim, upscale, needPng: wantPng, promise: flightPromise });
+      void flightPromise.finally(() => {
+        if (this.scopedInflight.get(scope.binding)?.promise === flightPromise) this.scopedInflight.delete(scope.binding);
+      }).catch(() => {});
+    }
+    const result = canShareScoped ? await awaitScoped(flightPromise) : await flightPromise;
+    return !signal?.aborted && version === this.frameVersion(h) && (!canShareScoped || scope.current())
+      ? cloneVisionResult(result) : interrupted();
   }
 
   dispose() {
     this.disposed = true;
-    this.sparseCache.clear();
+    this.invalidateCache();
     const flights = [...this.inflight.values()];
     this.inflight.clear();
     const error = new Error('vision daemon disposed');
     error.code = 'VISION_DAEMON_DISPOSED';
     for (const flight of flights) flight.cancel(error);
+    for (const task of [...this.ocrQueue, ...this.ocrBusy.values()]) task.cancel(error, false);
     this.wgc.stop();
     this.ocr.stop();
+    this.ocrSecondary?.stop();
     // Sends QUIT and kills the generation: no powershell.exe may survive the plugin.
     this.screen.stop();
     // Same for the popup helper: QUIT, then kill.

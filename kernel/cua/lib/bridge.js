@@ -1,5 +1,7 @@
 import { Buffer } from "node:buffer";
 import { z } from "../../zod/index.js";
+import { CUA_EFFECT_STATUSES } from "../../../src/cua-action-outcome.js";
+import { CUA_NEXT_VALUES } from "../../../src/dispatch-classification.js";
 //#region lib/types/protocol.js
 /** JSON validation shared by model tool admission and the native object facade. */
 const windowId = z.string().min(1);
@@ -110,7 +112,7 @@ function requestSchema(input) {
 		operation("getCapabilities", {}),
 		operation("listApps", {}),
 		operation("findApps", { query: z.string().nullable() }),
-		operation("getApp", { selector: z.string().min(1) }),
+		operation("getApp", { selector: z.string().min(1), runningOnly: z.boolean().optional() }),
 		operation("launchApp", app),
 		operation("activate", app),
 		operation("show", {
@@ -247,6 +249,10 @@ const appProcess = z.discriminatedUnion("isRunning", [z.object({
 	pid: processId.optional()
 }), z.object({ isRunning: z.literal(false) })]);
 const appIdentity = z.string().min(1).nullable();
+const discoveryMetadata = {
+	discoverySource: z.enum(["live", "catalog"]).optional(),
+	aliases: z.array(z.string()).optional()
+};
 /** Native list records before application names and identifiers are normalized. */
 const NativeAppsResult = z.array(z.intersection(z.union([appProcess, z.object({
 	isRunning: z.literal(true).default(true),
@@ -255,13 +261,15 @@ const NativeAppsResult = z.array(z.intersection(z.union([appProcess, z.object({
 	id: z.string().min(1).optional(),
 	identity: appIdentity,
 	name: z.string(),
-	bundleId: z.string().optional()
+	bundleId: z.string().optional(),
+	...discoveryMetadata
 })));
 /** Application discovery records with opaque selectors distinguishing applications sharing an id. */
 const AppsResult = z.array(z.intersection(appProcess, z.object({
 	id: z.string().min(1),
 	identity: appIdentity,
-	displayName: z.string()
+	displayName: z.string(),
+	...discoveryMetadata
 })));
 /** Current windows and their global native bounds. */
 const WindowsResult = z.array(z.object({
@@ -330,12 +338,12 @@ const CapabilitiesResult = z.object({
 	coordinateSpace: z.literal("screenshot-pixels"),
 	browser: z.literal(false)
 });
-/** Reports whether the provider successfully executed the requested operation. */
+/** Native submission and independently verified target effect are separate observations. */
 const ActionResult = z.object({
-	/** True when the provider successfully executed the operation; false when no applicable operation was found. */
 	dispatched: z.boolean(),
-	/** Sampled foreground change; omitted when the provider does not sample this action, null when a requested sample was unavailable. */
-	foregroundChanged: z.boolean().nullable().optional()
+	foregroundChanged: z.boolean().nullable().optional(),
+	effectStatus: z.enum(CUA_EFFECT_STATUSES).optional(),
+	next: z.enum(CUA_NEXT_VALUES).optional()
 });
 /** Hover reports whether the selected route moved the user's system pointer. */
 const HoverResult = ActionResult.extend({
@@ -397,12 +405,13 @@ function createCuaApi(dispatch) {
 				return {
 					id: id ?? (bundleId || (state.isRunning && state.pid !== void 0 ? String(state.pid) : name)),
 					displayName: name,
-					...state
+					...state,
+					discoverySource: "live"
 				};
 			});
 		},
 		async findApps(query) {
-			return AppsResult.parse(await call("findApps", { query }));
+			return AppsResult.parse(await call("findApps", { query })).map(record => ({ ...record, discoverySource: "catalog" }));
 		},
 		async getState() {
 			return {
@@ -410,29 +419,58 @@ function createCuaApi(dispatch) {
 				browsers: []
 			};
 		},
-		async getApp(selector) {
+		async getApp(selector, options) {
 			const request = Request.safeParse({
 				method: "getApp",
-				params: { selector }
+				params: { selector, ...options?.runningOnly === void 0 ? {} : { runningOnly:options.runningOnly } }
 			});
 			if (!request.success) throw new Error(`getApp ${requestIssueMessage(request.error.issues)}`);
 			const current = await api.getCapabilities();
-			const { appHandle } = AppResult.parse(await call("getApp", { selector }));
+			const { appHandle } = AppResult.parse(await call("getApp", request.data.params));
 			return objects.createCuaApp(appHandle, current);
 		}
 	};
 	return api;
 }
+// Poll only read operations. A timeout never repeats or upgrades an action receipt.
+async function waitForObservation(read, matches, timeoutMs) {
+	if (typeof matches!=="function" || !Number.isInteger(timeoutMs) || timeoutMs<0 || timeoutMs>10000)
+		throw new TypeError("Expected a synchronous predicate and a timeout of 0..10000 ms");
+	const until=Date.now()+timeoutMs;
+	for (let delay=60;;delay=Math.min(400,delay*2)) {
+		const value=await read();
+		const matched=matches(value);
+		if (typeof matched!=="boolean") throw new TypeError("Expected a boolean observation predicate");
+		if (matched)
+			return {matched,value};
+		const left=until-Date.now();
+		if (left<=0) return {matched:false,value};
+		await new Promise(resolve=>setTimeout(resolve,Math.min(delay,left)));
+		if (Date.now()>=until) return {matched:false,value};
+	}
+}
 function createCuaObjects(call) {
 	const observed = /* @__PURE__ */ new Map();
-	function currentSnapshot(appHandle) {
-		const current = observed.get(appHandle);
-		if (current === void 0) throw new Error("Read getAccessibilityTree (or getState) before using element ids on this surface; alternatively use computer_find/computer_parse for OCR coordinates, or click by x,y.");
-		return current.snapshotId;
+	function observation(target) {
+		return observed.get(target.appHandle)?.get(target.windowId);
 	}
-	function coordinateParams(appHandle, windowId) {
-		const current = observed.get(appHandle);
-		return current !== void 0 && (current.windowId === void 0 || current.windowId === windowId) ? { snapshotId: current.snapshotId } : {};
+	function remember(target, view) {
+		let windows = observed.get(target.appHandle);
+		if (!windows) observed.set(target.appHandle, windows = new Map());
+		windows.delete(target.windowId);
+		windows.set(target.windowId, view);
+		if (windows.size > 64) windows.delete(windows.keys().next().value);
+	}
+	function currentSnapshot(target) {
+		const view = observation(target);
+		if (!view?.snapshotId) throw new Error("Read getAccessibilityTree on this exact window before using an element ID. Use the ID from that window's latest successful read.");
+		return view.snapshotId;
+	}
+	function coordinateParams(appHandle, windowId, visualClick = false) {
+		const view = observation({ appHandle, windowId });
+		// If this facade has a screenshot for this window, the host binds coordinate input
+		// against the admitted image itself, not the unrelated UIA snapshot namespace.
+		return view?.snapshotId !== void 0 && !(visualClick && view.image) ? { snapshotId: view.snapshotId } : {};
 	}
 	function createCuaSurface(target, capabilities, paramsFor, requireAccessibility, requireKeyboard) {
 		const scopedCall = (method, params, options) => call(method, paramsFor(params), options);
@@ -441,7 +479,7 @@ function createCuaObjects(call) {
 			if (useSystemInput !== void 0 && !capabilities.systemInput) throw new Error(`${method} useSystemInput: not accepted for these arguments`);
 			return { useSystemInput };
 		}
-		const elementParams = () => ({ snapshotId: currentSnapshot(target.appHandle) });
+		const elementParams = () => ({ snapshotId: currentSnapshot(target) });
 		return {
 			surface: {
 				async show() {
@@ -449,7 +487,8 @@ function createCuaObjects(call) {
 				},
 				async getAccessibilityTree(options) {
 					requireAccessibility();
-					observed.delete(target.appHandle);
+					const token = {};
+					remember(target, token);
 					const state = StateResult.parse(await scopedCall("getState", {
 						...options?.maxElements === void 0 ? {} : { maxElements: options.maxElements },
 						...options?.maxDepth === void 0 ? {} : { maxDepth: options.maxDepth },
@@ -458,11 +497,13 @@ function createCuaObjects(call) {
 						...options?.showDiff === void 0 ? {} : { showDiff: options.showDiff }
 					}));
 					if (state.appHandle !== target.appHandle || state.windowId !== (target.windowId ?? null)) throw new Error("Native observation belongs to another application or window");
-					observed.set(target.appHandle, {
-						snapshotId: state.snapshotId,
-						windowId: target.windowId
-					});
+					if (observation(target) === token) {
+						token.snapshotId = state.snapshotId;
+					}
 					return state.tree;
+				},
+				async waitForTree(matches, {timeoutMs=1500,...options}={}) {
+					return waitForObservation(async ()=>({tree:await this.getAccessibilityTree(options)}),matches,timeoutMs);
 				},
 				async listActions(elementId) {
 					requireAccessibility();
@@ -558,6 +599,9 @@ function createCuaObjects(call) {
 			async getScreenshot() {
 				const value = await base.call("screenshot", {});
 				if (value === null || typeof value !== "object" || Array.isArray(value) || typeof value.attachmentId !== "string" || typeof value.path !== "string" || typeof value.width !== "number" || typeof value.height !== "number") throw new Error("The CUA program binding must return an Image for screenshots");
+				const target = { appHandle, windowId }, view = observation(target);
+				if (view) view.image = true;
+				else remember(target, { image: true });
 				return value;
 			},
 			async mouseMove(targetPoint, options) {
@@ -600,7 +644,7 @@ function createCuaObjects(call) {
 				}, base.systemInputOptions("click", options?.useSystemInput));
 				const [x, y] = targetPoint;
 				return base.action("click", {
-					...coordinateParams(appHandle, windowId),
+					...coordinateParams(appHandle, windowId, true),
 					x,
 					y,
 					mouseButton,
@@ -655,6 +699,9 @@ function createCuaObjects(call) {
 			},
 			async getWindows() {
 				return WindowsResult.parse(await base.call("listWindows", {}));
+			},
+			async waitForWindows(matches, {timeoutMs=2000}={}) {
+				return waitForObservation(()=>this.getWindows(),matches,timeoutMs);
 			},
 			getWindow(windowId) {
 				const result = WindowsResult.element.shape.windowId.safeParse(windowId);

@@ -1,3 +1,4 @@
+import { bindInputProvider, bindInputProgram } from "../../../src/parallel-input.js";
 import { extname, join } from "node:path";
 import { Buffer as Buffer$1 } from "node:buffer";
 import { tmpdir } from "node:os";
@@ -6,6 +7,11 @@ import Schema from "@deepseek-ai/schemastery";
 import { admitEncodedImages, longEdgeDimensions } from "@deepseek-ai/dsh-attachment";
 import { z } from "../../zod/index.js";
 import { createHash, randomUUID } from "node:crypto";
+import { createSceneFence } from "../../../src/scene-fence.js";
+import { CUA_EFFECT_STATUSES, reportCuaEffect } from "../../../src/cua-action-outcome.js";
+import { describeCuaDiscovery } from "../../../src/cua-discovery.js";
+import { CUA_NEXT_VALUES, describeDesktopNext, outputDesktopNext } from "../../../src/dispatch-classification.js";
+import { CUA_PROMPT_SECTION_NAME, withHeldInputGuidance, withSystemInputGuidance } from "./guidance.js";
 import assert from "node:assert/strict";
 import { HarnessError } from "@deepseek-ai/dsh-error";
 import { UserQuestionError } from "@deepseek-ai/dsh-user-questions";
@@ -97,6 +103,80 @@ function combineFailures(original, cleanup) {
 	if (cleanup instanceof AggregateError && cleanup.errors.includes(original)) return cleanup;
 	return new AggregateError([original, cleanup], `Native operation and cleanup failed.\nOperation: ${String(original)}\nCleanup: ${String(cleanup)}`, { cause: original });
 }
+/** Host-only evidence for one native mutation; a writable-stream callback is not an input receipt. */
+function createNativeMutationReceipt(method, params) {
+	const expectedAppHandle = method === "launchApp" ? params.appHandle : void 0;
+	let entered = false, requestAttempted = false, prepare = null, dispatchAttempted = false;
+	let terminal;
+	return {
+		enter() { entered = true; },
+		request() { requestAttempted = true; },
+		prepare(wait) {
+			// Only a matching wait:true frame guarantees a held preparation. Contradictory
+			// frames or auto-dispatch preparations cannot undo a possible input submission.
+			prepare = prepare === null || prepare === wait ? wait : false;
+		},
+		dispatch() { dispatchAttempted = true; },
+		reply(reply) {
+			if (!("result" in reply)) {
+				// NativeClient called this only for a decoded reply matching the active request.
+				// Windows ends activate with this exact refusal. It can have altered the window
+				// surface, so it is a settled rejection, not a no-dispatch or success receipt.
+				if (method === "activate" && entered && requestAttempted &&
+					typeof params.appHandle === "string" && params.appHandle.length > 0 &&
+					(prepare !== true || dispatchAttempted) && reply.error?.code === "FOREGROUND_DENIED")
+					terminal = { phase: "terminal", rejection: "foreground-denied" };
+				return;
+			}
+			const result = reply.result;
+			if (result === null || typeof result !== "object" || Array.isArray(result)) return;
+			const partial = result.partial === true;
+			const releasePosted = typeof result.releasePosted === "boolean" ? result.releasePosted : void 0;
+			if (releasePosted === false || partial && (result.dispatched !== true || releasePosted !== true)
+				|| result.dispatched === false && releasePosted === true) {
+				terminal = {
+					phase: "unknown",
+					...(result.dispatched === true || releasePosted === true ? { posted: true } : {}),
+					...(partial ? { partial: true } : {}),
+					...(releasePosted === void 0 ? {} : { releasePosted })
+				};
+			} else if (result.dispatched === true) {
+				terminal = {
+					phase: "terminal", posted: true,
+					...(partial ? { partial: true } : {}),
+					...(releasePosted === void 0 ? {} : { releasePosted })
+				};
+			} else if (result.dispatched === false) {
+				terminal = { phase: "not-dispatched" };
+			} else if (method === "launchApp" && result.appHandle === expectedAppHandle
+				&& typeof result.running === "boolean" && typeof result.name === "string" && result.name.length > 0) {
+				// The matched reply establishes a terminal launch call and observed process state,
+				// not that this request (rather than another actor) started the process.
+				terminal = { phase: "terminal" };
+			}
+		},
+		result(notCalled = false, failureCode) {
+			// A late refusal cannot erase a timeout, cancellation or transport failure.
+			if (terminal?.rejection === "foreground-denied" && failureCode !== "FOREGROUND_DENIED")
+				return { phase: "unknown" };
+			// Contradictory protocol evidence must never turn a possible dispatch into a clean refusal.
+			if (terminal?.posted === true && (!requestAttempted || prepare === true && !dispatchAttempted))
+				return { phase: "unknown" };
+			if (terminal !== void 0) return terminal;
+			if (notCalled || entered && !requestAttempted || prepare === true && !dispatchAttempted)
+				return { phase: "not-dispatched" };
+			return { phase: "unknown" };
+		}
+	};
+}
+
+/** These are positively known host-side denials only when no input was dispatched. */
+function isBlockedNativeDisposition(code) {
+	return code === "SCENE_CHANGED" || code === "SCENE_REOBSERVE" || code === "SCENE_UNCERTAIN"
+		|| code === "APP_ACCESS_REVOKED" || code === "APP_ACCESS_REQUIRED" || code === "APP_ACCESS_DENIED"
+		|| code === "WINDOW_ACCESS_REQUIRED" || code === "YUPING_GUARD_UNAVAILABLE" || code === "READ_ONLY_MODE";
+}
+
 /** One Agent owns this connection and its native handles; other Agents use independent connections. */
 var NativeClient = class {
 	reportDiagnostic;
@@ -154,18 +234,21 @@ var NativeClient = class {
 	* @param callId - Logged tool invocation ID, when this request belongs to a tool execution.
 	* @param observePrepare - Optional observer of the `prepare` frame of this request. The helper sends that frame only
 	*   to a request that passes an observer.
+	* @param assertDispatch - Last synchronous safety fence for existing nested requests.
+	* @param wire - Private evidence of the native write and matching reply.
 	* @returns The validated helper result, after failure cleanup when needed.
 	*/
-	async request(method, params, signal, callId, observePrepare) {
+	async request(method, params, signal, callId, observePrepare, assertDispatch, wire) {
+		wire?.enter();
 		while (!signal.aborted && this.active?.kind === "cleanup") await this.active.outcome;
 		if (signal.aborted) throw new NativeError("NATIVE_CANCELLED", "Operation was cancelled before dispatch");
 		if (this.disposed) {
 			await this.dispose();
 			throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles", { cause: this.failure });
 		}
-		return this.send("request", method, params, signal, callId, observePrepare);
+		return this.send("request", method, params, signal, callId, observePrepare, assertDispatch, wire);
 	}
-	async send(kind, method, params, signal, callId, observePrepare) {
+	async send(kind, method, params, signal, callId, observePrepare, assertDispatch, wire) {
 		this.throwIfFailed();
 		if (this.active) throw new NativeError("NATIVE_BUSY", "Await native operations sequentially");
 		const id = callId ?? randomUUID();
@@ -187,6 +270,8 @@ var NativeClient = class {
 			if (kind === "cleanup") this.fail(error);
 			throw error;
 		}
+		// The request may have waited for native cleanup and JSON framing. No awaited work follows.
+		assertDispatch?.();
 		const outcome = Promise.withResolvers();
 		const interrupt = (error) => {
 			if (interruption || this.active?.id !== id) return;
@@ -195,6 +280,7 @@ var NativeClient = class {
 				return;
 			}
 			interruption = error;
+			if ((this.active.assertDispatch || this.active.wire) && !this.active.dispatchSent) this.active.dispatchWithheld = true;
 			cancellationTimer = setTimeout(() => {
 				this.fail(new NativeError("NATIVE_CLEANUP", "Native operation did not acknowledge cancellation and may have taken effect. Acquire fresh application handles and inspect the desktop before repeating input", { cause: error }));
 			}, this.config.graceMs);
@@ -213,7 +299,9 @@ var NativeClient = class {
 			resolve: outcome.resolve,
 			reject: outcome.reject,
 			...kind === "request" ? { cancel: abort } : {},
-			...observePrepare ? { observePrepare } : {}
+			...observePrepare ? { observePrepare } : {},
+			...assertDispatch || wire ? { assertDispatch, interrupt } : {},
+			...wire ? { wire } : {}
 		};
 		signal.addEventListener("abort", abort, { once: true });
 		const timeoutMs = capture ? Math.min(this.config.timeoutMs, this.config.screenshotTimeoutMs) : this.config.timeoutMs;
@@ -224,6 +312,7 @@ var NativeClient = class {
 		try {
 			try {
 				try {
+					wire?.request();
 					this.handle.stdin.write(frame, (error) => {
 						if (error) this.fail(connectionFailure("NATIVE_IO", "Writing a helper request failed", error));
 					});
@@ -435,14 +524,26 @@ var NativeClient = class {
 	prepare(frame) {
 		const active = this.active;
 		if (!active?.observePrepare || frame.requestId !== active.id) throw new NativeError("NATIVE_PROTOCOL", "Helper prepare frame has no matching request");
+		active.wire?.prepare(frame.wait);
 		const observed = active.observePrepare(frame.pointer ? { pointer: frame.pointer } : {});
-		if (!frame.wait) return;
+		if (!frame.wait) {
+			if (active.assertDispatch || active.wire) active.dispatchSent = true;
+			return;
+		}
+		const abortPrepared = (error) => {
+			if (this.active !== active || active.dispatchSent || active.dispatchWithheld) return;
+			active.dispatchWithheld = true;
+			active.interrupt(error);
+		};
 		observed.then(() => {
-			if (this.active === active) this.control({
-				type: "dispatch",
-				id: active.id
-			}, "dispatch");
-		});
+			if (this.active !== active || active.dispatchSent || active.dispatchWithheld) return;
+			if (active.assertDispatch) {
+				try { active.assertDispatch(); } catch (error) { abortPrepared(error); return; }
+			}
+			if (active.assertDispatch || active.wire) active.dispatchSent = true;
+			active.wire?.dispatch();
+			this.control({ type: "dispatch", id: active.id }, "dispatch");
+		}, active.assertDispatch || active.wire ? abortPrepared : void 0);
 	}
 	receiveFrame() {
 		try {
@@ -458,6 +559,7 @@ var NativeClient = class {
 			}
 			const active = this.active;
 			if (!active || reply.id !== active.id) throw new Error("Helper reply has no matching request");
+			active.wire?.reply(reply);
 			this.active = void 0;
 			if ("error" in reply) {
 				const error = new NativeError(reply.error.code, reply.error.message);
@@ -776,10 +878,9 @@ var SystemInputControl = class {
 //#region lib/types/skill.js
 /**
  * The `computer-use` skill a native CUA provider registers: rules for acting on the user's apps, accounts and files.
- * The packaged text is the 御屏 manual, so the description covers the gain-layer `computer_*` tools as well; an agent
- * that reads only this line must still learn that those tools exist before it touches the desktop.
+ * Tool discovery is metadata-only. The full manual remains mandatory before observing or acting.
  */
-const DESCRIPTION = "MUST read and follow this entire skill before any cua tool call or any computer_* tool call, including capability queries, accessibility reads, screenshots, OCR, app/window operations, and input actions. Defines rules for minimizing disruption, handling failures, obtaining user approval, protecting privacy, and using the YuPing gain layer (computer_parse/annotate/find/wait/screen/popup/note/recipe) plus its observation-only, stop-control and risk-confirmation guards. If this skill cannot be read, stop before using these tools.";
+const DESCRIPTION = "Before any cua, cua_run_code or computer_* tool call, read and follow this entire skill. Only computer_use_capability may be called first to discover options; it grants no access or input. Follow approval, privacy, read-only, emergency-stop and high-risk confirmation rules. If the skill is unavailable, do not use these tools.";
 /**
 * Register the packaged rules as the `computer-use` runtime skill for every Agent. Among same-name skills in one
 * registry layer, a project skill replaces it, and it replaces skills from custom and user directories.
@@ -1063,54 +1164,6 @@ var CuaHeldInputs = class {
 		};
 	}
 };
-/** System-prompt section that carries the CUA operation guidance for one Agent. */
-const CUA_PROMPT_SECTION_NAME = "computer-use:dsh-cua";
-const systemInputApproval = "System keyboard or mouse input is the most disruptive option (level 1). Pass useSystemInput: true only when less disruptive actions cannot complete the task. Omitting the option or passing false uses the provider default. When approval is enabled, the first explicit system input requests permission; otherwise it executes immediately. The approval question interrupts the user; approval or refusal lasts until this session closes or DSH restarts. Approval does not change later calls: pass true on each system operation. If the user dismisses the request, ask again only if they request it. Wait for an outstanding request to finish. Subagents cannot request system input.";
-function disruptionGuidance(systemInput) {
-	return `Computer Use actions have four levels of disruption:
-
-1. **Level 1 — System input.** The action uses the system mouse or keyboard and can interrupt the user’s own input. ${systemInput ? "You can request system input." : "System input is disabled by the user in Computer Use settings, so you cannot request it."}
-2. **Level 2 — Foreground focus.** Activating the target app takes focus from the user’s current window. This does not prompt for approval.
-3. **Level 3 — Background window restore.** Restoring a minimized window changes the desktop layout without taking focus. Other windows may still cover it.
-4. **Level 4 — No interruption.** The action runs in the background without restoring a window, taking focus, or using the system mouse or keyboard.
-
-Use the least disruptive action that can complete the task. Start in the background. When a control in the current accessibility tree has the default action you need, prefer invoke(id) over click(id) or a coordinate click. invoke usually does not require activating the app. It never moves the pointer. If a minimized window must be visible, use window.show() to restore it in the background (level 3) and check its state. Use app.activate() only when the operation needs the foreground (level 2); explain the focus change first.`;
-}
-const defaultDisruptionGuidance = disruptionGuidance(false);
-`${defaultDisruptionGuidance}`;
-/** Add held-input behavior where the provider supplies native ownership and cleanup.
-* @param guidance - Provider instructions including the shared operation catalog.
-* @returns Instructions for a provider with held-input state support.
-*/
-function withHeldInputGuidance(guidance) {
-	return guidance.replace("click, drag, and pressKey are convenience operations;", `Explicit downs from sendKeyEvent and toggleMouse remain held across programs and turns until an explicit up releases them through the same target. After a successful run_code or cua_run_code, a system reminder lists any remaining keys and mouse buttons, their targets and input modes. No reminder is added when none remain. Program failure, a received cancellation, connection closure, and disposal release owned inputs together in reverse dispatch order. After a DSH stop, the next CUA operation waits for any pending cleanup. A client pause between completed MCP calls is not observable by the server, so held input can remain pressed. pressKey, typeText, click, and complete drag release their own inputs within the operation.
-
-click, drag, and pressKey are convenience operations;`);
-}
-/**
-* Describe the system-input option for a provider that declares the capability.
-* @param guidance Provider instructions including the shared operation catalog.
-* @returns The capability-specific signature and permission instructions.
-*/
-function withSystemInputGuidance(guidance) {
-	const methods = new Set([
-		"mouseMove",
-		"toggleMouse",
-		"click",
-		"drag",
-		"pressKey",
-		"sendKeyEvent"
-	]);
-	const catalog = guidance.replace(/^- ([\w.]+)\(.*$/gm, (entry, method) => {
-		if (!methods.has(method)) return entry;
-		const end = entry.indexOf(") -> ");
-		if (end < 0) throw new Error(`System input guidance is missing the result separator for ${method}`);
-		const signature = entry.slice(0, end);
-		return (signature.includes("options:") || signature.includes("options?:") ? signature.replace(" }", ", useSystemInput?: boolean }") : `${signature}, options?: { useSystemInput?: boolean }`) + entry.slice(end);
-	});
-	if (catalog.includes(defaultDisruptionGuidance)) return catalog.replace(defaultDisruptionGuidance, `${disruptionGuidance(true)}\n\n${systemInputApproval}`);
-	return `${catalog}\n\n${systemInputApproval}`;
-}
 //#endregion
 //#region lib/types/application-identity.js
 /** Permission-only application matching; native discovery identifiers remain opaque. */
@@ -1769,6 +1822,7 @@ var ApplicationAccess = class {
 			}
 			signal.throwIfAborted();
 			requireOpenClient();
+			if (this.ctx.agents.get(agent.id) !== agent || this.consentSession(agent) !== sessionId) throw new NativeError("APP_ACCESS_REVOKED", "The application session changed while awaiting consent");
 			let state = this.clients.get(client);
 			if (state === void 0) {
 				state = {
@@ -1794,7 +1848,7 @@ var ApplicationAccess = class {
 				sessionId,
 				revoked: authorized.revoked,
 				revision: authorized.revision,
-				windows: /* @__PURE__ */ new Set(),
+				windows: /* @__PURE__ */ new Map(),
 				lifetime: new AbortController()
 			});
 			this.notifyHandlesChanged();
@@ -1806,12 +1860,12 @@ var ApplicationAccess = class {
 	* @param client Helper owning the application handle.
 	* @param handle Selected application.
 	* @param signal Calling tool lifetime.
-	* @param dispatch One native operation, with revocation cancellation.
+	* @param dispatch One native operation, with revocation cancellation and an authorization recheck.
 	* @param prepare Optional interactive preparation outside the application lock. Dispatch rechecks access after it settles.
 	* @returns The native result, with no implicit retry after consent or cancellation.
 	*/
 	async run(client, handle, signal, dispatch, prepare) {
-		const { agent, selected, lifetime, requireAccess } = this.authorizedHandle(client, handle, signal);
+		const { agent, selected, lifetime, requireAccess, assertCurrent } = this.authorizedHandle(client, handle, signal);
 		if (prepare) {
 			await requireAccess();
 			await prepare(lifetime);
@@ -1819,7 +1873,9 @@ var ApplicationAccess = class {
 		}
 		return this.options.store.withApplication(selected.identity.id, lifetime, async () => {
 			await requireAccess();
-			return this.withOperation(agent, client, selected.identity, lifetime, dispatch);
+			return this.withOperation(agent, client, selected.identity, lifetime, (authorized) => dispatch(authorized, {
+				requireAccess: () => requireAccess(authorized), assertCurrent: () => assertCurrent(authorized)
+			}));
 		});
 	}
 	/**
@@ -1833,9 +1889,9 @@ var ApplicationAccess = class {
 	async readCached(client, handle, signal, read) {
 		const { agent, selected, lifetime, requireAccess } = this.authorizedHandle(client, handle, signal);
 		return this.withOperation(agent, client, selected.identity, lifetime, async (authorized) => {
-			await requireAccess();
+			await requireAccess(authorized);
 			const result = await read(authorized);
-			await requireAccess();
+			await requireAccess(authorized);
 			return result;
 		});
 	}
@@ -1848,6 +1904,12 @@ var ApplicationAccess = class {
 	selectedApplication(client, handle) {
 		return this.clients.get(client)?.handles.get(handle)?.identity;
 	}
+	isCurrentSelection(client, state, handle, selection) {
+		const agent = state.agent;
+		return !this.lifetime.signal.aborted && !client.disposed && !selection.lifetime.signal.aborted &&
+			this.clients.get(client) === state && state.handles.get(handle) === selection &&
+			this.ctx.agents.get(agent.id) === agent && this.consentSession(agent) === selection.sessionId;
+	}
 	authorizedHandle(client, handle, signal) {
 		const state = this.clients.get(client);
 		const selected = state?.handles.get(handle);
@@ -1858,37 +1920,48 @@ var ApplicationAccess = class {
 			this.lifetime.signal,
 			selected.lifetime.signal
 		]);
-		const requireAccess = async () => {
-			if (!await this.options.store.withState(lifetime, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]))) {
+		const assertCurrent = (active = lifetime) => {
+			active.throwIfAborted();
+			if (client.disposed) throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles");
+			if (!this.isCurrentSelection(client, state, handle, selected)) throw new NativeError("APP_ACCESS_REVOKED", "The authorized application selection changed; select the application again");
+		};
+		const requireAccess = async (active = lifetime) => {
+			assertCurrent(active);
+			const permitted = await this.options.store.withState(active, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
+			assertCurrent(active);
+			if (!permitted) {
 				this.invalidate(selected.identity.id, state.agent);
 				throw new NativeError("APP_ACCESS_REVOKED", "Application access was revoked; stop using this application");
 			}
-			if (client.disposed) throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles");
 		};
 		return {
 			agent: state.agent,
 			selected,
 			lifetime,
-			requireAccess
+			requireAccess,
+			assertCurrent
 		};
 	}
 	/**
 	* Remember window ids that a native observation returned for an Agent's selected application.
 	* Extra observers (OCR/Set-of-Mark) use this binding instead of trusting a raw model-supplied
 	* HWND or a process-global "last target". Records disappear with the handle on forget/revoke.
-	* @param agent Agent that owns the selected application handle.
+	* @param client Helper that produced the observation; never publish on a replacement client.
 	* @param handle Selected application handle.
-	* @param windowIds Native window ids observed for that application.
+	* @param windowIds Native window ids exposed to the caller by this observation.
+	* @param scope Whether the observation covers the full list or one known window.
 	*/
-	rememberWindows(agent, handle, windowIds) {
-		for (const [client, state] of this.clients) {
-			if (client.disposed || state.agent !== agent) continue;
-			const selected = state.handles.get(handle);
-			if (selected === void 0 || selected.lifetime.signal.aborted) continue;
-			for (const id of windowIds) {
-				if (id !== void 0 && id !== null && String(id) !== "") selected.windows.add(String(id));
-			}
-		}
+	rememberWindows(client, handle, windowIds, scope) {
+		const state = this.clients.get(client);
+		const selected = state?.handles.get(handle);
+		if (!selected || !this.isCurrentSelection(client, state, handle, selected)) return;
+		const observed = new Set(windowIds.filter(id => id != null && String(id) !== "").map(String));
+		const bindings = selected.windows;
+		if (scope?.complete) {
+			for (const id of bindings.keys()) if (!observed.has(id)) bindings.delete(id);
+		} else if (scope?.windowId != null && !observed.has(String(scope.windowId))) bindings.delete(String(scope.windowId));
+		// Preserve bindings across ordinary refreshes, but distinguish a removed and reobserved id.
+		for (const id of observed) if (!bindings.has(id)) bindings.set(id, Symbol());
 	}
 	/**
 	* Return the selected application identity when this Agent owns the handle, the window was
@@ -1898,18 +1971,33 @@ var ApplicationAccess = class {
 	* @param windowId Native window id to observe.
 	* @returns Application identity, or undefined when any authorization condition fails.
 	*/
-	async authorizeWindowRead(agent, handle, windowId) {
+	// Local exact-client binding for a restore-only observation; it does not grant access.
+	windowBinding(client, handle, windowId) {
+		const state=this.clients.get(client);
+		const selected=state?.handles.get(handle);
+		const binding=selected?.windows.get(windowId);
+		if (typeof binding!=="symbol" || !this.isCurrentSelection(client,state,handle,selected)) return;
+		return {identity:selected.identity,binding,signal:selected.lifetime.signal,current:()=>
+			!client.disposed && this.isCurrentSelection(client,state,handle,selected) && selected.windows.get(windowId)===binding};
+	}
+	async authorizeWindowRead(agent, handle, windowId, signal, withBinding = false) {
 		const requestedWindow = String(windowId);
 		for (const [client, state] of this.clients) {
-			if (client.disposed || state.agent !== agent) continue;
+			if (state.agent !== agent) continue;
 			const selected = state.handles.get(handle);
-			if (selected === void 0 || selected.lifetime.signal.aborted || !selected.windows.has(requestedWindow)) continue;
+			const binding = selected?.windows.get(requestedWindow);
+			if (binding === void 0) continue;
 			try {
-				const permitted = await this.options.store.withState(this.lifetime.signal, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
-				if (permitted) return selected.identity;
-			} catch {
-				return void 0;
-			}
+				if (!this.isCurrentSelection(client, state, handle, selected)) continue;
+				const lifetime = AbortSignal.any([this.lifetime.signal, selected.lifetime.signal, ...(signal ? [signal] : [])]);
+				lifetime.throwIfAborted();
+				const permitted = await this.options.store.withState(lifetime, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
+				if (permitted && !lifetime.aborted && this.isCurrentSelection(client, state, handle, selected)
+					&& selected.windows.get(requestedWindow) === binding) return withBinding
+					? { identity: selected.identity, binding, signal: selected.lifetime.signal, current: () => !this.lifetime.signal.aborted && this.isCurrentSelection(client, state, handle, selected) && selected.windows.get(requestedWindow) === binding } : selected.identity;
+			} catch { /* treat failed reads and revoked selections as not authorized */ }
+			// Do not silently authorize this same call on another selection after the wait.
+			return void 0;
 		}
 		return void 0;
 	}
@@ -1987,6 +2075,7 @@ var ApplicationAccess = class {
 	forget(agent) {
 		let removed = false;
 		for (const [client, state] of this.clients) if (state.agent === agent) {
+			for (const selected of state.handles.values()) selected.lifetime.abort(new NativeError("APP_ACCESS_REVOKED", "The application session ended"));
 			state.offFailed();
 			this.clients.delete(client);
 			removed = true;
@@ -2244,7 +2333,7 @@ function requestSchema(input) {
 		operation("getCapabilities", {}),
 		operation("listApps", {}),
 		operation("findApps", { query: z.string().nullable() }),
-		operation("getApp", { selector: z.string().min(1) }),
+		operation("getApp", { selector: z.string().min(1), runningOnly: z.boolean().optional().describe("Select only if already running. Do not launch a stopped application.") }),
 		operation("launchApp", app),
 		operation("activate", app),
 		operation("show", {
@@ -2462,12 +2551,12 @@ z.object({
 	coordinateSpace: z.literal("screenshot-pixels"),
 	browser: z.literal(false)
 });
-/** Reports whether the provider successfully executed the requested operation. */
+/** Native submission and independently verified target effect are separate observations. */
 const ActionResult = z.object({
-	/** True when the provider successfully executed the operation; false when no applicable operation was found. */
 	dispatched: z.boolean(),
-	/** Sampled foreground change; omitted when the provider does not sample this action, null when a requested sample was unavailable. */
-	foregroundChanged: z.boolean().nullable().optional()
+	foregroundChanged: z.boolean().nullable().optional(),
+	effectStatus: z.enum(CUA_EFFECT_STATUSES).optional(),
+	next: z.enum(CUA_NEXT_VALUES).optional()
 });
 ActionResult.extend({
 	hoverRoute: z.enum([
@@ -3146,12 +3235,25 @@ let CuaAccess = (() => {
 		* @param sessionId Session requesting the observation.
 		* @param appHandle Application handle selected by that Session's Agent.
 		* @param windowId Native window id observed for that selected application.
+		* @param signal Optional calling tool cancellation (local consumers only).
 		* @returns Application identity when authorized, otherwise undefined.
 		*/
-		async authorizeWindowRead(sessionId, appHandle, windowId) {
+		// Local only, deliberately not a Remote: never serialize or grant access with this token.
+		async authorizeObservationBinding(sessionId, appHandle, windowId, signal) {
 			const agent = this.ctx.agents.get(sessionId);
-			if (agent === void 0 || this.ctx.agents.get(agent.id) !== agent) return void 0;
-			return await this.policy.authorizeWindowRead(agent, appHandle, windowId);
+			const lease = await this.readWindowAccess(sessionId, appHandle, windowId, signal, true);
+			if (!lease || signal?.aborted || !lease.current() || this.ctx.agents.get(sessionId) !== agent) return void 0;
+			return { ...lease, current: () => !this.lifetime.signal.aborted && this.ctx.agents.get(sessionId) === agent && lease.current() };
+		}
+		async authorizeWindowRead(sessionId, appHandle, windowId, signal) {
+			return this.readWindowAccess(sessionId, appHandle, windowId, signal, false);
+		}
+		async readWindowAccess(sessionId, appHandle, windowId, signal, withBinding) {
+			const agent = this.ctx.agents.get(sessionId);
+			if (signal?.aborted || agent === void 0 || this.ctx.agents.get(agent.id) !== agent) return void 0;
+			const identity = await this.policy.authorizeWindowRead(agent, appHandle, windowId, signal, withBinding);
+			if (signal?.aborted || this.lifetime.signal.aborted || this.ctx.agents.get(sessionId) !== agent || this.ctx.agents.get(agent.id) !== agent) return void 0;
+			return identity;
 		}
 	};
 })();
@@ -3202,6 +3304,8 @@ function installCuaAccess(ctx, options) {
 		readCached: policy.readCached.bind(policy),
 		selectedApplication: policy.selectedApplication.bind(policy),
 		rememberWindows: policy.rememberWindows.bind(policy),
+		windowBinding: policy.windowBinding.bind(policy),
+		authorizeWindowRead: policy.authorizeWindowRead.bind(policy),
 		forget: policy.forget.bind(policy),
 		dispose
 	};
@@ -3433,6 +3537,7 @@ var cua = connectCua(() => tools.cua);
 									config: config.standaloneRunCode.executor
 								});
 								consumer.effect(() => registry.register(tool), "cua.program-binding");
+								consumer.effect(() => bindInputProgram(registry,tool), "cua.input-binding");
 								consumer.provide("cuaPrograms", {
 									release: async (agent) => {
 										try {
@@ -3541,14 +3646,16 @@ var CuaCoordinates = class {
 			frames = /* @__PURE__ */ new Map();
 			this.applications.set(appHandle, frames);
 		}
-		frames.set(windowId, {
+		const frame = {
 			width: bounds.width,
 			height: bounds.height,
 			image: {
 				width: image.width,
 				height: image.height
 			}
-		});
+		};
+		frames.set(windowId, frame);
+		return frame;
 	}
 	/**
 	* Convert admitted coordinate arguments once, before native dispatch.
@@ -3793,7 +3900,9 @@ function installCua(ctx, config, backend) {
 }
 function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 	const heldInputs = backend.heldInputState ? new CuaHeldInputs(ctx) : void 0;
+	const scene = backend.sceneLedger ? createSceneFence({ ledger: backend.sceneLedger, error: (code, message) => new NativeError(code, message) }) : null;
 	const haltControllers = /* @__PURE__ */ new Map();
+	const escAbortedSignals = /* @__PURE__ */ new WeakSet();
 	const haltSignalFor = (agent) => {
 		let controller = haltControllers.get(agent);
 		if (!controller || controller.signal.aborted) {
@@ -3807,14 +3916,18 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 	// synthetic inputs for the affected Agents.
 	ctx.provide("cuaEmergency", {
 		async abortAll(reason = "用户终止了本轮电脑操控") {
+			// The short global latch alone does not cover a host PTC program paused between calls.
+			scene?.stopPrograms();
 			const agents = [...haltControllers.keys()];
 			for (const controller of haltControllers.values()) {
+				escAbortedSignals.add(controller.signal);
 				if (!controller.signal.aborted) controller.abort(new NativeError("NATIVE_CANCELLED", String(reason)));
 			}
 			if (heldInputs) await Promise.allSettled(agents.map((agent) => heldInputs.release(agent)));
 		}
 	});
 	ctx.effect(() => () => {
+		scene?.stopPrograms("provider_disposed");
 		for (const controller of haltControllers.values()) {
 			if (!controller.signal.aborted) controller.abort(new NativeError("NATIVE_CANCELLED", "CUA runtime disposed"));
 		}
@@ -3833,8 +3946,59 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 	const pending = /* @__PURE__ */ new Map();
 	const ownerCleanups = /* @__PURE__ */ new Map();
 	const closedOwners = /* @__PURE__ */ new WeakSet();
+	// Private input channels are expensive to create and bind (new native pipe
+	// + getApp). Keep a bounded, idle-closed pool keyed by the exact window
+	// binding so the next parallelInput can reuse its channel without paying
+	// that startup again. A revoked/replaced selection closes its channel.
+	const parkedInputChannels = /* @__PURE__ */ new Map();
+	const PARKED_INPUT_IDLE_MS = 120000;
+	function disposeParkedInput(entry) {
+		if (!entry || entry.closed) return Promise.resolve();
+		entry.closed = true;
+		clearTimeout(entry.timer);
+		entry.bindingSignal?.removeEventListener("abort", entry.onAbort);
+		entry.ownerSignal?.removeEventListener("abort", entry.onAbort);
+		if (parkedInputChannels.get(entry.key) === entry) parkedInputChannels.delete(entry.key);
+		return entry.client.dispose().catch(() => {});
+	}
+	function closeParkedInputs(predicate) {
+		for (const entry of [...parkedInputChannels.values()]) if (!predicate || predicate(entry)) void disposeParkedInput(entry);
+	}
+	function parkInputChannel(entry) {
+		const existing = parkedInputChannels.get(entry.key);
+		if (existing) void disposeParkedInput(existing);
+		if (parkedInputChannels.size >= 8) return false;
+		entry.closed = false;
+		entry.onAbort = () => { void disposeParkedInput(entry); };
+		entry.bindingSignal?.addEventListener("abort", entry.onAbort, { once: true });
+		entry.ownerSignal?.addEventListener("abort", entry.onAbort, { once: true });
+		entry.timer = setTimeout(() => { void disposeParkedInput(entry); }, PARKED_INPUT_IDLE_MS);
+		entry.timer.unref?.();
+		parkedInputChannels.set(entry.key, entry);
+		return true;
+	}
+	function inputChannelKey(binding, appHandle, windowId, selector) {
+		return JSON.stringify([binding.identity.id, appHandle, windowId, selector]);
+	}
+	function takeParkedInput(agent, owner, binding, appHandle, windowId, selector) {
+		const key = inputChannelKey(binding, appHandle, windowId, selector);
+		const entry = parkedInputChannels.get(key);
+		if (!entry) return null;
+		parkedInputChannels.delete(key);
+		clearTimeout(entry.timer);
+		entry.bindingSignal?.removeEventListener("abort", entry.onAbort);
+		entry.ownerSignal?.removeEventListener("abort", entry.onAbort);
+		if (entry.agent !== agent || entry.owner !== owner || entry.bindingSignal !== binding.signal ||
+			entry.bindingToken !== binding.binding || !binding.current() || entry.client.disposed) {
+			void entry.client.dispose().catch(() => {});
+			return null;
+		}
+		entry.closed = false;
+		return entry;
+	}
 	function retire(agent, client) {
 		if (clients.get(agent)?.nativeClient !== client) return;
+		closeParkedInputs((entry) => entry.owner === client);
 		clients.delete(agent);
 		access.forget(agent);
 	}
@@ -3852,6 +4016,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					await clients.get(agent)?.nativeClient.dispose();
 				} finally {
 					await Promise.allSettled([...pending].filter(([, owner]) => owner === agent).map(([task]) => task));
+					closeParkedInputs((entry) => entry.agent === agent);
 					clients.delete(agent);
 					access.forget(agent);
 					ownerCleanups.delete(agent);
@@ -3871,6 +4036,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 		yield async () => {
 			lifetime.abort();
 			await Promise.allSettled(pending.keys());
+			closeParkedInputs();
 			const owners = [...ownerCleanups.values()];
 			const results = await Promise.allSettled(owners.map((owner) => owner.close()));
 			const releases = await Promise.allSettled(owners.map((owner) => owner.release()));
@@ -3878,12 +4044,85 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			for (const result of [...results, ...releases]) if (result.status === "rejected") errors.push(result.reason);
 			if (errors.length > 0) ctx.logger.error(new AggregateError(errors, "dsh-cua helper cleanup failed"));
 		};
-		/** Announce one operation and submit it to the native client; listener failures are only logged. */
-		const submit = async (execution, method, params, nativeParams, signal, useSystemInput) => {
+		// Only private child executions created by the gain tool can own a lane.
+		// Keep original handle checks, consent, guard, audit and concurrent write lanes.
+		const inputLanes=new WeakMap(), inputSelectors=new WeakMap();
+		async function openInputLane(exec,{appHandle,windowId},gate,participants) {
+			const owner=clients.get(exec.agent)?.nativeClient;
+			const binding=owner && access.windowBinding(owner,appHandle,windowId);
+			const selector=binding && inputSelectors.get(binding.identity);
+			if (!binding?.current() || !selector || !backend.createInputChannel)
+				throw new NativeError("WINDOW_CHANGED","Observe this application's window first");
+			const signal=AbortSignal.any([exec.signal,binding.signal,lifetime.signal,haltSignalFor(exec.agent)]);
+			const lease=await access.authorizeWindowRead(exec.agent,appHandle,windowId,signal,true);
+			if (!lease?.current() || lease.binding!==binding.binding)
+				throw new NativeError("APP_ACCESS_REQUIRED","Parallel window authorization expired");
 			signal.throwIfAborted();
+			let client;
+			let handle;
+			try {
+				const parked=takeParkedInput(exec.agent,owner,binding,appHandle,windowId,selector);
+				if (parked) {
+					client=parked.client;
+					handle=parked.handle;
+				} else {
+					client=new NativeClient(ctx,native,backend.createInputChannel,()=>{});
+					const selected=await client.request("getApp",{selector},signal);
+					if (!selected.running || !selected.appHandle || selected.authorization?.id!==binding.identity.id || !binding.current())
+						throw new NativeError("APP_IDENTITY_CHANGED","Parallel application identity changed");
+					handle=selected.appHandle;
+				}
+				signal.throwIfAborted();
+				const lane={owner,appHandle,windowId,binding,client,handle,signal,gate,participants,failed:false};
+				inputLanes.set(exec.parent,lane);
+				return {application:binding.identity.id,close:async()=>{
+					inputLanes.delete(exec.parent);
+					// An idle, healthy channel can be rebound to the same exact
+					// window binding on the next call. Anything revoked, replaced
+					// or failed is disposed instead of being reused.
+					const park=!signal.aborted && !lane.failed && !client.disposed &&
+						!client.active && binding.current() &&
+						owner===clients.get(exec.agent)?.nativeClient && parkedInputChannels.size<8;
+					if (!park || !parkInputChannel({key:inputChannelKey(binding,appHandle,windowId,selector),
+						agent:exec.agent,owner,client,handle,bindingSignal:binding.signal,bindingToken:binding.binding,
+						ownerSignal:lifetime.signal})) await client.dispose();
+				}};
+			} catch(error) {
+				await Promise.allSettled([client?.dispose()]);
+				throw error;
+			}
+		}
+		/** Announce one operation and submit it to the native client; listener failures are only logged. */
+		const submit = async (execution, method, params, nativeParams, signal, useSystemInput, authorization, guardedRequest, selectedLaunch = false) => {
+			const reportDisposition = (disposition, code) => {
+				if (!guardedRequest || !disposition) return;
+				const blocked = disposition.phase === "not-dispatched" && isBlockedNativeDisposition(code);
+				try {
+					if (backend.nativeDisposition) backend.nativeDisposition(guardedRequest, blocked ? { ...disposition, blocked: true } : disposition, code);
+				} catch { /* diagnostics only */ }
+			};
+			try {
+				if (authorization) {
+					await authorization.requireAccess();
+					authorization.assertCurrent();
+				}
+				signal.throwIfAborted();
+			} catch (error) {
+				reportDisposition({ phase: "not-dispatched" }, error?.code);
+				throw error;
+			}
 			const client = execution.nativeClient;
+			const lane=inputLanes.get(execution.parent);
 			const sessionId = execution.agent.id;
 			const application = "appHandle" in params ? access.selectedApplication(client, params.appHandle) : void 0;
+			let sceneWrite;
+			try { sceneWrite = scene?.startWrite(execution, method, params, application?.id, useSystemInput); }
+			catch (error) {
+				reportDisposition({ phase: "not-dispatched" }, error?.code);
+				throw error;
+			}
+			const wire = sceneWrite ? createNativeMutationReceipt(method, params) : void 0;
+			let disposition, code, nativeCalled = false;
 			const windowId = "windowId" in params ? params.windowId : void 0;
 			const finished = Promise.withResolvers();
 			let reported = {};
@@ -3919,22 +4158,74 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					ctx.logger.warn("cua/operation-prepare listener failed: %s", error);
 				}
 			};
-			const observed = ctx.events.dispatch("parallel", ["cua/operation-prepare"]).length ? observePrepare : void 0;
 			try {
-				const result = await client.request(method, nativeParams, signal, execution.callId, observed);
-				if (method !== "activate" && method !== "show") return result;
-				const reply = ReportedWindow.safeParse(result);
-				if (!reply.success) return result;
+				const observed = ctx.events.dispatch("parallel", ["cua/operation-prepare"]).length
+					? observePrepare : void 0;
+				authorization?.assertCurrent();
+				signal.throwIfAborted();
+				const checkAtWire = sceneWrite?.guarded ? () => {
+					authorization?.assertCurrent();
+					signal.throwIfAborted();
+					sceneWrite.assertCurrent();
+				} : void 0;
+				let result;
+				if (lane) {
+					const check=()=>{
+						lane.signal.throwIfAborted();
+						if (!lane.binding.current() || lane.owner!==client || lane.windowId!==params.windowId ||
+							lane.appHandle!==params.appHandle || !["getState","setValue"].includes(method) || useSystemInput)
+							throw new NativeError("WINDOW_CHANGED","Parallel window changed");
+						checkAtWire?.();
+					};
+					if (method==="setValue") await lane.gate(check);
+					check();
+					nativeCalled = true;
+					result=await lane.client.request(method,{...nativeParams,appHandle:lane.handle},
+						AbortSignal.any([signal,lane.signal]),execution.callId,observed,check,wire);
+					if (method==="getState") {
+						if (result.appHandle!==lane.handle || result.windowId!==lane.windowId)
+							throw new NativeError("WINDOW_CHANGED","Parallel observation changed");
+						result={...result,appHandle:lane.appHandle};
+					}
+				} else {
+					nativeCalled = true;
+					result=await client.request(method, nativeParams, signal, execution.callId, observed, checkAtWire, wire);
+				}
+				disposition = wire?.result();
+				if (disposition?.phase === "unknown") throw new NativeError("NATIVE_OUTCOME_UNKNOWN",
+					"无法确认原生输入是否完成。"+describeDesktopNext({status:"uncertain"}));
+				const evidenceResult = reportCuaEffect(method, result, disposition, false);
+				if (method !== "activate" && method !== "show") return evidenceResult;
+				const reply = ReportedWindow.safeParse(evidenceResult);
+				if (!reply.success) return evidenceResult;
 				const { windowId, ...action } = reply.data;
 				if (windowId) reported = { windowId };
-				return method === "activate" ? action : result;
+				return method === "activate" ? action : evidenceResult;
+			} catch (error) {
+				code = error?.code;
+				if (lane) lane.failed = true;
+				disposition ??= wire?.result(!nativeCalled, code);
+				if (disposition?.phase === "unknown" && code !== "NATIVE_OUTCOME_UNKNOWN") {
+					throw new NativeError("NATIVE_OUTCOME_UNKNOWN", "输入可能已发出，但没有可靠的结束回执。"+
+						describeDesktopNext({status:"uncertain"}), { cause: error });
+				}
+				if (disposition?.phase === "terminal" && disposition.posted === true) {
+					throw new NativeError("NATIVE_INPUT_SENT", "原生输入已投递，但调用随后中断。"+
+						describeDesktopNext({effectStatus:"partial_unverified"}), { cause: error });
+				}
+				throw error;
 			} finally {
+				const agentHalt = haltControllers.get(execution.agent)?.signal;
+				const haltedByEsc = Boolean(agentHalt?.aborted && escAbortedSignals.has(agentHalt));
+				sceneWrite?.finish({ uncertain: disposition?.phase === "unknown" && !haltedByEsc, haltedByEsc, disposition, code });
+				reportDisposition(disposition, code);
 				finished.resolve(reported);
 			}
 		};
-		const callNative = async (request, execution, useSystemInput, followsPress = false) => {
+		const callNative = async (request, execution, useSystemInput, followsPress = false, authorization) => {
 			const { method, params: parsedParams } = request;
 			const params = execution.coordinates.parameters(request);
+			if (method === "getApp") delete params.runningOnly; // Host policy, not a native protocol field.
 			const agent = execution.agent;
 			const signal = execution.signal;
 			signal.throwIfAborted();
@@ -3961,7 +4252,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				steps: config.dragSteps
 			} : params;
 			const inputRoute = routedInputMethods.has(method) && !followsPress ? useSystemInput === true : void 0;
-			const requestNative = () => submit(execution, method, parsedParams, nativeParams, signal, inputRoute);
+			const requestNative = () => submit(execution, method, parsedParams, nativeParams, signal, inputRoute, authorization, request);
 			const confirmRead = (request.method === "getState" || request.method === "screenshot") && request.params.windowId ? backend.windowRead?.({
 				agent,
 				client,
@@ -4007,7 +4298,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					signal.throwIfAborted();
 				}
 				execution.coordinates.screenshot(parsedParams.appHandle, screenshot.windowId, screenshot.bounds, image);
-				access.rememberWindows(agent, parsedParams.appHandle, [screenshot.windowId]);
+				access.rememberWindows(client, parsedParams.appHandle, [screenshot.windowId]);
 				confirmRead?.(reply);
 				return {
 					...screenshot,
@@ -4030,28 +4321,35 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			}) : await requestNative();
 			if (method === "getApp") {
 				const prepared = AppResult.parse(result);
+				if (parsedParams.runningOnly === true && !prepared.running) {
+					const next=outputDesktopNext({status:"blocked"});
+					throw Object.assign(new NativeError("APP_NOT_RUNNING", "Application is not running; not launched. Next: "+next.next+"."),next);
+				}
 				const { authorization: { persistable: legacyPersistable, ...identity }, applicationIcon } = z.object({
 					authorization: ApplicationAuthorizationResult.extend({ persistable: z.boolean().optional() }),
 					applicationIcon: ApplicationIcon.optional()
 				}).parse(result);
 				await access.select(agent, client, prepared.appHandle, identity, signal, applicationIcon, legacyPersistable, attended);
+				const chosen=access.selectedApplication(client,prepared.appHandle);
+				if (chosen) inputSelectors.set(chosen,parsedParams.selector);
 				signal.throwIfAborted();
-				if (!prepared.running && typeof backend.beforeDispatch === "function") {
-					// getApp may launch an application internally. The outer dispatch only saw getApp,
-					// so the launch path must pass through the same guard as an explicit launchApp.
-					await backend.beforeDispatch({ method: "launchApp", params: { appHandle: prepared.appHandle } }, {
-						agent,
-						signal,
-						application: identity
-					});
-					signal.throwIfAborted();
-				}
-				const selected = prepared.running ? prepared : AppResult.parse(await access.run(client, prepared.appHandle, signal, (signal) => submit(execution, "launchApp", { appHandle: prepared.appHandle }, { appHandle: prepared.appHandle }, signal)));
+				const launch = { method: "launchApp", params: { appHandle: prepared.appHandle } };
+				// Bind the selected handle before awaiting the guard for the implicit launch.
+				const selected = prepared.running ? prepared : AppResult.parse(await access.run(client, prepared.appHandle, signal,
+					(signal, authorization) => submit(execution, launch.method, launch.params, launch.params, signal, void 0, authorization, launch, true),
+					typeof backend.beforeDispatch === "function" ? (signal) => backend.beforeDispatch(launch, {
+						agent, signal, application: identity
+					}) : void 0
+				));
 				if (selected.appHandle !== prepared.appHandle) throw new NativeError("NATIVE_PROTOCOL", "Launched application has another handle");
 				return selected;
 			}
 			signal.throwIfAborted();
-			if ((method === "listApps" || method === "findApps") && !backend.acceptsPidSelector) return nativeDiscoveryRows.parse(result).map(({ pid: _pid, ...record }) => record);
+			if (method === "listApps" || method === "findApps") {
+				const rows = nativeDiscoveryRows.parse(result);
+				const discovery = describeCuaDiscovery(rows, method === "listApps" ? "live" : "catalog");
+				return backend.acceptsPidSelector ? discovery : discovery.map(({ pid: _pid, ...record }) => record);
+			}
 			if (method === "getCapabilities") {
 				const runtime = z.record(z.string(), z.json()).parse(result);
 				const capabilities = backend.capabilities;
@@ -4068,13 +4366,15 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			}
 			if (request.method === "getState" || request.method === "listWindows") {
 				const observation = observeNativeWindows(request, result, execution.coordinates);
-				access.rememberWindows(agent, request.params.appHandle, observedWindowIds(observation));
+				access.rememberWindows(client, request.params.appHandle, observedWindowIds(observation), {
+					complete: request.params.windowId === void 0, windowId: request.params.windowId
+				});
 				confirmRead?.(result);
 				return observation;
 			}
 			return result;
 		};
-		yield installCuaTools(ctx, config, {
+		yield installCuaTools(ctx, config, bindInputProvider({
 			name: "cua",
 			description: "Inspect desktop access, select an application and window, read accessibility state, capture screenshots or dispatch input. Use appHandle from getApp; verify actions by reading fresh state.",
 			parameters: {
@@ -4091,13 +4391,14 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				execution.signal.throwIfAborted();
 				lifetime.signal.throwIfAborted();
 				const owner = ownerFor(agent);
+				const haltSignal = haltSignalFor(agent);
 				const inputOwner = await heldInputs?.ready(agent);
 				const signal = AbortSignal.any([
 					execution.signal,
 					lifetime.signal,
 					owner.signal,
 					...inputOwner ? [inputOwner.controller.signal] : [],
-					haltSignalFor(agent)
+					haltSignal
 				]);
 				signal.throwIfAborted();
 				const operation = (async () => {
@@ -4127,7 +4428,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					const followsPress = !!heldInputs && request.method === "toggleMouse" && request.params.direction === "up";
 					const route = followsPress ? void 0 : systemInputControl?.resolve(agent, "useSystemInput" in request.params && request.params.useSystemInput === true);
 					if (route?.prepare) coordinates.parameters(request);
-					const dispatch = async (signal) => {
+					const dispatch = async (signal, authorization) => {
 						const application = "appHandle" in request.params ? access.selectedApplication(nativeClient, request.params.appHandle) : void 0;
 						if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(request, {
 							agent,
@@ -4140,7 +4441,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 							signal,
 							nativeClient,
 							coordinates
-						}, route?.useSystemInput, followsPress);
+						}, route?.useSystemInput, followsPress, authorization);
 						signal.throwIfAborted();
 						if (typeof backend.afterDispatch === "function") {
 							const next = await backend.afterDispatch(request, result, {
@@ -4165,7 +4466,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					pending.delete(operation);
 				}
 			}
-		}, guidance, programGuidance, (agent) => heldInputs?.release(agent) ?? Promise.resolve());
+		}, scene, openInputLane), guidance, programGuidance, (agent) => heldInputs?.release(agent) ?? Promise.resolve());
 	}, "dsh-cua.runtime");
 }
 /** Expose the switches through the standard profile configuration form. */

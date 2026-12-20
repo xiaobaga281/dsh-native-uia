@@ -48,6 +48,7 @@ export function parseOcrLines(res) {
     ok: true,
     lang: String(res.lang ?? ''),
     annotated: res.annotated === true,
+    ...(res.partial === true || res.truncated === true || res.complete === false ? {partial:true} : {}),
     lines,
   };
 }
@@ -56,7 +57,7 @@ function clamp(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v));
 }
 
-function resolveRegionBounds(region, cap) {
+export function resolveRegionBounds(region, cap) {
   if (!region || typeof region !== 'object') return null;
   const rx = Number(region.x);
   const ry = Number(region.y);
@@ -109,6 +110,7 @@ export function formatOcrRows(lines, cap, {
   query = '',
   region = null,
   includeScore = false,
+  offset = 0,
 } = {}) {
   const scaleX = cap.imageWidth > 0 ? cap.width / cap.imageWidth : 1;
   const scaleY = cap.imageHeight > 0 ? cap.height / cap.imageHeight : 1;
@@ -126,13 +128,13 @@ export function formatOcrRows(lines, cap, {
     : inRegion.map((line) => ({ line, score: 0 }));
   if (q) ranked.sort((a, b) => b.score - a.score);
   const matched = ranked;
-  const rows = matched.slice(0, limit).map(({ line: l, score }, idx) => {
+  const rows = matched.slice(offset, offset + limit).map(({ line: l, score }, idx) => {
     const cx = Math.round(l.cx * scaleX);
     const cy = Math.round(l.cy * scaleY);
     const rx = cap.width > 0 ? clamp(Math.round((cx / cap.width) * 1000), 0, 999) : 0;
     const ry = cap.height > 0 ? clamp(Math.round((cy / cap.height) * 1000), 0, 999) : 0;
     const scoreInfo = includeScore && q ? `  score=${score.toFixed(2)}` : '';
-    return `#${idx + 1} "${l.text.replace(/\s+/g, ' ').slice(0, textMax)}"  px=(${cx},${cy})  rel=(${rx},${ry})${scoreInfo}`;
+    return `#${offset + idx + 1} "${l.text.replace(/\s+/g, ' ').slice(0, textMax)}"  px=(${cx},${cy})  rel=(${rx},${ry})${scoreInfo}`;
   });
   return { matchedCount: matched.length, regionCount: inRegion.length, rows };
 }

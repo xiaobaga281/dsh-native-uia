@@ -19,7 +19,7 @@ registerHooks({
   },
 });
 
-const { registerYupingTools } = await import('../src/yuping-tools.js');
+const { registerYupingTools } = await import('./tool-catalog-fixture.mjs');
 const { createImageReturn } = await import('../src/image-return.js');
 
 let failures = 0;
@@ -41,11 +41,12 @@ function makeCtx({ images = true, store } = {}) {
       return { attachmentId: `att-${saved.length}`, mediaType: 'image/png', bytes: input.data.byteLength, width: 800, height: 600, name: input.name };
     },
   };
+  const ident={id:'app',name:'Notepad'}, binding=Symbol(), signal=new AbortController().signal;
+  const allow=(sid,h,w)=>sid==='s1' && h==='h' && w==='42';
+  const grant={authorizeWindowRead:async(...a)=>allow(...a)?ident:undefined,authorizeObservationBinding:async(...a)=>allow(...a)?{identity:ident,binding,signal,current:()=>!signal.aborted}:undefined};
   const ctx = {
     get: (name) => {
-      if (name === 'cuaAccess') {
-        return { authorizeWindowRead: async (sid, handle, windowId) => (sid === 's1' && handle === 'h' && windowId === '42' ? { id: 'app', name: 'Notepad' } : undefined) };
-      }
+      if (name === 'cuaAccess') return grant;
       if (name === 'attachments' && images) return attachments;
       if (name === 'llm' && images) {
         return { resolveModelInfo: async (provider, model) => ({ inputModalities: model.includes('vision') ? ['text', 'image'] : ['text'] }) };
@@ -56,6 +57,7 @@ function makeCtx({ images = true, store } = {}) {
   };
   const dataDir = mkdtempSync(join(tmpdir(), 'yuping-image-return-'));
   const vision = {
+    frameVersion:()=>'0:0',
     captureWindow: async () => ({ ...cap }),
     ocrBase64: async () => ({ ...ocrOk }),
     captureAndOcr: async () => ({ ok: true, cap, ocr: ocrOk, cached: false }),
@@ -139,7 +141,7 @@ const exec = (callId = 'call-1', provider = 'p', model = 'vision-1') => ({
   const env = makeCtx();
   try {
     const execution = exec('call-screen');
-    const text = await env.defs.computer_screen.execute({}, execution);
+    const text = await env.defs.computer_screen.execute({ includeImage: true }, execution);
     assert(text.includes('整屏截图') && text.includes('已附整屏图像'), 'screen text must mention attached image');
     const blocks = env.defs.computer_screen.projectContent(execution, { isError: false, content: [{ type: 'text', text }] });
     assert(blocks && blocks.length === 2 && blocks[1].type === 'image', 'screen must append an image block');

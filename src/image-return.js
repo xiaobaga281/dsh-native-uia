@@ -76,9 +76,48 @@ function withinImageLimits(attachments, data, dims) {
 export function createImageReturn(ctx) {
   /** @type {WeakMap<object, PendingImage>} */
   const keyed = new WeakMap();
+  // This is the exact rc.4 execution identity. No call-ID fallback for text or raw values.
+  const protectedResults = new WeakMap(), finalizedResults = new WeakSet();
+  const deny = () => Object.assign(new Error('窗口授权或画面已变化，未返回观察结果。'),
+    {code:'YUPING_OBSERVATION_REVOKED'});
+  function protect(execution, canDeliver, discard) {
+    if (!execution || typeof execution !== 'object' || typeof canDeliver !== 'function') return;
+    const original=protectedResults.get(execution);
+    protectedResults.set(execution,{canDeliver:()=>!execution.signal?.aborted
+      && (!original || original.canDeliver()) && canDeliver(),
+      discard:()=>{try{original?.discard?.();}finally{discard?.();}}});
+  }
+  function assertDeliverable(execution) {
+    if(finalizedResults.has(execution))throw deny();
+    const proof=protectedResults.get(execution);
+    if(!proof)return;
+    let allowed=false;
+    try{allowed=proof.canDeliver()===true;}catch{/* stale or unavailable proof */}
+    if(allowed)return;
+    try{proof.discard?.();}catch{/* rejection stays fail-closed even if local cleanup fails */}
+    protectedResults.delete(execution);
+    finalizedResults.add(execution);
+    throw deny();
+  }
+  function finalize(execution,result) {
+    assertDeliverable(execution);
+    const proof=protectedResults.get(execution);
+    if(protectedResults.delete(execution))finalizedResults.add(execution);
+    if(proof && result?.isError)try{proof.discard?.();}catch{/* cleanup must not change the error */}
+    // Throwing above is intentional: rc.4 discards both result.content and result.value.
+    // Returning replacement text would leave the original value available to PTC.
+  }
   /** @type {Map<string, PendingImage>} */
   const byCall = new Map();
   const MAX_PENDING = 32;
+  // A call ID is only unique within its owning Agent. Cloned execution objects keep that Agent.
+  const agentKeys = new WeakMap(); let nextAgentKey = 0;
+  function callKey(exec) {
+    const a=exec?.agent;
+    if (!a || typeof a !== 'object' || !exec.callId || typeof exec.callId !== 'string') return '';
+    if (!agentKeys.has(a)) agentKeys.set(a, ++nextAgentKey);
+    return agentKeys.get(a)+':'+exec.callId;
+  }
 
   /**
    * Queue an image for the call that is currently executing. Must be awaited from inside
@@ -88,12 +127,13 @@ export function createImageReturn(ctx) {
    * @param {{ data: Uint8Array, width?: number, height?: number, name?: string }} image
    * @returns {Promise<boolean>}
    */
-  async function attach(execution, image) {
+  async function attach(execution, image, canPublish, deferPublish, canProject = canPublish) {
     try {
       if (!execution || typeof execution !== 'object') return false;
+      if (canPublish && !canPublish()) return false;
       const attachments = typeof ctx?.get === 'function' ? ctx.get('attachments') : undefined;
       if (!attachments || typeof attachments.saveImage !== 'function') return false;
-      if (!(await routeSupportsImages(ctx, execution))) return false;
+      if (!(await routeSupportsImages(ctx, execution)) || (canPublish && !canPublish())) return false;
       const data = image?.data;
       if (!data || typeof data.byteLength !== 'number' || data.byteLength <= 0) return false;
       if (!withinImageLimits(attachments, data, { width: Number(image.width) || 0, height: Number(image.height) || 0 })) {
@@ -104,19 +144,24 @@ export function createImageReturn(ctx) {
         mediaType: 'image/png',
         name: String(image.name || 'yuping-capture.png'),
       });
-      if (!ref || typeof ref !== 'object' || ref.attachmentId === undefined) return false;
-      const callId = typeof execution.callId === 'string' ? execution.callId : '';
-      if (callId) {
-        if (byCall.size >= MAX_PENDING) {
-          const oldest = byCall.keys().next().value;
-          if (oldest !== undefined) byCall.delete(oldest);
+      if (!ref || typeof ref !== 'object' || ref.attachmentId === undefined || (canPublish && !canPublish())) return false;
+      const publish = () => {
+        if (canPublish && !canPublish()) return false;
+        const callId=callKey(execution);
+        const pending={attachment:ref,agent:execution.agent,consumed:false,at:performance.now(),canProject};
+        if (callId) {
+          if (byCall.size >= MAX_PENDING) {
+            const oldest = byCall.keys().next().value;
+            if (oldest !== undefined) byCall.delete(oldest);
+          }
+          byCall.set(callId, pending);
         }
-        byCall.set(callId, { attachment: ref });
-      }
-      // Key by execution identity (and by callId as a fallback): the runtime hands the same
-      // execution object to execute() and projectContent(), while tests may project a clone.
-      if (execution && typeof execution === 'object') keyed.set(execution, { attachment: ref });
-      return true;
+        // Key by execution identity (and by callId as a fallback): the runtime hands the same
+        // execution object to execute() and projectContent(), while tests may project a clone.
+        if (execution && typeof execution === 'object') keyed.set(execution, pending);
+        return true;
+      };
+      return deferPublish ? publish : publish();
     } catch {
       return false;
     }
@@ -130,15 +175,21 @@ export function createImageReturn(ctx) {
    */
   function project(execution, result) {
     let pending;
-    const callId = typeof execution?.callId === 'string' ? execution.callId : '';
+    const callId=callKey(execution);
     if (execution && typeof execution === 'object') pending = keyed.get(execution);
     if (!pending && callId) pending = byCall.get(callId);
-    if (!pending) return undefined;
+    if (!pending || pending.agent !== execution?.agent || pending.consumed) {
+      assertDeliverable(execution);
+      return undefined;
+    }
+    pending.consumed = true;
     // Always clear both indexes: an execution identity hit must not leave the callId entry behind
     // for a later call (or a test double) that reuses the id.
     if (execution && typeof execution === 'object') keyed.delete(execution);
-    if (callId) byCall.delete(callId);
-    if (!result || result.isError === true) return undefined;
+    if (callId && byCall.get(callId) === pending) byCall.delete(callId);
+    if (pending.canProject) protect(execution,()=>performance.now()-pending.at<=20000 && pending.canProject());
+    assertDeliverable(execution);
+    if (!result || result.isError === true || execution.signal?.aborted || performance.now()-pending.at > 20000) return undefined;
     const base = Array.isArray(result.content) ? result.content : [];
     if (base.some((block) => block && block.type === 'image')) return undefined;
     return [...base, { type: 'image', attachment: pending.attachment }];
@@ -149,11 +200,11 @@ export function createImageReturn(ctx) {
    * oversized screenshot is never loaded into memory just to be rejected. Returns false (and
    * leaves text output untouched) on any failure.
    */
-  async function attachFile(execution, filePath, { width, height, name } = {}) {
+  async function attachFile(execution, filePath, { width, height, name, canPublish, deferPublish=false, canProject=canPublish } = {}) {
     try {
       const attachments = typeof ctx?.get === 'function' ? ctx.get('attachments') : undefined;
       if (!attachments || typeof attachments.saveImage !== 'function') return false;
-      if (!(await routeSupportsImages(ctx, execution))) return false;
+      if (!(await routeSupportsImages(ctx, execution)) || (canPublish && !canPublish())) return false;
       const limits = attachments.imageLimits;
       const maxBytes = Number(limits?.maxImageBytes);
       const stat = statSync(filePath);
@@ -164,14 +215,14 @@ export function createImageReturn(ctx) {
         width,
         height,
         name: name || basename(filePath),
-      });
+      }, canPublish, deferPublish, canProject);
     } catch {
       return false;
     }
   }
 
   /** Attach an in-memory PNG (e.g. `cap.pngBase64` from computer_parse, which writes no file). */
-  async function attachBase64(execution, base64, { width, height, name } = {}) {
+  async function attachBase64(execution, base64, { width, height, name, canPublish, deferPublish = false, canProject=canPublish } = {}) {
     try {
       const text = String(base64 ?? '');
       if (!text) return false;
@@ -180,11 +231,11 @@ export function createImageReturn(ctx) {
         width,
         height,
         name: name || 'yuping-window.png',
-      });
+      }, canPublish, deferPublish, canProject);
     } catch {
       return false;
     }
   }
 
-  return { attachFile, attachBase64, project };
+  return { attachFile, attachBase64, project, protect, finalize };
 }

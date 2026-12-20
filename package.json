@@ -1,8 +1,8 @@
 {
   "name": "dsh-native-uia",
-  "version": "0.10.7",
+  "version": "0.10.8",
   "displayName": "御屏",
-  "description": "Windows 电脑操控增强插件：基于内置官方原生操控内核，叠加本地高清 OCR 与 Set-of-Mark 标注、高危操作确认卡、跨会话笔记与配方库，以及可独立开关的鲸鱼胶囊、屏边氛围光、GPU 实时投屏与全局 Esc 急停。【二择一】御屏已内嵌官方同款 CUA 内核，请勿与官方 @deepseek-ai/dsh-cua 插件同时启用。",
+  "description": "Windows 通用电脑操控增强插件：以官方原生 CUA 为执行内核，扩展多路后台虚拟鼠标、跨应用并行填字、窗口与整屏截图、OCR 与标注、有界等待、独立弹窗，以及本地应用笔记与配方。保留官方 ui-cua 偏好服务；同一时间只启用一个操控提供者。",
   "type": "module",
   "icon": "./icon.svg",
   "main": "./src/index.js",
@@ -18,12 +18,13 @@
     "worker",
     "client",
     "market",
-    "promo/*.png",
+    "assets",
     "scripts",
     "locale",
     "icon.svg",
     "cordis.patch.yml",
     "README.md",
+    "PROJECT.md",
     "LICENSE"
   ],
   "keywords": [
@@ -55,6 +56,7 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-client-connection",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-plugin-manager",
         "@deepseek-ai/dsh-client-ui-slots"
@@ -83,13 +85,34 @@
     "@deepseek-ai/dsh-user-questions": ">=0.3.0-rc.2 <0.4.0",
     "@deepseek-ai/schemastery": "~3.20.0 || ~3.20.1"
   },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.2.1",
+    "@deepseek-ai/dsh-agent": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-app-cast": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-atomic-write": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-attachment": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-brand": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-cua": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-cua-animations": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-error": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-frame-forwarding": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-native-command": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-ptc-runtime-node": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-scope": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-storage-domain": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-tool-registry-ptc": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-tools": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-typert-protocol": "0.3.0-rc.4",
+    "@deepseek-ai/dsh-user-questions": "0.3.0-rc.4",
+    "@deepseek-ai/schemastery": "3.20.1"
+  },
   "engines": {
     "node": ">=22.0.0",
     "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
   "scripts": {
     "check": "node scripts/verify.mjs",
-    "check:hygiene": "node scripts/hygiene-check.mjs",
     "test:guard": "node scripts/regression-guard.mjs",
     "test:lease": "node scripts/check-lease.mjs",
     "test:capture": "node scripts/capture-exclude.test.mjs",

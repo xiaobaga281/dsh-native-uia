@@ -56,16 +56,14 @@ export function sleepAbortable(ms, signal) {
 }
 
 /**
- * Clamp one polling round to the remaining overall wait budget: min(remaining, defaultTimeout),
- * but never below a small positive floor so the native call can still enforce its own timeout.
- * Returns 0 when the overall budget is already exhausted.
+ * Clamp a native stage to the remaining overall wait budget. Never round upward or extend it.
  */
-export function clampRoundTimeoutMs(remainingMs, defaultTimeoutMs = 8000, floorMs = 200) {
+export function clampRoundTimeoutMs(remainingMs, defaultTimeoutMs = 8000) {
   const remaining = Number(remainingMs);
   if (!Number.isFinite(remaining) || remaining <= 0) return 0;
   const fallback = Number(defaultTimeoutMs);
   const cap = Number.isFinite(fallback) ? Math.max(0, fallback) : 0;
-  return Math.max(floorMs, Math.min(remaining, cap));
+  return Math.max(0, Math.floor(Math.min(remaining, cap)));
 }
 
 /** Inter-poll sleep length, shortened so the last sleep cannot overshoot the wait deadline. */
@@ -88,19 +86,9 @@ export function pollIntervalMs(raw) {
 }
 
 /**
- * Run one wait until a condition is met or `budgetMs` expires.
- *
- * Loop contract (identical for every caller):
- *   1. before each round: return WAIT_CANCELLED_TEXT if aborted; if the overall budget is
- *      exhausted, return onTimeout(...); otherwise count the attempt and re-run authorize().
- *   2. after authorize (and again after the polled round): return WAIT_CANCELLED_TEXT if aborted.
- *   3. a denied authorize() ends the wait with its error text (no capture/OCR is attempted).
- *   4. each round's capture/OCR timeouts are clamped from the remaining budget: capture to
- *      `captureCapMs`, OCR to `ocrCapMs` (defaults 8000 / 15000).
- *   5. after a polled round that did not finish the wait, return onTimeout(...) once the budget
- *      has elapsed; otherwise sleep `min(intervalMs, remaining)` and repeat.
- *
- * Returns whatever the poll/authorize/onTimeout hook produced (or WAIT_CANCELLED_TEXT).
+ * One monotonic deadline owns authorization, startup, capture, OCR and output publication.
+ * Race only passive read work. Workers get the same cancellation signal and a synchronous
+ * last-send guard; a result arriving after this caller's deadline is never classified or used.
  */
 export async function runVisionWait({
   budgetMs,
@@ -110,28 +98,101 @@ export async function runVisionWait({
   poll,
   onStep,
   onTimeout,
+  onClose,
+  metrics,
   captureCapMs = 8000,
   ocrCapMs = 15000,
+  adaptive = true,
+  now = () => performance.now(),
 }) {
-  const started = Date.now();
+  const started = now();
+  const boundedBudget = Math.max(0, Math.min(2_147_483_647, Number(budgetMs) || 0));
+  const deadlineMs = started + boundedBudget;
+  const lifetime = new AbortController();
+  const stop = () => lifetime.abort();
+  const deadlineTimer = setTimeout(stop, boundedBudget);
+  const stopped = Symbol('vision-wait-stopped');
+  const cancelWait = new Promise(resolve => lifetime.signal.addEventListener('abort', () => resolve(stopped), { once: true }));
+  signal?.addEventListener('abort', stop, { once: true });
+  if (signal?.aborted) stop();
+
   let attempts = 0;
-  while (true) {
-    if (signal?.aborted) return WAIT_CANCELLED_TEXT;
-    const remaining = budgetMs - (Date.now() - started);
-    if (remaining <= 0) return onTimeout({ elapsed: Date.now() - started, attempts, started });
-    attempts += 1;
-    // Consent may be revoked while we wait; never keep capturing after the Agent's
-    // application authorization has been withdrawn.
-    const stillAuthorized = await authorize();
-    if (signal?.aborted) return WAIT_CANCELLED_TEXT;
-    if (!stillAuthorized.ok) return stillAuthorized.error;
-    const captureTimeoutMs = clampRoundTimeoutMs(remaining, captureCapMs);
-    const ocrTimeoutMs = clampRoundTimeoutMs(remaining, ocrCapMs);
-    const step = await poll({ captureTimeoutMs, ocrTimeoutMs, remainingMs: remaining, attempts, started });
-    if (signal?.aborted) return WAIT_CANCELLED_TEXT;
-    const outcome = await onStep(step, { attempts, started });
-    if (outcome?.done) return outcome.value;
-    if (Date.now() - started >= budgetMs) return onTimeout({ elapsed: Date.now() - started, attempts, started });
-    await sleepAbortable(waitSleepMs(intervalMs, budgetMs - (Date.now() - started)), signal);
+  const elapsed = () => Math.max(0, now() - started);
+  const remaining = () => Math.max(0, deadlineMs - now());
+  const active = () => !signal?.aborted && !lifetime.signal.aborted && remaining() >= 1;
+  function phaseTimeoutMs(cap) { return clampRoundTimeoutMs(remaining(), cap); }
+  const beforeSend = () => {
+    if (active()) return;
+    const error = new Error('视觉等待已取消或超过截止时间。');
+    error.code = signal?.aborted ? 'VISION_WAIT_CANCELLED' : 'VISION_WAIT_DEADLINE';
+    throw error;
+  };
+  const cancellationOrTimeout = () => signal?.aborted ? WAIT_CANCELLED_TEXT : onTimeout({ elapsed: elapsed(), attempts, started });
+  const read = (fn) => Promise.race([
+    cancelWait,
+    Promise.resolve().then(() => active() ? fn() : stopped),
+  ]);
+  const timedRead=(phase,fn)=>{
+    if(!metrics) return read(fn);
+    const at=metrics.now();
+    return read(fn).then(value=>{metrics.elapsed(phase,at,value===stopped || value?.ok===false);return value;},
+      error=>{metrics.elapsed(phase,at,true);throw error;});
+  };
+  const context = (authorization) => ({
+    signal: lifetime.signal, deadlineMs, authorization, attempts, started, intervalMs, elapsed: elapsed(),
+    // Interleaved native retries yield the FIFO without ending this outer poll. Recheck
+    // permission against the same absolute budget before allowing another wire request.
+    reauthorize: async () => {
+      const result = await read(() => authorize(context(authorization)));
+      beforeSend();
+      return result === stopped ? undefined : result;
+    },
+    remainingMs: remaining(), captureTimeoutMs: phaseTimeoutMs(captureCapMs),
+    ocrTimeoutMs: phaseTimeoutMs(ocrCapMs), phaseTimeoutMs, active, beforeSend,
+  });
+  try {
+    while (true) {
+      if (!active()) return cancellationOrTimeout();
+      const roundStarted = now();
+      attempts += 1;
+      const authorization = await timedRead('wait.authorize',() => authorize(context()));
+      if (authorization === stopped || !active()) return cancellationOrTimeout();
+      if (!authorization?.ok) return authorization?.error;
+      const step = await timedRead('wait.poll',() => poll(context(authorization)));
+      if (step === stopped || !active()) return cancellationOrTimeout();
+      const outcome = await read(() => onStep(step, context(authorization)));
+      if (outcome === stopped || !active()) return cancellationOrTimeout();
+      if (outcome?.done) {
+        if (typeof outcome.commit !== 'function') return outcome.value;
+        // A potential hit is not a result yet: do not send visible state or seed a cache after
+        // authorization was revoked while the passive read was in flight.
+        let confirmed = await timedRead('wait.confirm',() => authorize(context(authorization)));
+        if (confirmed === stopped || !active()) return cancellationOrTimeout();
+        if (!confirmed?.ok) return confirmed?.error;
+        const prepared = typeof outcome.prepare === 'function'
+          ? await read(() => outcome.prepare(context(confirmed))) : undefined;
+        if (prepared === stopped || !active()) return cancellationOrTimeout();
+        if (prepared) {
+          confirmed = await timedRead('wait.confirm',() => authorize(context(confirmed)));
+          if (confirmed === stopped || !active()) return cancellationOrTimeout();
+          if (!confirmed?.ok) return confirmed?.error;
+        }
+        // The final commit is synchronous; heavyweight optional work must be prepared above.
+        return outcome.commit({ ...context(confirmed), prepared });
+      }
+      const period = adaptive && outcome?.transition === true
+        ? Math.min(intervalMs, Math.max(100, Math.round(intervalMs * 0.65))) : intervalMs;
+      // Cadence is measured from the round start, not appended to native capture/OCR latency.
+      // Never make the configured interval longer or interpret a missing frame as a match.
+      await sleepAbortable(waitSleepMs(Math.max(0, period - (now() - roundStarted)), remaining()), lifetime.signal);
+    }
+  } catch (error) {
+    if (!active()) return cancellationOrTimeout();
+    throw error;
+  } finally {
+    clearTimeout(deadlineTimer);
+    signal?.removeEventListener('abort', stop);
+    stop();
+    try { onClose?.(); } catch { /* lease disposal does not change a verified read result */ }
   }
 }

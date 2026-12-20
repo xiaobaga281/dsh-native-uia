@@ -9,7 +9,9 @@
  */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CuaWorker } from '../src/worker-client.js';
 
@@ -88,34 +90,45 @@ function probeCuaNative(exePath) {
   });
 }
 
-// 1. Official dsh-cua-windows.exe (launches cleanly on local .NET runtime and enforces provider launch)
-const cuaReply = await probeCuaNative(CUA_EXE);
-assert(
-  cuaReply.stderr.includes('dsh Windows provider'),
-  `unexpected dsh-cua-windows.exe output (code=${cuaReply.code}): ${cuaReply.stderr}`,
-);
-console.log('✅ 1. 内置官方内核 dsh-cua-windows.exe 原生运行时可执行且自检正常');
-
-// 2. wgc.exe --daemon
-const wgcReady = await probeDaemonReady(WGC_EXE, ['--daemon'], 'wgc.exe');
-assert.equal(wgcReady.ready, true, `wgc.exe unexpected ready payload: ${JSON.stringify(wgcReady)}`);
-console.log('✅ 2. wgc.exe --daemon 常驻采帧助手启动正常');
-
-// 3. ocr.exe --daemon
-const ocrReady = await probeDaemonReady(OCR_EXE, ['--daemon'], 'ocr.exe');
-assert.equal(ocrReady.ready, true, `ocr.exe unexpected ready payload: ${JSON.stringify(ocrReady)}`);
-console.log('✅ 3. ocr.exe --daemon 常驻 WinRT OCR 助手启动正常');
-
-// 4. indicator-server.ps1
-const ind = new CuaWorker({ script: IND_PS1 });
+// Use disposable copies just as production stages its runtime, without touching a real profile.
+const staging = mkdtempSync(join(tmpdir(), 'dsh-uia-smoke-'));
 try {
-  const ping = await ind.call('ping', {}, { timeoutMs: 12000 });
-  assert.equal(typeof ping?.workerPid, 'number', `indicator ping missing workerPid: ${JSON.stringify(ping)}`);
-  assert.equal(ping.nativeLoaded, true, 'indicator native helper failed to load');
-  assert.equal(ping.wpfHelper, true, 'indicator WPF helper failed to load');
-  console.log(`✅ 4. indicator-server.ps1 启动与 ping 正常（workerPid=${ping.workerPid}, captureExcluded=${ping.captureExcluded}）`);
-} finally {
-  await ind.shutdown();
-}
+  const stagedCua = join(staging, 'cua');
+  cpSync(dirname(CUA_EXE), stagedCua, { recursive: true });
+  cpSync(WGC_EXE, join(staging, 'wgc.exe'));
+  cpSync(OCR_EXE, join(staging, 'ocr.exe'));
+  // 1. Official dsh-cua-windows.exe (launches cleanly on local .NET runtime and enforces provider launch)
+  const cuaReply = await probeCuaNative(join(stagedCua, 'dsh-cua-windows.exe'));
+  assert(
+    cuaReply.stderr.includes('dsh Windows provider'),
+    `unexpected dsh-cua-windows.exe output (code=${cuaReply.code}): ${cuaReply.stderr}`,
+  );
+  console.log('✅ 1. 内置官方内核 dsh-cua-windows.exe 原生运行时可执行且自检正常');
 
-console.log(`\n🎉 smoke:kernel 全部通过（root=${ROOT}）`);
+  // 2. wgc.exe --daemon
+  const wgcReady = await probeDaemonReady(join(staging, 'wgc.exe'), ['--daemon'], 'wgc.exe');
+  assert.equal(wgcReady.ready, true, `wgc.exe unexpected ready payload: ${JSON.stringify(wgcReady)}`);
+  console.log('✅ 2. wgc.exe --daemon 常驻采帧助手启动正常');
+
+  // 3. ocr.exe --daemon
+  const ocrReady = await probeDaemonReady(join(staging, 'ocr.exe'), ['--daemon'], 'ocr.exe');
+  assert.equal(ocrReady.ready, true, `ocr.exe unexpected ready payload: ${JSON.stringify(ocrReady)}`);
+  console.log('✅ 3. ocr.exe --daemon 常驻 WinRT OCR 助手启动正常');
+
+  // 4. indicator-server.ps1
+  const ind = new CuaWorker({ script: IND_PS1 });
+  try {
+    const ping = await ind.call('ping', {}, { timeoutMs: 12000 });
+    assert.equal(typeof ping?.workerPid, 'number', `indicator ping missing workerPid: ${JSON.stringify(ping)}`);
+    assert.equal(ping.nativeLoaded, true, 'indicator native helper failed to load');
+    assert.equal(ping.wpfHelper, true, 'indicator WPF helper failed to load');
+    console.log(`✅ 4. indicator-server.ps1 启动与 ping 正常（workerPid=${ping.workerPid}, captureExcluded=${ping.captureExcluded}）`);
+  } finally {
+    await ind.shutdown();
+  }
+
+  console.log(`\n🎉 smoke:kernel 全部通过（root=${ROOT}）`);
+
+} finally {
+  rmSync(staging, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 });
+}

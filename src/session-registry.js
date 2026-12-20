@@ -184,7 +184,7 @@ export class SessionRegistry {
    * @param {{ tree?: unknown, windowId?: unknown, focusedWindowId?: unknown } | null | undefined} result
    * @returns {boolean} whether a snapshot was stored
    */
-  rememberState(agentId, request, result) {
+  rememberState(agentId, request, result, binding) {
     if (!agentId || !result || typeof result.tree !== 'string') return false;
     const windowId = String(result.windowId ?? request?.params?.windowId ?? result.focusedWindowId ?? '');
     if (!windowId) return false;
@@ -194,7 +194,7 @@ export class SessionRegistry {
       this.stateCache.set(agentId, states);
     }
     states.delete(windowId);
-    states.set(windowId, { tree: result.tree, ts: Date.now() });
+    states.set(windowId, { tree: result.tree, ts: Date.now(), ...(binding ? {binding} : {}) });
     this.trimStates();
     return true;
   }
@@ -212,6 +212,19 @@ export class SessionRegistry {
       const oldest = this.stateCache.keys().next().value;
       if (oldest === undefined) break;
       this.stateCache.delete(oldest);
+    }
+  }
+
+  /** A targeted write invalidates cached UIA candidates across all sessions. */
+  invalidateState(hwnd) {
+    const id = Number(hwnd);
+    if (!Number.isFinite(id) || id <= 0) {
+      this.stateCache.clear();
+      return;
+    }
+    for (const [agentId, states] of this.stateCache) {
+      states.delete(String(id));
+      if (states.size === 0) this.stateCache.delete(agentId);
     }
   }
 

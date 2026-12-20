@@ -347,7 +347,7 @@ await test('installHostCompat waits for late rc.2 service via ctx.inject', async
   await test('index.js installs shim conditionally and passes ctx to doctor', () => {
     const src = readFileSync(join(root, 'src/index.js'), 'utf8');
     assert.ok(src.includes("import { UserQuestionError as HostUserQuestionError } from '@deepseek-ai/dsh-user-questions';"), 'must statically import the host UserQuestionError class');
-    assert.ok(src.includes('buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx })'));
+    assert.ok(src.includes('buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx, kernelLifecycle })'));
     assert.ok(src.includes('hostCompat?.dispose?.()'), 'compat shim must be restored on plugin dispose');
     assert.ok(src.includes('hasNativeQuestionTimeout(uq)'), 'must probe native capability');
   });

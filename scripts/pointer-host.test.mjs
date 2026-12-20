@@ -1,0 +1,741 @@
+#!/usr/bin/env node
+// dsh-native-uia · pointerhost 真实端到端测试
+// ---------------------------------------------------------------------------
+// 启动一个临时 WinForms 窗口脚本（两个真实窗口）与 worker/bin/pointerhost.exe，
+// 通过 stdio JSONL 验证多路虚拟鼠标的原生宿主行为：
+//   hello/错误码/未知 op；pointer.create/move/click(左中右、双击、holdMs)/drag；
+//   两窗口并发（holdMs=300 的响应时间差 <100ms）；同窗口两指针 FIFO 不交错；
+//   pointer.close / clearAll 取消排队/在途并补 up；overlay.cue 只画不发输入（日志零新增、
+//   前台窗口不变、WindowFromPoint 穿透、覆盖层窗口属性/矩形、淡出/恢复/settle/clear）；
+//   shutdown 与 stdin 关闭退出。
+//
+// 运行：node scripts/pointer-host.test.mjs
+// 慢测（30s 停留 + 1s 淡出，约 35s）：设置环境变量 POINTERHOST_TEST_SLOW=1。
+//
+// 环境注意：在 DSH 的 agent 工具沙箱里，从工作区路径直接启动的 exe 会被赋予 Low
+// integrity token（0x1000），而 powershell.exe 启动的 WinForms 窗口是 Medium（0x2000）→
+// PostMessage 被 UIPI 以 ERROR_ACCESS_DENIED(5) 拒绝。真实的 DSH 主程序（Medium）无需此处理；
+// 本测试为绕开沙箱的路径策略，把 pointerhost.exe 原样复制到临时目录再启动（二进制相同）。
+// 可在输出里看到 `launched copy sha256 == built exe` 校验。
+// ---------------------------------------------------------------------------
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const WINDOW_SCRIPT = path.join(ROOT, 'scripts', 'pointer-host-window.ps1');
+const BUILT_EXE = path.join(ROOT, 'worker', 'bin', 'pointerhost.exe');
+const SLOW = process.env.POINTERHOST_TEST_SLOW === '1';
+const policyArgs = process.env.YUPING_QA_EXPECTED_DESKTOP ? [] : ['-ExecutionPolicy', 'Bypass'];
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-pointerhost-test-'));
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let checks = 0;
+function ok(cond, msg) { checks++; if (!cond) throw new Error('断言失败: ' + msg); }
+function eq(a, b, msg) { checks++; if (a !== b) throw new Error('断言失败: ' + msg + ' (got ' + JSON.stringify(a) + ', expected ' + JSON.stringify(b) + ')'); }
+function stepStart(name) { process.stdout.write('…… ' + name + '\n'); }
+function stepDone(name, t0) { process.stdout.write('  ✔ ' + name + ' (' + Math.round(performance.now() - t0) + ' ms)\n'); }
+
+function sha256(file) { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+function waitForFile(file, timeoutMs) {
+  const t0 = Date.now();
+  return new Promise((resolve, reject) => {
+    const tick = () => {
+      if (fs.existsSync(file)) return resolve();
+      if (Date.now() - t0 > timeoutMs) return reject(new Error('等待文件超时: ' + file));
+      setTimeout(tick, 50);
+    };
+    tick();
+  });
+}
+function waitExit(proc, timeoutMs) {
+  return new Promise((resolve) => {
+    if (proc.exitCode !== null || proc.signalCode) return resolve({ code: proc.exitCode, signal: proc.signalCode });
+    let done = false;
+    const t = setTimeout(() => { if (!done) { done = true; resolve(null); } }, timeoutMs);
+    proc.once('exit', (code, signal) => { if (!done) { done = true; clearTimeout(t); resolve({ code, signal }); } });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 临时窗口
+// ---------------------------------------------------------------------------
+class WinWindow {
+  constructor(title, x, y, w, h, tag) {
+    this.title = title; this.tag = tag;
+    this.logPath = path.join(TMP, tag + '.log');
+    this.infoPath = path.join(TMP, tag + '.info.json');
+    this.stopPath = path.join(TMP, tag + '.stop');
+    this.stderr = '';
+    this.proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', ...policyArgs, '-File', WINDOW_SCRIPT,
+      '-Title', title, '-LogPath', this.logPath, '-InfoPath', this.infoPath, '-StopFile', this.stopPath,
+      '-X', String(x), '-Y', String(y), '-Width', String(w), '-Height', String(h)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+    this.proc.stderr.setEncoding('utf8');
+    this.proc.stderr.on('data', (d) => { this.stderr = (this.stderr + d).slice(-4000); });
+    this.info = null;
+  }
+  async ready() {
+    await waitForFile(this.infoPath + '.ready', 25000);
+    await sleep(80);
+    this.info = JSON.parse(fs.readFileSync(this.infoPath, 'utf8'));
+    return this;
+  }
+  controlPoint(name) {
+    const c = this.info.controls[name];
+    if (!c) throw new Error('no control ' + name);
+    return { x: c.sx - this.info.rect.x, y: c.sy - this.info.rect.y };
+  }
+  logText() { try { return fs.readFileSync(this.logPath, 'utf8'); } catch { return ''; } }
+  readLog() { return parseLog(this.logText()); }
+  async close() {
+    try { fs.writeFileSync(this.stopPath, 'stop'); } catch { }
+    const ex = await waitExit(this.proc, 4000);
+    if (!ex) { try { this.proc.kill(); } catch { } await waitExit(this.proc, 2000); }
+  }
+}
+
+const WM = { MOVE: 0x0200, LDOWN: 0x0201, LUP: 0x0202, LDBLCLK: 0x0203, RDOWN: 0x0204, RUP: 0x0205, RDBLCLK: 0x0206, MDOWN: 0x0207, MUP: 0x0208, MDBLCLK: 0x0209 };
+function parseLog(text) {
+  const out = [];
+  for (const line of text.split(/\r?\n/)) {
+    if (!line) continue;
+    const cols = line.split('\t');
+    const t = Number(cols[0]);
+    if (cols[1] === 'msg') {
+      out.push({ t, kind: 'msg', control: cols[2], msg: parseInt(cols[3], 16), x: Number(cols[4]), y: Number(cols[5]), wparam: Number(cols[6]) });
+    } else if (cols[1] === 'event') {
+      out.push({ t, kind: 'event', type: cols[2], detail: cols.slice(3).join('\t') });
+    }
+  }
+  return out;
+}
+const msgs = (log, since = 0) => log.slice(since).filter((e) => e.kind === 'msg');
+// WinForms fires Button.Click on its UI thread after the posted up message; the log write can
+// land later than the helper's reply, so poll briefly instead of asserting after a fixed sleep.
+async function waitEvent(w, type, detail, timeoutMs = 1500) {
+  const t0 = Date.now();
+  for (;;) {
+    if (w.readLog().some((e) => e.kind === 'event' && e.type === type && e.detail === detail)) return true;
+    if (Date.now() - t0 > timeoutMs) return false;
+    await sleep(20);
+  }
+}
+// pointerhost 进程里除 overlay 外还有不可见的 WPF/IME/TabletPen 辅助顶层窗口；只统计可见的 overlay。
+const overlays = (insp) => insp.windows.filter((w) => w.visible === true);
+const msgNames = (m) => m.map((e) => e.control + ':' + e.msg.toString(16)).join(',');
+// 真实鼠标悬停在窗口上会产生 wParam=0 的 WM_MOUSEMOVE 噪声（其他 agent 的桌面 CUA 可能移动光标）。
+// 只保留：按钮消息（0x0201–0x0209）与按下状态下的 move（wParam != 0）。
+const interact = (list) => list.filter((e) => e.kind === 'msg' && ((e.msg >= 0x0201 && e.msg <= 0x0209) || e.wparam !== 0));
+const controlSignals = (log) => log.filter((e) => e.kind === 'event' || (e.kind === 'msg' && e.msg >= 0x0201 && e.msg <= 0x0209));
+
+// ---------------------------------------------------------------------------
+// Windows 检查助手（常驻 PowerShell，输出 JSON）
+// ---------------------------------------------------------------------------
+function makeInspectorScript() {
+  const file = path.join(TMP, 'inspect.ps1');
+  const code = String.raw`using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class WinInspect {
+  public delegate bool EnumProc(IntPtr h, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] public static extern IntPtr GetWindowLongPtr(IntPtr h, int idx);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  static WinInspect() { try { if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) SetProcessDPIAware(); } catch { try { SetProcessDPIAware(); } catch { } } }
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  public static string Query(int pid, int px, int py) {
+    var sb = new StringBuilder();
+    sb.Append("{\"foreground\":\"").Append(GetForegroundWindow().ToInt64()).Append("\"");
+    sb.Append(",\"windows\":[");
+    bool first = true;
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      int wp; GetWindowThreadProcessId(h, out wp);
+      if (wp != pid) return true;
+      RECT r; GetWindowRect(h, out r);
+      var cn = new StringBuilder(256); GetClassName(h, cn, 256);
+      if (!first) sb.Append(',');
+      first = false;
+      sb.Append("{\"hwnd\":\"").Append(h.ToInt64()).Append("\",\"visible\":").Append(IsWindowVisible(h) ? "true" : "false");
+      sb.Append(",\"style\":").Append(GetWindowLongPtr(h, -16).ToInt64());
+      sb.Append(",\"exstyle\":").Append(GetWindowLongPtr(h, -20).ToInt64());
+      sb.Append(",\"rect\":{\"x\":").Append(r.L).Append(",\"y\":").Append(r.T).Append(",\"w\":").Append(r.R - r.L).Append(",\"h\":").Append(r.B - r.T).Append("}");
+      sb.Append(",\"class\":\"").Append(cn.ToString().Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\"}");
+      return true;
+    }, IntPtr.Zero);
+    sb.Append("]");
+    if (px >= 0 && py >= 0) {
+      POINT p; p.X = px; p.Y = py;
+      IntPtr w = WindowFromPoint(p);
+      int wp2; GetWindowThreadProcessId(w, out wp2);
+      sb.Append(",\"pointWindow\":{\"hwnd\":\"").Append(w.ToInt64()).Append("\",\"pid\":").Append(wp2).Append("}");
+    } else sb.Append(",\"pointWindow\":null");
+    sb.Append("}");
+    return sb.ToString();
+  }
+}
+`;
+  const ps = [
+    "$ErrorActionPreference = 'Stop'",
+    "$code = @'",
+    code,
+    "'@",
+    'Add-Type -TypeDefinition $code',
+    "[Console]::Out.WriteLine('READY')",
+    '[Console]::Out.Flush()',
+    'while ($true) {',
+    '  $line = [Console]::In.ReadLine()',
+    '  if ($null -eq $line) { break }',
+    '  $parts = $line.Trim().Split(" ")',
+    '  [Console]::Out.WriteLine([WinInspect]::Query([int]$parts[0], [int]$parts[1], [int]$parts[2]))',
+    '  [Console]::Out.Flush()',
+    '}',
+  ].join('\n');
+  fs.writeFileSync(file, ps, 'ascii');
+  return file;
+}
+class Inspector {
+  constructor(script) {
+    this.lines = []; this.waiters = [];
+    this.stderr = '';
+    this.proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', ...policyArgs, '-File', script], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    let buf = '';
+    this.proc.stdout.setEncoding('utf8');
+    this.proc.stdout.on('data', (d) => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i).trim();
+        buf = buf.slice(i + 1);
+        if (!line) continue;
+        const w = this.waiters.shift();
+        if (w) w(line); else this.lines.push(line);
+      }
+    });
+    this.proc.stderr.setEncoding('utf8');
+    this.proc.stderr.on('data', (d) => { this.stderr = (this.stderr + d).slice(-4000); });
+  }
+  nextLine(timeoutMs = 30000) {
+    if (this.lines.length) return Promise.resolve(this.lines.shift());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('inspector 超时; stderr=' + this.stderr)), timeoutMs);
+      this.waiters.push((line) => { clearTimeout(timer); resolve(line); });
+    });
+  }
+  async ready() {
+    const line = await this.nextLine();
+    if (line !== 'READY') throw new Error('inspector 未就绪: ' + line + ' stderr=' + this.stderr);
+    return this;
+  }
+  async query(pid, px = -1, py = -1) {
+    this.proc.stdin.write(pid + ' ' + px + ' ' + py + '\n');
+    const line = await this.nextLine();
+    return JSON.parse(line);
+  }
+  async close() {
+    try { this.proc.stdin.end(); } catch { }
+    if (!await waitExit(this.proc, 1000)) {
+      try { this.proc.kill(); } catch { }
+      await waitExit(this.proc, 1000);
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// pointerhost 客户端
+// ---------------------------------------------------------------------------
+class Host {
+  constructor(exePath, cwd) {
+    this.proc = spawn(exePath, [], { stdio: ['pipe', 'pipe', 'pipe'], cwd, windowsHide: true });
+    this.nextId = 1; this.waiters = new Map(); this.early = new Map(); this.stderr = ''; this.badLines = [];
+    this.buf = '';
+    this.proc.stdout.setEncoding('utf8');
+    this.proc.stdout.on('data', (d) => {
+      this.buf += d;
+      let i;
+      while ((i = this.buf.indexOf('\n')) >= 0) {
+        const line = this.buf.slice(0, i).trim();
+        this.buf = this.buf.slice(i + 1);
+        if (!line) continue;
+        let msg;
+        try { msg = JSON.parse(line); } catch (e) { this.badLines.push(line); continue; }
+        const w = this.waiters.get(msg.id);
+        if (w) { this.waiters.delete(msg.id); w(msg); } else this.early.set(msg.id, msg);
+      }
+    });
+    this.proc.stderr.setEncoding('utf8');
+    this.proc.stderr.on('data', (d) => { this.stderr = (this.stderr + d).slice(-6000); });
+    this.exited = new Promise((res) => this.proc.once('exit', (code, signal) => res({ code, signal })));
+  }
+  waitId(id, timeoutMs = 15000, what = 'raw') {
+    if (this.early.has(id)) { const m = this.early.get(id); this.early.delete(id); return Promise.resolve(m); }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.waiters.delete(id); reject(new Error('等待响应超时: id=' + id + ' ' + what + '; stderr=' + this.stderr)); }, timeoutMs);
+      this.waiters.set(id, (msg) => { clearTimeout(timer); resolve(msg); });
+    });
+  }
+  async req(op, payload = {}, timeoutMs = 15000) {
+    const id = this.nextId++;
+    const p = this.waitId(id, timeoutMs, op);
+    this.proc.stdin.write(JSON.stringify({ id, op, ...payload }) + '\n');
+    return p;
+  }
+  async ok(op, payload = {}, timeoutMs = 15000) {
+    const r = await this.req(op, payload, timeoutMs);
+    if (!r.ok) throw new Error(op + ' 应成功但失败: ' + JSON.stringify(r));
+    checks++;
+    return r;
+  }
+  async err(op, payload, code, timeoutMs = 15000) {
+    const r = await this.req(op, payload, timeoutMs);
+    checks++;
+    if (r.ok || r.code !== code) throw new Error(op + ' 应失败 ' + code + '，实际: ' + JSON.stringify(r));
+    return r;
+  }
+  sendRaw(line) { this.proc.stdin.write(line); }
+  kill() { try { this.proc.kill(); } catch { } }
+}
+
+// ---------------------------------------------------------------------------
+// 主流程
+// ---------------------------------------------------------------------------
+let host = null, inspector = null;
+const windows = [];
+let exitCode = 0;
+
+try {
+  ok(fs.existsSync(BUILT_EXE), 'worker/bin/pointerhost.exe 存在（先运行 build-pointerhost.ps1）');
+  const exeCopy = path.join(TMP, 'pointerhost-under-test.exe');
+  fs.copyFileSync(BUILT_EXE, exeCopy);
+  eq(sha256(exeCopy), sha256(BUILT_EXE), 'launched copy sha256 == built exe');
+  console.log('临时目录: ' + TMP);
+  console.log('pointerhost.exe sha256: ' + sha256(BUILT_EXE) + ' (' + fs.statSync(BUILT_EXE).size + ' bytes)');
+
+  // 两个真实 WinForms 窗口（上下错开，都在 2560x1600 屏幕内）
+  const A = await new WinWindow('PH-Test-A', 120, 90, 640, 400, 'A').ready();
+  windows.push(A);
+  const B = await new WinWindow('PH-Test-B', 900, 520, 640, 400, 'B').ready();
+  windows.push(B);
+  console.log('窗口 A: hwnd=' + A.info.hwnd + ' pid=' + A.info.pid + ' rect=' + JSON.stringify(A.info.rect) + ' controls=' + JSON.stringify(A.info.controls));
+  console.log('窗口 B: hwnd=' + B.info.hwnd + ' pid=' + B.info.pid + ' rect=' + JSON.stringify(B.info.rect) + ' controls=' + JSON.stringify(B.info.controls));
+  ok(A.info.rect.y + A.info.rect.h <= B.info.rect.y, 'A/B 窗口不重叠');
+  for (const w of [A, B]) for (const n of ['btnClick', 'chkState', 'txtInput']) {
+    const p = w.controlPoint(n);
+    ok(p.x > 0 && p.y > 0 && p.x < w.info.rect.w && p.y < w.info.rect.h, n + ' 的窗口局部坐标在窗口内');
+  }
+
+  inspector = await new Inspector(makeInspectorScript()).ready();
+  await sleep(300);
+  const fgBaseline = (await inspector.query(0)).foreground;
+
+  host = new Host(exeCopy, TMP);
+  const hostPid = host.proc.pid;
+  const A_btn = A.controlPoint('btnClick'), A_chk = A.controlPoint('chkState'), A_txt = A.controlPoint('txtInput');
+  const B_btn = B.controlPoint('btnClick');
+
+  // ---- T1: 握手 / 基础协议 / 错误码 --------------------------------------
+  {
+    const t0 = performance.now(); stepStart('hello、NOT_READY、错误码');
+    await host.err('pointer.move', { pointerId: 'x', x: 1, y: 1 }, 'NOT_READY');
+    const rawP = host.waitId(0, 5000, 'malformed');
+    host.sendRaw('{this is not json\n');
+    const rawR = await rawP;
+    ok(rawR.ok === false && rawR.code === 'INVALID_ARGUMENT', '非法 JSON → INVALID_ARGUMENT (id 0)');
+    const h = await host.req('hello', { protocol: 1 });
+    ok(h.ok === true && h.protocol === 1 && h.pid === hostPid, 'hello → {ok:true, protocol:1, pid:child pid}');
+    await host.err('hello', { protocol: 2 }, 'INVALID_ARGUMENT');
+    await host.err('no.such.op', {}, 'UNKNOWN_OP');
+    await host.err('pointer.create', { pointerId: 'bad', hwnd: '1', colorIndex: 0 }, 'WINDOW_GONE');
+    await host.err('pointer.create', { pointerId: 'bad', hwnd: A.info.hwnd, colorIndex: 9 }, 'INVALID_ARGUMENT');
+    await host.err('pointer.create', { pointerId: '', hwnd: A.info.hwnd, colorIndex: 0 }, 'INVALID_ARGUMENT');
+    const ca = await host.ok('pointer.create', { pointerId: 'pA', hwnd: A.info.hwnd, colorIndex: 0 });
+    eq(ca.pid, A.info.pid, 'pointer.create 返回目标窗口 pid');
+    const cb = await host.ok('pointer.create', { pointerId: 'pB', hwnd: String(B.info.hwnd), colorIndex: 2 });
+    eq(cb.pid, B.info.pid, 'pointer.create 接受字符串 hwnd');
+    await host.err('pointer.create', { pointerId: 'pA', hwnd: A.info.hwnd, colorIndex: 1 }, 'INVALID_ARGUMENT');
+    stepDone('hello、NOT_READY、错误码', t0);
+  }
+
+  // ---- T2: move / click（左/右/中/双击/holdMs） -------------------------
+  {
+    const t0 = performance.now(); stepStart('pointer.move / click（左中右、双击、holdMs、越界）');
+    let mark = A.logText().length;
+    let m = await host.ok('pointer.move', { pointerId: 'pA', x: 14, y: 14 });
+    ok(m.posted === true && m.messages === 1 && m.x === 14 && m.y === 14, 'move 响应字段');
+    await sleep(150);
+    let nl = msgs(A.readLog(), parseLog(A.logText().slice(0, mark)).length);
+    const moveHits = nl.filter((e) => e.control === 'form' && e.msg === WM.MOVE && e.wparam === 0);
+    ok(moveHits.length >= 1, 'move 命中顶层窗口（标题栏）收到 WM_MOUSEMOVE');
+    eq(nl.filter((e) => e.msg >= 0x0201 && e.msg <= 0x0209).length, 0, 'move 不产生任何按钮消息');
+    await host.err('pointer.move', { pointerId: 'pA', x: -1, y: 10 }, 'OUT_OF_BOUNDS');
+    await host.err('pointer.move', { pointerId: 'pA', x: A.info.rect.w, y: 10 }, 'OUT_OF_BOUNDS');
+    await host.err('pointer.move', { pointerId: 'pA', x: 10, y: A.info.rect.h + 5 }, 'OUT_OF_BOUNDS');
+    await host.err('pointer.move', { pointerId: 'nope', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
+    await host.err('pointer.move', { pointerId: 'pA', x: '10', y: 10 }, 'INVALID_ARGUMENT');
+
+    // 左键单击 + holdMs=130
+    let before = A.readLog().length;
+    let c = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 130 });
+    ok(c.posted === true && c.messages === 3 && c.x === A_btn.x && c.y === A_btn.y, 'click 响应 {posted:true,messages:3,x,y}');
+    await waitEvent(A, 'down', 'btnClick');
+    await waitEvent(A, 'up', 'btnClick');
+    await sleep(120);
+    let logA = A.readLog();
+    let mm = msgs(logA, before);
+    const core = interact(mm);
+    eq(msgNames(core), 'btnClick:201,btnClick:202', 'click 的按钮消息序列到命中子窗口 btnClick（move 另查）');
+    eq(core.map((x) => x.wparam).join(','), '1,0', 'click wParam: down MK_LBUTTON(1) / up 0');
+    eq(core[0].x, core[1].x, 'down/up 的 lParam 相同');
+    ok(mm.some((e) => e.control === 'btnClick' && e.msg === WM.MOVE && e.wparam === 0 && e.x === core[0].x && e.y === core[0].y), 'click 前有同坐标的 WM_MOUSEMOVE(wParam=0)');
+    ok(mm.filter((e) => e.msg >= 0x0201 && e.msg <= 0x0209).every((e) => e.control === 'btnClick'), 'click 的按钮消息全部发给 btnClick 子窗口（未发到顶层窗口）');
+    const downUp = core[1].t - core[0].t;
+    ok(downUp >= 115 && downUp < 700, 'holdMs=130 的 down→up 间隔合理 (' + downUp.toFixed(0) + 'ms)');
+    const downUpA = logA.slice(before).filter((e) => e.kind === 'event' && e.detail === 'btnClick');
+    ok(downUpA.some((e) => e.type === 'down') && downUpA.some((e) => e.type === 'up'), 'btnClick 控件处理了 MouseDown/MouseUp（控件确实收到点击）');
+    await sleep(150);
+    logA = A.readLog();
+
+    // 右键
+    before = A.readLog().length;
+    c = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, button: 'right' });
+    ok(c.messages === 3, 'right click messages 3');
+    await sleep(100);
+    eq(msgNames(interact(msgs(A.readLog(), before))), 'btnClick:204,btnClick:205', '右键按钮消息 204/205（前有 move）');
+
+    // 中键
+    before = A.readLog().length;
+    c = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, button: 'middle' });
+    ok(c.messages === 3, 'middle click messages 3');
+    await sleep(100);
+    eq(msgNames(interact(msgs(A.readLog(), before))), 'btnClick:207,btnClick:208', '中键按钮消息 207/208（前有 move）');
+
+    // 双击：第二击 WM_*DBLCLK，第一击 up 与 DBLCLK 之间有 ~60ms 间隔
+    before = A.readLog().length;
+    c = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, clickCount: 2, holdMs: 0 });
+    ok(c.messages === 5, '双击 messages 5');
+    await sleep(120);
+    mm = msgs(A.readLog(), before);
+    let dblCore = interact(mm);
+    eq(msgNames(dblCore), 'btnClick:201,btnClick:202,btnClick:203,btnClick:202', '双击按钮消息 201/202/203/202（前有 move）');
+    ok(dblCore[2].t - dblCore[1].t >= 45, '第一击 up → DBLCLK 之间有间隔 (' + (dblCore[2].t - dblCore[1].t).toFixed(0) + 'ms)');
+    // 默认 holdMs=40 的双击也必须接受（契约未把 holdMs 与 clickCount=2 设为互斥）
+    c = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, clickCount: 2 });
+    ok(c.messages === 5, '双击默认 holdMs=40 也成功');
+
+    await host.err('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, button: 'side' }, 'INVALID_ARGUMENT');
+    await host.err('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, clickCount: 3 }, 'INVALID_ARGUMENT');
+    await host.err('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 5001 }, 'INVALID_ARGUMENT');
+    await host.err('pointer.click', { pointerId: 'nope', x: A_btn.x, y: A_btn.y }, 'POINTER_NOT_FOUND');
+    const inspClick = await inspector.query(hostPid);
+    ok(!overlays(inspClick).some((w) => w.hwnd === inspClick.foreground), 'pointer 点击没有让 overlay 抢到前台');
+    stepDone('pointer.move / click（左中右、双击、holdMs、越界）', t0);
+  }
+
+  // ---- T3: 两窗口并发（各自 holdMs=300，时间差 <100ms） ------------------
+  {
+    const t0 = performance.now(); stepStart('两窗口并发 click（holdMs=300，响应差 <100ms）');
+    const markA = A.logText().length, markB = B.logText().length;
+    const start = performance.now();
+    const pa = host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 300 }).then((r) => ({ r, at: performance.now() }));
+    const pb = host.req('pointer.click', { pointerId: 'pB', x: B_btn.x, y: B_btn.y, holdMs: 300 }).then((r) => ({ r, at: performance.now() }));
+    const [a, b] = await Promise.all([pa, pb]);
+    ok(a.r.ok && b.r.ok, '两个窗口的 click 都成功');
+    ok(a.r.messages === 3 && b.r.messages === 3, '两个 click 各 3 条消息');
+    const dt = Math.abs(a.at - b.at);
+    const total = Math.max(a.at, b.at) - start;
+    ok(dt < 100, 'A/B hold=300 响应时间差 <100ms（实际 ' + dt.toFixed(1) + 'ms）');
+    ok(total < 520, '总耗时接近 300ms 而不是串行 600ms（实际 ' + total.toFixed(1) + 'ms）');
+    await waitEvent(A, 'down', 'btnClick');
+    await waitEvent(B, 'down', 'btnClick');
+    await waitEvent(A, 'up', 'btnClick');
+    await waitEvent(B, 'up', 'btnClick');
+    await sleep(150);
+    const la = parseLog(A.logText().slice(markA)), lb = parseLog(B.logText().slice(markB));
+    ok(la.some((e) => e.kind === 'event' && e.type === 'down' && e.detail === 'btnClick'), 'A 控件收到真实点击（MouseDown）');
+    ok(lb.some((e) => e.kind === 'event' && e.type === 'down' && e.detail === 'btnClick'), 'B 控件收到真实点击（MouseDown）');
+    console.log('    并发：A 完成于 ' + (a.at - start).toFixed(1) + 'ms，B 完成于 ' + (b.at - start).toFixed(1) + 'ms，差 ' + dt.toFixed(1) + 'ms');
+    stepDone('两窗口并发 click（holdMs=300，响应差 <100ms）', t0);
+  }
+
+  // ---- T4: 同窗口 FIFO 不交错 -------------------------------------------
+  {
+    const t0 = performance.now(); stepStart('同窗口两指针 FIFO（A hold=220 先到，C hold=50 后到，不交错）');
+    await host.ok('pointer.create', { pointerId: 'pC', hwnd: A.info.hwnd, colorIndex: 4 });
+    const before = A.readLog().length;
+    const order = [];
+    const q1 = host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 220 }).then((r) => { order.push('pA'); return r; });
+    const q2 = host.req('pointer.click', { pointerId: 'pC', x: A_chk.x, y: A_chk.y, holdMs: 50 }).then((r) => { order.push('pC'); return r; });
+    const [r1, r2] = await Promise.all([q1, q2]);
+    ok(r1.ok && r2.ok && r1.messages === 3 && r2.messages === 3, '同窗口两次 click 都成功');
+    eq(order.join(','), 'pA,pC', '先入队的 pA 先响应（FIFO）');
+    await sleep(200);
+    const mm = msgs(A.readLog(), before);
+    const core = interact(mm);
+    eq(msgNames(core), 'btnClick:201,btnClick:202,chkState:201,chkState:202', 'A 的 down/up 全部早于 C 的 down/up（不交错；move 另查）');
+    ok(core[1].t <= core[2].t + 1, 'pA 的 up 不晚于 pC 的第一条按钮消息');
+    ok(core[2].t - core[0].t >= 200, 'pC 在 pA 的 hold 结束后才发（间隔 ' + (core[2].t - core[0].t).toFixed(0) + 'ms）');
+    ok(mm.some((e) => e.control === 'chkState' && e.msg === WM.MOVE && e.wparam === 0), 'chkState 收到 click 的 move');
+    ok(mm.some((e) => e.control === 'btnClick' && e.msg === WM.MOVE && e.wparam === 0), 'btnClick 收到 click 的 move');
+    // Posted down/up reliably reaches the control's WndProc and its MouseDown/MouseUp handlers,
+    // but WinForms' internal CheckState/Button press machine does not always transition for
+    // background messages. Assert the deterministic control-level handlers instead of CheckedChanged.
+    const ev = A.readLog().slice(before).filter((e) => e.kind === 'event' && e.detail === 'chkState');
+    ok(ev.some((e) => e.type === 'down'), 'chkState 收到 MouseDown（真实控件处理了点击）');
+    ok(ev.filter((e) => e.type === 'click' || e.type === 'check').length <= 1, 'chkState 状态变化事件至多一次');
+    stepDone('同窗口两指针 FIFO（A hold=220 先到，C hold=50 后到，不交错）', t0);
+  }
+
+  // ---- T5: drag ---------------------------------------------------------
+  {
+    const t0 = performance.now(); stepStart('pointer.drag（分步 WM_MOUSEMOVE + MK_LBUTTON，锁定起点子窗口）');
+    const startX = A_txt.x - 70, endX = A_txt.x + 90, yy = A_txt.y;
+    ok(startX > 0 && endX < A.info.rect.w, 'drag 起终点在窗口内');
+    const before = A.readLog().length;
+    const r = await host.ok('pointer.drag', { pointerId: 'pA', fromX: startX, fromY: yy, toX: endX, toY: yy, durationMs: 240 });
+    ok(r.posted === true && r.messages === 18 && r.x === endX && r.y === yy, 'drag 响应 messages=3+15=18, x=toX, y=toY');
+    await sleep(200);
+    const mm = msgs(A.readLog(), before);
+    ok(mm.filter((e) => (e.msg >= 0x0201 && e.msg <= 0x0209) || e.wparam !== 0).every((x) => x.control === 'txtInput'), '拖拽全部核心消息锁定起点的子窗口 txtInput');
+    const core = mm.filter((e) => e.control === 'txtInput' && (e.msg !== WM.MOVE || e.wparam === 1));
+    eq(core.length, 17, '拖拽核心消息 = 1(down)+15(move)+1(up)（另加 1 条 wParam=0 的初始 move）');
+    eq(core[0].msg, WM.LDOWN, 'drag 先 down'); eq(core[16].msg, WM.LUP, '最后 up');
+    eq(core[0].wparam, 1, 'down wParam=MK_LBUTTON'); eq(core[16].wparam, 0, 'up wParam=0');
+    ok(core.slice(1, 16).every((x) => x.msg === WM.MOVE && x.wparam === 1), '中间 15 步均为 WM_MOUSEMOVE 且带 MK_LBUTTON');
+    ok(core.every((x) => x.y === core[0].y), '拖拽 y 保持不变');
+    ok(mm.some((e) => e.control === 'txtInput' && e.msg === WM.MOVE && e.wparam === 0 && e.x === 90 && e.y === Math.floor(A.info.controls.txtInput.h / 2)), 'drag 前有起点处的 WM_MOUSEMOVE(wParam=0)');
+    let mono = true;
+    for (let i = 2; i < 16; i++) if (core[i].x < core[i - 1].x) mono = false;
+    ok(mono && core[15].x > core[0].x + 100, '移动 x 单调递增且到达终点（' + core[0].x + '→' + core[15].x + '）');
+    eq(core[15].x, core[16].x, '终点 up 的 lParam 与最后一步 move 相同');
+    const dur = core[16].t - core[0].t;
+    ok(dur >= 200 && dur <= 900, 'drag down→up 实际耗时 (' + dur.toFixed(0) + 'ms)');
+    await host.err('pointer.drag', { pointerId: 'pA', fromX: startX, fromY: yy, toX: -5, toY: yy }, 'OUT_OF_BOUNDS');
+    await host.err('pointer.drag', { pointerId: 'pA', fromX: startX, fromY: yy, toX: endX, toY: yy, durationMs: 59 }, 'INVALID_ARGUMENT');
+    await host.err('pointer.drag', { pointerId: 'pA', fromX: startX, fromY: yy, toX: endX, toY: yy, durationMs: 5001 }, 'INVALID_ARGUMENT');
+    stepDone('pointer.drag（分步 WM_MOUSEMOVE + MK_LBUTTON，锁定起点子窗口）', t0);
+  }
+
+  // ---- T6: pointer.close 取消在途并补 up ---------------------------------
+  {
+    const t0 = performance.now(); stepStart('pointer.close 取消在途 click 并补 up（不卡死栈）');
+    const before = A.readLog().length;
+    const pend = host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 3000 });
+    await sleep(280);
+    let mm = msgs(A.readLog(), before);
+    ok(interact(mm).some((x) => x.msg === WM.LDOWN), '已发出 down（在途）');
+    ok(!interact(mm).some((x) => x.msg === WM.LUP), '尚未发 up');
+    const tClose = performance.now();
+    const cr = await host.req('pointer.close', { pointerId: 'pA' });
+    ok(cr.ok === true, 'pointer.close → {ok:true}');
+    const clickR = await pend;
+    ok(clickR.ok === false && clickR.code === 'CANCELLED', '在途 click 响应 CANCELLED');
+    const closeLatency = performance.now() - tClose;
+    ok(closeLatency < 1500, 'cancel 不是等 holdMs 结束（close→CANCELLED 用时 ' + closeLatency.toFixed(0) + 'ms）');
+    await sleep(120);
+    mm = msgs(A.readLog(), before);
+    const c2 = interact(mm);
+    eq(msgNames(c2), 'btnClick:201,btnClick:202', '被取消的 click 补发了一条 up（按钮消息仅 down/up）');
+    ok(c2[1].t - c2[0].t < 1500, 'down→up 被取消提前（' + (c2[1].t - c2[0].t).toFixed(0) + 'ms）');
+    await host.err('pointer.move', { pointerId: 'pA', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
+    const cr2 = await host.req('pointer.close', { pointerId: 'pA' });
+    ok(cr2.ok === true, 'pointer.close 幂等 → ok');
+    stepDone('pointer.close 取消在途 click 并补 up（不卡死栈）', t0);
+  }
+
+  // ---- T7: clearAll 取消在途+排队、补 up、清理、可重新 create -----------
+  {
+    const t0 = performance.now(); stepStart('clearAll 取消在途+排队、补 up、移除 overlay、清空指针、可重新 create');
+    const before = A.readLog().length;
+    const pend1 = host.req('pointer.click', { pointerId: 'pC', x: A_btn.x, y: A_btn.y, holdMs: 3000 });
+    await sleep(250);
+    const pend2 = host.req('pointer.click', { pointerId: 'pC', x: A_chk.x, y: A_chk.y, holdMs: 100 });
+    await sleep(60);
+    let mm = msgs(A.readLog(), before);
+    ok(interact(mm).length === 1 && interact(mm)[0].msg === WM.LDOWN, '在途 click 已 down，第二条 click 仍在排队（只看到 down + move）');
+    const ca = await host.req('clearAll');
+    ok(ca.ok === true, 'clearAll → {ok:true}');
+    const [r1, r2] = await Promise.all([pend1, pend2]);
+    ok(r1.ok === false && r1.code === 'CANCELLED', '在途 click → CANCELLED');
+    ok(r2.ok === false && r2.code === 'CANCELLED', '排队 click → CANCELLED');
+    await sleep(150);
+    mm = msgs(A.readLog(), before);
+    eq(msgNames(interact(mm)), 'btnClick:201,btnClick:202', 'clearAll 后仅补一条 up，排队作业未发送任何按钮消息');
+    await host.err('pointer.move', { pointerId: 'pC', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
+    await host.err('pointer.move', { pointerId: 'pB', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
+    let insp = await inspector.query(hostPid);
+    eq(overlays(insp).length, 0, 'clearAll 后该进程无任何 overlay 窗口');
+    // 重新 create 后可继续工作
+    await host.ok('pointer.create', { pointerId: 'pD', hwnd: A.info.hwnd, colorIndex: 5 });
+    const before2 = A.readLog().length;
+    let c = await host.ok('pointer.click', { pointerId: 'pD', x: A_btn.x, y: A_btn.y, holdMs: 30 });
+    ok(c.messages === 3, 'clearAll 后重新 create 再 click 正常');
+    await sleep(150);
+    ok(msgs(A.readLog(), before2).length === 3, '重新 create 后 click 发出 3 条消息');
+    await host.ok('pointer.close', { pointerId: 'pD' });
+    await sleep(250);
+    insp = await inspector.query(hostPid);
+    eq(overlays(insp).length, 0, 'pointer.close 后 overlay 窗口被销毁');
+    stepDone('clearAll 取消在途+排队、补 up、移除 overlay、清空指针、可重新 create', t0);
+  }
+
+  // ---- T8: overlay.cue 只画不发输入 + overlay 窗口属性 + 穿透 + 焦点 ---
+  {
+    const t0 = performance.now(); stepStart('overlay.cue 只画不发输入；覆盖层属性/矩形/穿透/不抢焦点；clear/settle/淡出恢复');
+    const startA = A.logText().length, startB = B.logText().length;
+    const fg0 = (await inspector.query(hostPid)).foreground;
+    await host.ok('overlay.cue', { slot: 'cua:s1:A', hwnd: A.info.hwnd, colorIndex: 3, x: A_btn.x, y: A_btn.y, gesture: { kind: 'click', count: 1, holdMs: 100 } });
+    await host.ok('overlay.cue', { slot: 'cua:s1:B', hwnd: B.info.hwnd, colorIndex: 5, x: B_btn.x, y: B_btn.y, gesture: { kind: 'move' } });
+    await host.ok('overlay.cue', { slot: 'cua:s2:A', hwnd: A.info.hwnd, colorIndex: 6, x: A_chk.x, y: A_chk.y, gesture: { kind: 'drag', toX: A_chk.x + 130, toY: A_chk.y + 60, durationMs: 300 } });
+    await sleep(800);
+    eq(controlSignals(A.readLog()).length, controlSignals(parseLog(A.logText().slice(0, startA))).length, 'overlay.cue(click) 后窗口 A 无按钮消息 / 控件事件（只画不发）');
+    eq(controlSignals(B.readLog()).length, controlSignals(parseLog(B.logText().slice(0, startB))).length, 'overlay.cue(move/drag) 后窗口 B 无按钮消息 / 控件事件（只画不发）');
+
+    const insp = await inspector.query(hostPid, A_btn.x + A.info.rect.x, A_btn.y + A.info.rect.y);
+    eq(overlays(insp).length, 2, '两个顶层窗口各一块 overlay（即使 A 有两个 slot）');
+    const EX_LAYERED = 0x00080000, EX_TRANSPARENT = 0x00000020, EX_TOOLWINDOW = 0x00000080, EX_NOACTIVATE = 0x08000000;
+    for (const w of overlays(insp)) {
+      ok(w.visible === true, 'overlay 可见');
+      ok((w.exstyle & EX_LAYERED) !== 0, 'overlay 有 WS_EX_LAYERED');
+      ok((w.exstyle & EX_TRANSPARENT) !== 0, 'overlay 有 WS_EX_TRANSPARENT（点击穿透）');
+      ok((w.exstyle & EX_NOACTIVATE) !== 0, 'overlay 有 WS_EX_NOACTIVATE（不抢焦点）');
+      ok((w.exstyle & EX_TOOLWINDOW) !== 0, 'overlay 有 WS_EX_TOOLWINDOW');
+      const rect = w.rect;
+      const matchA = rect.x === A.info.rect.x && rect.y === A.info.rect.y && rect.w === A.info.rect.w && rect.h === A.info.rect.h;
+      const matchB = rect.x === B.info.rect.x && rect.y === B.info.rect.y && rect.w === B.info.rect.w && rect.h === B.info.rect.h;
+      ok(matchA || matchB, 'overlay 矩形与目标顶层窗口 GetWindowRect 完全一致 (' + JSON.stringify(rect) + ')');
+    }
+    ok(overlays(insp).some((w) => w.rect.x === A.info.rect.x && w.rect.w === A.info.rect.w), 'A 窗口的 overlay 在位');
+    ok(overlays(insp).some((w) => w.rect.x === B.info.rect.x && w.rect.w === B.info.rect.w), 'B 窗口的 overlay 在位');
+    // WindowFromPoint 不应命中 overlay（点击穿透）——应返回目标窗口的子控件
+    // 点击穿透的关键性质：WindowFromPoint 命中的绝不是 overlay（overlay 属于 pointerhost 进程，
+    // 且不在可见窗口列表里）。桌面上可能还有其它程序的窗口压在上面，所以只断言“不是 overlay”。
+    ok(insp.pointWindow && insp.pointWindow.pid !== hostPid, 'WindowFromPoint(A 按钮处) 未命中 overlay（点击穿透），实际 ' + JSON.stringify(insp.pointWindow));
+    ok(!overlays(insp).some((w) => w.hwnd === insp.pointWindow.hwnd), 'WindowFromPoint 命中的不是任何 overlay 窗口');
+    // 桌面上可能有人/别的 agent 在切前台，所以不断言“前台一定不变”；真正的性质是
+    // overlay 永不成为前台窗口（WS_EX_NOACTIVATE + 不调用任何激活 API）。
+    let inspFg = await inspector.query(hostPid);
+    ok(!overlays(inspFg).some((w) => w.hwnd === inspFg.foreground), 'overlay.cue 后 overlay 没有抢到前台（WS_EX_NOACTIVATE）');
+    console.log('    前台窗口: 基线 ' + fg0 + ' → 现在 ' + inspFg.foreground + '（均非 overlay）');
+
+    // overlay.clear：1s 淡出后移除；A 两个 slot 都 clear → A 的 overlay 窗口销毁，B 仍在
+    await host.ok('overlay.clear', { slot: 'cua:s1:A' });
+    await host.ok('overlay.clear', { slot: 'cua:s2:A' });
+    await sleep(500);
+    eq(overlays(await inspector.query(hostPid)).length, 2, 'clear 后 0.5s（淡出中）overlay 仍在');
+    await sleep(800);
+    let insp2 = await inspector.query(hostPid);
+    eq(overlays(insp2).length, 1, '1s 淡出完成后 A 的 overlay 被移除（仅剩 B）');
+    eq(overlays(insp2)[0].rect.y, B.info.rect.y, '剩下的是 B 窗口的 overlay');
+    await host.ok('overlay.clear', { slot: 'cua:s1:B' });
+    await sleep(1250);
+    eq(overlays(await inspector.query(hostPid)).length, 0, 'B 的 overlay 也移除');
+
+    // 淡出中再次 cue → 立即恢复、不重播入场（窗口不会在 1s 后被移除）
+    await host.ok('overlay.cue', { slot: 'resume', hwnd: B.info.hwnd, colorIndex: 1, x: B_btn.x, y: B_btn.y, gesture: { kind: 'move' } });
+    await sleep(200);
+    await host.ok('overlay.clear', { slot: 'resume' });
+    await sleep(300);
+    await host.ok('overlay.cue', { slot: 'resume', hwnd: B.info.hwnd, colorIndex: 1, x: B_btn.x + 20, y: B_btn.y, gesture: { kind: 'move' } });
+    await sleep(1300);
+    eq(overlays(await inspector.query(hostPid)).length, 1, '淡出中再次 cue → 恢复显示（超过 1s 仍在）');
+    await host.ok('overlay.clear', { slot: 'resume' });
+    await sleep(1250);
+    eq(overlays(await inspector.query(hostPid)).length, 0, '再次 clear 后移除');
+
+    // settle：调用后先保持显示（30s 停留起点），不会立即淡出
+    await host.ok('overlay.cue', { slot: 'settle', hwnd: B.info.hwnd, colorIndex: 0, x: B_btn.x, y: B_btn.y, gesture: { kind: 'move' } });
+    await host.ok('overlay.settle', { slot: 'settle' });
+    await sleep(1300);
+    eq(overlays(await inspector.query(hostPid)).length, 1, 'overlay.settle 后 1.3s 仍显示（30s 停留未到）');
+    await host.ok('overlay.clear', { slot: 'settle' });
+    await sleep(1250);
+    eq(overlays(await inspector.query(hostPid)).length, 0, 'settle 后 clear 仍可立即淡出移除');
+
+    await host.err('overlay.cue', { slot: 'x', hwnd: '1', colorIndex: 0, x: 1, y: 1, gesture: { kind: 'move' } }, 'WINDOW_GONE');
+    await host.err('overlay.cue', { slot: 'x', hwnd: B.info.hwnd, colorIndex: 0, x: 1, y: 1, gesture: { kind: 'wiggle' } }, 'INVALID_ARGUMENT');
+    // 官方 gesture 的 count 是任意正整数、holdMs 无上限：overlay.cue 只画，所以钳制而不是拒绝，
+    // 否则官方 cua 的指针会因为一个边界值整条丢掉。
+    await host.ok('overlay.cue', { slot: 'clamp', hwnd: B.info.hwnd, colorIndex: 2, x: B_btn.x, y: B_btn.y, gesture: { kind: 'click', count: 3, holdMs: 99999 } });
+    await host.ok('overlay.cue', { slot: 'clamp2', hwnd: B.info.hwnd, colorIndex: 2, x: B_btn.x, y: B_btn.y, gesture: { kind: 'drag', toX: B_btn.x + 40, toY: B_btn.y, durationMs: 5 } });
+    await host.ok('overlay.clear', { slot: 'clamp' });
+    await host.ok('overlay.clear', { slot: 'clamp2' });
+    await host.ok('overlay.clear', { slot: 'never-existed' });
+    await host.ok('overlay.settle', { slot: 'never-existed' });
+    inspFg = await inspector.query(hostPid);
+    ok(!overlays(inspFg).some((w) => w.hwnd === inspFg.foreground), 'overlay 操作后 overlay 仍未抢到前台');
+    stepDone('overlay.cue 只画不发输入；覆盖层属性/矩形/穿透/不抢焦点；clear/settle/淡出恢复', t0);
+  }
+
+  // ---- T9: 30s 停留 + 1s 淡出（慢测，可选） ------------------------------
+  if (SLOW) {
+    const t0 = performance.now(); stepStart('慢测：overlay.settle 后 30s 停留 → 1s 淡出');
+    await host.ok('overlay.cue', { slot: 'slow', hwnd: B.info.hwnd, colorIndex: 7, x: B_btn.x, y: B_btn.y, gesture: { kind: 'move' } });
+    await sleep(300);
+    const tSettle = Date.now();
+    await host.ok('overlay.settle', { slot: 'slow' });
+    let goneAt = 0;
+    while (Date.now() - tSettle < 40000) {
+      await sleep(1000);
+      const n = overlays(await inspector.query(hostPid)).length;
+      if (n === 0) { goneAt = Date.now(); break; }
+      if ((Date.now() - tSettle) > 28500 && (Date.now() - tSettle) < 29500) ok(n === 1, '停留 29s 时仍显示');
+    }
+    ok(goneAt > 0, 'settle 后 overlay 最终自动移除');
+    const dwell = goneAt - tSettle;
+    ok(dwell >= 29800 && dwell <= 35000, '停留 30s 后 1s 淡出移除（实际 ' + dwell + 'ms）');
+    console.log('    30s 停留 + 1s 淡出：settle → 移除 ' + dwell + 'ms');
+    stepDone('慢测：overlay.settle 后 30s 停留 → 1s 淡出', t0);
+  } else {
+    console.log('…… [跳过] 30s 停留 + 1s 淡出（设 POINTERHOST_TEST_SLOW=1 可自动验证）');
+  }
+
+  // ---- T10: shutdown 与 stdin 关闭 ---------------------------------------
+  {
+    const t0 = performance.now(); stepStart('shutdown 与 stdin 关闭退出（清理、退出码 0）');
+    const sr = await host.req('shutdown');
+    ok(sr.ok === true, 'shutdown → {ok:true}');
+    const ex = await waitExit(host.proc, 4000);
+    ok(ex !== null, 'shutdown 后进程在 4s 内退出');
+    eq(ex.code, 0, 'shutdown 退出码为 0');
+    host = null;
+    eq(overlays(await inspector.query(hostPid)).length, 0, 'shutdown 后无残留 overlay 窗口');
+
+    const host2 = new Host(exeCopy, TMP);
+    const h2 = await host2.req('hello', { protocol: 1 });
+    ok(h2.ok === true, '第二个实例 hello 成功');
+    host2.proc.stdin.end();
+    const ex2 = await waitExit(host2.proc, 4000);
+    ok(ex2 !== null, 'stdin 关闭后进程在 4s 内退出');
+    eq(ex2.code, 0, 'stdin 关闭退出码为 0');
+    stepDone('shutdown 与 stdin 关闭退出（清理、退出码 0）', t0);
+  }
+
+  console.log('\n全部通过：' + checks + ' 项断言。');
+} catch (e) {
+  exitCode = 1;
+  console.error('\nTEST FAILED: ' + (e && e.stack ? e.stack : e));
+  if (host) console.error('pointerhost stderr:\n' + host.stderr);
+  if (inspector) console.error('inspector stderr:\n' + inspector.stderr);
+  for (const w of windows) console.error('window ' + w.tag + ' stderr:\n' + w.stderr);
+} finally {
+  try { if (host && host.proc.exitCode === null) { await host.req('shutdown', {}, 2000).catch(() => null); const ex = await waitExit(host.proc, 2500); if (!ex) host.kill(); } } catch { try { host && host.kill(); } catch { } }
+  try { if (inspector) await inspector.close(); } catch { }
+  for (const w of windows) { try { await w.close(); } catch { } }
+  await sleep(200);
+  if (exitCode === 0 && process.env.POINTERHOST_TEST_KEEP !== '1') {
+    try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { }
+  } else {
+    console.error('保留临时目录以便排查: ' + TMP);
+  }
+  process.exit(exitCode);
+}

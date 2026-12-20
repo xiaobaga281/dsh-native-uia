@@ -7,6 +7,7 @@
  *   - `screen-tools.js` computer_screen
  *   - `memory-tools.js` computer_note / computer_recipe
  *   - `popup-tools.js`  computer_popup（官方窗口列表之外的独立弹窗）
+ *   - `pointer-tools.js` computer_mouse（多路虚拟鼠标，deps.pointers 缺失时安全跳过）
  *   - `prompt.js`      the `computer-use:yuping-enhancements` system-prompt section
  *
  * This module only assembles them and keeps every export name existing callers (src/index.js,
@@ -22,6 +23,9 @@ import { registerOcrTools } from './toolkit/ocr-tools.js';
 import { registerScreenTools } from './toolkit/screen-tools.js';
 import { registerMemoryTools } from './toolkit/memory-tools.js';
 import { registerPopupTools } from './toolkit/popup-tools.js';
+import { registerPointerTools } from './toolkit/pointer-tools.js';
+import { createWindowGainProvider } from './host/window-gain-provider.js';
+import { publishScopedTools } from './toolkit/tool-visibility.js';
 import { registerYupingPrompt } from './toolkit/prompt.js';
 
 // The OCR/capture policy lives in ocr-policy.js (single source of truth for sizes and upscale).
@@ -65,9 +69,12 @@ export {
  *   6. `computer_note`: cross-session per-app experience notes (`notes/<app>.json`).
  *   7. `computer_recipe`: versioned reusable `cua_run_code` recipes (`recipes/<slug>.json`).
  *   8. `computer_popup`: enumerate / crop / background-click independent popups of an authorized app.
+ *   9. `computer_mouse`: multi-pointer virtual mice on authorized windows (only registered when a
+ *      PointerHub is wired via deps.pointers; gated at runtime by the user's multiPointer switch).
  */
 export function registerYupingTools(ctx, {
   vision,
+  metrics,
   store,
   activity,
   notes,
@@ -75,7 +82,13 @@ export function registerYupingTools(ctx, {
   dataDir,
   stateCache,
   audit,
-}) {
+  pointers,
+  invalidateVisualState,
+  currentWriteGuard,
+  sceneMutation,
+  minimalModePolicy,
+  windowGainProvider: sharedWindowProvider,
+}, publishTools = publishScopedTools) {
   const captureDir = join(dataDir || tmpdir(), 'captures');
   try { mkdirSync(captureDir, { recursive: true }); } catch { /* 并发创建已存在；后续写入会暴露真实错误 */ }
   pruneCaptures(captureDir);
@@ -85,29 +98,54 @@ export function registerYupingTools(ctx, {
   // their normal text output is computed; `projectContent` appends the image block only when the
   // host has an attachment store and the current model route declares image input.
   const images = createImageReturn(ctx);
+  const windowGainProvider = sharedWindowProvider ?? createWindowGainProvider(ctx);
   const deps = {
     vision,
+    metrics,
     store,
     activity,
     notes,
     recipes,
     stateCache,
     audit,
+    pointers,
+    invalidateVisualState,
+    currentWriteGuard,
+    sceneMutation,
+    minimalModePolicy,
+    windowGainProvider,
     captureDir,
     images,
   };
 
-  const disposers = [
-    ...registerOcrTools(ctx, deps),
-    ...registerScreenTools(ctx, deps),
-    ...registerMemoryTools(ctx, deps),
-    ...registerPopupTools(ctx, deps),
-    ...registerYupingPrompt(ctx, deps),
-  ];
+  // Compile against the real host once; publishing is a separate step so each ToolStep
+  // sees only the capabilities requested for its own Agent.
+  const catalog = new Map();
+  const collect = (tool) => {
+    if (catalog.has(tool.name)) throw new Error('Duplicate YuPing tool: '+tool.name);
+    catalog.set(tool.name, tool);
+    return () => catalog.delete(tool.name);
+  };
+  const disposers = sharedWindowProvider ? [] : [() => windowGainProvider.close()];
+  let visibility = null;
+  try {
+    for (const build of [registerOcrTools, registerScreenTools, registerMemoryTools, registerPopupTools, registerPointerTools]) {
+      disposers.push(...build(ctx, deps, collect));
+    }
+    const projection = publishTools(ctx, catalog, deps);
+    visibility = projection.visibility;
+    disposers.unshift(projection.dispose);
+    disposers.push(...registerYupingPrompt(ctx, { ...deps, toolVisibility: projection.visibility }));
+  } catch (error) {
+    for (const dispose of disposers.splice(0)) { try { dispose(); } catch { /* keep first failure */ } }
+    throw error;
+  }
 
-  return () => {
+  const dispose = () => {
     for (const off of disposers.splice(0)) {
       try { off(); } catch { /* 重复注销或已销毁；不影响关闭流程 */ }
     }
   };
+  dispose.visibility = visibility;
+  return dispose;
 }

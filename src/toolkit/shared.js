@@ -8,6 +8,7 @@
  */
 import { readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { identity as serviceIdentity } from '../host/cordis-adapter.js';
 import { textMatchScore } from '../vision-format.js';
 
 /** Reused parameter fragments so every tool declares identical `{ type: ... }` objects. */
@@ -104,12 +105,17 @@ export async function authorizeVisionWindow(ctx, args, execution) {
   if (!agent || !agent.id) {
     return { ok: false, error: '无法识别当前会话，已拒绝未授权的窗口读取。' };
   }
+  const signal = execution?.signal;
+  const cancelled = () => ({ ok: false, error: '窗口读取请求已取消。' });
+  if (signal?.aborted) return cancelled();
   let identity;
   try {
-    identity = await cuaAccess.authorizeWindowRead(agent.id, appHandle, windowId);
+    identity = await cuaAccess.authorizeWindowRead(agent.id, appHandle, windowId, signal);
+    if (serviceIdentity(ctx.get('cuaAccess')) !== serviceIdentity(cuaAccess)) identity = undefined;
   } catch {
     identity = undefined;
   }
+  if (signal?.aborted) return cancelled();
   if (!identity) {
     return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，再用 getState/listWindows/screenshot 观察此 windowId；授权撤销后也会失效。' };
   }
@@ -122,6 +128,16 @@ export async function authorizeVisionWindow(ctx, args, execution) {
     ...(identity.executablePath ? { executablePath: String(identity.executablePath) } : {}),
   };
   return { ok: true, appHandle, windowId, appName, application };
+}
+
+/** The binding is consulted again at a helper's synchronous send boundary. */
+export function windowReadIo(execution, proof) {
+  const signal = execution?.signal;
+  return { signal, beforeSend() {
+    if (signal?.aborted || proof && !proof.current()) {
+      throw Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), {code:'CANCELLED'});
+    }
+  }};
 }
 
 /**

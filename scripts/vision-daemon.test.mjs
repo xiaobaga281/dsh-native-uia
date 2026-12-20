@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { VisionDaemon } from '../src/vision-daemon.js';
+import { OCR_SECONDARY_IDLE_MS, resolveOcrWorkerPolicy } from '../src/ocr-pool-policy.js';
 import { LineDaemon, resolveRuntimeExe } from '../src/line-daemon.js';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -106,8 +107,27 @@ const unhandledRejections = [];
 const onUnhandledRejection = (reason) => { unhandledRejections.push(reason); };
 process.on('unhandledRejection', onUnhandledRejection);
 
+await testCase('window capture APIs reject fractional and out-of-range HWND before helper dispatch', async () => {
+  const v = new VisionDaemon();
+  try {
+    const calls = instrument(v);
+    for (const hwnd of ['42.5', 0x1_0000_0000, 1.5]) {
+      const cap = await v.captureWindow(hwnd);
+      assert.equal(cap.ok, false);
+      assert.equal(cap.error, 'invalid hwnd');
+      const parsed = await v.captureAndOcr(hwnd);
+      assert.equal(parsed.ok, false);
+      assert.equal(parsed.stage, 'capture');
+      assert.equal(parsed.error, 'invalid hwnd');
+    }
+    assert.equal(calls.wgc.length, 0, 'invalid HWNDs must never reach WGC');
+    assert.equal(calls.ocr.length, 0, 'invalid HWNDs must never reach OCR');
+    assert.equal(v.inflight.size, 0, 'invalid HWNDs must not allocate flight state');
+  } finally { v.dispose(); }
+});
+
 await testCase('并发 3 个相同参数 captureAndOcr(useCache:false)：一次 wgc.call + 一次 ocr.call，结果一致且独立', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 25, ocrDelayMs: 25 });
     // Same effective parameters, spelled three ways: default/explicit fields and whitespace lang.
@@ -186,7 +206,7 @@ await testCase('并发 3 个相同参数 captureAndOcr(useCache:false)：一次 
 });
 
 await testCase('不同 maxDim 各自执行（各触发一次 wgc/ocr）；hwnd/lang/upscale 不同也各自执行，等价写法合并', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 20, ocrDelayMs: 20 });
     const [a, b] = await Promise.all([
@@ -234,7 +254,7 @@ await testCase('不同 maxDim 各自执行（各触发一次 wgc/ocr）；hwnd/l
 });
 
 await testCase('wgc 返回 ok:false 的共享失败清理 inflight 且不写缓存，下一次调用重新执行并成功', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     let fail = true;
     const calls = instrument(v, {
@@ -273,7 +293,7 @@ await testCase('wgc 返回 ok:false 的共享失败清理 inflight 且不写缓�
 });
 
 await testCase('抓帧抛异常：所有等待者收到拒绝，inflight 清理后下一次调用可重新执行', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     let explode = true;
     const calls = instrument(v, {
@@ -306,7 +326,7 @@ await testCase('抓帧抛异常：所有等待者收到拒绝，inflight 清理�
 });
 
 await testCase('OCR 返回 ok:false 不写入缓存，下一次调用重新抓帧+OCR并成功', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     let fail = true;
     const calls = instrument(v, {
@@ -334,7 +354,7 @@ await testCase('OCR 返回 ok:false 不写入缓存，下一次调用重新抓�
 });
 
 await testCase('useCache:false 与在途 useCache:true 未命中请求合并；缓存命中直接返回、绕过在途 flight', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 30, ocrDelayMs: 30 });
     // No cache yet: useCache:true misses and starts a flight; useCache:false must join it.
@@ -379,7 +399,7 @@ await testCase('useCache:false 与在途 useCache:true 未命中请求合并；�
 });
 
 await testCase('缓存命中：cached:true / ageMs>=0 / totalMs:0，不再调用 wgc/ocr，命中结果也是克隆；TTL 过期后重算', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 50 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 50 });
   try {
     const calls = instrument(v, { wgcDelayMs: 5, ocrDelayMs: 5 });
     const first = await v.captureAndOcr(501, { maxDim: 800, lang: 'auto', upscale: 2, useCache: false });
@@ -429,7 +449,7 @@ await testCase('缓存命中：cached:true / ageMs>=0 / totalMs:0，不再调用
 });
 
 await testCase('cacheTtlMs:0 禁用缓存：useCache:true 仍每次重新计算，sparseCache 保持为空', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
   try {
     const calls = instrument(v);
     const r1 = await v.captureAndOcr(601, { maxDim: 800, useCache: true });
@@ -453,7 +473,7 @@ await testCase('cacheTtlMs:0 禁用缓存：useCache:true 仍每次重新计算�
 });
 
 await testCase('抓帧在途时 dispose()：所有等待者 settle（收到 VISION_DAEMON_DISPOSED），迟到抓帧不 OCR、不写缓存', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 40, ocrDelayMs: 10 });
     const p1 = v.captureAndOcr(701, { maxDim: 800, useCache: false });
@@ -480,7 +500,7 @@ await testCase('抓帧在途时 dispose()：所有等待者 settle（收到 VISI
 });
 
 await testCase('OCR 在途时 dispose()：等待者 settle，迟到 OCR 成功结果也不写入缓存', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 5, ocrDelayMs: 40 });
     const p1 = v.captureAndOcr(702, { maxDim: 800, useCache: false });
@@ -502,7 +522,7 @@ await testCase('OCR 在途时 dispose()：等待者 settle，迟到 OCR 成功�
 });
 
 await testCase('prewarm()：后台触发 wgc.start 与 ocr.start、不阻塞、重复调用与启动失败均安全、disposed 后不再启动', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
   try {
     const starts = { wgc: 0, ocr: 0 };
     v.wgc.start = async () => { starts.wgc += 1; return { ready: true }; };
@@ -541,7 +561,7 @@ await testCase('prewarm()：后台触发 wgc.start 与 ocr.start、不阻塞、�
 });
 
 await testCase('revalidate：过期缓存经原生像素哈希校验一致后免 OCR 复用；帧变化时复用同一次抓取重新 OCR', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 25 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 25 });
   try {
     let frame = 'A';
     const wgcCalls = [];
@@ -587,7 +607,7 @@ await testCase('revalidate：过期缓存经原生像素哈希校验一致后免
 });
 
 await testCase('revalidate 关闭时过期条目仍按原语义重新抓取 + OCR；无 hash 的旧条目自动退化为普通抓取', async () => {
-  const v = new VisionDaemon({ cacheTtlMs: 25 });
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 25 });
   try {
     let ocrCalls = 0;
     const wgcCalls = [];
@@ -664,6 +684,354 @@ await testCase('resolveRuntimeExe：目标被占用时改跑版本化副本并�
   }
 });
 
+await testCase('real ROI protocol crop retains full-window physical/relative coordinates and falls back if unsupported', async () => {
+  const vision = new VisionDaemon({ ocrWorkers: 1 });
+  const cap = { width: 1280, height: 720, imageWidth: 640, imageHeight: 360, pngBase64: 'synthetic' };
+  const region = { x: 300, y: 100, w: 220, h: 160 };
+  const calls = [];
+  let rejectCrop = false;
+  vision.ocr = { stop() {}, async call(payload) {
+    calls.push(payload.roi ?? 'full');
+    if (payload.roi && rejectCrop) return { ok: false, error: 'unknown mode' };
+    const x = 200 - (payload.roi?.[0] ?? 0);
+    const y = 85 - (payload.roi?.[1] ?? 0);
+    return { ok: true, roi: payload.roi, lines: [{ text: 'valid', x, y, w: 40, h: 20 }] };
+  } };
+  try {
+    await assert.rejects(vision.ocrBase64(cap.pngBase64, { lang: 'x'.repeat(65) }), { code: 'OCR_INVALID_ARGUMENT' });
+    assert.deepEqual(calls, [], 'invalid language does not reach the helper');
+    const parsed = await vision.ocrWindowFrame(cap, { region, query: 'valid' });
+    assert.equal(parsed.roiApplied, true);
+    assert.deepEqual(calls, [[118, 18, 174, 144]]);
+    assert.deepEqual(parsed.lines[0], { text: 'valid', x: 200, y: 85, w: 40, h: 20, cx: 220, cy: 95 });
+    rejectCrop = true;
+    const fallback = await vision.ocrWindowFrame(cap, { region, query: 'valid' });
+    assert.deepEqual(calls.slice(-2), [[118, 18, 174, 144], 'full']);
+    assert.deepEqual(parsed.lines, fallback.lines);
+  } finally { vision.dispose(); }
+});
+
+await testCase('explicit dual worker preserves FIFO admission, cancels queued work, and caps active jobs at two', async () => {
+  const sent = [], active = new Map(), created = [];
+  const vision = new VisionDaemon({ ocrWorkers: 2, ocrWorkerFactory(name) {
+    created.push(name);
+    return { running: true, stop() {}, call(payload, ms, options) {
+      options.beforeSend?.();
+      sent.push(payload.base64);
+      const job = Promise.withResolvers(); active.set(payload.base64, job);
+      return job.promise.finally(() => active.delete(payload.base64));
+    } };
+  } });
+  const finish = id => active.get(id).resolve({ ok: true, lines: [{ text: id, x: 1, y: 1, w: 1, h: 1 }] });
+  const abort = new AbortController();
+  try {
+    const a = vision.ocrBase64('A'), b = vision.ocrBase64('B');
+    const canceled = vision.ocrBase64('abort', { signal: abort.signal }).catch(error => error);
+    const c = vision.ocrBase64('C'), d = vision.ocrBase64('D');
+    await waitFor(() => sent.length === 2, 'two busy workers');
+    assert.equal(vision.status().ocrWorkers.active, 2);
+    abort.abort(); assert.equal((await canceled).code, 'OCR_QUEUE_TIMEOUT');
+    finish('B'); await waitFor(() => sent.length === 3, 'next FIFO task'); finish('A');
+    await waitFor(() => sent.length === 4, 'last FIFO task');
+    assert.deepEqual(sent, ['A', 'B', 'C', 'D']);
+    assert.deepEqual(created, ['ocr', 'ocr-secondary']);
+    finish('C'); finish('D'); assert.ok((await Promise.all([a,b,c,d])).every(r => r.ok));
+  } finally { vision.dispose(); }
+});
+
+function ocrPoolFixture(resources, choose, extra = {}) {
+  const created = [], calls = [], stopped = [];
+  const vision = new VisionDaemon({ ocrConcurrency: 'auto', ocrResources: resources, ...extra, ocrWorkerFactory(name) {
+    created.push(name);
+    return { running: true, stop() { stopped.push(name); },
+      async call(payload, timeoutMs, options) {
+        calls.push({ name, payload, timeoutMs });
+        options.beforeSend?.();
+        return choose(name, payload, timeoutMs);
+      },
+    };
+  } });
+  return { vision, calls, created, stopped };
+}
+const capableOcrResources = () => ({ platform: 'win32', parallelism: 12, totalBytes: 16 * 1024 ** 3, freeBytes: 3 * 1024 ** 3 });
+const startupFailure = () => Object.assign(new Error('secondary handshake failed'), { startupFailure: true, notSent: true });
+
+await testCase('OCR auto starts a second worker only on actual contention and sufficient local resources', async () => {
+  let samples = 0;
+  const first = Promise.withResolvers();
+  const peak = {};
+  const phases = [];
+  const high = ocrPoolFixture(() => { samples++; return capableOcrResources(); }, (name, p) =>
+    p.base64 === 'blocked' ? first.promise : ocrAnswer(p), { metrics: {
+      now: () => performance.now(), elapsed: (phase, at) => phases.push({ phase, at }),
+      highWater: (key, value) => peak[key] = Math.max(value, peak[key] ?? 0),
+    } });
+  try {
+    assert.equal((await high.vision.ocrBase64('sequential')).ok, true);
+    assert.deepEqual(high.created, ['ocr']); assert.equal(samples, 0);
+    const a = high.vision.ocrBase64('blocked');
+    const b = high.vision.ocrBase64('parallel');
+    assert.equal((await b).ok, true); assert.equal(samples, 1);
+    assert.equal(high.vision.status().ocrWorkers.effective, 2);
+    assert.deepEqual(high.created, ['ocr', 'ocr-secondary']);
+    assert.equal(peak.ocrWorkerCount, 2, 'count actual running OCR workers, not schema or registration');
+    assert.equal(phases.filter(p => p.phase === 'ocr.queue' && Number.isFinite(p.at)).length, 3);
+    first.resolve(ocrAnswer({base64:'blocked'})); await a;
+  } finally { high.vision.dispose(); }
+  for (const resources of [
+    () => ({ ...capableOcrResources(), parallelism: 4 }),
+    () => ({ ...capableOcrResources(), freeBytes: 1024 ** 3 }),
+    () => ({ ...capableOcrResources(), platform:'linux' }),
+    () => { throw new Error('resource probe unavailable'); },
+  ]) {
+    const gate = Promise.withResolvers();
+    const low = ocrPoolFixture(resources, (_name, p) => p.base64 === 'busy' ? gate.promise : ocrAnswer(p));
+    try {
+      const a = low.vision.ocrBase64('busy'), b = low.vision.ocrBase64('later');
+      await waitFor(() => low.calls.length === 1, 'initial task dispatched');
+      assert.deepEqual(low.created, ['ocr']); assert.equal(low.vision.status().ocrWorkers.queued, 1);
+      assert.equal(low.vision.status().ocrWorkers.effective, 1);
+      gate.resolve(ocrAnswer({base64:'busy'})); assert.ok((await Promise.all([a,b])).every(r=>r.ok));
+    } finally { low.vision.dispose(); }
+  }
+});
+
+await testCase('OCR explicit modes and legacy options override auto resource selection', () => {
+  assert.deepEqual(resolveOcrWorkerPolicy({}),{mode:'auto',source:'config'});
+  assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:2,envWorkers:'1'}),{mode:1,source:'environment'});
+  assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:1,envWorkers:'2'}),{mode:2,source:'environment'});
+  assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:2,envWorkers:'garbage'}),{mode:1,source:'environment'});
+  assert.deepEqual(resolveOcrWorkerPolicy({ocrWorkers:2,ocrConcurrency:1,envWorkers:'1'}),{mode:2,source:'legacy-option'});
+});
+
+await testCase('OCR secondary startup failure retries only a never-sent read on primary within its original budget', async () => {
+  const primary = Promise.withResolvers();
+  const f = ocrPoolFixture(capableOcrResources, async (name, p) => {
+    if (p.base64 === 'hold') return primary.promise;
+    if (name === 'ocr-secondary') { await sleep(20); throw startupFailure(); }
+    return ocrAnswer(p);
+  });
+  try {
+    const a = f.vision.ocrBase64('hold');
+    const deadlineMs=performance.now()+800;
+    let authorizations=0;
+    const b = f.vision.ocrBase64('retry', { deadlineMs, beforeSend:() => { authorizations++; } });
+    await waitFor(() => f.stopped.includes('ocr-secondary'), 'failed secondary recycled');
+    assert.equal(f.vision.status().ocrWorkers.effective, 1);
+    const c = f.vision.ocrBase64('after');
+    primary.resolve(ocrAnswer({base64:'hold'}));
+    assert.ok((await Promise.all([a,b,c])).every(r=>r.ok));
+    assert.deepEqual(f.calls.map(x=>[x.name,x.payload.base64]), [['ocr','hold'],['ocr-secondary','retry'],['ocr','retry'],['ocr','after']]);
+    assert.equal(f.created.length,2);
+    assert.ok(f.calls[2].timeoutMs < f.calls[1].timeoutMs);
+    assert.equal(authorizations,4,'authorization is rechecked at fallback dispatch');
+  } finally { f.vision.dispose(); }
+});
+
+await testCase('OCR does not replay annotated files, ambiguous writes, or reads past cancellation, deadline, or revoke', async () => {
+  for (const kind of ['som','ambiguous','cancel','expired','revoked','both-fail']) {
+    const gate=Promise.withResolvers(); let mayRead=true;
+    const abort=new AbortController();
+    const f=ocrPoolFixture(capableOcrResources, async (name,p) => {
+      if (p.base64==='hold') return gate.promise;
+      if (p.base64==='suspect' && kind==='both-fail') throw startupFailure();
+      if (p.base64==='suspect' && name==='ocr-secondary') {
+        if (kind==='ambiguous') throw Object.assign(new Error('response ambiguous'),{notSent:false});
+        throw startupFailure();
+      }
+      return ocrAnswer(p);
+    });
+    try {
+      const a=f.vision.ocrBase64('hold');
+      const b=(kind==='som' ? f.vision.annotateBase64('suspect','synthetic.png')
+        : f.vision.ocrBase64('suspect',{signal:abort.signal,timeoutMs:kind==='expired'?90:1500,beforeSend() {
+          if (!mayRead) throw new Error('revoke fixture');
+        }})).catch(error => error);
+      await waitFor(() => f.calls.length===2, kind);
+      if (kind==='cancel') abort.abort();
+      if (kind==='revoked') mayRead=false;
+      if (kind==='expired') await sleep(120);
+      gate.resolve(ocrAnswer({base64:'hold'})); await a;
+      assert.ok((await b) instanceof Error, kind);
+      assert.equal(f.calls.filter(r=>r.payload.base64==='suspect').length,kind==='both-fail'?2:1,kind);
+      if (kind==='ambiguous') assert.deepEqual(f.stopped,[], 'do not treat already-dispatched failure as startup');
+    } finally { f.vision.dispose(); }
+  }
+});
+
+await testCase('OCR absolute deadline aborts a stalled startup and promptly releases a bounded slot', async () => {
+  const f=ocrPoolFixture(capableOcrResources, (_name,p)=>p.base64==='stall'?new Promise(()=>{}):ocrAnswer(p),{ocrConcurrency:1});
+  // Real native workers are process handles. The permanently unresolved fixture is not.
+  const keepAlive=setTimeout(()=>{},1500);
+  try {
+    const started=performance.now();
+    const stall=f.vision.ocrBase64('stall',{timeoutMs:60}).catch(error=>error);
+    const next=f.vision.ocrBase64('next',{timeoutMs:1500});
+    assert.equal((await stall).code,'OCR_QUEUE_TIMEOUT');
+    assert.equal((await next).ok,true);
+    assert.ok(performance.now()-started<600, 'must not wait 10 seconds for helper handshake');
+    assert.deepEqual(f.stopped,['ocr']);
+  } finally { clearTimeout(keepAlive); f.vision.dispose(); }
+});
+
+await testCase('fresh capture rejects stale/unbound replies and drops only the existing exact lease', async () => {
+  const vision = new VisionDaemon();
+  const lease = { id: '1'.repeat(32), executablePath: 'C:/Fixture/Fake.exe', sessionGeneration: '2'.repeat(32), sequence: 7 };
+  const fixture = { ok: true, fresh: true, hwnd: 123, leaseId: lease.id, sessionGeneration: lease.sessionGeneration,
+    sequence: 8, hashScheme: 'wgc-bgra-mix64-v1', hash: 'a'.repeat(16), width: 640, height: 360,
+    rect: { x: 1, y: 2, w: 1280, h: 720 }, pngBase64: 'synthetic' };
+  let reply = fixture;
+  const seen = [];
+  vision.wgc = { running: true, stop() {}, async call(payload, ms, opts) {
+    seen.push({ payload, ms, opts }); opts.beforeSend?.();
+    return payload.dropLease ? { ok: true, dropped: true } : reply;
+  } };
+  try {
+    assert.equal((await vision.captureWindowFresh(123, { lease })).width, 1280);
+    const hashed = await vision.captureWindowFresh(123, { lease, mode: 'hash' });
+    assert.deepEqual([hashed.width, hashed.height, hashed.rect, hashed.pngBase64], [1280, 720, fixture.rect, undefined]);
+    reply = { ...fixture, unchanged: true };
+    const unchanged = await vision.captureWindowFresh(123, { lease, expectedHash: fixture.hash });
+    assert.equal(unchanged.unchanged, true); assert.equal(unchanged.width, 1280);
+    const rejectedWithoutGeometry = await (async () => {
+      reply = { ...fixture, rect: undefined }; return vision.captureWindowFresh(123, { lease, mode: 'hash' });
+    })();
+    assert.equal(rejectedWithoutGeometry.ok, false);
+    for (const patch of [{ hwnd:124 }, { leaseId:'f'.repeat(32) }, { fresh:false }, { sequence:7 },
+      { sessionGeneration:'f'.repeat(32), sequence:8 }, { unchanged:true, sessionGeneration:'f'.repeat(32) }]) {
+      reply = { ...fixture, ...patch };
+      assert.equal((await vision.captureWindowFresh(123, { lease, expectedHash: fixture.hash })).ok, false);
+    }
+    reply = { ok: false, code: 'no_fresh_frame' };
+    const quiet = await vision.captureWindowFresh(123, { lease, mode: 'hash', timeoutMs: 120 });
+    assert.equal(quiet.code, 'no_fresh_frame');
+    const sent = seen.at(-1);
+    assert.ok(sent.payload.timeoutMs > 0 && sent.payload.timeoutMs + 5 <= sent.ms, 'native timeout reserves reply time within FIFO deadline');
+    assert.equal(vision.wgc.running, true, 'typed quiet-window reply does not retire the pooled transport');
+    reply = fixture;
+    assert.equal((await vision.captureWindowFresh(123, { lease, mode: 'hash' })).ok, true);
+    const count = seen.length;
+    assert.equal((await vision.captureWindowFresh(123, { lease, timeoutMs: 1 })).ok, false);
+    assert.equal(seen.length, count, 'insufficient time vetoes stdin dispatch');
+    assert.equal(await vision.releaseFreshWindow(lease.id), true);
+    assert.equal(seen.at(-1).opts.existingOnly, true);
+    vision.wgc.running = false;
+    assert.equal(await vision.releaseFreshWindow(lease.id), false);
+    assert.equal(seen.filter(item => item.payload.dropLease).length, 1);
+  } finally { vision.dispose(); }
+});
+
+await testCase('private vision reads neither reuse nor publish HWND-only cache or concurrent flights', async () => {
+  const vision = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 60000 });
+  let seq = 0;
+  vision.captureWindow = async (_h, options) => {
+    assert.equal(options.expectedHash, undefined); const n = ++seq;
+    return { ok: true, hash: 'a'.repeat(16), pngBase64: 'sample-' + n, width: 200, height: 200,
+      imageWidth: 200, imageHeight: 200 };
+  };
+  vision.ocrWindowFrame = async cap => ({ ok: true, lines: [{ text: cap.pngBase64 }] });
+  try {
+    await vision.captureAndOcr(42);
+    const opt = { privateRead: true, useCache: true, revalidate: true };
+    const results = await Promise.all([vision.captureAndOcr(42, opt), vision.captureAndOcr(42, opt)]);
+    assert.deepEqual(new Set(results.map(r => r.ocr.lines[0].text)), new Set(['sample-2', 'sample-3']));
+    assert.ok(results.every(r => !r.cached));
+    assert.equal((await vision.captureAndOcr(42, { useCache: true })).ocr.lines[0].text, 'sample-1');
+    assert.equal(seq, 3);
+  } finally { vision.dispose(); }
+});
+
+await testCase('FIFO pipe ambiguity retires A; late reply never settles B or replacement C', async () => {
+  for (const mode of ['sync', 'async']) {
+    const children = [];
+    const spawnImpl = () => {
+      const child = new EventEmitter();
+      child.killed = false; child.exitCode = null;
+      child.stdout = new PassThrough(); child.stderr = new PassThrough();
+      child.stdin = new EventEmitter(); child.stdin.writable = true; child.stdin.destroyed = false;
+      child.sent = [];
+      child.stdin.end = () => { child.stdin.writable = false; };
+      child.stdin.write = (wire, done) => {
+        const message = JSON.parse(wire);
+        child.sent.push(message.id);
+        if (message.id === 'A') {
+          if (mode === 'sync') throw new Error('synthetic possible write');
+          child.failA = () => done(new Error('synthetic async write failure'));
+        } else done?.();
+        return true;
+      };
+      child.kill = () => { child.killed = true; return true; };
+      children.push(child);
+      return child;
+    };
+    const daemon = new LineDaemon(process.execPath, [], 'fifo-inert', JSON.stringify, {
+      idleTimeoutMs: 0, spawnImpl, stage: false, command: process.execPath,
+    });
+    const reply = (child, id) => child.stdout.write(JSON.stringify({ ok: true, id }) + '\n');
+    try {
+      const prime = daemon.call({ id: 'prime' });
+      const old = children[0]; reply(old, 'ready');
+      await waitFor(() => old.sent.includes('prime'), 'prime sent');
+      const a = daemon.call({ id: 'A' }).catch(error => error);
+      const b = daemon.call({ id: 'B' }).catch(error => error);
+      await waitFor(() => daemon.queue.length === 3, 'two FIFO waiters queued');
+      reply(old, 'prime'); assert.equal((await prime).id, 'prime');
+      if (mode === 'async') old.failA();
+      assert.deepEqual(await a.then(({ code, phase }) => [code, phase]), ['LINE_WRITE_FAILED', 'unknown']);
+      assert.deepEqual(await b.then(({ code, phase, notSent }) => [code, phase, notSent]),
+        ['LINE_WRITE_FAILED', 'not-dispatched', true]);
+      assert.deepEqual(old.sent, ['prime', 'A']);
+      assert.ok(old.killed);
+
+      let settled = false;
+      const c = daemon.call({ id: 'C' }).then(value => { settled = true; return value; });
+      const created = children[1]; reply(created, 'ready');
+      await waitFor(() => created.sent.includes('C'), 'replacement sent');
+      reply(old, 'A'); old.stdin.emit('error', new Error('late pipe error'));
+      await sleep(2);
+      assert.equal(settled, false);
+      reply(created, 'C');
+      assert.equal((await c).id, 'C');
+    } finally { daemon.stop(); }
+  }
+});
+
+await testCase('line helper distinguishes waiting timeout, stopped active write, and pre-send veto without retrying input', async () => {
+  const processFixture = new EventEmitter();
+  processFixture.killed = false;
+  processFixture.exitCode = null;
+  processFixture.stdout = new PassThrough(); processFixture.stderr = new PassThrough();
+  const lines = [];
+  processFixture.stdin = new Writable({ write(chunk, _enc, cb) { lines.push(chunk.toString()); cb(); } });
+  processFixture.kill = () => { processFixture.killed = true; return true; };
+  const daemon = new LineDaemon(process.execPath, [], 'disposition-stub', JSON.stringify, {
+    idleTimeoutMs: 0, spawnImpl: () => processFixture, stage: false, command: process.execPath,
+  });
+  const ready = daemon.start();
+  processFixture.stdout.write('{"ok":true,"ready":true}\n');
+  await ready;
+  try {
+    await assert.rejects(daemon.call({ id: 'veto' }, 1000, { beforeSend() {
+      throw Object.assign(new Error('guard blocked'), { beforeDispatch: true });
+    } }), { phase: 'not-dispatched', notSent: true, beforeDispatch: true });
+    const active = daemon.call({ id: 'active' }, 1000).catch(error => error);
+    await waitFor(() => lines.some(line => line.includes('active')), 'active sent');
+    const waiting = daemon.call({ id: 'waiting' }, 10).catch(error => error);
+    await sleep(25); // The line daemon timers are unref'd.
+    assert.deepEqual(await waiting.then(({ code, phase, notSent }) => [code, phase, notSent]),
+      ['LINE_TIMEOUT', 'not-dispatched', true]);
+    const queued = daemon.call({ id: 'queued' }, 1000).catch(error => error);
+    await sleep(5);
+    daemon.stop();
+    assert.deepEqual(await active.then(({ code, phase, notSent }) => [code, phase, notSent]),
+      ['LINE_STOPPED', 'unknown', false]);
+    assert.deepEqual(await queued.then(({ code, phase, notSent }) => [code, phase, notSent]),
+      ['LINE_STOPPED', 'not-dispatched', true]);
+    assert.equal(lines.filter(line => line.includes('active')).length, 1);
+    assert.ok(lines.every(line => !/veto|waiting|queued/.test(line)));
+  } finally { daemon.stop(); }
+});
+
 await testCase('prewarm 式的 start()-only 世代就绪后也会被空闲回收；随后真正的 call 正常工作并再次回收', async () => {
   const procs = [];
   const spawnImpl = () => {
@@ -715,7 +1083,7 @@ await testCase('prewarm 式的 start()-only 世代就绪后也会被空闲回收
 });
 
 await testCase('single-flight 键包含超时预算：不同预算的并发请求各自执行，同预算的仍合并', async () => {
-  const v = new VisionDaemon();
+  const v = new VisionDaemon({ ocrWorkers: 1 });
   try {
     const calls = instrument(v, { wgcDelayMs: 5, ocrDelayMs: 5 });
     const [a, b] = await Promise.all([
@@ -747,6 +1115,296 @@ await testCase('dispose 之后迟到的 captureAndOcr / captureWindow 不再重�
   assert.equal(afterCap.ok, false);
   assert.equal(calls.wgc.length, 1, 'disposed 之后不得再调用 WGC 助手');
   assert.equal(calls.ocr.length, 1, 'disposed 之后不得再调用 OCR 助手');
+});
+
+await testCase('动作切换画面版本：迟到识别不回填，新读不加入旧 flight，别的窗口保留缓存', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 2, cacheTtlMs: 5000 });
+  v.makeOcrWorker = () => ({ call: (...args) => v.ocr.call(...args), stop() {} });
+  try {
+    const slow = Promise.withResolvers();
+    let previousVisible = true;
+    const calls = instrument(v, {
+      wgc: (request) => ({ ...captureAnswer(request), pngBase64: previousVisible && request.hwnd === 42 ? 'BEFORE' : 'AFTER' }),
+      ocr: (request) => request.base64 === 'BEFORE' ? slow.promise : ocrAnswer(request),
+    });
+    await v.captureAndOcr(43);
+    const version = v.frameVersion(42);
+    const stale = v.captureAndOcr(42, { useCache: true });
+    await waitFor(() => calls.ocr.some(({ base64 }) => base64 === 'BEFORE'), 'old OCR began');
+    v.invalidateCache(42);
+    previousVisible = false;
+    const fresh = await v.captureAndOcr(42, { useCache: true });
+    assert.equal(fresh.ocr.lines[0].text, 'text-AFTER');
+    slow.resolve(ocrAnswer({ base64: 'BEFORE' }));
+    assert.equal((await stale).code, 'FRAME_INVALIDATED');
+    assert.equal(v.seedCache(42, { ...fresh, version, replace: true }), false, 'stale wait cannot seed or invalidate the new cache');
+    const cached = await v.captureAndOcr(42, { useCache: true });
+    assert.equal(cached.ocr.lines[0].text, 'text-AFTER');
+    assert.equal((await v.captureAndOcr(43, { useCache: true })).cached, true);
+  } finally { v.dispose(); }
+});
+
+await testCase('弹窗点击回执不明时不重发；明确未发送时才回退', async () => {
+  if (process.platform !== 'win32') return;
+  const v = new VisionDaemon();
+  let fallback = 0;
+  v.popup = { available: true, stats: { readyFailures: 0 }, stop() {},
+    async call() { throw Object.assign(new Error('simulated helper crash'), { code: 'LINE_STOPPED' }); },
+  };
+  const options = { oneShot: () => { fallback += 1; return { ok: true }; } };
+  try {
+    const unknown = await v.popupCall({ cmd: 'click' }, options);
+    assert.equal(unknown.code, 'OUTCOME_UNKNOWN');
+    assert.equal(unknown.phase, 'unknown');
+    assert.equal(fallback, 0);
+    for (const notSent of [false, true]) {
+      v.popup.call = async () => { throw Object.assign(new Error('fixture timeout'), { code: 'LINE_TIMEOUT', notSent }); };
+      const timeout = await v.popupCall({ cmd: 'click' }, options);
+      assert.deepEqual([timeout.code, timeout.phase], ['TIMEOUT', notSent ? 'not-dispatched' : 'unknown']);
+      assert.equal(fallback, 0, 'neither active nor queued timeout replays the click');
+    }
+    v.popup.call = async () => { throw new Error('unavailable'); };
+    assert.equal((await v.popupCall({ cmd: 'list' }, options)).ok, true);
+    assert.equal(fallback, 1);
+    v.popup.call = async () => { throw Object.assign(new Error('simulated startup failure'), { notSent: true }); };
+    assert.equal((await v.popupCall({ cmd: 'click' }, options)).ok, true);
+    assert.equal(fallback, 2);
+  } finally { v.dispose(); }
+});
+
+await testCase('scopedFrame: same grant reuses the frame, other grants / stale version / invalidated cache miss', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 60000 });
+  const mk = (binding, version = v.frameVersion(42)) => {
+    const controller = new AbortController();
+    return { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version,
+      binding, signal: controller.signal, current: () => !controller.signal.aborted };
+  };
+  const binding = Symbol('grant');
+  const scope = mk(binding);
+  const cap = { ok: true, method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: 'p', ms: 1, hash: 'a'.repeat(16) };
+  const ocr = { ok: true, lines: [{ text: 'Hello', x: 1, y: 2, w: 30, h: 10, cx: 16, cy: 7 }], ms: 1 };
+  try {
+    assert.equal(v.scopedFrame(scope, 42), null, 'an empty scoped cache must miss');
+    assert.equal(v.seedScopedFrame(scope, 42, { lang: 'auto', cap, ocr, maxDim: 1600, upscale: 2 }), true);
+    const hit = v.scopedFrame(scope, 42, { lang: 'auto', maxDim: 1440, upscale: 2 });
+    assert.ok(hit && hit.cached === true && hit.ocr.lines[0].text === 'Hello', 'same grant must hit');
+    assert.equal(v.scopedFrame(mk(Symbol('other')), 42), null, 'a different binding must not see the frame');
+    assert.equal(v.scopedFrame(scope, 43), null, 'another window must miss');
+    assert.equal(v.scopedFrame(scope, 42, { lang: 'zh-Hans' }), null, 'another language must miss');
+    assert.equal(v.scopedFrame(scope, 42, { maxDim: 1601 }), null, 'a larger maxDim request must miss');
+    scope.signal.aborted || (scope.signal = AbortSignal.abort());
+    assert.equal(v.scopedFrame(scope, 42), null, 'an aborted grant must miss');
+    const live = mk(binding);
+    assert.equal(v.scopedFrame(live, 42), null, 'the stored scope signal is aborted too → sameScope fails');
+    // New grant (new symbol) can seed and hit; invalidateCache(hwnd) drops it.
+    const scope2 = mk(Symbol('grant-2'));
+    assert.equal(v.seedScopedFrame(scope2, 42, { lang: 'auto', cap, ocr, maxDim: 1600, upscale: 2 }), true);
+    assert.ok(v.scopedFrame(scope2, 42));
+    v.invalidateCache(42);
+    assert.equal(v.scopedFrame(scope2, 42), null, 'invalidateCache must drop the scoped entry');
+    // Stale frame version cannot seed.
+    assert.equal(v.seedScopedFrame(scope2, 42, { lang: 'auto', cap, ocr, maxDim: 1600, upscale: 2 }), false);
+  } finally { v.dispose(); }
+});
+
+await testCase('scopedStaleFrame: only the same grant sees an expired frame; refreshScopedFrame re-arms the TTL', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 30 });
+  const controller = new AbortController();
+  const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version: v.frameVersion(42),
+    binding: Symbol('grant'), signal: controller.signal, current: () => true };
+  const cap = { ok: true, method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: 'p', ms: 1, hash: 'a'.repeat(16) };
+  const ocr = { ok: true, lines: [{ text: 'Hello', x: 1, y: 2, w: 30, h: 10, cx: 16, cy: 7 }], ms: 1 };
+  try {
+    assert.equal(v.seedScopedFrame(scope, 42, { lang: 'auto', cap, ocr, maxDim: 1600, upscale: 2 }), true);
+    assert.equal(v.scopedStaleFrame(scope, 42), null, 'a fresh entry is not stale');
+    await sleep(50);
+    assert.equal(v.scopedFrame(scope, 42), null, 'expired entry must not be a fresh hit');
+    const stale = v.scopedStaleFrame(scope, 42, { maxDim: 1440, upscale: 2 });
+    assert.ok(stale && stale.ocr.lines[0].text === 'Hello' && typeof stale.cap.hash === 'string', 'same grant can revalidate a stale entry');
+    assert.equal(v.scopedStaleFrame({ ...scope, binding: Symbol('other') }, 42), null, 'another grant cannot revalidate');
+    assert.equal(v.refreshScopedFrame(scope, 42), true);
+    assert.ok(v.scopedFrame(scope, 42), 'refreshScopedFrame re-arms the TTL');
+  } finally { v.dispose(); }
+});
+
+await testCase('scopedFrame allowUnscaled: 未缩放小窗支持 find(1440)→parse(1600) 复用，已缩放窗口与默认调用仍未命中', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 30 });
+  const controller = new AbortController();
+  const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version: v.frameVersion(42),
+    binding: Symbol('grant'), signal: controller.signal, current: () => true };
+  const smallCap = { ok: true, method: 'wgc', width: 1364, height: 907, imageWidth: 1364, imageHeight: 907, pngBase64: 'p', ms: 1, hash: 'a'.repeat(16) };
+  const scaledCap = { ok: true, method: 'wgc', width: 1920, height: 1080, imageWidth: 1440, imageHeight: 810, pngBase64: 'p', ms: 1, hash: 'b'.repeat(16) };
+  const ocr = { ok: true, lines: [{ text: 'Confirm', x: 1, y: 2, w: 30, h: 10, cx: 16, cy: 7 }], ms: 1 };
+  try {
+    assert.equal(v.seedScopedFrame(scope, 42, { lang: 'auto', cap: smallCap, ocr, maxDim: 1440, upscale: 2 }), true);
+    assert.equal(v.scopedFrame(scope, 42, { lang: 'auto', maxDim: 1600, upscale: 2 }), null, 'default strict check still misses');
+    const hit = v.scopedFrame(scope, 42, { lang: 'auto', maxDim: 1600, upscale: 2, allowUnscaled: true });
+    assert.ok(hit && hit.cached === true && hit.ocr.lines[0].text === 'Confirm', 'unscaled small window must hit');
+    await sleep(50);
+    const stale = v.scopedStaleFrame(scope, 42, { lang: 'auto', maxDim: 1600, upscale: 2, allowUnscaled: true });
+    assert.ok(stale && stale.cap.hash === 'a'.repeat(16), 'expired unscaled window can revalidate by hash');
+
+    assert.equal(v.seedScopedFrame(scope, 42, { lang: 'auto', cap: scaledCap, ocr, maxDim: 1440, upscale: 2 }), true);
+    assert.equal(v.scopedFrame(scope, 42, { lang: 'auto', maxDim: 1600, upscale: 2, allowUnscaled: true }), null, 'downscaled window must recapture at 1600');
+  } finally { v.dispose(); }
+});
+
+await testCase('scopedInflight: 同授权预取与紧接读取合并为一次抓帧+OCR，跨授权不共享，单路取消不连累预取', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const mk = (binding) => {
+    const controller = new AbortController();
+    return { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '77', version: v.frameVersion(77),
+      binding, signal: controller.signal, current: () => !controller.signal.aborted };
+  };
+  const scopeA = mk(Symbol('A'));
+  const scopeB = mk(Symbol('B'));
+  try {
+    const calls = instrument(v, { wgcDelayMs: 30, ocrDelayMs: 25 });
+    const waitAbort = new AbortController();
+    const prefetch = v.captureAndOcr(77, { maxDim: 1600, lang: 'auto', upscale: 2, privateRead: true, useCache: false, scope: scopeA });
+    const findJoin = v.captureAndOcr(77, { maxDim: 1440, lang: 'auto', upscale: 2, privateRead: true, useCache: false, scope: scopeA });
+    const abortedJoin = v.captureAndOcr(77, { maxDim: 1600, lang: 'auto', upscale: 2, privateRead: true, useCache: false, scope: scopeA, signal: waitAbort.signal });
+    const otherGrant = v.captureAndOcr(77, { maxDim: 1600, lang: 'auto', upscale: 2, privateRead: true, useCache: false, scope: scopeB });
+    await sleep(5);
+    waitAbort.abort();
+    const [rPrefetch, rFind, rAbort, rOther] = await Promise.all([prefetch, findJoin, abortedJoin, otherGrant]);
+    assert.equal(rPrefetch.ok, true);
+    assert.equal(rFind.ok, true);
+    assert.equal(rAbort.ok, false);
+    assert.equal(rAbort.code, 'FRAME_INVALIDATED');
+    assert.equal(rOther.ok, true);
+    assert.equal(calls.wgc.length, 2, 'same-grant callers coalesce into 1 flight; different grant runs separately');
+    assert.equal(calls.ocr.length, 2);
+    assert.equal(v.scopedInflight.size, 0, 'scopedInflight cleaned up after settle');
+    assert.equal(v.sparseCache.size, 0, 'private scoped reads never touch shared sparseCache');
+  } finally { v.dispose(); }
+});
+
+await testCase('keepImage:false 与 OCR_SECONDARY_IDLE_MS：作用域缓存剥离 pngBase64，双路 OCR 空闲回收为 120s', async () => {
+  assert.equal(OCR_SECONDARY_IDLE_MS, 120_000, 'secondary OCR idle reap should stay warm for 120s');
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const controller = new AbortController();
+  const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version: v.frameVersion(42),
+    binding: Symbol('g'), signal: controller.signal, current: () => true };
+  const cap = { ok: true, method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: 'BIGPNG', shm: { id: '0123456789abcdef', name: 'Local\\yp_bgra_1_1_0123456789abcdef', width: 800, height: 600, stride: 3200, bytes: 1920016 }, ms: 1, hash: 'a'.repeat(16) };
+  const ocr = { ok: true, lines: [{ text: 'Hello', x: 1, y: 2, w: 30, h: 10, cx: 16, cy: 7 }], ms: 1 };
+  try {
+    assert.equal(v.seedScopedFrame(scope, 42, { lang: 'auto', cap, ocr, maxDim: 1600, upscale: 2, keepImage: false }), true);
+    const hit = v.scopedFrame(scope, 42, { lang: 'auto', maxDim: 1600, upscale: 2 });
+    assert.ok(hit && hit.cached === true);
+    assert.equal(hit.cap.pngBase64, undefined, 'text-only scoped entry must drop pngBase64');
+    assert.equal(hit.cap.shm, undefined, 'cached cap must never retain shm handles');
+    assert.equal(hit.cap.hash, 'a'.repeat(16), 'hash metadata preserved for TTL revalidation');
+  } finally { v.dispose(); }
+});
+
+await testCase('captureAndOcr SHM 直传与回退：支持 shm 时走 CAPRAW→SHM 并释放句柄，shm_open_failed 自动回退 PNG', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const wgcCalls = [], ocrCalls = [];
+  const validShm = { id: '0123456789abcdef', name: 'Local\\yp_bgra_10_1_0123456789abcdef', width: 800, height: 600, stride: 3200, bytes: 1920016 };
+  v.wgc.readyInfo = { ready: true, capRaw: true };
+  v.ocr.readyInfo = { ready: true, shm: true };
+  Object.defineProperty(v.wgc, 'running', { value: true });
+  Object.defineProperty(v.ocr, 'running', { value: true });
+  let failShmOpenOnce = true;
+  v.wgc.call = async (p) => {
+    wgcCalls.push(p);
+    if (p.releaseShm) return { ok: true, released: true };
+    if (p.preferRaw) return { ok: true, method: 'wgc', width: 800, height: 600, nativeWidth: 800, nativeHeight: 600, hash: 'abcd1234', shm: validShm };
+    return captureAnswer(p);
+  };
+  v.ocr.call = async (p) => {
+    ocrCalls.push(p);
+    if (p.shm && failShmOpenOnce) {
+      failShmOpenOnce = false;
+      return { ok: false, error: 'shm_open_failed: disappeared' };
+    }
+    return { ok: true, lang: p.lang, annotated: false, lines: [{ text: p.shm ? 'from-shm' : 'from-png', x: 1, y: 2, w: 10, h: 10 }] };
+  };
+  try {
+    const r1 = await v.captureAndOcr(88, { maxDim: 1600, needPng: false, useCache: false });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.ocr.lines[0].text, 'from-png', 'shm_open_failed must fall back to PNG transparently');
+    assert.equal(r1.cap.shm, undefined);
+    assert.ok(wgcCalls.some((c) => c.releaseShm === validShm.id), 'shm lease must be released');
+
+    const r2 = await v.captureAndOcr(88, { maxDim: 1600, needPng: false, useCache: false });
+    assert.equal(r2.ok, true);
+    assert.equal(r2.ocr.lines[0].text, 'from-shm', 'second call succeeds via direct SHM');
+    assert.equal(r2.cap.pngBase64, undefined, 'raw path produces no pngBase64');
+    assert.equal(r2.cap.shm, undefined, 'shm handle stripped before returning');
+    assert.equal(ocrCalls.at(-1).shm?.name, validShm.name);
+  } finally { v.dispose(); }
+});
+
+await testCase('审计回归：scopedInflight 区分 needPng 且带 signal 调用不外泄；SHM 取消/unknown mode 清理且 #onExit 清空 readyInfo', async () => {
+  // 1) needPng:true must NOT join an in-flight needPng:false prefetch; signal-bearing callers must not publish.
+  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const controller = new AbortController();
+  const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '91', version: v.frameVersion(91),
+    binding: Symbol('s91'), signal: controller.signal, current: () => !controller.signal.aborted };
+  let wgcSeq = 0;
+  v.wgc.readyInfo = { ready: true, capRaw: true };
+  v.ocr.readyInfo = { ready: true, shm: true };
+  Object.defineProperty(v.wgc, 'running', { value: true });
+  Object.defineProperty(v.ocr, 'running', { value: true });
+  const rels = [];
+  const validShm = { id: 'fedcba9876543210', name: 'Local\\yp_bgra_11_1_fedcba9876543210', width: 640, height: 480, stride: 2560, bytes: 1228816 };
+  v.wgc.call = async (p) => {
+    if (p.releaseShm) { rels.push(p.releaseShm); return { ok: true, released: true }; }
+    const n = ++wgcSeq;
+    await sleep(25);
+    return p.preferRaw
+      ? { ok: true, method: 'wgc', width: 640, height: 480, nativeWidth: 640, nativeHeight: 480, hash: 'abcd1234', shm: validShm }
+      : { ok: true, method: 'wgc', width: 640, height: 480, nativeWidth: 640, nativeHeight: 480, hash: 'abcd1234', pngBase64: 'PNG-' + n };
+  };
+  v.ocr.call = async (p) => {
+    if (p.shm && p.roi) return { ok: false, error: 'unknown mode' };
+    if (p.shm) return { ok: false, error: 'unknown mode' };
+    return { ok: true, lang: p.lang, annotated: false, lines: [{ text: p.base64, x: 1, y: 2, w: 10, h: 10 }] };
+  };
+  try {
+    const textOnly = v.captureAndOcr(91, { maxDim: 1600, needPng: false, privateRead: true, useCache: false, scope });
+    const withPng = v.captureAndOcr(91, { maxDim: 1600, needPng: true, privateRead: true, useCache: false, scope });
+    const [rText, rPng] = await Promise.all([textOnly, withPng]);
+    assert.equal(rText.ok, true);
+    assert.equal(rPng.ok, true);
+    assert.equal(typeof rPng.cap.pngBase64, 'string', 'needPng:true must receive pngBase64 and not join raw prefetch');
+    assert.equal(rels.filter((id) => id === validShm.id).length, 1, 'unknown mode fallback must release shm exactly once');
+    // 2) Signal-bearing caller must not publish into scopedInflight and abort a peer.
+    const abortA = new AbortController();
+    const peerA = v.captureAndOcr(91, { maxDim: 1600, needPng: true, privateRead: true, useCache: false, scope, signal: abortA.signal });
+    const peerB = v.captureAndOcr(91, { maxDim: 1600, needPng: true, privateRead: true, useCache: false, scope });
+    await sleep(5);
+    abortA.abort();
+    const [resA, resB] = await Promise.all([peerA, peerB]);
+    assert.equal(resA.ok, false);
+    assert.equal(resA.code, 'FRAME_INVALIDATED');
+    assert.equal(resB.ok, true, 'aborting a signal-bearing caller must not poison a peer');
+    // 3) Post-send abort in captureWindow must release SHM lease.
+    const relBefore = rels.length;
+    const lateAbort = new AbortController();
+    v.wgc.call = async (p) => {
+      if (p.releaseShm) { rels.push(p.releaseShm); return { ok: true, released: true }; }
+      lateAbort.abort();
+      return { ok: true, method: 'wgc', width: 640, height: 480, nativeWidth: 640, nativeHeight: 480, hash: 'abcd1234', shm: validShm };
+    };
+    await assert.rejects(() => v.captureWindow(91, { maxDim: 1600, preferRaw: true, signal: lateAbort.signal }), { code: 'CANCELLED' });
+    assert.equal(rels.slice(relBefore).includes(validShm.id), true, 'late abort after WGC reply must release SHM lease');
+    // 4) LineDaemon #onExit clears readyInfo on unexpected exit.
+    const proc = new EventEmitter();
+    proc.killed = false; proc.exitCode = null;
+    proc.stdout = new PassThrough(); proc.stderr = new PassThrough();
+    proc.stdin = new Writable({ write(_c, _e, cb) { cb(); } });
+    proc.kill = () => { proc.killed = true; return true; };
+    const ld = new LineDaemon(process.execPath, [], 'exit-stub', JSON.stringify, { idleTimeoutMs: 0, spawnImpl: () => proc, stage: false, command: process.execPath });
+    const ready = ld.start();
+    proc.stdout.write('{"ok":true,"ready":true,"shm":true}\n');
+    await ready;
+    assert.equal(ld.readyInfo?.shm, true);
+    proc.emit('exit', 1);
+    assert.equal(ld.readyInfo, null, 'unexpected exit must clear stale readyInfo');
+  } finally { v.dispose(); }
 });
 
 await testCase('全程没有未处理的 Promise 拒绝（迟到取消/预热失败均已被吞掉）', async () => {

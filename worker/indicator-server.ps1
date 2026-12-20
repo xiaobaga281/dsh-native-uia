@@ -232,18 +232,22 @@ public static class IndRing {
   public static byte[] Pixels(int w, int h, double e, int r0, int g0, int b0, int r1, int g1, int b1, double amp, int profile) {
     byte[] px = new byte[w * h * 4];
     if (w <= 0 || h <= 0 || e <= 0) return px;
-    // Distance to the NEAREST edge: constant along every edge, and at a corner the two nearest edges
-    // meet on the diagonal, so the iso-lines turn a mitre there instead of two bands adding up. A
-    // rounded-rectangle field was tried and read as a bevelled picture frame -- the physical corner
-    // triangle ends up outside the arc and takes full alpha.
+    // Blend the two distances only inside the corner. The blend and its first
+    // derivative vanish at each straight edge, with no 45-degree crease.
     for (int y = 0; y < h; y++) {
       double dy = Math.Min(y, h - 1 - y);
       for (int x = 0; x < w; x++) {
+        // Middle rows contain two short spans. Skip the already transparent interior.
+        if (dy >= e && x >= e && x < w - e) x = w - (int)Math.Ceiling(e);
         double dx = Math.Min(x, w - 1 - x);
-        // Plain minimum of the two nearest-edge distances: leaves one gradient crease on the 45-deg
-        // diagonal and stays uniform right up to every physical edge pixel.
-        double t = (dx < dy ? dx : dy) / e;
-        if (t >= 1.0) continue;
+        double nearest = dx < dy ? dx : dy;
+        if (nearest >= e) continue;
+        if (dx < e && dy < e) {
+          double sum = dx+dy, radius = sum*(1-sum/(2*e));
+          double overlap = radius-Math.Abs(dx-dy);
+          if (overlap>0) nearest -= overlap*overlap/(4*radius);
+        }
+        double t = nearest / e;
         double s = 1.0 - t;
         double a = s * s * s * (s * (s * 6.0 - 15.0) + 10.0) * amp;
         if (a <= 0.0) continue;
@@ -490,6 +494,258 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Controls;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+
+// Temporary WPF clocks, no script callbacks per frame and no full-screen opacity mask.
+// Only narrow edge strips sample the frozen texture. A shared perimeter coordinate
+// makes the feather continuous where horizontal and vertical gradients meet.
+public sealed class WhaleTide {
+  readonly Grid ring;
+  readonly Image image;
+  readonly Canvas lights = new Canvas { IsHitTestVisible=false, Opacity=0 };
+  readonly Canvas strips = new Canvas { IsHitTestVisible=false, UseLayoutRounding=true };
+  BitmapSource ribbon;
+  BitmapSource[] corners;
+  // Only immutable edge pixels survive a transition, never a visual or clock.
+  // One entry per direction; changing monitor geometry or palette replaces it.
+  sealed class Material {
+    public string Key;
+    public BitmapSource Ribbon;
+    public BitmapSource[] Corners;
+  }
+  static readonly Material[] cache = new Material[2];
+  double taper, sheetLength;
+  readonly bool reverse;
+  readonly double delay, travel, total, corner;
+  readonly double[] times;
+  readonly double w,h,t,scale;
+  public string Phase { get; private set; }
+
+  public WhaleTide(Grid host, double thickness, bool closing, double hold) {
+    ring=host; image=(Image)host.Children[1]; reverse=closing; w=host.Width; h=host.Height;
+    // The distance-field falloff extends to four times the configured physical ring width.
+    var device=PresentationSource.FromVisual(host);
+    scale=device==null ? 1 : device.CompositionTarget.TransformToDevice.M11;
+    t=Math.Round(Math.Min(Math.Max(1,4*thickness+2), Math.Min(w,h)/3)*scale)/scale;
+    delay=closing ? Math.Max(0,hold-520) : 65;
+    travel=closing ? Math.Min(640,hold+120) : 700;
+    total=delay+travel+(closing ? 90 : 270);
+    // Both heads travel the same distance per millisecond, including on portrait monitors.
+    corner=(w/2)/(w+h);
+    times=new double[]{0,delay,delay+travel*corner,delay+travel*(1-corner),delay+travel,total};
+  }
+  static KeyTime At(double ms) { return KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(ms)); }
+  static void Run(Animatable target,DependencyProperty prop,AnimationTimeline anim) {
+    Timeline.SetDesiredFrameRate(anim, 60);
+    target.BeginAnimation(prop,anim);
+  }
+  // Use one small premultiplied texture for both halves. At each station the
+  // complete profile (bright rim AND inner falloff) is resampled into a new
+  // physical width. The tip has zero width; there is no moving rectangular cut.
+  void BakeRibbon() {
+    var source=(BitmapSource)image.Source;
+    int rows=Math.Max(2,Math.Min(source.PixelHeight,(int)Math.Ceiling(t*source.PixelHeight/h)));
+    var profile=new byte[rows*4];
+    source.CopyPixels(new Int32Rect(source.PixelWidth/2,0,1,rows),profile,4,0);
+    taper=Math.Min(425,Math.Min(w,h)*.39);
+    sheetLength=Math.Max(w/2,h)+taper+8;
+    int slot=reverse ? 1 : 0;
+    string key=String.Format(CultureInfo.InvariantCulture,"{0:R}/{1:R}/{2}",
+      sheetLength,taper,Convert.ToBase64String(profile));
+    var cached=cache[slot];
+    if(cached!=null && cached.Key==key) {
+      ribbon=cached.Ribbon; corners=cached.Corners;
+      return;
+    }
+    const int cols=1024;
+    var pixels=new byte[cols*rows*4];
+    for(int x=0;x<cols;x++) {
+      double u=Math.Min(1,(cols-1-x)*sheetLength/((cols-1)*taper));
+      double width=u*u*(3-2*u);
+      if(width<=0) continue;
+      int n=Math.Min(rows,(int)Math.Ceiling(rows*width));
+      for(int y=0;y<n;y++) {
+        double pos=(y+.5)/width-.5;
+        if(pos>=rows-1) break;
+        int a=(int)pos, index=(y*cols+x)*4;
+        double blend=pos-a;
+        for(int k=0;k<4;k++) {
+          int id=a*4+k;
+          pixels[index+k]=(byte)(profile[id]+blend*(profile[id+4]-profile[id])+.5);
+        }
+      }
+    }
+    ribbon=BitmapSource.Create(cols,rows,96,96,PixelFormats.Pbgra32,null,pixels,cols*4);
+    ribbon.Freeze();
+    BakeCorners(rows,profile);
+    cache[slot]=new Material { Key=key, Ribbon=ribbon, Corners=corners };
+  }
+  // The four turns use the same small set of sections. Compute geometric
+  // distance directly: inverting 8-bit alpha would quantize the bright rim.
+  void BakeCorners(int rows,byte[] profile) {
+    int n=Math.Min(64,rows);
+    const int steps=48;
+    corners=new BitmapSource[steps+1];
+    var distance=new double[n*n];
+    for(int y=0;y<n;y++) for(int x=0;x<n;x++) {
+      double sum=x+y, radius=sum*(1-sum/(2*(n-1)));
+      double overlap=radius-Math.Abs(x-y);
+      double d=Math.Min(x,y);
+      if(overlap>0) d-=overlap*overlap/(4*radius);
+      distance[y*n+x]=(d+.5)*rows/n;
+    }
+    var rgba=new byte[n*n*4];
+    for(int frame=0;frame<=steps;frame++){
+      double u=(double)frame/steps;
+      double f=u*u*(3-2*u);
+      if(frame>0) for(int i=0;i<n*n;i++){
+        double pos=distance[i]/f-.5;
+        int j=(int)pos;
+        if(j>=rows-1) continue; // Width only grows; untouched pixels remain transparent.
+        for(int k=0;k<4;k++) {
+          int id=j*4+k;
+          rgba[i*4+k]=(byte)(profile[id]+(pos-j)*(profile[id+4]-profile[id])+.5);
+        }
+      }
+      corners[frame]=BitmapSource.Create(n,n,96,96,PixelFormats.Pbgra32,null,rgba,n*4);
+      corners[frame].Freeze();
+    }
+  }
+  ImageBrush Corner(double station,bool right,bool bottom) {
+    var brush=new ImageBrush(corners[reverse?corners.Length-1:0]) {
+      RelativeTransform=new ScaleTransform(right?-1:1,bottom?-1:1,.5,.5)
+    };
+    double v=(w+h)/travel;
+    var sweep=new ObjectAnimationUsingKeyFrames();
+    for(int i=0;i<corners.Length;i++) {
+      int frame=reverse?corners.Length-1-i:i;
+      double s=station+taper*((frame+(reverse ? .5 : -.5))/(corners.Length-1)-.28);
+      double at=delay+(reverse?w+h-s:s)/v;
+      sweep.KeyFrames.Add(new DiscreteObjectKeyFrame(corners[frame],At(Math.Max(0,at))));
+    }
+    Run(brush,ImageBrush.ImageSourceProperty,sweep);
+    return brush;
+  }
+  ImageBrush Slice(double from,double to,bool vertical,bool flipNormal) {
+    double length=w+h, velocity=length/travel;
+    double low=Math.Min(from,to), high=Math.Max(from,to);
+    double range=high-low;
+    double begin=Math.Max(0,delay+(reverse?length-high-.72*taper:low-.28*taper)/velocity);
+    double end=Math.Min(total,delay+(reverse?length-low+.28*taper:high+.72*taper)/velocity);
+    double first=reverse ? length+(delay-begin)*velocity : (begin-delay)*velocity;
+    double last=reverse ? length+(delay-end)*velocity : (end-delay)*velocity;
+    double origin=sheetLength+low-.28*taper;
+    Rect start=new Rect((origin-first)/sheetLength,0,range/sheetLength,1);
+    Rect finish=new Rect((origin-last)/sheetLength,0,range/sheetLength,1);
+    double x=from>to?-1:1, y=flipNormal?-1:1;
+    var orientation=vertical ? new Matrix(0,x,y,0,(1-y)/2,(1-x)/2) :
+                               new Matrix(x,0,0,y,(1-x)/2,(1-y)/2);
+    var brush=new ImageBrush(ribbon) { Viewbox=start, Stretch=Stretch.Fill,
+      RelativeTransform=new MatrixTransform(orientation) };
+    Run(brush,TileBrush.ViewboxProperty,new RectAnimation(start,finish,TimeSpan.FromMilliseconds(end-begin))
+      { BeginTime=TimeSpan.FromMilliseconds(begin) });
+    return brush;
+  }
+  void Band(double x,double y,double width,double height,double from,double to,bool vertical) {
+    // Round shared endpoints, never the width and origin independently.
+    double left=Math.Round(x*scale)/scale, top=Math.Round(y*scale)/scale;
+    var tile=new System.Windows.Shapes.Rectangle {
+      Width=Math.Round((x+width)*scale)/scale-left,
+      Height=Math.Round((y+height)*scale)/scale-top,
+      Fill=from==to ? Corner(from,x>0,y>0) : Slice(from,to,vertical,vertical?x>0:y>0)
+    };
+    RenderOptions.SetEdgeMode(tile,EdgeMode.Aliased);
+    Canvas.SetLeft(tile,left); Canvas.SetTop(tile,top);
+    strips.Children.Add(tile);
+  }
+  void Edges() {
+    BakeRibbon();
+    double mid=w/2, side=mid+h, length=w+h;
+    for(int i=0;i<2;i++){
+      bool left=i==0;
+      double x=left?0:w-t, offset=left?t:mid;
+      Band(offset,0,mid-t,t,left?mid:0,left?0:mid,false);
+      Band(x,0,t,t,mid,mid,false);
+      Band(x,t,t,h-2*t,mid,side,true);
+      Band(x,h-t,t,t,side,side,false);
+      Band(offset,h-t,mid-t,t,left?side:length,left?length:side,false);
+    }
+  }
+  void Track(Animatable target, DependencyProperty prop, params double[] v) {
+    var a=new DoubleAnimationUsingKeyFrames();
+    for(int i=0;i<v.Length;i++)
+      a.KeyFrames.Add(new LinearDoubleKeyFrame(v[i],At(times[i])));
+    Run(target,prop,a);
+  }
+  void Head(int sign) {
+    double mid=w/2, edge=sign<0 ? 0 : w;
+    var b=new RadialGradientBrush();
+    Color tint=reverse ? Color.FromRgb(255,119,123) : Color.FromRgb(100,186,255);
+    b.GradientStops.Add(new GradientStop(Color.FromArgb(240,246,253,255),0));
+    b.GradientStops.Add(new GradientStop(Color.FromArgb(170,tint.R,tint.G,tint.B),.19));
+    b.GradientStops.Add(new GradientStop(Color.FromArgb(48,tint.R,tint.G,tint.B),.53));
+    b.GradientStops.Add(new GradientStop(Color.FromArgb(0,tint.R,tint.G,tint.B),1));
+    b.Freeze();
+    double size=Math.Min(356,w*.25);
+    var glow=new System.Windows.Shapes.Rectangle { Width=size,Height=size,Fill=b,IsHitTestVisible=false };
+    Canvas.SetLeft(glow,-size/2); Canvas.SetTop(glow,-size/2);
+    var group=new TransformGroup();
+    var scale=new ScaleTransform(1,.28,size/2,size/2);
+    var move=new TranslateTransform();
+    group.Children.Add(scale); group.Children.Add(move); glow.RenderTransform=group;
+    Track(move,TranslateTransform.XProperty,mid,mid,edge,edge,mid,mid);
+    double a=reverse?h:0, z=h-a;
+    Track(move,TranslateTransform.YProperty,a,a,a,z,z,z);
+    // Stretch along the direction of travel, pinching at the two corners.
+    foreach(bool horizontal in new bool[]{true,false}) {
+      var stretch=new DoubleAnimationUsingKeyFrames();
+      for(int i=1;i<=4;i++){
+        double extent=horizontal ? 1 : .16;
+        double turn=horizontal ? .16 : 1;
+        double gap=Math.Min(48,travel*corner*.35);
+        if(i==2 || i==3) {
+          stretch.KeyFrames.Add(new LinearDoubleKeyFrame(i==2?extent:turn,At(times[i]-gap)));
+          stretch.KeyFrames.Add(new LinearDoubleKeyFrame(i==2?turn:extent,At(times[i]+gap)));
+        } else stretch.KeyFrames.Add(new LinearDoubleKeyFrame(extent,At(times[i])));
+      }
+      Run(scale,horizontal?ScaleTransform.ScaleXProperty:ScaleTransform.ScaleYProperty,stretch);
+    }
+    lights.Children.Add(glow);
+  }
+  public void Start() {
+    Phase=reverse ? "return" : "rise";
+    Edges();
+    Head(-1); Head(1);
+    var layer=(Canvas)ring.Parent;
+    layer.Children.Insert(layer.Children.IndexOf(ring)+1,lights);
+    ring.Children.Add(strips);
+    strips.SetBinding(UIElement.OpacityProperty,new System.Windows.Data.Binding("Opacity"){Source=image});
+    image.Visibility=Visibility.Hidden;
+    var alpha=new DoubleAnimationUsingKeyFrames();
+    alpha.KeyFrames.Add(new LinearDoubleKeyFrame(0,At(reverse?delay:0)));
+    alpha.KeyFrames.Add(new LinearDoubleKeyFrame(reverse ? .54 : .9,At(delay+Math.Min(75,travel*.3))));
+    alpha.KeyFrames.Add(new LinearDoubleKeyFrame(.78,At(times[3])));
+    alpha.KeyFrames.Add(new LinearDoubleKeyFrame(.52,At(times[4])));
+    alpha.KeyFrames.Add(new LinearDoubleKeyFrame(0,At(total)));
+    Timeline.SetDesiredFrameRate(alpha,60);
+    alpha.Completed += delegate { if(strips.Parent==ring) Clear(reverse); };
+    lights.BeginAnimation(UIElement.OpacityProperty,alpha);
+  }
+  public void Clear(bool closed) {
+    var parent=lights.Parent as Canvas;
+    if(parent!=null) parent.Children.Remove(lights);
+    ring.Children.Remove(strips);
+    System.Windows.Data.BindingOperations.ClearBinding(strips,UIElement.OpacityProperty);
+    strips.Children.Clear();
+    ribbon=null; corners=null;
+    lights.BeginAnimation(UIElement.OpacityProperty,null);
+    lights.Children.Clear();
+    image.Visibility=closed ? Visibility.Hidden : Visibility.Visible;
+    Phase=closed ? "closed" : "idle";
+  }
+}
 
 public class FontProbe {
   public string family = "";
@@ -581,6 +837,7 @@ if ($script:wpfAssemblies) {
   try { $wpfRefs += [System.Windows.Media.CompositionTarget].Assembly.Location } catch { }
   try { $wpfRefs += [System.Windows.Threading.Dispatcher].Assembly.Location } catch { }
   try { $wpfRefs += [System.Windows.Window].Assembly.Location } catch { }
+  try { $wpfRefs += [System.Xaml.XamlReader].Assembly.Location } catch { }
   try {
     Add-Type -TypeDefinition $renderSrc -ReferencedAssemblies $wpfRefs -ErrorAction Stop
     $script:renderLoaded = $true
@@ -763,6 +1020,8 @@ $script:S = [ordered]@{
   ringDip         = 0.0
   ringPhase       = ''
   ringXfadeGen    = [Int64]0
+  tide            = $null
+  tideStarts      = 0
   hiding          = $false
   hideFadeGen     = [Int64]0
   pillX           = 0
@@ -2000,7 +2259,30 @@ function Start-PillBars([bool]$on) {
   }
 }
 
+function Stop-WhaleTide {
+  if ($null -ne $script:S.tide) {
+    try { $script:S.tide.Clear($false) } catch { Log ('tide cleanup: ' + $_.Exception.Message) }
+    $script:S.tide = $null
+  }
+}
+
+function Start-WhaleTide([bool]$closing) {
+  Stop-WhaleTide
+  if (-not $script:renderLoaded -or -not $script:S.ringOn -or $null -eq $script:S.ringHost) { return }
+  if ($closing -and $CFG.stoppedMs -le 0) { return }
+  try {
+    if (-not [System.Windows.SystemParameters]::ClientAreaAnimation) { return }
+    $script:S.tide = [WhaleTide]::new($script:S.ringHost, $script:S.ringDip, $closing, $CFG.stoppedMs)
+    $script:S.tide.Start()
+    $script:S.tideStarts += 1
+  } catch {
+    Log ('tide skipped: ' + $_.Exception.Message)
+    Stop-WhaleTide
+  }
+}
+
 function Clear-Canvas {
+  Stop-WhaleTide
   # Every call throws away the visual tree, so every call restarts the intro animation. Counting it
   # is what makes "one flash per action" measurable instead of a matter of opinion: a run that does
   # twenty actions must show layoutBuilds = 1, not 20.
@@ -2042,7 +2324,7 @@ function Schedule-RingOldCleanup {
 
 # Rebuilds the visual set for the current monitor geometry + phase. The Window object is never
 # touched here, so the HWND (and hwndCreateCount) survives every phase change.
-function Update-PhaseLook {
+function Update-PhaseLook([bool]$instant = $false) {
   # Recolour the live tree for the current phase, WITHOUT rebuilding it.
   #
   # A phase change must not rebuild the tree: clearing the canvas replays the intro animation, so
@@ -2064,6 +2346,7 @@ function Update-PhaseLook {
   # after a short stagger (40 ms into stopped so Brand Black clears before crimson rises, preventing
   # dark+red muddiness; 20 ms back into acting). When hidden (pre-show repaint), snap cleanly with
   # zero leftover red frame.
+  if ($instant) { $liveTransition = $false }
   if ($script:S.ringOn -and $null -ne $script:S.ringImg) {
     $fresh = New-RingTexture $W $H $T $ph
     if ($null -ne $fresh) {
@@ -2254,7 +2537,6 @@ function Render-Layout {
   }
   if ($script:S.pillOn) {
     Update-PillText
-    Start-PillIntro
     Start-PillOrb ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'orb')
     Start-PillBars ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'wave')
   }
@@ -2648,6 +2930,7 @@ function Show-Overlay($m) {
 }
 
 function Hide-Overlay([string]$why) {
+  Stop-WhaleTide
   Cancel-SoftHide $true
   Clear-RingOldLayer
   $script:S.appliedAlpha = $null
@@ -2893,14 +3176,17 @@ function Schedule-StoppedHide {
   $script:stoppedTimer = $t
 }
 
-function Set-PhaseInPlace([string]$phase) {
+function Set-PhaseInPlace([string]$phase, [bool]$emergency = $false) {
   if (-not $script:PH.ContainsKey($phase)) { Err 'bad_phase' ('unknown phase ' + (OneLine $phase)) }
   $changed = ([string]$script:S.phase -ne [string]$phase)
   $script:S.phase = $phase
   if ($changed -or -not $script:S.visible) { $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp() }
   # A phase change is a RECOLOUR, not a rebuild. Calling Render-Layout here cleared the canvas and
   # replayed the intro animation, so the stopped state both turned red and popped in again.
-  if ($changed -and $script:S.built) { Update-PhaseLook }
+  if ($changed -or $emergency) {
+    Stop-WhaleTide
+    if ($script:S.built) { Update-PhaseLook $emergency }
+  }
   Update-PillText
   if (-not $script:S.visible) { $script:S.appliedAlpha = $null }
   Update-Pulse ([Diagnostics.Stopwatch]::GetTimestamp()) | Out-Null
@@ -2940,6 +3226,10 @@ function Cmd-Ping($A) {
     loadMs        = [double]$script:loadMs
     nativeLoaded  = [bool]$script:nativeLoaded
     wpfHelper     = [bool]$script:renderLoaded
+    tide          = $(if ($null -eq $script:S.tide) { 'idle' } else { $script:S.tide.Phase })
+    tideStarts    = $script:S.tideStarts
+    motionAllowed = [System.Windows.SystemParameters]::ClientAreaAnimation
+    visible       = $script:S.visible
     captureExcluded = [bool]($script:S.captureAffinity -eq [uint32]0x11)
     captureAffinity = [uint32]$script:S.captureAffinity
     chosenFont    = [string]$script:S.chosenFont
@@ -2986,10 +3276,17 @@ function Cmd-Show($A) {
   $fgBefore = (Get-Fg)
   $hwndBefore = [Int64]$script:S.hwnd
   $prevPhase = [string]$script:S.phase
+  $opening = -not $script:S.visible
   $phaseChanged = ($phase -ne $prevPhase) -or (-not $script:S.visible)
+  if ($phaseChanged) { Stop-WhaleTide }
   $script:S.phase = $phase
   if ($phaseChanged) { $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp() }
   Show-Overlay $m | Out-Null
+  if ($opening -and $phase -eq 'acting') {
+    Start-PillIntro
+    Start-WhaleTide $false
+  }
+  if ($phaseChanged -and $phase -eq 'stopped') { Start-WhaleTide $true }
   if ($phase -eq 'stopped') { Schedule-StoppedHide }
   if ($phase -eq 'hidden') { Hide-Overlay 'show asked for phase hidden' }
   Start-RenderLoop
@@ -3050,6 +3347,7 @@ function Cmd-CaptureExclude($A) {
 }
 
 function Cmd-Beat($A) {
+  $opening = -not $script:S.visible
   $t0 = [Diagnostics.Stopwatch]::GetTimestamp()
   Sync-Hwnd | Out-Null
   $wantCapture = BoolArg $A 'captureExclude' ([int]$CFG.captureExclude -eq 1)
@@ -3098,6 +3396,7 @@ function Cmd-Beat($A) {
     }
     Update-PillText
   }
+  if ($opening) { Start-PillIntro; Start-WhaleTide $false }
   $script:S.stats.beats += 1
   return [ordered]@{
     visible         = [bool]$script:S.visible
@@ -3147,7 +3446,11 @@ function Cmd-Phase($A) {
       $mm = [ordered]@{ index = [int]$script:S.monitorIndex; bounds = $script:S.monitorBounds; dpi = [int]$script:S.dpi }
       Show-Overlay $mm | Out-Null
     }
-    Set-PhaseInPlace $phase
+    $emergency = ($phase -eq 'stopped' -and (BoolArg $A 'emergency' $false))
+    $changed = $script:S.phase -ne $phase
+    Set-PhaseInPlace $phase $emergency
+    if (-not $wasVisible -and $phase -eq 'acting') { Start-PillIntro; Start-WhaleTide $false }
+    if ($changed -and $phase -eq 'stopped' -and -not $emergency) { Start-WhaleTide $true }
     if ($phase -eq 'stopped') { Schedule-StoppedHide }
     Start-RenderLoop
   }
@@ -3390,6 +3693,7 @@ function Pump-Inbox {
 
 # ---------------------------------------------------------------- shutdown path
 function Close-Server([string]$why) {
+  Stop-WhaleTide
   if ($script:S.closing) { return }
   $script:S.closing = $true
   Log ('closing (' + $why + ')')

@@ -62,8 +62,8 @@ for (const [name, run] of cases) {
 // The dispatch site must use the shared helper for both observation shapes.
 const source = readFileSync(KERNEL, 'utf8');
 assert.ok(
-  source.includes('access.rememberWindows(agent, request.params.appHandle, observedWindowIds(observation))'),
-  'getState/listWindows dispatch must remember the ids the caller actually received',
+  /access\.rememberWindows\(client, request\.params\.appHandle, observedWindowIds\(observation\), \{\s*complete: request\.params\.windowId === void 0, windowId: request\.params\.windowId/.test(source),
+  'observations must update the actual client binding and distinguish complete from scoped inventories',
 );
 assert.ok(!source.includes('observation.focusedWindowId !== null'), 'the inline id collection must not come back');
 console.log('✅ getState/listWindows dispatch records ids through the shared helper');

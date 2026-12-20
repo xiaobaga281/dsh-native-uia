@@ -113,8 +113,8 @@ export const OBSERVE_METHODS = new Set([
   'getHeldInputs', 'releaseHeldInputs',
 ]);
 
-function matchCustomApp(candidates, customApps) {
-  if (customApps.length === 0) return '';
+function matchCustomApps(candidates, customApps) {
+  const matches = new Set();
   for (const raw of candidates) {
     const val = String(raw ?? '').trim().replace(/^["']+|["']+$/g, '').trim();
     if (!val) continue;
@@ -129,25 +129,27 @@ function matchCustomApp(candidates, customApps) {
         || stem === ruleStem
         || (ruleStem && stem.includes(ruleStem))
       ) {
-        return rule;
+        matches.add(rule);
       }
     }
   }
-  return '';
+  return matches;
 }
 
 /**
  * Inspect an official CUA native request (`{ method, params }`) before it reaches `dsh-cua-windows.exe`.
  */
-export function classifyCuaRequest(request, {
+function classifyCuaRisks(request, {
   customKeywords = [],
   customApps = [],
   targetApp = '',
   application = null,
   heldModifiers = [],
+  windowTitle = '',
 } = {}) {
   const method = String(request?.method ?? '');
-  if (OBSERVE_METHODS.has(method)) return { verdict: 'allow' };
+  if (OBSERVE_METHODS.has(method)) return [];
+  const risks = [];
   const params = request?.params ?? {};
 
   if (method === 'pressKey' || method === 'sendKeyEvent') {
@@ -160,7 +162,7 @@ export function classifyCuaRequest(request, {
     // is classified; held modifiers are tracked across separate sendKeyEvent calls.
     if (!(method === 'sendKeyEvent' && params.direction === 'up')) {
       const keyVerdict = classifyKeys([...mods, key].filter(Boolean).join('+'));
-      if (keyVerdict.verdict === 'confirm') return keyVerdict;
+      if (keyVerdict.verdict === 'confirm') risks.push(keyVerdict);
     }
   }
   if (method === 'launchApp') {
@@ -175,212 +177,228 @@ export function classifyCuaRequest(request, {
     candidates.push(params.id, params.app, params.path, params.selector);
     for (const candidate of candidates) {
       const launchVerdict = classifyLaunch(candidate);
-      if (launchVerdict.verdict === 'confirm') return launchVerdict;
+      if (launchVerdict.verdict === 'confirm') { risks.push(launchVerdict); break; }
     }
   }
-  if (method === 'typeText' || method === 'paste' || method === 'setValue') {
-    const val = String(params.text ?? params.value ?? '');
-    if (DESTRUCTIVE_TEXT.test(val)) return confirm('command', val.slice(0, 60));
-    const kwList = normalizeRuleList(customKeywords);
-    const valLower = val.toLowerCase();
-    for (const kw of kwList) {
-      if (valLower.includes(kw)) {
-        return { ...confirm('custom_keyword', kw), grantKey: `custom_keyword:${kw}` };
-      }
-    }
+  const typed = method === 'typeText' || method === 'paste' || method === 'setValue'
+    ? String(params.text ?? params.value ?? '') : '';
+  if (DESTRUCTIVE_TEXT.test(typed)) risks.push(confirm('command', typed.slice(0, 60)));
+  const keywordText = [typed, windowTitle].join(' ').toLowerCase();
+  for (const kw of normalizeRuleList(customKeywords)) {
+    if (keywordText.includes(kw)) risks.push({ ...confirm('custom_keyword', kw), grantKey: 'custom_keyword:' + kw });
   }
 
   const appRules = normalizeRuleList(customApps);
   if (appRules.length > 0) {
-    // Prefer the authoritative identity supplied by the kernel for an appHandle request.
-    // Falling back to the global UI target is retained only for direct unit callers and
-    // legacy request shapes; it must never override a known request-local application.
+    // Fall back to the last target only when the kernel supplies no request-local identity.
     const appCandidates = application && typeof application === 'object'
       ? [application.name, application.executablePath, application.id]
       : [targetApp, params.appName, params.id, params.app, params.path, params.selector];
-    const matchedRule = matchCustomApp(appCandidates, appRules);
-    if (matchedRule) {
-      const display = String(
-        application?.name || targetApp || params.appName || params.id || params.app || matchedRule,
-      ).trim();
-      return { ...confirm('custom_app', display), grantKey: `custom_app:${matchedRule}` };
+    for (const rule of matchCustomApps(appCandidates, appRules)) {
+      const display = String(application?.name || targetApp || params.appName || params.id || params.app || rule).trim();
+      risks.push({ ...confirm('custom_app', display), grantKey: 'custom_app:' + rule });
     }
   }
-  return { verdict: 'allow' };
+  return risks;
 }
 
-const sessionCategoryGrants = new Map();
-const sessionHeldModifiers = new Map();
+export function classifyCuaRequest(request, options) {
+  return classifyCuaRisks(request, options)[0] ?? { verdict: 'allow' };
+}
+
+// Cordis instances, including a reload in the same process, never share control decisions.
+let guardContexts = new WeakMap();
 const MAX_GRANT_SESSIONS = 64;
-
-function sessionKeyOf(agent) {
-  if (!agent) return '__default__';
-  if (typeof agent === 'string') return agent;
-  return String(agent.id ?? agent.session?.id ?? '__default__');
+function identifiedAgent(agent) {
+  const id = agent?.id ?? agent?.session?.id;
+  return typeof agent === 'object' && agent !== null && typeof id === 'string' && id.length > 0;
 }
-
-function hasSessionGrant(agent, grantKey) {
-  return sessionCategoryGrants.get(sessionKeyOf(agent))?.has(grantKey) === true;
+function contextRecords(ctx) {
+  let entries = guardContexts.get(ctx);
+  if (!entries) { entries = new Map(); guardContexts.set(ctx, entries); }
+  return entries;
 }
-
-function addSessionGrant(agent, grantKey) {
-  const key = sessionKeyOf(agent);
-  let set = sessionCategoryGrants.get(key);
-  if (!set) {
-    if (sessionCategoryGrants.size >= MAX_GRANT_SESSIONS) {
-      const oldest = sessionCategoryGrants.keys().next().value;
-      if (oldest !== undefined) sessionCategoryGrants.delete(oldest);
-    }
-    set = new Set();
-    sessionCategoryGrants.set(key, set);
+function allocateRecord(records, agent) {
+  if (!identifiedAgent(agent)) return null;
+  if (records.size >= MAX_GRANT_SESSIONS) {
+    // Evict only an idle entry. A missing cache slot never prevents observing or releasing.
+    const idle = [...records].find(([, r]) => !r.held.size && !r.denied.size && !r.waiters);
+    if (!idle) return null;
+    records.delete(idle[0]);
   }
-  set.add(grantKey);
+  const r = { granted:new Set(), denied:new Set(), held:new Set(), waiters:0 };
+  records.set(agent, r);
+  return r;
 }
-
-export function heldModifiersFor(agent) {
-  return [...(sessionHeldModifiers.get(sessionKeyOf(agent)) ?? [])];
+export function heldModifiersFor(agent, ctx) {
+  return [...(guardContexts.get(ctx)?.get(agent)?.held ?? [])];
 }
-
-/**
- * Track physical modifiers held by explicit `sendKeyEvent` downs. `pressKey` carries its own
- * modifiers, so a model could otherwise combine a held Shift with a later plain Delete request.
- * `releaseHeldInputs` and session disposal clear the state. This is deliberately conservative:
- * a key-up is only removed when its request is admitted by the guard.
- */
-function trackHeldModifiers(agent, request) {
+function trackHeldModifiers(record, request) {
+  if (!record) return;
   const method = String(request?.method ?? '');
-  const key = sessionKeyOf(agent);
-  if (method === 'releaseHeldInputs') {
-    sessionHeldModifiers.delete(key);
-    return;
-  }
+  if (method === 'releaseHeldInputs') { record.held.clear(); return; }
   if (method !== 'sendKeyEvent') return;
-  const params = request?.params ?? {};
-  const modifier = modifierOf(params.key);
-  if (modifier === '') return;
-  if (params.direction === 'down') {
-    let held = sessionHeldModifiers.get(key);
-    if (!held) {
-      held = new Set();
-      sessionHeldModifiers.set(key, held);
-    }
-    held.add(modifier);
-  } else if (params.direction === 'up') {
-    const held = sessionHeldModifiers.get(key);
-    if (held) {
-      held.delete(modifier);
-      if (held.size === 0) sessionHeldModifiers.delete(key);
-    }
-  }
+  const modifier = modifierOf(request?.params?.key);
+  if (!modifier) return;
+  if (request.params.direction === 'down') record.held.add(modifier);
+  if (request.params.direction === 'up') record.held.delete(modifier);
+}
+export function clearSessionApprovals(agent, ctx) {
+  if (!ctx && agent === undefined) { guardContexts = new WeakMap(); return; }
+  if (!ctx) throw new TypeError('a plugin context is required to clear session approvals');
+  if (agent === undefined) { guardContexts.delete(ctx); return; }
+  const records = guardContexts.get(ctx);
+  if (typeof agent === 'string') {
+    for (const owner of records?.keys() ?? []) if ((owner.id ?? owner.session?.id) === agent) records.delete(owner);
+  } else records?.delete(agent);
 }
 
-export function clearSessionApprovals(agentOrId) {
-  if (agentOrId === undefined) {
-    sessionCategoryGrants.clear();
-    sessionHeldModifiers.clear();
-    return;
-  }
-  const key = sessionKeyOf(agentOrId);
-  sessionCategoryGrants.delete(key);
-  sessionHeldModifiers.delete(key);
-}
+const POINTER_METHODS = new Set(['click', 'drag', 'mouseMove', 'scroll']);
 
 /**
- * Ask the user to confirm a high-risk CUA operation via `ctx.get('userQuestions')`,
- * and enforce `readOnly` observation mode and the short Esc/panel stop latch at the dispatch choke point.
- * Returns true if allowed; throws a coded Error if refused/blocked.
+ * Inspect a gain-layer multi-pointer request (`{ method: 'click'|'drag'|'mouseMove', params }`)
+ * before it reaches pointerhost. It reuses the official CUA classifier for protected applications
+ * and then matches the user's custom keywords against the *authoritative* target identity only:
+ * application name/executable path, the registry's app name, the request's appName and the target
+ * window title. Screen content or unknown request fields are deliberately never inspected.
  */
-export async function confirmHighRisk(ctx, request, {
-  agent,
-  signal,
-  logger,
-  readOnly = false,
-  haltUntil = 0,
-  customKeywords = [],
-  customApps = [],
-  targetApp = '',
-  application = null,
-} = {}) {
-  const allow = () => {
-    trackHeldModifiers(agent, request);
-    return true;
-  };
+function classifyPointerRisks(request, options = {}) {
+  const risks = classifyCuaRisks(request, options);
+  const authoritative = options.application;
+  const target = [
+    authoritative?.name, authoritative?.executablePath, options.targetApp,
+    request?.params?.appName, options.windowTitle,
+  ].map((value) => String(value ?? '')).join(' ').toLowerCase();
+  for (const kw of normalizeRuleList(options.customKeywords)) {
+    if (target.includes(kw) && !risks.some((risk) => risk.grantKey === 'custom_keyword:' + kw)) {
+      risks.push({ ...confirm('custom_keyword', kw), grantKey: 'custom_keyword:' + kw });
+    }
+  }
+  return risks;
+}
+
+export function classifyPointerRequest(request, options) {
+  return classifyPointerRisks(request, options)[0] ?? { verdict: 'allow' };
+}
+
+function blocked(code, message) {
+  return Object.assign(new Error(code + ': ' + message), { code });
+}
+
+/** Recheck after any asynchronous confirmation and before remembering grants. */
+export function assertCurrentGuard(request, { signal, readOnly = false, haltUntil = 0, stale = false, logger } = {}) {
   const method = String(request?.method ?? '');
   const isObserve = OBSERVE_METHODS.has(method);
-  if (readOnly === true && !isObserve) {
-    const msg = `当前处于只读观察模式，已拦截桌面控制操作「${method}」。可在插件设置中关闭「只读观察模式」后重试。`;
-    logger?.(msg, 'warn');
-    const err = new Error(`READ_ONLY_MODE: ${msg}`);
-    err.code = 'READ_ONLY_MODE';
+  let err;
+  if (signal?.aborted || stale) err = blocked('CANCELLED', '操控请求已取消或失效。');
+  else if (readOnly && !isObserve) err = blocked('READ_ONLY_MODE', '当前处于只读观察模式，已拦截桌面控制操作「' + method + '」。');
+  else if (haltUntil > Date.now() && !isObserve) err = blocked('HALTED_BY_USER', '用户已终止控制，已拦截正在排队的桌面操作「' + method + '」。请等待用户下一条指令。');
+  if (err) {
+    logger?.(err.message, 'warn');
     throw err;
   }
-  if (haltUntil > Date.now() && !isObserve) {
-    const msg = `用户刚按下 Esc / 终止控制，已拦截正在排队的桌面操作「${method}」。请等待用户下一条指令。`;
+}
+
+/**
+ * Batch all current matching rules into one card. A stored app approval cannot hide a newly
+ * matching keyword. Recompute live policy after the card before persisting any answer.
+ */
+async function confirmClassifiedRisk(ctx, request, options = {}, classify) {
+  const { agent, logger, signal, getCurrentPolicy } = options;
+  const once = new Set();
+  const remembered = new Set();
+  const grantKey = (risk) => risk.grantKey ?? risk.category;
+  const records = contextRecords(ctx);
+  let record = records.get(agent) ?? null;
+  const modifierDown = request?.method === 'sendKeyEvent' && request.params?.direction === 'down'
+    && Boolean(modifierOf(request.params.key));
+  const maxPolicyChanges = 4;
+  for (let attempt = 0; attempt <= maxPolicyChanges; attempt++) {
+    const policy = { ...options, ...getCurrentPolicy?.(), heldModifiers: [...(record?.held ?? [])] };
+    assertCurrentGuard(request, policy);
+    if (modifierDown && !identifiedAgent(agent)) {
+      throw blocked('GUARD_SESSION_REQUIRED', '持续按住修饰键需要可识别的会话。');
+    }
+    const risks = classify(request, policy);
+    if (!record && (risks.length || modifierDown)) record = allocateRecord(records, agent);
+    if (modifierDown && !record) throw blocked('GUARD_SESSION_LIMIT', '无法跟踪本次按键状态，请先释放已有输入。');
+    if (risks.some((risk) => record?.denied.has(grantKey(risk)))) {
+      throw blocked('USER_DENIED_HIGH_RISK', '本会话已拒绝匹配的高危操作。');
+    }
+    const pending = risks.filter((risk) => !once.has(grantKey(risk)) && !record?.granted.has(grantKey(risk)));
+    if (pending.length === 0) {
+      for (const risk of risks) if (remembered.has(grantKey(risk))) record?.granted.add(grantKey(risk));
+      trackHeldModifiers(record, request);
+      return true;
+    }
+    if (attempt === maxPolicyChanges) throw blocked('USER_DENIED_HIGH_RISK', '操控期间安全规则连续变化，请按当前规则重试。');
+    let userQuestions;
+    try { userQuestions = typeof ctx.get === 'function' ? ctx.get('userQuestions') : undefined; } catch { userQuestions = undefined; }
+    const label = [...new Set(pending.map((risk) => risk.label))].join(' / ');
+    if (!userQuestions || typeof userQuestions.ask !== 'function') {
+      throw blocked('USER_DENIED_HIGH_RISK', '高危操作「' + label + '」需要用户确认，但当前宿主没有确认服务。');
+    }
+    const card = {
+      questions: [{
+        id: 'yuping-confirm-' + pending[0].category,
+        header: '高危操作确认',
+        question: '御屏检测到高危操作：' + label + '，是否允许执行？',
+        detail: [...new Set(pending.map((risk) => risk.detail))].join('\n'),
+        options: [
+          { label: '允许本次操作', description: '仅放行这一次高危操作' },
+          { label: '拒绝', description: '取消该高危操作，交回由你手动处理' },
+          ...(record ? [
+            { label: '本会话允许此类操作', description: '仅对本会话及卡片所列规则有效' },
+            { label: '本会话拒绝此类操作', description: '在本会话内一直拒绝卡片所列规则' },
+          ] : []),
+        ],
+        intent: { kind: 'approval', approve: '允许本次操作', reject: '拒绝',
+          ...(record ? { remember: { approve: '本会话允许此类操作', reject: '本会话拒绝此类操作' } } : {}),
+        },
+      }],
+      ...(agent !== undefined ? { agent } : {}),
+      ...(signal !== undefined ? { signal } : {}),
+    };
+    let answer;
+    if (record) record.waiters++;
+    try { answer = await userQuestions.ask(card); } finally { if (record) record.waiters--; }
+    assertCurrentGuard(request, { ...options, ...getCurrentPolicy?.() });
+    if (guardContexts.get(ctx) !== records || (record && records.get(agent) !== record)) {
+      throw blocked('USER_DENIED_HIGH_RISK', '会话已关闭或授权已重置，请重新确认。');
+    }
+    const firstAnswer = answer?.answers?.[0];
+    const customNote = String(firstAnswer?.custom ?? '').trim();
+    const picked = !customNote && Array.isArray(firstAnswer?.selected) && firstAnswer.selected.length === 1
+      ? firstAnswer.selected[0] : '';
+    if (record && picked === '本会话拒绝此类操作') {
+      for (const risk of pending) record.denied.add(grantKey(risk));
+    }
+    if ((record && picked === '本会话允许此类操作') || picked === '允许本次操作') {
+      for (const risk of pending) {
+        once.add(grantKey(risk));
+        if (picked === '本会话允许此类操作') remembered.add(grantKey(risk));
+      }
+      logger?.('用户已确认高危操作：' + label);
+      continue;
+    }
+    const msg = customNote
+      ? '用户未放行高危操作「' + label + '」，并留下了自定义意见：' + JSON.stringify(customNote) + '。请先按用户意见调整方案，再决定是否重试。'
+      : '用户已拒绝高危操作「' + label + '」';
     logger?.(msg, 'warn');
-    const err = new Error(`HALTED_BY_USER: ${msg}`);
-    err.code = 'HALTED_BY_USER';
+    const err = blocked('USER_DENIED_HIGH_RISK', msg);
+    if (customNote) err.customNote = customNote;
     throw err;
   }
-  const verdict = classifyCuaRequest(request, {
-    customKeywords,
-    customApps,
-    targetApp,
-    application,
-    heldModifiers: heldModifiersFor(agent),
-  });
-  if (verdict.verdict !== 'confirm') return allow();
-  const grantKey = verdict.grantKey ?? verdict.category;
-  if (hasSessionGrant(agent, grantKey)) {
-    logger?.(`已按本会话记忆放行同类高危操作：${verdict.label}`);
-    return allow();
-  }
-  let userQuestions;
-  try { userQuestions = typeof ctx.get === 'function' ? ctx.get('userQuestions') : undefined; } catch { userQuestions = undefined; }
-  if (!userQuestions || typeof userQuestions.ask !== 'function') {
-    const msg = `高危操作「${verdict.label}」需要用户确认，但当前宿主未挂载 userQuestions 服务，已拒绝执行。`;
-    logger?.(msg, 'warn');
-    const err = new Error(`USER_DENIED_HIGH_RISK: ${msg}`);
-    err.code = 'USER_DENIED_HIGH_RISK';
-    throw err;
-  }
-  const answer = await Promise.resolve(userQuestions.ask({
-    questions: [{
-      id: `yuping-confirm-${verdict.category}`,
-      header: '高危操作确认',
-      question: `御屏检测到高危操作：${verdict.label}，是否允许执行？`,
-      detail: verdict.detail,
-      options: [
-        { label: '允许本次操作', description: '仅放行这一次高危操作' },
-        { label: '本会话允许此类操作', description: `本对话内同类「${verdict.label}」不再重复确认，换新对话自动失效` },
-        { label: '拒绝', description: '取消该高危操作，交回由你手动处理' },
-      ],
-      intent: { kind: 'approval', approve: '允许本次操作', reject: '拒绝' },
-    }],
-    ...(agent !== undefined ? { agent } : {}),
-    ...(signal !== undefined ? { signal } : {}),
-  }));
-  const firstAnswer = answer?.answers?.[0];
-  const customNote = String(firstAnswer?.custom ?? '').trim();
-  const picked = !customNote && Array.isArray(firstAnswer?.selected) && firstAnswer.selected.length === 1
-    ? firstAnswer.selected[0]
-    : '';
-  if (picked === '本会话允许此类操作') {
-    addSessionGrant(agent, grantKey);
-    logger?.(`用户已授予本会话同类高危操作放行：${verdict.label}`);
-    return allow();
-  }
-  if (picked === '允许本次操作' || picked === '允许') {
-    logger?.(`用户已确认放行高危操作：${verdict.label}`);
-    return allow();
-  }
-  const msg = customNote
-    ? `用户未放行高危操作「${verdict.label}」，并留下了自定义意见：${JSON.stringify(customNote)}。请先按用户意见调整方案，再决定是否重试。`
-    : `用户已拒绝高危操作「${verdict.label}」`;
-  logger?.(msg, 'warn');
-  const err = new Error(`USER_DENIED_HIGH_RISK: ${msg}`);
-  err.code = 'USER_DENIED_HIGH_RISK';
-  if (customNote) err.customNote = customNote;
-  throw err;
+}
+
+/** Enforce current readOnly / Esc halt and risk consent at the dispatch choke point. */
+export async function confirmHighRisk(ctx, request, options) {
+  return confirmClassifiedRisk(ctx, request, options, classifyCuaRisks);
+}
+
+/** Apply the same approval gate to a known pointer or popup target. */
+export async function confirmPointerRisk(ctx, request, options) {
+  return confirmClassifiedRisk(ctx, request, options, classifyPointerRisks);
 }
 
 export const POLICY = {

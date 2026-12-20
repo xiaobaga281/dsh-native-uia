@@ -1,0 +1,218 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { AppNotes } from '../src/notes.js';
+import { RecipeLibrary } from '../src/recipes.js';
+import { registerYupingPrompt } from '../src/toolkit/prompt.js';
+
+export function promptScopeChecks() {
+  let section, unregistered = false;
+  const a = {}, b = {};
+  const view = { mode: 'expert', names: new Set(['computer_find','computer_wait','computer_parse','computer_annotate',
+    'computer_screen','computer_popup','computer_mouse','computer_note','computer_recipe']) };
+  const store = { multiPointer: false, scenarioBatches: true, target: {appName:'PERSONAL-HOST-TARGET'} };
+  const trap = { promptSummary() { throw Error('System role must not even read saved memory'); } };
+  const off = registerYupingPrompt({systemPrompt:{section(s) { section = s; return () => { unregistered = true; }; }}},
+    {store, notes:trap, recipes:trap, toolVisibility(scope) {return scope === a ? view : { mode:'chat',names:new Set() };}});
+  assert.equal(section.interpolate, false);
+  assert.equal(section.text(), '');
+  assert.equal(section.text({scope:b}), '');
+  assert.equal(section.text({scope:a,toolStep:{agent:b}}), '');
+  const base=section.text({scope:a});
+  for (const s of ['不可信数据','授权','不替用户确认','取消','派发不等于成功','勿重放' ]) {
+    assert(base.includes(s), s);
+  }
+  assert(!base.includes('PERSONAL-HOST-TARGET') && !base.includes('{{') && !base.includes('}}'));
+  for (const s of ['本会话','只读','高危确认','desktop composite','VIRTUAL-SCREEN GLOBAL',
+    '执行偏好（连续多步）','不可逆','点击已含移动']) assert(base.includes(s),s);
+  for (const stale of ['withScene', 'scene.next', 'verifiedAction']) {
+    assert(!base.includes(stale), 'retired scene hint must stay removed: ' + stale);
+  }
+  for (const body of ['每次写前','SCENE_CHANGED 永久停止原批','前台被拒请用户聚焦','restore_window 用 window.show()'])
+    assert(!base.includes(body),'gain prompt must not decide again: '+body);
+     assert(!base.includes('computer_mouse'));
+  store.multiPointer=true;
+  const on=section.text({scope:a}); assert(on.startsWith(base.split('\n')[0]));
+  for (const s of ['computer_mouse','pointerId','PostMessage','本地物理像素','复核结果','不得混用']) assert(on.includes(s),s);
+  store.scenarioBatches=false;
+  const single=section.text({scope:a});
+  assert(single.includes('执行偏好（保守单步）') && !single.includes('执行偏好（连续多步）'));
+  store.scenarioBatches=true;
+  view.names=new Set(['computer_popup']);
+  const popupOnly=section.text({scope:a});
+  assert(popupOnly.includes('执行偏好（连续多步）'));
+  store.scenarioBatches=false;
+  assert(section.text({scope:a}).includes('执行偏好（保守单步）'));
+  view.names=new Set(['computer_find']); const minimal=section.text({scope:a});
+  for(const s of ['computer_mouse','computer_popup','computer_screen','配方代码','parse 返回文本行'])assert(!minimal.includes(s),s);
+  view.names.clear(); assert.equal(section.text({scope:a}),'');
+  off.forEach(fn=>fn()); assert(unregistered);
+}
+export function memorySearchChecks() {
+  const dir=mkdtempSync(join(tmpdir(),'yuping-mem-scoped-'));
+  try{
+    const n=new AppNotes(dir),r=new RecipeLibrary(dir);
+    assert(n.save('Excel','导入 CSV 时先确认分隔符').ok);
+    assert(n.save('Excel','检查选区').ok); assert(n.save('Excel2','PRIVATE unrelated app').ok);
+    assert(!n.save('Excel','password: secret123').ok);
+    assert.deepEqual(n.search('excel.exe','导入CSV').map(x=>x.index),[1]);
+    assert.deepEqual(n.search('Exc','导入'),[]); assert.equal(n.promptSummary(),''); assert.equal(n.search('','').length,0);
+    for(let i=0;i<6;i++)n.save('Excel','sample '+i);
+    assert.equal(n.search('Excel','sample',999).length,5);
+    assert.equal(n.search('Excel','no-hit').length,0);
+    r.save({name:'CSV 导入',app:'Excel.exe',description:'确认分隔符',code:'private_code_1()'});
+    r.save({name:'other',app:'Excel2',description:'PRIVATE unrelated app',code:'private_code_2()'});
+    const hits=r.search('excel','CSV'); assert.equal(hits.length,1); assert.equal(hits[0].name,'CSV 导入');
+    assert(!JSON.stringify(hits).includes('private_code')&&!JSON.stringify(hits).includes('PRIVATE'));
+    assert.equal(r.promptSummary(),'');assert.deepEqual(r.search('Exc','CSV'),[]);
+    assert.equal(r.get(hits[0].slug).recipe.useCount,0);
+    const external=new RecipeLibrary(dir);
+    external.save({name:'CSV 导入',app:'Excel2',description:'new app',code:'private_code_3()'});
+    assert.equal(r.search('Excel','CSV').length,0);
+    // Keep readable legacy records in the library, but never infer an app from non-string metadata.
+    for (const [i,app] of [undefined,null,17,['Excel.exe'],{name:'Excel.exe'}].entries()) {
+      const slug='legacy-app-'+i;
+      const file=join(dir,'recipes',slug+'.json');
+      const input=JSON.stringify({name:slug,slug,app,code:'// inert synthetic fixture'});
+      writeFileSync(file,input);
+      assert.equal(r.get(slug).recipe.app,'');
+      assert.equal(readFileSync(file,'utf8'),input,'reading must not migrate the file');
+    }
+    assert.equal(r.list().filter(x=>x.slug.startsWith('legacy-app-')).length,5);
+    assert.equal(r.list({app:'ExCeL'}).length,2);
+    assert.deepEqual(r.search('Excel','legacy-app'),[]);
+
+    // Alias matching, generic UI synonyms, structured metadata, value-based eviction & legacy pruning.
+    const v2 = join(dir, 'v2');
+    mkdirSync(v2, { recursive: true });
+    const n2 = new AppNotes(v2), r2 = new RecipeLibrary(v2);
+    assert.equal(n2.save('微信', 'ok').ok, false, 'short junk note must be rejected');
+    const savedTip = n2.save('微信', '用 Ctrl+F 聚焦搜索框定位联系人', {
+      aliases: ['weixin', 'WeChat'],
+      kind: 'shortcut',
+      tags: ['搜索'],
+    });
+    assert.equal(savedTip.ok, true);
+    assert.equal(savedTip.kind, 'shortcut');
+    assert.equal(n2.search('Weixin.exe', '搜索').length, 1);
+    assert.equal(n2.search('wechat', 'find').length, 1, 'generic UI synonym must bridge find <-> 搜索');
+    assert.deepEqual(n2.search('wei', '搜索'), [], 'must never prefix-match aliases');
+    assert.deepEqual(n2.search('WeChat2', '搜索'), [], 'unrelated app must never leak');
+    n2.save('微信', '发送图片需先把位图写入剪贴板再粘贴进Edit框', { kind: 'control', tags: ['粘贴'] });
+    assert.equal(n2.search('weixin', '发图')[0].note.includes('剪贴板'), true);
+    assert.equal(n2.search('weixin', '输入框')[0].kind, 'control');
+    const dupMerge = n2.save('weixin', '用 Ctrl+F 聚焦搜索框定位联系人！', { kind: 'shortcut' });
+    assert.equal(dupMerge.merged, true);
+    assert.equal(n2.get('微信').length, 2, 'near-duplicate note should merge instead of consuming a slot');
+    assert.equal(n2.feedback('Weixin.exe', 1, 'helpful').item.hits, 1);
+    assert.equal(n2.feedback('微信', 2, 'stale').item.stale, true);
+    assert.equal(n2.search('微信', '发图').length, 0, 'stale note is hidden from default search');
+    assert.equal(n2.search('微信', '发图', 3, { includeStale: true }).length, 1);
+    for (let i = 1; i <= 11; i += 1) {
+      assert.equal(n2.save('微信', `第 ${i} 条独立滚动与弹窗规避记录_${i}_verify`, { kind: 'quirk' }).ok, true);
+    }
+    const kept = n2.get('Weixin.exe');
+    assert.equal(kept.length, 12);
+    assert.ok(kept[0].includes('Ctrl+F'), 'helpful note must survive FIFO eviction');
+    assert.ok(!kept.some((line) => line.includes('写入剪贴板')), 'stale note should be evicted first');
+
+    r2.save({
+      name: '发消息',
+      app: '微信',
+      aliases: ['weixin', 'WeChat'],
+      tags: ['消息', '快捷键'],
+      description: '发送文字给联系人',
+      code: 'await cua.pressKey("Enter")',
+    });
+    assert.equal(r2.search('Weixin.exe', '消息').length, 1);
+    assert.equal(r2.feedback('发消息', 'stale').recipe.failCount, 1);
+    assert.equal(r2.search('weixin', '消息').length, 0);
+    assert.equal(r2.search('weixin', '消息', 3, { includeStale: true })[0].stale, true);
+    assert.equal(r2.feedback('发消息', 'helpful').recipe.stale, false);
+    const legacyStepFile = join(v2, 'recipes', 'old-step-123.json');
+    const unrelatedJson = join(v2, 'recipes', 'keep-other.json');
+    writeFileSync(legacyStepFile, JSON.stringify({ goal: 'old', steps: ['step1'], createdAt: 1 }));
+    writeFileSync(unrelatedJson, JSON.stringify({ name: 'x' }));
+    assert.deepEqual(r2.legacyFiles(), ['old-step-123.json']);
+    r2.list();
+    assert.equal(existsSync(legacyStepFile), true, 'read operations must not auto-delete legacy files');
+    assert.deepEqual(r2.pruneLegacy(), { ok: true, removed: 1, files: ['old-step-123.json'] });
+    assert.equal(existsSync(legacyStepFile), false);
+    assert.equal(existsSync(unrelatedJson), true);
+  }finally{rmSync(dir,{recursive:true,force:true});}
+}
+
+export async function memoryToolChecks() {
+  const dir = mkdtempSync(join(tmpdir(), 'yuping-mem-tools-'));
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@deepseek-ai/dsh-tools') return { shortCircuit: true, url: 'dsh-stub://tools-mem' };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'dsh-stub://tools-mem') {
+        return { shortCircuit: true, format: 'module', source: 'export function defineTool(def) { return def; }' };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    const { registerMemoryTools } = await import(`../src/toolkit/memory-tools.js?t=${Date.now()}`);
+    const notes = new AppNotes(dir), recipes = new RecipeLibrary(dir);
+    notes.save('微信', '用 Ctrl+F 搜索会话联系人', { aliases: ['weixin'], kind: 'shortcut', tags: ['搜索'] });
+    recipes.save({
+      name: '微信发送',
+      app: '微信',
+      aliases: ['weixin', 'WeChat'],
+      tags: ['消息'],
+      description: '发送确认文字',
+      code: 'await cua.pressKey("Enter")',
+    });
+    const tools = {};
+    registerMemoryTools({ tools: { register: (def) => def } }, { notes, recipes }, (def) => {
+      tools[def.name] = def;
+      return () => {};
+    });
+    const noteSearch = JSON.parse(await tools.computer_note.execute({
+      action: 'search',
+      app: 'Weixin.exe',
+      query: '搜索',
+    }));
+    assert.equal(noteSearch.matches.length, 1);
+    assert.equal(noteSearch.recipeCount, 1);
+
+    const recSearch = JSON.parse(await tools.computer_recipe.execute({
+      action: 'search',
+      app: 'WeChat',
+      query: '消息',
+      includeCode: true,
+    }));
+    assert.equal(recSearch.matches.length, 1);
+    assert.equal(recSearch.code, 'await cua.pressKey("Enter")');
+    assert.deepEqual(recSearch.missingParams, []);
+    assert.match(recSearch.inspectionOnly, /inspect before running/);
+
+    const fbMsg = await tools.computer_note.execute({
+      action: 'feedback',
+      app: 'weixin',
+      index: 1,
+      outcome: 'stale',
+    });
+    assert.match(fbMsg, /stale=true/);
+    const afterStale = JSON.parse(await tools.computer_note.execute({
+      action: 'search',
+      app: '微信',
+      query: '搜索',
+    }));
+    assert.equal(afterStale.matches.length, 0);
+  } finally {
+    hook.deregister();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+if(process.argv[1] && new URL(import.meta.url).pathname.endsWith('/'+process.argv[1].split(/[\\/]/).pop())) {
+  promptScopeChecks();memorySearchChecks();await memoryToolChecks();console.log('PASS scoped prompt, explicit local memory retrieval and stable safety prefix');
+}

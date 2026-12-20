@@ -235,7 +235,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   assert.equal(await confirmHighRisk(sessionCtx, { method: 'launchApp', params: { id: 'cmd.exe' } }, { agent: agentB }), true);
   assert.equal(askCount, 3, 'different session must not inherit approval');
   // Clearing sess-A revokes remembered approvals
-  clearSessionApprovals(agentA);
+  clearSessionApprovals(agentA, sessionCtx);
   assert.equal(await confirmHighRisk(sessionCtx, { method: 'launchApp', params: { id: 'cmd.exe' } }, { agent: agentA }), true);
   assert.equal(askCount, 4, 'cleared session must prompt again');
   clearSessionApprovals();
@@ -282,12 +282,12 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   // Repeating same custom keyword in same session reuses grant
   assert.equal(await confirmHighRisk(customCtx, { method: 'typeText', params: { text: '转账完成' } }, { agent: agentCustom, ...rules }), true);
   assert.equal(customPrompts, 1);
-  // Benign text in sensitive targetApp "WeChat" prompts once for custom_app:wechat
+  // The first card disclosed both matching rules, so benign text can reuse the app's session grant.
   assert.equal(await confirmHighRisk(customCtx, { method: 'click', params: { x: 10, y: 10 } }, { agent: agentCustom, ...rules }), true);
-  assert.equal(customPrompts, 2);
+  assert.equal(customPrompts, 1);
   // Different sensitive app "Alipay" must still prompt (isolated grantKey)
   assert.equal(await confirmHighRisk(customCtx, { method: 'click', params: { x: 10, y: 10 } }, { agent: agentCustom, customKeywords: ['转账'], customApps: ['alipay', 'wechat'], targetApp: 'Alipay' }), true);
-  assert.equal(customPrompts, 3);
+  assert.equal(customPrompts, 2);
   clearSessionApprovals();
   console.log('✅ 7. getApp 不误拦、haltUntil 短闩锁拦截、自定义敏感词与敏感应用（按条目隔离授权）');
 }
@@ -304,11 +304,11 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
   const agent = { id: 'sess-held' };
   assert.equal(await confirmHighRisk(ctx, { method: 'sendKeyEvent', params: { key: 'Shift', direction: 'down' } }, { agent }), true);
   assert.equal(prompts, 0);
-  assert.deepEqual(heldModifiersFor(agent), ['shift']);
+  assert.deepEqual(heldModifiersFor(agent, ctx), ['shift']);
   assert.equal(await confirmHighRisk(ctx, { method: 'pressKey', params: { key: 'Delete' } }, { agent }), true);
   assert.equal(prompts, 1, 'held Shift + plain pressKey Delete must prompt');
   assert.equal(await confirmHighRisk(ctx, { method: 'sendKeyEvent', params: { key: 'Shift', direction: 'up' } }, { agent }), true);
-  assert.deepEqual(heldModifiersFor(agent), []);
+  assert.deepEqual(heldModifiersFor(agent, ctx), []);
   // Releasing a key is not itself a delete shortcut.
   assert.equal(await confirmHighRisk(ctx, { method: 'pressKey', params: { key: 'Delete' } }, { agent }), true);
   assert.equal(prompts, 1, 'released Shift must not affect later Delete');
@@ -725,7 +725,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
     assert.equal(new AuditLog(tmpDir).tail(1)[0].method, 'typeText');
     assert.equal(textMatchScore('确定', '确 定') > 0.8, true);
 
-    const { parseRegionSpec, pruneCaptures, registerYupingTools } = await import(`../src/yuping-tools.js?t=${Date.now()}`);
+    const { parseRegionSpec, pruneCaptures, registerYupingTools } = await import(`./tool-catalog-fixture.mjs?t=${Date.now()}`);
     assert.deepEqual(parseRegionSpec('10,20,300,400'), { x: 10, y: 20, w: 300, h: 400, relative: false });
     assert.deepEqual(parseRegionSpec('rel:100,200,500,300'), { x: 100, y: 200, w: 500, h: 300, relative: true });
     assert(parseRegionSpec('bad')?.error);
@@ -752,7 +752,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
         ? {
           authorizeWindowRead: async (sid, handle, windowId) => (
             sid === 'sess-auth' && handle === 'approved-handle' && windowId === '42'
-              ? { id: 'app-id', name: 'Notepad' }
+              ? { id: 'a'.repeat(64), name: 'Notepad', executablePath: 'C:/Synthetic/notepad.exe' }
               : undefined
           ),
         }
@@ -760,8 +760,14 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
       tools: { register: (def) => { defs[def.name] = def; return () => {}; } },
       systemPrompt: { section: () => () => {} },
     };
+    const access = mockCtx.get('cuaAccess');
+    const grant = new AbortController();
+    const binding = Symbol('window-42');
+    const canRead = access.authorizeWindowRead;
+    mockCtx.get = name => name === 'cuaAccess' ? access : undefined;
     const disposeMockTools = registerYupingTools(mockCtx, {
       vision: {
+        frameVersion: () => '0:0',
         captureAndOcr: async () => { captured += 1; return { ok: false, stage: 'capture', error: 'must not capture' }; },
         captureWindow: async () => { captured += 1; return { ok: false, error: 'must not capture' }; },
       },
@@ -778,6 +784,13 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
     assert.equal(captured, 0, 'wrong appHandle must not reach WGC');
     assert((await defs.computer_parse.execute({ appHandle: 'approved-handle', windowId: '99' }, execution)).includes('未获准'));
     assert.equal(captured, 0, 'unobserved windowId must not reach WGC');
+    const allowedTarget = { appHandle: 'approved-handle', windowId: '42' };
+    assert.match(await defs.computer_parse.execute(allowedTarget, execution), /无法核验/);
+    assert.equal(captured, 0, 'missing observation proof must not reach WGC');
+    access.authorizeObservationBinding = async (...args) => {
+      const identity = await canRead(...args);
+      return identity && { identity, binding, signal: grant.signal, current: () => !grant.signal.aborted };
+    };
     assert((await defs.computer_parse.execute({ appHandle: 'approved-handle', windowId: '42' }, execution)).includes('后台采帧失败'));
     assert.equal(captured, 1, 'authorized request should reach capture');
     assert((await defs.computer_annotate.execute({ windowId: '42' }, execution)).includes('appHandle'));
@@ -804,18 +817,16 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
           ms: 2,
         },
       }),
-      captureWindow: async () => {
-        captureCount += 1;
-        return {
-          ok: true,
-          method: 'wgc',
-          width: 1000,
-          height: 500,
-          imageWidth: 1000,
-          imageHeight: 500,
-          pngBase64: captureCount >= 3 ? 'changed-frame' : 'same-frame',
-          ms: 1,
-        };
+      frameVersion: () => '0:0',
+      captureWindowFresh: async (hwnd, opts) => {
+        opts.beforeSend(); assert.equal(opts.mode, 'image');
+        assert.equal(opts.lease.executablePath, 'C:/Synthetic/notepad.exe');
+        captureCount++;
+        const hash = (captureCount >= 3 ? '1' : '0').repeat(16);
+        return { ok:true, method:'wgc', fresh:true, hwnd, leaseId:opts.lease.id, sequence:captureCount,
+          sessionGeneration:'b'.repeat(32), hashScheme:'wgc-bgra-mix64-v1', hash,
+          width:1000,height:500,imageWidth:1000,imageHeight:500, ms:1,
+          ...(opts.expectedHash === hash ? {unchanged:true} : {pngBase64:'c3ludGhldGlj'}) };
       },
       ocrBase64: async () => {
         ocrCalls += 1;
@@ -842,8 +853,8 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
       stateCache,
     });
     const found = await defs2.computer_find.execute({ appHandle: 'approved-handle', windowId: '42', query: 'OK' }, execution);
-    assert(found.includes('UIA 快照命中'), 'find must search the recent UIA snapshot');
-    assert(found.includes('Button OK'), 'find must expose the matching UIA line');
+    assert(!found.includes('UIA 快照命中'), 'an unbound historical snapshot must never be returned');
+    assert(!found.includes('Button OK'), 'an old unbound UIA line is not evidence for the current grant');
     assert(found.includes('score='), 'find must rank OCR candidates');
     const waited = await defs2.computer_wait.execute({
       appHandle: 'approved-handle',
@@ -853,7 +864,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
       timeoutMs: 800,
       intervalMs: 100,
     }, execution);
-    assert(waited.includes('已检测到文字 "Done"'), 'wait must resolve when text arrives');
+    assert(waited.includes('新帧已识别到文字 "Done"'), 'wait must resolve when text arrives');
     assert.equal(captureCount, 3, 'wait should capture until the frame changes');
     assert.equal(ocrCalls, 2, 'unchanged frame must skip expensive OCR');
     disposeMockTools2();
@@ -1351,21 +1362,22 @@ function loadYupingTools() {
         return nextLoad(url, context);
       },
     });
-    yupingToolsModule = import('../src/yuping-tools.js');
+    yupingToolsModule = import('./tool-catalog-fixture.mjs');
   }
   return yupingToolsModule;
 }
 
 /** Minimal authorized-window context for the YuPing vision tools (session s1, app h, hwnd 42). */
 function visionToolContext(defs) {
+  const binding=Symbol('synthetic grant'),signal=new AbortController().signal;
+  const app={id:'a'.repeat(64),name:'Notepad',executablePath:'C:/Synthetic/notepad.exe'};
+  const isAllowed=(s,h,w)=>s==='s1'&&h==='h'&&w==='42';
+  const provider={
+    authorizeWindowRead:async(s,h,w)=>isAllowed(s,h,w)?app:undefined,
+    authorizeObservationBinding:async(s,h,w)=>isAllowed(s,h,w)?{identity:app,binding,signal,current:()=>isAllowed(s,h,w)&&!signal.aborted}:undefined,
+  };
   return {
-    get: (name) => (name === 'cuaAccess'
-      ? {
-        authorizeWindowRead: async (sid, handle, windowId) => (
-          sid === 's1' && handle === 'h' && windowId === '42' ? { id: 'app', name: 'Notepad' } : undefined
-        ),
-      }
-      : undefined),
+    get: name => name==='cuaAccess' ? provider : undefined,
     tools: { register: (def) => { defs[def.name] = def; return () => { }; } },
   };
 }
@@ -1464,6 +1476,12 @@ function visionToolContext(defs) {
         ok: true, method: 'wgc', hwnd, width: 1600, height: 900, imageWidth: 1600, imageHeight: 900, pngBase64: 'frame-1', ms: 30,
       };
     };
+    // Native CAPV2 evidence from the same synthetic window, separate from the legacy find capture.
+    vision.captureWindowFresh = async (hwnd,opts) => {
+      opts.beforeSend(); assert.equal(opts.mode,'image');
+      const cap=await vision.captureWindow(hwnd); return {...cap,fresh:true,leaseId:opts.lease.id,
+        sequence:captures,sessionGeneration:'b'.repeat(32),hashScheme:'wgc-bgra-mix64-v1',hash:'0'.repeat(16)};
+    };
     vision.ocrBase64 = async () => {
       ocrs += 1;
       return { ok: true, lang: 'auto', lines: frameLines, ms: 120 };
@@ -1485,8 +1503,8 @@ function visionToolContext(defs) {
       const waited = await defs.computer_wait.execute({
         appHandle: 'h', windowId: '42', until: 'text', text: 'Done', timeoutMs: 3000,
       }, execution);
-      assert(waited.includes('已检测到文字 "Done"'), `text wait must succeed: ${waited}`);
-      assert(waited.includes('最新帧已写入短缓存'), `a successful wait must publish its winning frame: ${waited}`);
+      assert(waited.includes('新帧已识别到文字 "Done"'), `text wait must succeed: ${waited}`);
+      assert(waited.includes('命中帧已写入短缓存'), `a successful wait must publish its winning frame: ${waited}`);
       assert.equal(captures, 1, 'a wait that hits on its first poll must capture once');
       assert.equal(ocrs, 1);
       assert.equal(vision.sparseCache.has(42), true, 'the winning frame must be in the short-TTL cache');
@@ -1521,7 +1539,7 @@ function visionToolContext(defs) {
       const parsed = await defs.computer_parse.execute({
         appHandle: 'h', windowId: '42', waitText: 'Done', waitTimeoutMs: 3000,
       }, execution);
-      assert(parsed.includes('最新帧已写入短缓存'), `computer_parse(waitText) must seed the frame cache: ${parsed}`);
+      assert(parsed.includes('命中帧已写入短缓存'), `computer_parse(waitText) must seed the frame cache: ${parsed}`);
       assert.equal(vision.sparseCache.has(42), true, 'computer_parse(waitText) must leave a reusable frame');
       assert.equal(seedState.maxDim, FIND_MAX_DIM);
     } finally {
@@ -1538,12 +1556,13 @@ function visionToolContext(defs) {
     const started = Date.now();
     let frames = 0;
     const vision = {
-      captureWindow: async (hwnd) => {
-        frames += 1;
-        const changed = Date.now() - started >= 40;
-        return {
-          ok: true, method: 'wgc', hwnd, width: 800, height: 600, imageWidth: 800, imageHeight: 600, pngBase64: changed ? 'b' : 'a', ms: 1,
-        };
+      frameVersion: ()=>'0:0',
+      captureWindowFresh: async (hwnd, opts) => {
+        opts.beforeSend(); assert.equal(opts.mode,'hash');
+        const sequence=++frames;
+        return {ok:true, method:'wgc', hwnd, width:800,height:600, imageWidth:800,imageHeight:600,
+          fresh:true, leaseId:opts.lease.id, sessionGeneration:'b'.repeat(32),sequence,
+          hashScheme:'wgc-bgra-mix64-v1', hash:(sequence === 1 ? '0' : '1').repeat(16),ms:1};
       },
       ocrBase64: async () => ({ ok: true, lang: 'auto', lines: [], ms: 1 }),
       invalidateCache: () => { },
@@ -1556,7 +1575,7 @@ function visionToolContext(defs) {
         appHandle: 'h', windowId: '42', until: 'changed', timeoutMs: 5000,
       }, { agent: { id: 's1' } });
       const elapsed = Date.now() - t0;
-      assert(out.includes('画面已发生变化'), `changed wait must succeed: ${out}`);
+      assert(out.includes('新帧与基准帧不同'), `changed wait must succeed: ${out}`);
       assert(elapsed < 300, `the default interval must be 150ms, not 350ms (took ${elapsed}ms)`);
       assert(elapsed >= 120, `the wait must still sleep one interval before re-capturing (took ${elapsed}ms)`);
     } finally {
@@ -1572,6 +1591,7 @@ function visionToolContext(defs) {
     const ocrCalls = [];
     const annotateCalls = [];
     const vision = {
+      frameVersion: ()=>'0:0',
       screenCapture: async (opts) => {
         const long = Math.min(2560, opts.maxDim);
         return {
@@ -1596,6 +1616,7 @@ function visionToolContext(defs) {
       }),
       annotateBase64: async (png, outPath, opts) => {
         annotateCalls.push({ outPath, ...opts });
+        writeFileSync(outPath,'synthetic-test-only');
         return { ok: true, lines: [{ text: 'Alpha', x: 10, y: 10, w: 40, h: 20, cx: 30, cy: 20 }], annotated: true, ms: 500 };
       },
     };

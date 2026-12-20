@@ -1,54 +1,7 @@
-# dsh-native-uia —— 御屏全量纯增益组合。
-#
-# 【与官方操控插件二择一（互斥）】
-# 御屏已内嵌同一份官方 MIT dsh-cua-windows 内核（native-uia 行），请勿再同时启用官方
-# @deepseek-ai/dsh-cua（ui-cua）插件：两者会各注册一份 computerUse 操控服务与内核实例，
-# 造成重复注册、启用失败或操控行为不确定。官方 CUA 与御屏只能二选一。
-#
-# 【宿主共享行的所有权】
-# app-cast / cua-animations / frame-forwarding 由宿主 web-app 组合包以官方行 id 声明。
-# 如果御屏继续用这些官方 id 再声明一次，DSH 卸载校验会把宿主仍活跃的同名行判成
-# “别的配置仍在使用本组合包”，抛出 bundle-in-use 拒绝卸载。
-#
-# 因此这里：
-#   1. 用御屏自有行 id（native-uia-*）挂载共享模块，保证客户端半仍进入 DSH 启动清单，
-#      实时预览、右侧栏停靠与窗口/点击动效不因去掉重复声明而消失；
-#   2. 用 disabled 覆盖关闭宿主同名行，确保同一模块始终只有一个活跃实例；
-#   3. 卸载时御屏行先消失，覆盖随 bundle 一并消失，宿主行自动恢复。宿主行 id 与御屏行
-#      不同，DSH 卸载校验不会再把宿主行误认为御屏占用。
-#
-# ui-cua 由 web-app 在 Windows/macOS 提供顶层行，御屏不再声明也不覆盖它；设置页的偏好
-# 仍通过 configEditor 实时同步到宿主 ui-cua，避免重复行与卸载冲突。
-#
-# - ui-cua（宿主提供）: 官方 CUA 前端槽位（聊天流折叠动作行、带应用图标专用授权卡、
-#   授权结果浮层提示、会话侧栏活动图标）与 cuaInputPreference / cuaPreviewPreference /
-#   cuaAnimationPreference 偏好服务。
-# - native-uia: 内置官方 MIT dsh-cua-windows 内核 + 御屏高危确认守卫/只读/Esc 急停 + WGC/WinRT
-#   内存直传 OCR & 真 Set-of-Mark 画框 + 跨会话应用笔记与配方库 + 御屏鲸鱼胶囊与氛围光指示层。
-# - native-uia-frame-forwarding: 宿主共享的 60fps GPU 投屏传输层，由御屏自有行 id 唯一提供。
-# - native-uia-app-cast: 60fps Electron GPU 零拷贝实时投屏与右侧栏停靠（受御屏实时小屏开关控制）。
-# - native-uia-cua-animations: Direct3D12 目标窗高亮边框与点击落点波纹（受御屏窗口动效开关控制）。
-
-# 关闭宿主同名行，避免与下面的御屏自有行形成第二个模块实例。
-- id: frame-forwarding
-  name: '@deepseek-ai/dsh-frame-forwarding'
-  disabled: true
-- id: app-cast
-  name: '@deepseek-ai/dsh-app-cast'
-  disabled: true
-- id: cua-animations
-  name: '@deepseek-ai/dsh-cua-animations'
-  disabled: true
-
+# Only the main row is required for bundle activation. The supervisor mounts the
+# server-side preview companions only while its embedded provider owns the slot.
+# Official rows and their client declarations remain unchanged.
 - insert:
     - id: native-uia
       name: 'dsh-native-uia'
       inject: [cuaInputPreference]
-    - id: native-uia-frame-forwarding
-      name: '@deepseek-ai/dsh-frame-forwarding'
-    - id: native-uia-app-cast
-      name: '@deepseek-ai/dsh-app-cast'
-      inject: [cuaPreviewPreference]
-    - id: native-uia-cua-animations
-      name: '@deepseek-ai/dsh-cua-animations'
-      inject: [cuaAnimationPreference]

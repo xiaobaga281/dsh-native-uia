@@ -805,7 +805,7 @@ const InputGapConfig = Schema.object({
 const PLATFORM_GUIDANCE = "Windows: accessibility tree operations are available only at window level. Simulated mouse and keyboard input are available at window level. Supported modifiers: ctrl, alt, shift, win. control is an alias for ctrl.";
 const methodDetails = new Map([
 	["cua.listApps", "Windows aggregates applications from eligible visible top-level windows in the current Windows session."],
-	["cua.getApp", "Pass an exact id from listApps or findApps, or an existing absolute .exe path. After consent, applications with isRunning: false are launched. Application windows may take a few seconds to appear after launch and may belong to a different application ID. Refresh getWindows after a short wait; use listApps or findApps to locate and select the owning application when needed, then choose its window."],
+	["cua.getApp", "Use the exact live ID with { runningOnly: true } for an existing app; if it has stopped, this does not launch it. The default selector may launch a stopped app after consent, so use it for that only when launch is intended. An intentionally launched app may expose windows under a different provider ID; discover and authorize that identity separately rather than reusing a name or the old handle."],
 	["cua.findApps", "Windows searches installed applications listed in StartApps. This list may be incomplete; if an application is not found, ask the user for its location. An absolute .exe path can also be queried directly."],
 	["app.launch", "A single-instance application may only activate its existing instance. The launched instance may be associated with a different application ID."],
 	["getAccessibilityTree", "Set the node count or depth for one read. Windows accepts maxElements from 1 to 10000 and maxDepth from 1 to 100. Omitted limits use the provider settings; maxDepth=1 includes only the window root. If the tree is truncated, select a narrower window or increase the relevant limit. includeMenus expands menu contents. Element IDs are UI Automation RuntimeIds formatted as slash-separated integer strings, such as \"12/345/6\". Pass the complete string unchanged as elementId. Each element lists all its supported patterns, not action names. Disabled is an observed state, not a prohibition on attempting an operation."],
@@ -1174,17 +1174,21 @@ const CAPABILITIES = {
 };
 /** Loader identity of the Windows provider. */
 const name = "cua-windows";
-/** Services required by shared CUA execution and managed native preparation. */
+/** Services required by shared CUA execution, managed native preparation and the 御屏 guard. */
 const inject = [
 	"computerUse",
 	"tools",
 	"systemPrompt",
 	"subprocess",
-	"agents"
+	"agents",
+	"yupingGuard",
+	"yupingSceneLedger"
 ];
 /** Validate platform configuration before locating and launching the helper. */
 const Config = Schema.object({
 	...CuaConfigFields,
+	// Deeply nested Windows controls can hit the depth limit long before the node cap.
+	maxDepth: CuaConfigFields.maxDepth.default(50),
 	inputGap: InputGapConfig,
 	timeoutMs: CuaConfigFields.timeoutMs.default(6e4),
 	connectTimeoutMs: CuaConfigFields.connectTimeoutMs.default(6e5),
@@ -1240,6 +1244,11 @@ async function asciiSafeHelper(helperPath, signal) {
 	await chmod(join(targetDir, basename(helperPath)), 0o755).catch(() => {});
 	return join(targetDir, basename(helperPath));
 }
+function requireYupingGuard(ctx) {
+	const guard = typeof ctx.get === "function" ? ctx.get("yupingGuard") : void 0;
+	if (typeof guard !== "function") throw new NativeError("YUPING_GUARD_UNAVAILABLE", "御屏操控保护未就绪；请求已拒绝。");
+	return guard;
+}
 /**
 * Prepare the Windows payload and install the shared authorized operation pipeline.
 * @param ctx - Owning provider context.
@@ -1247,6 +1256,7 @@ async function asciiSafeHelper(helperPath, signal) {
 * @returns Completion after preparation and reversible registrations.
 */
 async function apply(ctx, config) {
+	requireYupingGuard(ctx);
 	const host = windowsHost();
 	if (config.helperPath !== void 0 && !isAbsolute(config.helperPath)) throw new Error("Windows CUA helperPath must be absolute");
 	const controller = new AbortController();
@@ -1279,6 +1289,7 @@ async function apply(ctx, config) {
 	}, "cua-windows.native-preparation");
 	const helperPath = await asciiSafeHelper(await prepared, controller.signal);
 	controller.signal.throwIfAborted();
+	requireYupingGuard(ctx);
 	const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, host === "wsl" ? "stdio" : "pipe");
 	installCua(ctx, config, {
 		helperPath,
@@ -1292,10 +1303,19 @@ async function apply(ctx, config) {
 		capabilities: CAPABILITIES,
 		disposeNative: () => runtime.dispose(),
 		heldInputState: true,
+		createInputChannel: (_owner,native)=>runtime.connect({...native,inputGap:config.inputGap,
+			recentActivityWindowMs:config.recentActivityWindowMs,maxDiffNotifications:config.maxDiffNotifications}),
+		sceneLedger: ctx.yupingSceneLedger,
+		nativeDisposition: (request, disposition, code) => ctx.get("yupingNativeDisposition")?.(request, disposition, code),
 		permissionParameters: (_method, permission) => ({ permission }),
 		beforeDispatch: async (request, exec) => {
-			const guard = typeof ctx.get === "function" ? ctx.get("yupingGuard") : void 0;
-			if (typeof guard === "function") await guard(request, exec);
+			const guard = requireYupingGuard(ctx);
+			exec?.signal?.throwIfAborted();
+			await guard(request, exec);
+			// A confirmation can await human input while the host withdraws/replaces the service.
+			// Never dispatch using that previous service's decision, including implicit launches.
+			if (requireYupingGuard(ctx) !== guard) throw new NativeError("YUPING_GUARD_UNAVAILABLE", "御屏操控保护在确认时已更换；请重新发起操作。");
+			exec?.signal?.throwIfAborted();
 		},
 		afterDispatch: async (request, result, exec) => {
 			const enrich = typeof ctx.get === "function" ? ctx.get("yupingEnrich") : void 0;

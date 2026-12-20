@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Yuping",
-    "description": "Enhanced Windows Computer Use built on the embedded native CUA kernel: adds local WinRT OCR & Set-of-Mark grounding, confirm-on-risk safety cards, cross-session app notes & recipes, GPU live casting, customizable desktop capsule/ambient ring, and global Esc stop."
+    "description": "Generic Windows computer-use enhancements built on the official CUA kernel: parallel virtual pointers, parallel text entry across applications, window and desktop capture, OCR and labeling, condition waits, independent popups, and local app notes and recipes. Keeps official ui-cua preferences; one active provider at a time."
   }
 }

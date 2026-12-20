@@ -5,8 +5,8 @@
     "zh": "御屏 Native UIA"
   },
   "description": {
-    "en": "Enhanced Windows Computer Use plugin for DeepSeek Harness. It embeds the same official CUA kernel, so enable it as a mutually exclusive alternative to the official dsh-cua plugin — never both.",
-    "zh": "给 DeepSeek Harness 的 Windows 原生 computer-use 增强插件；已内嵌官方同款 CUA 内核，与官方 dsh-cua 插件二择一，请勿同时启用。"
+    "en": "Generic Windows computer-use enhancements for DeepSeek Harness. Keeps official ui-cua preferences and allows only one active computer-use provider.",
+    "zh": "给 DeepSeek Harness 的 Windows 通用操控增强插件，保留官方 ui-cua 偏好服务；同一时刻仅运行一个操控内核。"
   },
   "metadata": {
     "categories": {
@@ -46,18 +46,10 @@
         "zh": "御屏"
       },
       "description": {
-        "en": "Enhanced Windows Computer Use built on the embedded native CUA kernel: adds local WinRT OCR & Set-of-Mark grounding, confirm-on-risk safety cards, cross-session app notes & recipes, GPU live casting, customizable desktop capsule/ambient ring, and global Esc stop.",
-        "zh": "Windows 电脑操控增强插件：基于内置官方原生操控内核，叠加本地高清 OCR 与 Set-of-Mark 标注、高危操作确认卡、跨会话笔记与配方库，以及可独立开关的鲸鱼胶囊、屏边氛围光、GPU 实时投屏与全局 Esc 急停。"
+        "en": "Generic Windows computer-use enhancements built on the official CUA kernel: parallel virtual pointers, parallel text entry across applications, window and desktop capture, OCR and labeling, condition waits, independent popups, and local app notes and recipes.",
+        "zh": "以官方 CUA 为内核的 Windows 通用操控增强：多路虚拟鼠标、跨应用并行填字、窗口与整屏截图、OCR 与标注、等待定位、独立弹窗，以及本地应用笔记与配方。"
       },
       "icon": "icon.svg",
-      "screenshots": [
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/01-cover.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/00-hero.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/02-vision.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/03-guard-memory.png",
-        "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/04-indicator.png"
-      ],
-      "listScreenshot": "https://raw.githubusercontent.com/xiaobaga281/dsh-native-uia/v0.10.7/promo/01-cover.png",
       "author": "xiaobaga281",
       "homepage": "https://github.com/xiaobaga281/dsh-native-uia#readme",
       "repository": {
@@ -72,6 +64,13 @@
         ]
       },
       "versions": [
+        {
+          "version": "0.10.8",
+          "publishTimestamp": 1797638963,
+          "source": {
+            "type": "npm"
+          }
+        },
         {
           "version": "0.10.7",
           "publishTimestamp": 1797492538,

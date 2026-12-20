@@ -1,10 +1,24 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  cleanLabel,
+  jaccardSimilarity,
+  keysOverlap,
+  memoryAppKey,
+  memoryAppKeys,
+  normalizeAliases,
+  normalizeTags,
+  noteKind,
+  relevance,
+  topLimit,
+} from './toolkit/memory-search.js';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { containsSensitiveText } from './redaction.js';
 import { slugOf as slugify, NOTE_SLUG_MAX_LEN } from './slug.js';
 
 const MAX_NOTES_PER_APP = 12;
 const MAX_NOTE_LEN = 240;
+const MIN_NOTE_CHARS = 3;
 
 /** Notes clamp the slug to 64 chars and drop a trailing `.exe` before sanitizing. */
 const slugOf = (app) => slugify(app, { stripExe: true, maxLength: NOTE_SLUG_MAX_LEN });
@@ -13,11 +27,93 @@ function sanitizeNote(text) {
   return String(text ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_LEN);
 }
 
+function normalizeItem(raw, fallbackTime = 0) {
+  if (typeof raw === 'string') {
+    const text = sanitizeNote(raw);
+    if (!text) return null;
+    return {
+      id: randomUUID(),
+      kind: 'general',
+      text,
+      tags: [],
+      hits: 0,
+      fails: 0,
+      stale: false,
+      verifiedAt: Number(fallbackTime) || 0,
+      createdAt: Number(fallbackTime) || 0,
+    };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const text = sanitizeNote(raw.text ?? raw.note);
+  if (!text) return null;
+  const verifiedAt = Number(raw.verifiedAt ?? raw.createdAt ?? fallbackTime) || 0;
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : randomUUID(),
+    kind: noteKind(raw.kind),
+    text,
+    tags: normalizeTags(raw.tags),
+    hits: Math.max(0, Number(raw.hits) || 0),
+    fails: Math.max(0, Number(raw.fails) || 0),
+    stale: raw.stale === true,
+    verifiedAt,
+    createdAt: Number(raw.createdAt ?? verifiedAt) || 0,
+  };
+}
+
+function normalizeEntry(parsed, fallbackSlug) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const rawList = Array.isArray(parsed.items)
+    ? parsed.items
+    : (Array.isArray(parsed.notes) ? parsed.notes : null);
+  if (!rawList) return null;
+  const updatedAt = Number(parsed.updatedAt) || 0;
+  const items = rawList.map((row) => normalizeItem(row, updatedAt)).filter(Boolean);
+  const app = cleanLabel(parsed.app || fallbackSlug, 160) || fallbackSlug;
+  const aliases = normalizeAliases(parsed.aliases, memoryAppKey(app));
+  return {
+    app,
+    slug: cleanLabel(parsed.slug || fallbackSlug, NOTE_SLUG_MAX_LEN) || fallbackSlug,
+    aliases,
+    notes: items.map((item) => item.text),
+    items,
+    updatedAt,
+  };
+}
+
+function pickEvictIndex(items) {
+  // Never evict the newest appended entry (last slot); rank older items by staleness, then hits, then age.
+  let worstIdx = 0;
+  for (let i = 1; i < items.length - 1; i += 1) {
+    const cur = items[i];
+    const worst = items[worstIdx];
+    if (cur.stale !== worst.stale) {
+      if (cur.stale) worstIdx = i;
+      continue;
+    }
+    if (cur.stale && cur.fails !== worst.fails) {
+      if (cur.fails > worst.fails) worstIdx = i;
+      continue;
+    }
+    if (cur.hits !== worst.hits) {
+      if (cur.hits < worst.hits) worstIdx = i;
+      continue;
+    }
+    const curAge = cur.verifiedAt || cur.createdAt;
+    const worstAge = worst.verifiedAt || worst.createdAt;
+    if (curAge < worstAge) worstIdx = i;
+  }
+  return worstIdx;
+}
+
 /**
  * Lightweight cross-session per-app experience notes store (`~/.dsh/native-uia/notes/<app>.json`).
- * Remembered app quirks and shortcuts are automatically surfaced in future sessions.
+ * Supports structured categories, alias resolution, value-based eviction, and verification feedback.
+ * Stored notes are retrieved explicitly by app, never injected into global system instructions.
  */
 export class AppNotes {
+  #countCache = null;
+  #metaCache = new Map();
+
   constructor(dataDir) {
     this.dir = join(dataDir, 'notes');
     try { mkdirSync(this.dir, { recursive: true }); } catch { /* 并发创建已存在；后续写入会暴露真实错误 */ }
@@ -32,55 +128,270 @@ export class AppNotes {
     if (!existsSync(f)) return null;
     try {
       const parsed = JSON.parse(readFileSync(f, 'utf8'));
-      if (parsed && Array.isArray(parsed.notes)) return parsed;
+      return normalizeEntry(parsed, slug);
     } catch { /* 损坏或被并发截断的文件按“无笔记”处理，下一次 save 会整体重写 */ }
     return null;
   }
 
-  save(app, rawNote) {
+  #writeEntry(slug, entry) {
+    const payload = {
+      app: entry.app,
+      slug,
+      aliases: entry.aliases,
+      notes: entry.items.map((item) => item.text),
+      items: entry.items,
+      updatedAt: entry.updatedAt,
+    };
+    writeFileSync(this.#file(slug), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    this.#countCache = null;
+    this.#metaCache.delete(slug);
+    return normalizeEntry(payload, slug);
+  }
+
+  /**
+   * Cheap change detector for `count()`: file name + size + mtime, never the content. Any file
+   * added/removed/rewritten invalidates the cached count; a cache hit only costs a directory
+   * listing and one stat per note file.
+   */
+  #signature() {
+    try {
+      const parts = [];
+      for (const f of readdirSync(this.dir)) {
+        if (!f.endsWith('.json')) continue;
+        try {
+          const st = statSync(join(this.dir, f));
+          parts.push(`${f}:${st.size}:${st.mtimeMs}`);
+        } catch { /* vanished mid-scan: listAll() would skip it too */ }
+      }
+      parts.sort();
+      return parts.join('|');
+    } catch {
+      return null;
+    }
+  }
+
+  #index() {
+    if (!existsSync(this.dir)) return [];
+    const seen = new Set();
+    for (const f of readdirSync(this.dir)) {
+      if (!f.endsWith('.json')) continue;
+      const slug = f.slice(0, -5);
+      seen.add(slug);
+      try {
+        const st = statSync(this.#file(slug));
+        const key = `${st.dev}:${st.ino}:${st.size}:${st.ctimeMs}:${st.mtimeMs}`;
+        if (this.#metaCache.get(slug)?.key === key) continue;
+        const entry = this.#read(slug);
+        const meta = entry ? {
+          slug: entry.slug,
+          app: entry.app,
+          aliases: entry.aliases,
+          appKeys: memoryAppKeys(entry.app, entry.aliases),
+          updatedAt: entry.updatedAt,
+          count: entry.notes.length,
+        } : null;
+        this.#metaCache.set(slug, { key, meta });
+      } catch {
+        this.#metaCache.delete(slug);
+      }
+    }
+    for (const slug of this.#metaCache.keys()) {
+      if (!seen.has(slug)) this.#metaCache.delete(slug);
+    }
+    return [...this.#metaCache.values()].map((v) => v.meta).filter(Boolean);
+  }
+
+  #resolveEntries(app, aliases = []) {
+    const wanted = memoryAppKeys(app, aliases);
+    if (wanted.size === 0) return [];
+    const directSlug = slugOf(app);
+    return this.#index()
+      .filter((m) => m.count > 0 && keysOverlap(m.appKeys, wanted))
+      .sort((a, b) => {
+        if (a.slug === directSlug && b.slug !== directSlug) return -1;
+        if (b.slug === directSlug && a.slug !== directSlug) return 1;
+        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.slug.localeCompare(b.slug);
+      })
+      .map((m) => this.#read(m.slug))
+      .filter((e) => e && e.notes.length > 0);
+  }
+
+  /**
+   * Total number of stored note lines, using the same rule as `listAll()` (valid entries with a
+   * non-empty `notes` array). The always-on `/api/summary` count must not read note bodies on
+   * every 1.5 s poll: the first call or any directory change recomputes through `listAll()`, and
+   * polls in between hit this cache.
+   */
+  count() {
+    const signature = this.#signature();
+    if (signature !== null && this.#countCache !== null && this.#countCache.signature === signature) {
+      return this.#countCache.count;
+    }
+    const count = this.listAll().reduce((acc, e) => acc + e.notes.length, 0);
+    if (signature !== null) this.#countCache = { signature, count };
+    return count;
+  }
+
+  save(app, rawNote, opts = {}) {
     const slug = slugOf(app);
     if (!slug) return { ok: false, error: 'app 名称不能为空' };
     const note = sanitizeNote(rawNote);
     if (!note) return { ok: false, error: 'note 内容不能为空' };
-    if (containsSensitiveText(note)) {
+    if (note.replace(/\s+/g, '').length < MIN_NOTE_CHARS) {
+      return { ok: false, error: `note 内容过短，请记录可复用的具体操作要点（至少 ${MIN_NOTE_CHARS} 个有效字符）` };
+    }
+    const appLabel = cleanLabel(app, 160) || String(app).trim();
+    const extraAliases = normalizeAliases(opts?.aliases);
+    const kind = noteKind(opts?.kind);
+    const tags = normalizeTags(opts?.tags);
+    if (containsSensitiveText(appLabel) || containsSensitiveText(note)
+        || extraAliases.some(containsSensitiveText) || tags.some(containsSensitiveText)) {
       return { ok: false, error: '笔记中检测到疑似密码、令牌或验证码，已拒绝保存；请删除敏感内容后重试。' };
     }
-    const prev = this.#read(slug) ?? { app: String(app).trim(), slug, notes: [], updatedAt: 0 };
-    const dedup = prev.notes.filter((n) => n.toLowerCase() !== note.toLowerCase());
-    dedup.push(note);
-    while (dedup.length > MAX_NOTES_PER_APP) dedup.shift();
-    const next = { app: String(app).trim() || prev.app, slug, notes: dedup, updatedAt: Date.now() };
-    writeFileSync(this.#file(slug), `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-    return { ok: true, app: next.app, slug, note, count: dedup.length };
+
+    const wantedKeys = memoryAppKeys(appLabel, extraAliases);
+    const direct = this.#read(slug);
+    const matchedMeta = direct
+      ? { slug }
+      : this.#index().find((m) => keysOverlap(m.appKeys, wantedKeys));
+    const targetSlug = matchedMeta?.slug || slug;
+    const prev = (matchedMeta ? this.#read(targetSlug) : null)
+      ?? { app: appLabel, slug: targetSlug, aliases: [], notes: [], items: [], updatedAt: 0 };
+
+    const canonicalApp = prev.app || appLabel;
+    const aliases = normalizeAliases([...(prev.aliases ?? []), ...extraAliases, appLabel], memoryAppKey(canonicalApp));
+    const items = [...prev.items];
+    const now = Date.now();
+    const existingIdx = items.findIndex((item) => {
+      if (item.text.toLowerCase() === note.toLowerCase()) return true;
+      const sameFamily = item.kind === kind || item.kind === 'general' || kind === 'general';
+      return sameFamily && jaccardSimilarity(item.text, note) >= 0.8;
+    });
+
+    let merged = false;
+    if (existingIdx >= 0) {
+      const existing = items[existingIdx];
+      items[existingIdx] = {
+        ...existing,
+        kind: kind === 'general' ? existing.kind : kind,
+        text: note,
+        tags: normalizeTags([...(existing.tags ?? []), ...tags]),
+        fails: 0,
+        stale: false,
+        verifiedAt: now,
+      };
+      merged = existing.text.toLowerCase() !== note.toLowerCase();
+    } else {
+      items.push({
+        id: randomUUID(),
+        kind,
+        text: note,
+        tags,
+        hits: 0,
+        fails: 0,
+        stale: false,
+        verifiedAt: now,
+        createdAt: now,
+      });
+      while (items.length > MAX_NOTES_PER_APP) {
+        items.splice(pickEvictIndex(items), 1);
+      }
+    }
+
+    const saved = this.#writeEntry(targetSlug, {
+      app: canonicalApp,
+      aliases,
+      items,
+      updatedAt: now,
+    });
+    return {
+      ok: true,
+      app: saved.app,
+      slug: saved.slug,
+      aliases: saved.aliases,
+      note,
+      kind: existingIdx >= 0 ? items[existingIdx].kind : kind,
+      tags: existingIdx >= 0 ? items[existingIdx].tags : tags,
+      merged,
+      count: saved.notes.length,
+    };
   }
 
-  get(app) {
-    const slug = slugOf(app);
-    if (!slug) return [];
-    return this.#read(slug)?.notes ?? [];
+  get(app, { aliases = [] } = {}) {
+    const entries = this.#resolveEntries(app, aliases);
+    return entries.length ? entries[0].notes : [];
   }
 
-  remove(app, oneBasedIndex) {
+  getItems(app, { aliases = [] } = {}) {
+    const entries = this.#resolveEntries(app, aliases);
+    return entries.length ? entries[0] : null;
+  }
+
+  feedback(app, oneBasedIndex, outcome, { aliases = [] } = {}) {
     const slug = slugOf(app);
     if (!slug) return { ok: false, error: 'app 名称不能为空' };
-    const prev = this.#read(slug);
+    const mode = String(outcome ?? '').trim().toLowerCase();
+    if (!['helpful', 'stale'].includes(mode)) {
+      return { ok: false, error: 'outcome 必须是 helpful 或 stale' };
+    }
+    const prev = this.#resolveEntries(app, aliases)[0] ?? this.#read(slug);
+    if (!prev || !prev.items.length) return { ok: false, error: `未找到「${app}」的应用笔记` };
+    const idx = Number(oneBasedIndex) - 1;
+    if (!Number.isInteger(idx) || idx < 0 || idx >= prev.items.length) {
+      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.items.length}）` };
+    }
+    const items = [...prev.items];
+    const target = items[idx];
+    const now = Date.now();
+    items[idx] = mode === 'helpful'
+      ? { ...target, hits: (target.hits || 0) + 1, fails: 0, stale: false, verifiedAt: now }
+      : { ...target, fails: (target.fails || 0) + 1, stale: true };
+    const updated = this.#writeEntry(prev.slug, {
+      app: prev.app,
+      aliases: prev.aliases,
+      items,
+      updatedAt: now,
+    });
+    return {
+      ok: true,
+      app: updated.app,
+      slug: updated.slug,
+      index: idx + 1,
+      item: updated.items[idx],
+    };
+  }
+
+  remove(app, oneBasedIndex, { aliases = [] } = {}) {
+    const slug = slugOf(app);
+    if (!slug) return { ok: false, error: 'app 名称不能为空' };
+    const prev = this.#read(slug) ?? this.#resolveEntries(app, aliases)[0];
     if (!prev) return { ok: true, app: String(app).trim(), count: 0 };
+    const targetSlug = prev.slug;
     if (oneBasedIndex === undefined || oneBasedIndex === null) {
-      try { unlinkSync(this.#file(slug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
+      try { unlinkSync(this.#file(targetSlug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
+      this.#countCache = null;
+      this.#metaCache.delete(targetSlug);
       return { ok: true, app: prev.app, count: 0 };
     }
     const idx = Number(oneBasedIndex) - 1;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= prev.notes.length) {
-      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.notes.length}）` };
+    if (!Number.isInteger(idx) || idx < 0 || idx >= prev.items.length) {
+      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.items.length}）` };
     }
-    prev.notes.splice(idx, 1);
-    if (prev.notes.length === 0) {
-      try { unlinkSync(this.#file(slug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
+    const items = [...prev.items];
+    items.splice(idx, 1);
+    if (items.length === 0) {
+      try { unlinkSync(this.#file(targetSlug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
+      this.#countCache = null;
+      this.#metaCache.delete(targetSlug);
       return { ok: true, app: prev.app, count: 0 };
     }
-    prev.updatedAt = Date.now();
-    writeFileSync(this.#file(slug), `${JSON.stringify(prev, null, 2)}\n`, 'utf8');
-    return { ok: true, app: prev.app, count: prev.notes.length };
+    this.#writeEntry(targetSlug, {
+      app: prev.app,
+      aliases: prev.aliases,
+      items,
+      updatedAt: Date.now(),
+    });
+    return { ok: true, app: prev.app, count: items.length };
   }
 
   listAll() {
@@ -96,22 +407,50 @@ export class AppNotes {
     return out;
   }
 
-  promptSummary(maxApps = 6, { activeApp = '' } = {}) {
-    const all = this.listAll();
-    if (all.length === 0) return '';
-    const active = String(activeApp ?? '').trim().toLowerCase().replace(/\.exe$/i, '');
-    if (active) {
-      all.sort((a, b) => {
-        const aApp = String(a.app ?? '').toLowerCase();
-        const aSlug = String(a.slug ?? '').toLowerCase();
-        const bApp = String(b.app ?? '').toLowerCase();
-        const bSlug = String(b.slug ?? '').toLowerCase();
-        const aHit = aApp.includes(active) || active.includes(aApp) || aSlug.includes(active) || active.includes(aSlug) ? 1 : 0;
-        const bHit = bApp.includes(active) || active.includes(bApp) || bSlug.includes(active) || active.includes(bSlug) ? 1 : 0;
-        if (aHit !== bHit) return bHit - aHit;
-        return (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-      });
+  /** Search explicitly named applications (and optional aliases). Never leaks across unrelated apps. */
+  search(app, query = '', limit = 3, { aliases = [], includeStale = false, kind = '' } = {}) {
+    const entries = this.#resolveEntries(app, aliases);
+    if (!entries.length) return [];
+    const wantKind = kind ? noteKind(kind) : '';
+    const hits = [];
+    for (const entry of entries) {
+      for (let i = 0; i < entry.items.length; i += 1) {
+        const item = entry.items[i];
+        if (!item || typeof item.text !== 'string' || containsSensitiveText(item.text)) continue;
+        if (!includeStale && item.stale) continue;
+        if (wantKind && item.kind !== wantKind) continue;
+        const score = relevance(query, item.text, { tags: item.tags, kind: item.kind });
+        if (!score) continue;
+        hits.push({
+          index: i + 1,
+          note: cleanLabel(item.text, MAX_NOTE_LEN),
+          kind: item.kind,
+          tags: item.tags,
+          hits: item.hits,
+          stale: item.stale,
+          verifiedAt: item.verifiedAt,
+          score,
+        });
+      }
     }
-    return all.slice(0, maxApps).map((e) => `- ${e.app}: ${e.notes.slice(-4).join(' ; ')}`).join('\n');
+    return hits
+      .sort((a, b) => b.score - a.score || Number(a.stale) - Number(b.stale)
+        || b.hits - a.hits || b.verifiedAt - a.verifiedAt || b.index - a.index)
+      .slice(0, topLimit(limit))
+      .map(({ index, note, kind: k, tags, hits: h, stale, verifiedAt }) => ({
+        index,
+        note,
+        kind: k,
+        tags,
+        hits: h,
+        stale,
+        verifiedAt,
+      }));
+  }
+
+  /** Compact explicit-app summary for callers/tests; never inserted into a global system message. */
+  promptSummary(limit = 2, { activeApp = '', aliases = [], query = '' } = {}) {
+    const hits = this.search(activeApp, query, Math.min(3, topLimit(limit)), { aliases });
+    return hits.length ? `- ${cleanLabel(activeApp, 64)}: ${hits.map((r) => cleanLabel(r.note, 100)).join(' ; ')}` : '';
   }
 }

@@ -10,13 +10,29 @@
  *   working. `cuaInputPreference` is declared in `cordis.patch.yml` as a hard `inject`, so the
  *   plugin cannot load without it and its fallback only serves those same contexts.
  */
-export function createPreferenceBridge(ctx, store, optional) {
+export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
   const channels = {};
+  const disposers = [];
 
-  function bindChannel(serviceName, configField, getBlocked, registerable) {
+  function bindChannel(serviceName, configField, getBlocked, applyBlocked, registerable) {
     const listeners = new Set();
     const consumers = new Set();
-    if (typeof ctx.provide === 'function' && !optional(serviceName)) {
+    const existing = optional(serviceName);
+    if (existing) {
+      const syncFromHost = (emit) => {
+        let blocked;
+        try { blocked = existing.blocked?.get?.(); } catch { blocked = undefined; }
+        if (typeof blocked !== 'boolean') return;
+        if (applyBlocked(blocked) && emit) {
+          try { hooks.onExternalChange?.(configField, blocked); } catch { /* 外部监听回调失败不影响主同步 */ }
+        }
+      };
+      syncFromHost(false);
+      if (typeof existing.onChange === 'function') {
+        const off = existing.onChange(() => syncFromHost(true));
+        if (typeof off === 'function') disposers.push(off);
+      }
+    } else if (typeof ctx.provide === 'function') {
       const impl = {
         blocked: { get: getBlocked },
         onChange: (listener) => {
@@ -36,12 +52,42 @@ export function createPreferenceBridge(ctx, store, optional) {
       };
       ctx.provide(serviceName, impl);
     }
-    channels[configField] = { serviceName, getBlocked, listeners, consumers };
+    channels[configField] = { serviceName, getBlocked, applyBlocked, listeners, consumers };
   }
 
-  bindChannel('cuaInputPreference', 'blockSystemInput', () => store.pointerMode !== 'foreground', false);
-  bindChannel('cuaPreviewPreference', 'blockPreview', () => store.livePreview !== true, true);
-  bindChannel('cuaAnimationPreference', 'blockAnimations', () => store.winAnimOn !== true, true);
+  bindChannel(
+    'cuaInputPreference',
+    'blockSystemInput',
+    () => store.pointerMode !== 'foreground',
+    (blocked) => {
+      if (blocked === false && store.pointerMode !== 'foreground') return store.setPointerMode('foreground');
+      if (blocked === true && store.pointerMode === 'foreground') return store.setPointerMode('background');
+      return false;
+    },
+    false,
+  );
+  bindChannel(
+    'cuaPreviewPreference',
+    'blockPreview',
+    () => store.livePreview !== true,
+    (blocked) => {
+      const next = !blocked;
+      if (store.livePreview === next) return false;
+      return store.setLivePreview(next);
+    },
+    true,
+  );
+  bindChannel(
+    'cuaAnimationPreference',
+    'blockAnimations',
+    () => store.winAnimOn !== true,
+    (blocked) => {
+      const next = !blocked;
+      if (store.winAnimOn === next) return false;
+      return store.setWinAnim(next);
+    },
+    true,
+  );
 
   async function editUiCua(patch) {
     const editor = optional('configEditor');
@@ -76,6 +122,12 @@ export function createPreferenceBridge(ctx, store, optional) {
     return optional(ch.serviceName)?.available?.() === true || ch.consumers.size > 0;
   }
 
+  function dispose() {
+    for (const off of disposers.splice(0)) {
+      try { off(); } catch { /* 单个注销抛错不应阻断其它清理 */ }
+    }
+  }
+
   return {
     notifyInput: () => notify('blockSystemInput'),
     notifyPreview: () => notify('blockPreview'),
@@ -83,5 +135,6 @@ export function createPreferenceBridge(ctx, store, optional) {
     syncAll,
     gpuCastAvailable: () => available('blockPreview'),
     winAnimAvailable: () => available('blockAnimations'),
+    dispose,
   };
 }

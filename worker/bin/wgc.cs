@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Text;
 using System.Threading;
 using System.Diagnostics;
@@ -16,7 +17,7 @@ using Windows.Graphics.DirectX.Direct3D11;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 
-class WgcTool {
+partial class WgcTool {
   const uint RO_INIT_MULTITHREADED = 1;
   const int RPC_E_CHANGED_MODE = unchecked((int)0x80010106);
   const uint D3D_DRIVER_TYPE_HARDWARE = 1;
@@ -59,6 +60,26 @@ class WgcTool {
   [DllImport("user32.dll")]
   static extern bool IsIconic(IntPtr hwnd);
   [DllImport("user32.dll")]
+  static extern bool IsWindowVisible(IntPtr hwnd);
+  [DllImport("user32.dll")]
+  static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+  [DllImport("user32.dll")]
+  static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+  [DllImport("user32.dll", EntryPoint = "GetClassLongW", ExactSpelling = true)]
+  static extern uint GetClassLong(IntPtr hwnd, int index);
+  [DllImport("user32.dll")]
+  static extern uint GetDpiForWindow(IntPtr hwnd);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr handle);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetProcessTimes(IntPtr process, out long create, out long exit, out long kernel, out long user);
+  [DllImport("kernel32.dll", EntryPoint = "QueryFullProcessImageNameW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool QueryFullProcessImageName(IntPtr process, uint flags, StringBuilder path, ref int size);
+  [DllImport("dwmapi.dll", EntryPoint = "DwmGetWindowAttribute", ExactSpelling = true)]
+  static extern int DwmGetWindowAttributeInt(IntPtr hwnd, uint attr, out int value, int size);
+  [DllImport("user32.dll")]
   static extern bool GetWindowRect(IntPtr hwnd, out RECT r);
   [DllImport("dwmapi.dll")]
   static extern int DwmGetWindowAttribute(IntPtr hwnd, uint attr, out RECT r, int cb);
@@ -82,10 +103,185 @@ class WgcTool {
   static extern bool DeleteObject(IntPtr hObject);
   [DllImport("gdi32.dll")]
   static extern bool DeleteDC(IntPtr hdc);
+  [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory", ExactSpelling = true)]
+  static extern void CopyMemory(IntPtr dst, IntPtr src, UIntPtr count);
+
+  const uint ShmMagicBgra = 0x41524742u;
+  const int ShmHeaderBytes = 16;
+  const int MaxShmLeases = 8;
+  const long MaxShmTotalBytes = 64L * 1024 * 1024;
+  static readonly long ShmIdleTicks = Stopwatch.Frequency * 10L;
+  static readonly object s_shmLock = new object();
+  static readonly Dictionary<string, ShmLease> s_shmLeases = new Dictionary<string, ShmLease>(StringComparer.Ordinal);
+  static long s_shmTotalBytes = 0;
+  static long s_shmSeq = 0;
+  static readonly int s_pid = Process.GetCurrentProcess().Id;
+
+  sealed class ShmLease : IDisposable {
+    public string Id, Name;
+    public long Bytes, CreatedTicks;
+    public System.IO.MemoryMappedFiles.MemoryMappedFile Map;
+    public void Dispose() {
+      try { if (Map != null) Map.Dispose(); } catch { }
+      Map = null;
+    }
+  }
+
+  static void ReapShmLocked(long now) {
+    List<string> stale = null;
+    foreach (KeyValuePair<string, ShmLease> kv in s_shmLeases) {
+      if (now - kv.Value.CreatedTicks >= ShmIdleTicks) {
+        if (stale == null) stale = new List<string>();
+        stale.Add(kv.Key);
+      }
+    }
+    if (stale == null) return;
+    foreach (string k in stale) {
+      ShmLease lease = s_shmLeases[k];
+      s_shmLeases.Remove(k);
+      s_shmTotalBytes = Math.Max(0, s_shmTotalBytes - lease.Bytes);
+      lease.Dispose();
+    }
+  }
+
+  static void ClearShmLocked() {
+    foreach (ShmLease lease in s_shmLeases.Values) lease.Dispose();
+    s_shmLeases.Clear();
+    s_shmTotalBytes = 0;
+  }
+
+  static bool ReleaseShm(string id) {
+    lock (s_shmLock) {
+      ShmLease lease;
+      if (!s_shmLeases.TryGetValue(id, out lease)) return false;
+      s_shmLeases.Remove(id);
+      s_shmTotalBytes = Math.Max(0, s_shmTotalBytes - lease.Bytes);
+      lease.Dispose();
+      return true;
+    }
+  }
+
+  static bool WriteBgraToShm(SoftwareBitmap sb, int maxDim, out string shmJson, out string shmId, out int outW, out int outH) {
+    shmJson = null; shmId = null;
+    int sw = sb.PixelWidth, sh = sb.PixelHeight;
+    TargetDims(sw, sh, maxDim, out outW, out outH);
+    int stride = outW * 4;
+    long pixelBytes = (long)stride * outH;
+    long totalBytes = ShmHeaderBytes + pixelBytes;
+    if (outW <= 0 || outH <= 0 || outW > 8192 || outH > 8192 || totalBytes > MaxShmTotalBytes) return false;
+    lock (s_shmLock) {
+      ReapShmLocked(Stopwatch.GetTimestamp());
+      if (s_shmLeases.Count >= MaxShmLeases || s_shmTotalBytes + totalBytes > MaxShmTotalBytes) return false;
+    }
+    string id = Guid.NewGuid().ToString("N").Substring(0, 16);
+    long seq = Interlocked.Increment(ref s_shmSeq);
+    string name = "Local\\yp_bgra_" + s_pid + "_" + seq + "_" + id;
+    System.IO.MemoryMappedFiles.MemoryMappedFile mmf = null;
+    try {
+      mmf = System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name, totalBytes, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.ReadWrite);
+      using (var accessor = mmf.CreateViewAccessor(0, totalBytes, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Write)) {
+        accessor.Write(0, ShmMagicBgra);
+        accessor.Write(4, outW);
+        accessor.Write(8, outH);
+        accessor.Write(12, stride);
+        bool added = false;
+        try {
+          accessor.SafeMemoryMappedViewHandle.DangerousAddRef(ref added);
+          IntPtr dstBase = IntPtr.Add(accessor.SafeMemoryMappedViewHandle.DangerousGetHandle(), checked((int)accessor.PointerOffset + ShmHeaderBytes));
+          int srcRowBytes = sw * 4;
+          using (BitmapBuffer buffer = sb.LockBuffer(BitmapBufferAccessMode.Read))
+          using (IMemoryBufferReference reference = buffer.CreateReference()) {
+            BitmapPlaneDescription desc = buffer.GetPlaneDescription(0);
+            IMemoryBufferByteAccess access = (IMemoryBufferByteAccess)reference;
+            IntPtr basePtr; uint capacity;
+            Marshal.ThrowExceptionForHR(access.GetBuffer(out basePtr, out capacity));
+            if (basePtr == IntPtr.Zero || desc.Stride < srcRowBytes || (long)desc.StartIndex + (long)desc.Stride * sh > (long)capacity) {
+              throw new InvalidOperationException("SoftwareBitmap buffer layout mismatch");
+            }
+            IntPtr srcBase = IntPtr.Add(basePtr, desc.StartIndex);
+            if (outW == sw && outH == sh) {
+              if (desc.Stride == stride) {
+                CopyMemory(dstBase, srcBase, new UIntPtr((ulong)pixelBytes));
+              } else {
+                UIntPtr rowLen = new UIntPtr((ulong)stride);
+                for (int y = 0; y < sh; y++) {
+                  CopyMemory(IntPtr.Add(dstBase, y * stride), IntPtr.Add(srcBase, y * desc.Stride), rowLen);
+                }
+              }
+            } else {
+              using (Bitmap src = new Bitmap(sw, sh, desc.Stride, PixelFormat.Format32bppPArgb, srcBase)) {
+                try {
+                  using (Bitmap dst = new Bitmap(outW, outH, stride, PixelFormat.Format32bppPArgb, dstBase))
+                  using (Graphics g = Graphics.FromImage(dst)) {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.DrawImage(src, new Rectangle(0, 0, outW, outH));
+                  }
+                } catch {
+                  using (Bitmap dst = new Bitmap(outW, outH, PixelFormat.Format32bppPArgb)) {
+                    using (Graphics g = Graphics.FromImage(dst)) {
+                      g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                      g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                      g.DrawImage(src, new Rectangle(0, 0, outW, outH));
+                    }
+                    BitmapData bd = dst.LockBits(new Rectangle(0, 0, outW, outH), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+                    try {
+                      UIntPtr rowLen = new UIntPtr((ulong)stride);
+                      for (int y = 0; y < outH; y++) {
+                        CopyMemory(IntPtr.Add(dstBase, y * stride), IntPtr.Add(bd.Scan0, y * bd.Stride), rowLen);
+                      }
+                    } finally { dst.UnlockBits(bd); }
+                  }
+                }
+              }
+            }
+          }
+        } finally {
+          if (added) accessor.SafeMemoryMappedViewHandle.DangerousRelease();
+        }
+      }
+      lock (s_shmLock) {
+        s_shmLeases[id] = new ShmLease { Id = id, Name = name, Bytes = totalBytes, CreatedTicks = Stopwatch.GetTimestamp(), Map = mmf };
+        s_shmTotalBytes += totalBytes;
+      }
+      mmf = null;
+      shmId = id;
+      shmJson = "{\"name\":\"" + J(name) + "\",\"id\":\"" + id + "\",\"bytes\":" + totalBytes
+        + ",\"width\":" + outW + ",\"height\":" + outH + ",\"stride\":" + stride + "}";
+      return true;
+    } finally {
+      if (mmf != null) { try { mmf.Dispose(); } catch { } }
+    }
+  }
+
+  static volatile bool s_isBorderRequiredChecked = false;
+  static System.Reflection.PropertyInfo s_isBorderRequiredProp = null;
+  [ThreadStatic] static StringBuilder s_imagePathBuf;
+
+  static void DisableCaptureBorder(GraphicsCaptureSession session) {
+    try {
+      if (!s_isBorderRequiredChecked) {
+        s_isBorderRequiredProp = session.GetType().GetProperty("IsBorderRequired");
+        s_isBorderRequiredChecked = true;
+      }
+      if (s_isBorderRequiredProp != null && s_isBorderRequiredProp.CanWrite) {
+        s_isBorderRequiredProp.SetValue(session, false, null);
+      }
+    } catch { }
+  }
 
   static IDirect3DDevice s_device = null;
   static readonly object s_sessionLock = new object();
+  // The daemon's FIFO has one command in flight; only that command owns s_warm. Parked
+  // sessions have no active reader and never exchange SoftwareBitmap, hash, or lease.
   static WarmSession s_warm = null;
+  static WarmSession s_lastLegacy; // at most one legacy bitmap survives consecutive same-window calls
+  static readonly List<WarmSession> s_parked = new List<WarmSession>();
+  const int MaxWarmSlots = 4;
+  // Native dimensions, not output maxDim. Two BGRA WGC buffers + at most one retained
+  // CPU bitmap per window: <=192 MiB estimated resident image storage, not total VRAM.
+  const long MaxPoolPixels = 16L * 1024 * 1024;
+  static readonly long IdleTicks = Stopwatch.Frequency * 3L;
   static System.Threading.Timer s_idleTimer = null;
 
   class WarmSession : IDisposable {
@@ -98,16 +294,42 @@ class WgcTool {
     public GraphicsCaptureSession Session;
     public SoftwareBitmap LatestSb;
     public string LatestHash;
+    public string Lease, Generation;
+    public CaptureIdentity Identity;
+    public long Sequence, CapturedAt100ns;
+    public TryAdmission TryAttempt;
     public long LastUsedTicks;
     public bool InUse;
+    public bool RequireNewFrame;
+    public void ForgetLegacyBitmap() {
+      if (Lease != null) return;
+      if (LatestSb != null) { try { LatestSb.Dispose(); } catch { } LatestSb = null; }
+      LatestHash = null; RequireNewFrame = true;
+    }
     public volatile bool Closed;
     public bool Disposed;
     public readonly ManualResetEventSlim FrameArrivedEvent = new ManualResetEventSlim(false);
+    // FrameArrived/Closed run on WinRT's own threads. No callback takes s_sessionLock.
+    readonly object eventLock = new object();
+    void OnFrameArrived(Direct3D11CaptureFramePool sender, object args) {
+      lock (eventLock) { if (!Disposed) FrameArrivedEvent.Set(); }
+    }
+    void OnItemClosed(GraphicsCaptureItem sender, object args) {
+      lock (eventLock) { if (!Disposed) { Closed = true; FrameArrivedEvent.Set(); } }
+    }
+    public void Subscribe() {
+      Pool.FrameArrived += OnFrameArrived;
+      Item.Closed += OnItemClosed;
+    }
 
     public void Dispose() {
-      if (Disposed) return;
-      Disposed = true;
-      Closed = true;
+      lock (eventLock) {
+        if (Disposed) return;
+        Disposed = true; Closed = true;
+      }
+      // Detach before COM Close; don't hold eventLock while Close waits for callbacks.
+      try { if (Pool != null) Pool.FrameArrived -= OnFrameArrived; } catch { }
+      try { if (Item != null) Item.Closed -= OnItemClosed; } catch { }
       try { if (LatestSb != null) { LatestSb.Dispose(); LatestSb = null; } } catch { }
       try { if (Session != null) { Session.Dispose(); Session = null; } } catch { }
       try { if (Pool != null) { Pool.Dispose(); Pool = null; } } catch { }
@@ -123,6 +345,106 @@ class WgcTool {
     }
   }
 
+  static long Pixels(WarmSession w) { return (long)w.Size.Width * w.Size.Height; }
+
+  static void RemoveParkedLocked(int i) {
+    WarmSession w = s_parked[i];
+    s_parked.RemoveAt(i);
+    if (object.ReferenceEquals(s_lastLegacy, w)) s_lastLegacy = null;
+    w.Dispose();
+  }
+
+  static void ReapParkedLocked(long now) {
+    for (int i = s_parked.Count - 1; i >= 0; --i) {
+      WarmSession w = s_parked[i];
+      if (w.Closed || w.Disposed || now - w.LastUsedTicks >= IdleTicks) RemoveParkedLocked(i);
+    }
+  }
+
+  static bool RoomForNew(int width, int height) {
+    long added = (long)width * height;
+    if (width <= 0 || height <= 0 || added > MaxPoolPixels) return false;
+    lock (s_sessionLock) {
+      // During allocation there is no selected slot: expired/mismatched current sessions
+      // were already released. Only parked entries can be evicted, never an active reader.
+      if (s_warm != null) return false;
+      ReapParkedLocked(Stopwatch.GetTimestamp());
+      long total = 0, pinned = 0;
+      int strictCount = 0;
+      foreach (WarmSession w in s_parked) {
+        total += Pixels(w);
+        if (w.Lease != null) { strictCount++; pinned += Pixels(w); }
+      }
+      // A parked strict slot can still belong to an in-flight wait between polls. Don't
+      // interrupt a valid lease to admit a fifth writer or an unrelated legacy snapshot.
+      if (strictCount >= MaxWarmSlots || pinned + added > MaxPoolPixels) return false;
+      while (s_parked.Count >= MaxWarmSlots || total + added > MaxPoolPixels) {
+        int victim = -1;
+        for (int i = 0; i < s_parked.Count; i++) {
+          WarmSession candidate = s_parked[i];
+          if (candidate.Lease == null && (victim < 0 || candidate.LastUsedTicks < s_parked[victim].LastUsedTicks)) victim = i;
+        }
+        if (victim < 0) return false;
+        total -= Pixels(s_parked[victim]); RemoveParkedLocked(victim);
+      }
+      return true;
+    }
+  }
+
+  // Lookup only. A mismatched/invalid request doesn't evict any unrelated targets.
+  static void SelectWarmSlot(long hwnd, string lease) {
+    lock (s_sessionLock) {
+      ReapParkedLocked(Stopwatch.GetTimestamp());
+      if (s_warm != null) throw new InvalidOperationException("nested WGC dispatch");
+      // Keep other native sessions warm, not their previous caller's bitmap. An interleaved
+      // legacy capture must dequeue a freshly timestamped frame or reacquire its own item.
+      if (s_lastLegacy != null && (lease != null || s_lastLegacy.Hwnd != hwnd))
+        s_lastLegacy.ForgetLegacyBitmap();
+      s_lastLegacy = null;
+      for (int i = 0; i < s_parked.Count; i++) {
+        WarmSession w = s_parked[i];
+        // Strict lookup is by lease (not HWND): a mismatched HWND for an existing lease
+        // is detected by SameCaptureIdentity and cannot become a brand new session.
+        if (lease == null ? w.Lease == null && w.Hwnd == hwnd : w.Lease == lease) {
+          s_parked.RemoveAt(i); s_warm = w; break;
+        }
+      }
+    }
+  }
+
+  static void ReturnWarmSlot() {
+    lock (s_sessionLock) {
+      WarmSession w = s_warm;
+      s_warm = null;
+      if (w == null) return;
+      // On error do not extend TTL or park a still-borrowed bitmap.
+      if (!w.Disposed && !w.Closed && !w.InUse && AllowWarmSession() &&
+          Stopwatch.GetTimestamp() - w.LastUsedTicks < IdleTicks) {
+        s_parked.Add(w);
+        if (w.Lease == null) s_lastLegacy = w;
+      }
+      else w.Dispose();
+    }
+  }
+
+  static void ClearSessionsLocked() {
+    DisposeWarmSessionLocked();
+    while (s_parked.Count != 0) RemoveParkedLocked(s_parked.Count - 1);
+  }
+
+  static void ResetDeviceIfLost(Exception ex) {
+    for (Exception e = ex; e != null; e = e.InnerException) {
+      uint hr = unchecked((uint)e.HResult);
+      if (hr != 0x887A0005u && hr != 0x887A0006u && hr != 0x887A0007u && hr != 0x887A0020u) continue;
+      lock (s_sessionLock) {
+        ClearSessionsLocked();
+        try { if (s_device != null) s_device.Dispose(); } catch { }
+        s_device = null;
+      }
+      return;
+    }
+  }
+
   static bool AllowWarmSession() {
     string raw = null;
     try { raw = Environment.GetEnvironmentVariable("DSH_NATIVE_UIA_WGC_SESSION"); } catch { }
@@ -133,12 +455,10 @@ class WgcTool {
     if (s_idleTimer != null) return;
     s_idleTimer = new System.Threading.Timer(delegate(object state) {
       lock (s_sessionLock) {
-        if (s_warm != null && !s_warm.InUse) {
-          long elapsedTicks = Stopwatch.GetTimestamp() - s_warm.LastUsedTicks;
-          if (elapsedTicks > Stopwatch.Frequency * 3L) {
-            DisposeWarmSessionLocked();
-          }
-        }
+        ReapParkedLocked(Stopwatch.GetTimestamp());
+      }
+      lock (s_shmLock) {
+        ReapShmLocked(Stopwatch.GetTimestamp());
       }
     }, null, 1000, 1000);
   }
@@ -635,10 +955,15 @@ class WgcTool {
 
     bool allowWarm = AllowWarmSession();
     WarmSession active = null;
-
+    // Legacy CAP has no trusted executable argument. Warm reuse additionally requires
+    // an independently re-read native binding; if unavailable, use the old one-shot path.
+    CaptureIdentity identity;
+    bool identified = TryCaptureIdentity(hwnd, null, out identity);
+    allowWarm = allowWarm && identified;
     lock (s_sessionLock) {
-      if (allowWarm && s_warm != null && !s_warm.Disposed && !s_warm.Closed
-          && s_warm.Hwnd == hwndVal && s_warm.BoundsW == bw && s_warm.BoundsH == bh) {
+      if (allowWarm && s_warm != null && s_warm.Lease == null && !s_warm.Disposed && !s_warm.Closed
+          && s_warm.Hwnd == hwndVal && s_warm.BoundsW == bw && s_warm.BoundsH == bh
+          && SameCaptureIdentity(s_warm.Identity, identity)) {
         active = s_warm;
         active.InUse = true;
         active.LastUsedTicks = Stopwatch.GetTimestamp();
@@ -650,11 +975,15 @@ class WgcTool {
     if (active != null) {
       try {
         bool resized = false;
-        SoftwareBitmap drained = DrainLatestFrame(active, out resized);
+        long sampled;
+        long floor = active.RequireNewFrame ? QueuedAt100ns() : -1;
+        active.FrameArrivedEvent.Reset();
+        SoftwareBitmap drained = DrainLatestFrame(active, floor, out resized, out sampled);
         if (!resized && drained == null && string.IsNullOrEmpty(expectedHash)) {
           // Non-hash capture call right after an action: wait briefly (<= 12ms) in case a vsync commit is in flight.
           active.FrameArrivedEvent.Wait(12);
-          drained = DrainLatestFrame(active, out resized);
+          active.FrameArrivedEvent.Reset();
+          drained = DrainLatestFrame(active, floor, out resized, out sampled);
         }
         if (resized || active.Closed) {
           lock (s_sessionLock) {
@@ -666,6 +995,7 @@ class WgcTool {
           if (drained != null) {
             if (active.LatestSb != null) { try { active.LatestSb.Dispose(); } catch { } }
             active.LatestSb = drained;
+            active.RequireNewFrame = false;
             active.LatestHash = null;
           }
           SoftwareBitmap srcSb = active.LatestSb;
@@ -702,11 +1032,14 @@ class WgcTool {
           }
           active = null;
         }
-      } catch {
+      } catch (Exception ex) {
         lock (s_sessionLock) {
           if (object.ReferenceEquals(s_warm, active)) DisposeWarmSessionLocked();
           else if (active != null) { active.InUse = false; active.Dispose(); }
         }
+        // Device removal applies to every pool on the shared D3D device. Do not
+        // immediately try the cold path with a known lost device or keep stale leases.
+        ResetDeviceIfLost(ex);
         active = null;
       }
     }
@@ -717,8 +1050,9 @@ class WgcTool {
     SizeInt32 sz = item.Size;
     if (sz.Width <= 0 || sz.Height <= 0) return "{\"ok\":false,\"code\":\"window_changed\",\"error\":\"empty WGC item size\"}";
 
+    if (!RoomForNew(sz.Width, sz.Height)) return StrictFailure("capture_capacity", "WGC session or native surface budget is exhausted");
     WarmSession ws = new WarmSession {
-      Hwnd = hwndVal,
+      Hwnd = hwndVal, Identity = identity,
       BoundsW = bw,
       BoundsH = bh,
       Item = item,
@@ -726,21 +1060,13 @@ class WgcTool {
       InUse = true,
       LastUsedTicks = Stopwatch.GetTimestamp(),
     };
+    try {
     ws.Pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
       dev, DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, sz);
     ws.Session = ws.Pool.CreateCaptureSession(item);
     try { ws.Session.IsCursorCaptureEnabled = false; } catch { }
-    try {
-      var prop = ws.Session.GetType().GetProperty("IsBorderRequired");
-      if (prop != null && prop.CanWrite) prop.SetValue(ws.Session, false, null);
-    } catch { }
-    ws.Pool.FrameArrived += delegate(Direct3D11CaptureFramePool sender, object args) {
-      try { ws.FrameArrivedEvent.Set(); } catch { }
-    };
-    ws.Item.Closed += delegate(GraphicsCaptureItem sender, object args) {
-      ws.Closed = true;
-      try { ws.FrameArrivedEvent.Set(); } catch { }
-    };
+    DisableCaptureBorder(ws.Session);
+    ws.Subscribe();
     ws.Session.StartCapture();
 
     Stopwatch sw = Stopwatch.StartNew();
@@ -774,6 +1100,13 @@ class WgcTool {
         : "__FALLBACK_PRINTWINDOW__";
     }
 
+    if (allowWarm) {
+      CaptureIdentity after;
+      if (!TryCaptureIdentity(hwnd, null, out after) || !SameCaptureIdentity(after, identity)) {
+        firstSb.Dispose(); ws.Dispose();
+        return StrictFailure("window_changed", "the window changed during capture");
+      }
+    }
     natW = firstSb.PixelWidth;
     natH = firstSb.PixelHeight;
     try { hash = HashSoftwareBitmap(firstSb); } catch { hash = null; }
@@ -814,28 +1147,55 @@ class WgcTool {
     }
     frameSb = firstSb;
     return null;
+    } catch {
+      ws.Dispose();
+      throw;
+    }
   }
 
+  const int MaxFrameDrain = 4;
+
   static SoftwareBitmap DrainLatestFrame(WarmSession ws, out bool resized) {
-    resized = false;
-    SoftwareBitmap latest = null;
-    while (true) {
-      Direct3D11CaptureFrame frame = ws.Pool.TryGetNextFrame();
-      if (frame == null) break;
-      using (frame) {
-        SizeInt32 csz = frame.ContentSize;
-        if (csz.Width != ws.Size.Width || csz.Height != ws.Size.Height) {
-          resized = true;
-          if (latest != null) { latest.Dispose(); latest = null; }
-          break;
-        }
-        SoftwareBitmap copy = WaitOp(SoftwareBitmap.CreateCopyFromSurfaceAsync(frame.Surface));
-        if (latest != null) latest.Dispose();
-        latest = copy;
-      }
-    }
+    // Reset before dequeue so the event still signals any frame arriving after that dequeue.
     ws.FrameArrivedEvent.Reset();
-    return latest;
+    long unused;
+    return DrainLatestFrame(ws, -1, out resized, out unused);
+  }
+
+  // The frame pool is bounded, but a compositor can refill it while a caller is draining it.
+  // Keep only the latest eligible surface and copy it once; disposing an older WGC frame
+  // returns that surface to the frame pool without paying for an intermediate CPU bitmap.
+  static SoftwareBitmap DrainLatestFrame(WarmSession ws, long threshold, out bool resized, out long capturedAt) {
+    resized = false;
+    capturedAt = -1;
+    Direct3D11CaptureFrame latest = null;
+    try {
+      for (int i = 0; i < MaxFrameDrain; i++) {
+        Direct3D11CaptureFrame frame = ws.Pool.TryGetNextFrame();
+        if (frame == null) break;
+        try {
+          SizeInt32 size = frame.ContentSize;
+          if (size.Width != ws.Size.Width || size.Height != ws.Size.Height) {
+            resized = true;
+            return null;
+          }
+          if (threshold >= 0) {
+            TimeSpan? relative = frame.SystemRelativeTime;
+            if (!relative.HasValue || relative.Value.Ticks <= threshold || relative.Value.Ticks <= capturedAt) continue;
+            capturedAt = relative.Value.Ticks;
+          }
+          if (latest != null) latest.Dispose();
+          latest = frame;
+          frame = null; // ownership moved to 'latest'
+        } finally {
+          if (frame != null) frame.Dispose();
+        }
+      }
+      if (latest == null) return null;
+      return WaitOp(SoftwareBitmap.CreateCopyFromSurfaceAsync(latest.Surface));
+    } finally {
+      if (latest != null) latest.Dispose();
+    }
   }
 
   /**
@@ -843,7 +1203,21 @@ class WgcTool {
    * caller saw last time. Uses the warm session cache when valid and event-driven FrameArrived
    * when cold; PrintWindow fallback ignores `expectedHash`.
    */
-  static string CaptureOne(long hwndVal, int maxDim, int timeoutMs, string expectedHash) {
+  static string CheckLegacyDelivery(long hwndVal, string reply) {
+    if (s_warm == null) return reply; // one-shot or PrintWindow: never supplies a strict proof
+    CaptureIdentity id;
+    if (!s_warm.Closed && TryCaptureIdentity(new IntPtr(hwndVal), null, out id) && SameCaptureIdentity(id, s_warm.Identity)) return reply;
+    lock (s_sessionLock) { DisposeWarmSessionLocked(); }
+    return StrictFailure("window_changed", "the window changed before capture delivery");
+  }
+
+  static string CaptureOne(long hwndVal, int maxDim, int timeoutMs, string expectedHash, bool preferRaw = false) {
+    SelectWarmSlot(hwndVal, null);
+    try { return CheckLegacyDelivery(hwndVal, CaptureOneSelected(hwndVal, maxDim, timeoutMs, expectedHash, preferRaw)); }
+    finally { ReturnWarmSlot(); }
+  }
+
+  static string CaptureOneSelected(long hwndVal, int maxDim, int timeoutMs, string expectedHash, bool preferRaw = false) {
     IntPtr hwnd = new IntPtr(hwndVal);
     if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return "{\"ok\":false,\"code\":\"window_not_found\",\"error\":\"invalid hwnd\"}";
     if (IsIconic(hwnd)) return "{\"ok\":false,\"code\":\"window_minimized\",\"error\":\"cannot capture minimized window\"}";
@@ -866,10 +1240,17 @@ class WgcTool {
       if (fastReply != null) return fastReply;
 
       int outW, outH;
-      byte[] finalPng;
+      byte[] finalPng = null;
+      string shmJson = null, shmId = null;
       int scaleMode = ScaleMode();
       try {
-        finalPng = EncodeFramePng(sb, maxDim, scaleMode != SCALE_LEGACY, out outW, out outH);
+        if (preferRaw) {
+          if (!WriteBgraToShm(sb, maxDim, out shmJson, out shmId, out outW, out outH)) {
+            return "{\"ok\":false,\"code\":\"shm_full\",\"error\":\"shared memory slot limit reached\"}";
+          }
+        } else {
+          finalPng = EncodeFramePng(sb, maxDim, scaleMode != SCALE_LEGACY, out outW, out outH);
+        }
       } finally {
         if (ownsSb && sb != null) sb.Dispose();
         lock (s_sessionLock) {
@@ -882,9 +1263,18 @@ class WgcTool {
       RECT rAfter;
       if (GetBounds(hwnd, out rAfter)) {
         if ((rAfter.Right - rAfter.Left) != bw || (rAfter.Bottom - rAfter.Top) != bh) {
+          if (shmId != null) ReleaseShm(shmId);
           lock (s_sessionLock) { DisposeWarmSessionLocked(); }
           return "{\"ok\":false,\"code\":\"window_changed\",\"error\":\"window bounds changed during capture\"}";
         }
+      }
+      if (shmJson != null) {
+        return "{\"ok\":true,\"method\":\"wgc\",\"width\":" + outW + ",\"height\":" + outH
+          + ",\"nativeWidth\":" + natW + ",\"nativeHeight\":" + natH
+          + (hash != null ? ",\"hash\":\"" + hash + "\"" : "")
+          + ",\"scaleMode\":\"" + ScaleModeName(scaleMode) + "\""
+          + ",\"rect\":{\"x\":" + rBefore.Left + ",\"y\":" + rBefore.Top + ",\"w\":" + bw + ",\"h\":" + bh + "}"
+          + ",\"shm\":" + shmJson + "}";
       }
       string b64 = Convert.ToBase64String(finalPng);
       return "{\"ok\":true,\"method\":\"wgc\",\"width\":" + outW + ",\"height\":" + outH
@@ -901,7 +1291,7 @@ class WgcTool {
       }
       if (!IsWindow(hwnd)) return "{\"ok\":false,\"code\":\"window_not_found\",\"error\":\"window closed during capture\"}";
       // Reset device only on genuine graphics error, then fall back seamlessly to PrintWindow.
-      try { if (s_device != null) { s_device.Dispose(); s_device = null; } } catch { s_device = null; }
+      ResetDeviceIfLost(ex);
       return CapturePrintWindow(hwnd, rBefore, bw, bh, maxDim, ex.Message);
     }
   }
@@ -911,6 +1301,12 @@ class WgcTool {
    * no PNG encode, no Base64, no scaling.
    */
   static string CaptureHash(long hwndVal, int maxDim, int timeoutMs) {
+    SelectWarmSlot(hwndVal, null);
+    try { return CheckLegacyDelivery(hwndVal, CaptureHashSelected(hwndVal, maxDim, timeoutMs)); }
+    finally { ReturnWarmSlot(); }
+  }
+
+  static string CaptureHashSelected(long hwndVal, int maxDim, int timeoutMs) {
     IntPtr hwnd = new IntPtr(hwndVal);
     if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return "{\"ok\":false,\"code\":\"window_not_found\",\"error\":\"invalid hwnd\"}";
     if (IsIconic(hwnd)) return "{\"ok\":false,\"code\":\"window_minimized\",\"error\":\"cannot capture minimized window\"}";
@@ -930,24 +1326,355 @@ class WgcTool {
         DisposeWarmSessionLocked();
       }
       if (!IsWindow(hwnd)) return "{\"ok\":false,\"code\":\"window_not_found\",\"error\":\"window closed during capture\"}";
-      try { if (s_device != null) { s_device.Dispose(); s_device = null; } } catch { s_device = null; }
+      ResetDeviceIfLost(ex);
       return "{\"ok\":false,\"code\":\"wgc_error\",\"error\":\"" + J(ex.Message) + "\"}";
     }
   }
+
+  const long MaxSafeSequence = 9007199254740991L;
+  const int MaxStrictCapturePixels = 4096 * 2160;
+  const long MaxQueuedAge100ns = 250 * TimeSpan.TicksPerMillisecond;
+  const long MaxDeliveredAge100ns = 500 * TimeSpan.TicksPerMillisecond;
+  const string StrictHashScheme = "wgc-bgra-mix64-v1";
+
+  struct CaptureIdentity {
+    public IntPtr Hwnd;
+    public uint Process, Thread, Dpi, ClassAtom;
+    public long ProcessStarted;
+    public RECT Bounds;
+  }
+
+  static bool SameCaptureIdentity(CaptureIdentity a, CaptureIdentity b) {
+    return a.Hwnd == b.Hwnd && a.Process == b.Process && a.Thread == b.Thread && a.Dpi == b.Dpi &&
+      a.ClassAtom == b.ClassAtom && a.ProcessStarted == b.ProcessStarted &&
+      a.Bounds.Left == b.Bounds.Left && a.Bounds.Top == b.Bounds.Top &&
+      a.Bounds.Right == b.Bounds.Right && a.Bounds.Bottom == b.Bounds.Bottom;
+  }
+
+  static bool TryCaptureIdentity(IntPtr hwnd, string trustedExecutable, out CaptureIdentity identity) {
+    identity = new CaptureIdentity();
+    if (!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd) || GetAncestor(hwnd, 2) != hwnd) return false;
+    int cloaked;
+    if (DwmGetWindowAttributeInt(hwnd, 14u, out cloaked, sizeof(int)) != 0 || cloaked != 0) return false;
+    uint pid;
+    uint thread = GetWindowThreadProcessId(hwnd, out pid), atom = GetClassLong(hwnd, -32), dpi = GetDpiForWindow(hwnd);
+    // Use only native physical DWM geometry here; the legacy GetWindowRect fallback can be DPI virtualized.
+    if (thread == 0 || pid == 0 || atom == 0 || dpi == 0 ||
+        DwmGetWindowAttribute(hwnd, 9u, out identity.Bounds, Marshal.SizeOf(typeof(RECT))) != 0 ||
+        (long)identity.Bounds.Right - identity.Bounds.Left <= 1 || (long)identity.Bounds.Bottom - identity.Bounds.Top <= 1) return false;
+    IntPtr owner = OpenProcess(0x1000, false, pid); // PROCESS_QUERY_LIMITED_INFORMATION; no execution rights.
+    if (owner == IntPtr.Zero) return false;
+    try {
+      long processStarted, exited, kernel, user;
+      if (!GetProcessTimes(owner, out processStarted, out exited, out kernel, out user) || processStarted <= 0 || exited != 0) return false;
+      StringBuilder image = s_imagePathBuf;
+      if (image == null) s_imagePathBuf = image = new StringBuilder(1024);
+      else image.Clear();
+      int capacity = image.Capacity;
+      bool gotName = QueryFullProcessImageName(owner, 0, image, ref capacity);
+      if (!gotName && Marshal.GetLastWin32Error() == 122 && image.Capacity < 32768) {
+        image.EnsureCapacity(32768);
+        capacity = image.Capacity;
+        gotName = QueryFullProcessImageName(owner, 0, image, ref capacity);
+      }
+      if (!gotName ||
+          (trustedExecutable != null && !string.Equals(Path.GetFullPath(image.ToString()), trustedExecutable, StringComparison.OrdinalIgnoreCase))) return false;
+      uint finalPid;
+      if (GetWindowThreadProcessId(hwnd, out finalPid) != thread || finalPid != pid || GetClassLong(hwnd, -32) != atom) return false;
+      identity.Hwnd = hwnd;
+      identity.Process = pid; identity.Thread = thread; identity.ClassAtom = atom;
+      identity.Dpi = dpi; identity.ProcessStarted = processStarted;
+      return true;
+    } finally { CloseHandle(owner); }
+  }
+
+  static long QueuedAt100ns() {
+    long now = Stopwatch.GetTimestamp(), freq = Stopwatch.Frequency;
+    return (now / freq) * TimeSpan.TicksPerSecond + ((now % freq) * TimeSpan.TicksPerSecond) / freq;
+  }
+
+  static bool Hex(string value, int length) {
+    if (value.Length != length) return false;
+    foreach (char c in value) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
+    return true;
+  }
+
+  static string StrictFailure(string code, string diagnostic) {
+    return "{\"ok\":false,\"code\":\"" + code + "\",\"error\":\"" + J(diagnostic) + "\"}";
+  }
+
+  sealed class CaptureCapacityException : Exception { }
+
+  static WarmSession CreateStrictSession(CaptureIdentity identity, string lease) {
+    GraphicsCaptureItem item = CreateItemForWindow(identity.Hwnd);
+    SizeInt32 size = item.Size;
+    if (size.Width <= 0 || size.Height <= 0 || (long)size.Width * size.Height > MaxStrictCapturePixels) return null;
+    if (!RoomForNew(size.Width, size.Height)) throw new CaptureCapacityException();
+    var w = new WarmSession {
+      Hwnd = identity.Hwnd.ToInt64(), BoundsW = identity.Bounds.Right - identity.Bounds.Left,
+      BoundsH = identity.Bounds.Bottom - identity.Bounds.Top, Identity = identity,
+      Item = item, Size = size, Lease = lease, Generation = Guid.NewGuid().ToString("N"),
+      LastUsedTicks = Stopwatch.GetTimestamp(), InUse = true, CapturedAt100ns = -1,
+    };
+    try {
+      w.Pool = Direct3D11CaptureFramePool.CreateFreeThreaded(
+        GetDevice(), DirectXPixelFormat.B8G8R8A8UIntNormalized, 2, w.Size);
+      w.Session = w.Pool.CreateCaptureSession(w.Item);
+      try { w.Session.IsCursorCaptureEnabled = false; } catch {}
+      DisableCaptureBorder(w.Session);
+      w.Subscribe();
+      w.Session.StartCapture();
+      return w;
+    } catch {
+      w.Dispose();
+      throw;
+    }
+  }
+
+  // Continuity for one bounded, non-blocking read attempt. Generation is a ticket, not a frame.
+  sealed class TryAdmission {
+    public readonly string Id, Signature;
+    public readonly long At100ns, Deadline100ns;
+    public TryAdmission(string id, string signature, long at100ns, int timeoutMs) {
+      Id = id; Signature = signature; At100ns = at100ns;
+      Deadline100ns = at100ns + timeoutMs * TimeSpan.TicksPerMillisecond;
+    }
+  }
+
+  static bool ContinueTryAttempt(WarmSession ws, string id, string resumeGeneration, string sig,
+      long admittedAt, int timeoutMs, out TryAdmission result) {
+    result = null;
+    if (resumeGeneration.Length != 0) {
+      TryAdmission old = ws.TryAttempt;
+      if (resumeGeneration != ws.Generation || old == null || old.Id != id || old.Signature != sig) return false;
+      result = old;
+      return true;
+    }
+    // The only valid repeat of a pending operation carries its generation, even before a proof.
+    if (ws.TryAttempt != null && ws.TryAttempt.Id == id) return false;
+    ws.TryAttempt = result = new TryAdmission(id, sig, admittedAt, timeoutMs);
+    return true;
+  }
+
+  static long FreshThreshold(WarmSession session, bool sameBaseline, long firstAdmission) {
+    return Math.Max(session.CapturedAt100ns, sameBaseline ? firstAdmission - MaxQueuedAge100ns : firstAdmission);
+  }
+
+  static string TryPending(long hwnd, string lease, TryAdmission attempt, string generation) {
+    return "{\"ok\":false,\"fresh\":false,\"pending\":true,\"code\":\"fresh_pending\",\"hwnd\":" + hwnd +
+      ",\"leaseId\":\"" + lease + "\",\"attemptId\":\"" + attempt.Id + "\",\"attemptGeneration\":\"" + generation + "\"}";
+  }
+
+  // Stdio-only internal protocol. The host's existing per-window grant is still the authority.
+  // Supplying an executable is not consent; this revalidates the host-authorized executable
+  // and a stable native window identity, including actual process creation time.
+  static string CaptureStrict(string line, bool nonblocking) {
+    if (line.Length > 12000) return StrictFailure("bad_arg", "invalid fresh capture request");
+    string[] fields = line.Split('|');
+    long hwndVal, priorSequence = 0;
+    int maxDim, timeoutMs;
+    if (fields.Length != (nonblocking ? 12 : 10) ||
+        (nonblocking && (!Hex(fields[10], 32) || (fields[11].Length != 0 && !Hex(fields[11], 32)))) ||
+        !long.TryParse(fields[1], out hwndVal) || hwndVal <= 0 || hwndVal > uint.MaxValue ||
+        !int.TryParse(fields[2], out maxDim) || maxDim < 64 || maxDim > 4096 ||
+        !int.TryParse(fields[3], out timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 ||
+        (fields[4] != "hash" && fields[4] != "image") || !Hex(fields[5], 32) ||
+        (fields[7].Length != 0 && !Hex(fields[7], 32)) ||
+        (fields[7].Length == 0 ? fields[8].Length != 0 :
+          (!long.TryParse(fields[8], out priorSequence) || priorSequence <= 0 || priorSequence >= MaxSafeSequence)) ||
+        (fields[9].Length != 0 && (priorSequence == 0 || !Hex(fields[9], 16))))
+      return StrictFailure("bad_arg", "invalid fresh capture request");
+
+    string trustedExecutable;
+    try {
+      var bytes = Convert.FromBase64String(fields[6]);
+      trustedExecutable = new UTF8Encoding(false, true).GetString(bytes);
+      if (trustedExecutable.Length == 0 || !Path.IsPathRooted(trustedExecutable))
+        return StrictFailure("unverified_identity", "no host-verified executable path");
+      trustedExecutable = Path.GetFullPath(trustedExecutable);
+    } catch { return StrictFailure("unverified_identity", "no host-verified executable path"); }
+
+    if (!Stopwatch.IsHighResolution)
+      return StrictFailure("fresh_unsupported", "a monotonic capture clock is unavailable");
+    var elapsed = Stopwatch.StartNew();
+    long admittedAt = QueuedAt100ns();
+    string lease = fields[5], prior = fields[7];
+    string attemptId = nonblocking ? fields[10] : "", resume = nonblocking ? fields[11] : "";
+    bool allowWarm = AllowWarmSession();
+    if (nonblocking && !allowWarm) return StrictFailure("fresh_unsupported", "the native helper is in one-shot mode");
+    TryAdmission attempt = null;
+    var hwnd = new IntPtr(hwndVal);
+    WarmSession ws = null;
+    bool keep = false;
+    SelectWarmSlot(hwndVal, lease);
+    try {
+      CaptureIdentity before, current;
+      if (!TryCaptureIdentity(hwnd, trustedExecutable, out before)) {
+        DropStrictLease(lease);
+        return StrictFailure("unverified_identity", "the authorized window no longer has a verified native identity");
+      }
+      if (!GraphicsCaptureSession.IsSupported()) return StrictFailure("fresh_unsupported", "fresh WGC frames are unavailable");
+      lock (s_sessionLock) {
+        if (allowWarm && s_warm != null && !s_warm.Closed && !s_warm.Disposed && !s_warm.InUse &&
+            s_warm.Lease == lease && SameCaptureIdentity(s_warm.Identity, before)) {
+          if (prior.Length != 0 ? prior != s_warm.Generation || priorSequence != s_warm.Sequence : s_warm.Sequence != 0)
+            return StrictFailure("window_changed", "the fresh capture generation or sequence no longer matches");
+          ws = s_warm;
+          ws.InUse = true;
+        } else {
+          bool sameLease = s_warm != null && s_warm.Lease == lease;
+          if (sameLease) DisposeWarmSessionLocked();
+          // Do not silently rebind an old wait to a reused HWND, replacement process or daemon,
+          // or recreate it after expiry/eviction. A later authorized observation needs a new lease.
+          if (sameLease || prior.Length != 0 || resume.Length != 0)
+            return StrictFailure("window_changed", "the existing authorized capture session has changed or expired");
+          DisposeWarmSessionLocked(); // release only the selected slot; unrelated leases remain parked
+        }
+      }
+      bool createdNow = ws == null;
+      if (ws == null) {
+        ws = CreateStrictSession(before, lease);
+        if (ws == null) return StrictFailure("fresh_unsupported", "the WGC window surface is unavailable or too large");
+        if (allowWarm) { lock (s_sessionLock) { s_warm = ws; } }
+      }
+      // A subsequent poll may accept a newly dequeued frame later than its exact earlier
+      // sample, even if it arrived just before this poll. A new session/baseline must be
+      // composed after this request's QPC admission, never from retained bitmap/hash.
+      if (nonblocking && !ContinueTryAttempt(ws, attemptId, resume,
+          fields[2] + "|" + fields[4] + "|" + prior + "|" + fields[8] + "|" + fields[9],
+          admittedAt, timeoutMs, out attempt))
+        return StrictFailure("window_changed", "the pending native capture attempt changed or expired");
+      Func<bool> inBudget = () => elapsed.ElapsedMilliseconds < timeoutMs &&
+        (attempt == null || QueuedAt100ns() < attempt.Deadline100ns);
+      long floorAt = attempt == null ? admittedAt : attempt.At100ns;
+      bool sameBaseline = prior == ws.Generation;
+      if (sameBaseline && priorSequence != ws.Sequence) return StrictFailure("no_fresh_frame", "capture sequence no longer matches the earlier sample");
+      long threshold = FreshThreshold(ws, sameBaseline, floorAt);
+      SoftwareBitmap chosen = null;
+      long capturedAt = -1;
+      bool waitedOnce = false;
+      while (inBudget()) {
+        if (ws.Closed || IsIconic(hwnd) || !IsWindowVisible(hwnd))
+          return StrictFailure("window_changed", "the authorized window closed or is no longer visible");
+        ws.FrameArrivedEvent.Reset();
+        bool resized;
+        chosen = DrainLatestFrame(ws, threshold, out resized, out capturedAt);
+        if (resized) return StrictFailure("window_changed", "the window surface changed size during capture");
+        if (chosen != null) break;
+        long remaining = attempt == null
+          ? timeoutMs - elapsed.ElapsedMilliseconds
+          : Math.Min(timeoutMs - elapsed.ElapsedMilliseconds, (attempt.Deadline100ns - QueuedAt100ns()) / TimeSpan.TicksPerMillisecond);
+        if (nonblocking) {
+          if (waitedOnce || remaining <= 1) break;
+          waitedOnce = true;
+          ws.FrameArrivedEvent.Wait((int)Math.Min(createdNow ? 12L : 8L, remaining));
+          continue;
+        }
+        if (remaining > 0) ws.FrameArrivedEvent.Wait((int)Math.Min(50, remaining));
+      }
+      if (chosen == null) {
+        keep = true;
+        if (nonblocking && inBudget()) {
+          if (waitedOnce && (ws.Closed || !TryCaptureIdentity(hwnd, trustedExecutable, out current) || !SameCaptureIdentity(before, current))) {
+            keep = false;
+            return StrictFailure("window_changed", "the authorized window changed while the frame was pending");
+          }
+          if (inBudget()) return TryPending(hwndVal, lease, attempt, ws.Generation);
+        }
+        ws.TryAttempt = null;
+        return StrictFailure("no_fresh_frame", "no newly composed frame arrived within the capture budget");
+      }
+      using (chosen) {
+        if (capturedAt <= threshold || capturedAt > QueuedAt100ns() || !inBudget())
+          return StrictFailure("no_fresh_frame", "capture timing was not confirmed within the budget");
+        if (!TryCaptureIdentity(hwnd, trustedExecutable, out current) || !SameCaptureIdentity(before, current) || ws.Closed)
+          return StrictFailure("window_changed", "the authorized window identity, bounds or DPI changed during capture");
+        string hash = HashSoftwareBitmap(chosen);
+        if (!Hex(hash ?? "", 16)) return StrictFailure("hash_failed", "fresh frame pixels could not be verified");
+        if (ws.Sequence >= MaxSafeSequence) return StrictFailure("fresh_unsupported", "fresh frame sequence exhausted");
+        long sequence = ws.Sequence + 1;
+        bool unchanged = sameBaseline && fields[9].Length > 0 && fields[9] == hash;
+        bool image = fields[4] == "image" && !unchanged;
+        int width = chosen.PixelWidth, height = chosen.PixelHeight;
+        string png = image ? Convert.ToBase64String(EncodeFramePng(chosen, maxDim, ScaleMode() != SCALE_LEGACY, out width, out height)) : null;
+        if (!inBudget() || QueuedAt100ns() - capturedAt > MaxDeliveredAge100ns)
+          return StrictFailure("no_fresh_frame", "fresh frame processing exceeded the capture budget");
+        if (!TryCaptureIdentity(hwnd, trustedExecutable, out current) || !SameCaptureIdentity(before, current) || ws.Closed)
+          return StrictFailure("window_changed", "the authorized window identity, bounds or DPI changed before delivery");
+        if (!inBudget() || QueuedAt100ns() - capturedAt > MaxDeliveredAge100ns)
+          return StrictFailure("no_fresh_frame", "fresh frame authorization checks exceeded the capture budget");
+        ws.TryAttempt = null;
+        ws.Sequence = sequence;
+        ws.CapturedAt100ns = capturedAt;
+        keep = true;
+        return "{\"ok\":true,\"method\":\"wgc\",\"fresh\":true,\"sessionGeneration\":\"" + ws.Generation +
+          "\",\"sequence\":" + sequence + ",\"hwnd\":" + hwndVal + ",\"leaseId\":\"" + lease +
+          "\"" + (nonblocking ? ",\"attemptId\":\"" + attemptId + "\"" : "") +
+          ",\"hashScheme\":\"" + StrictHashScheme + "\",\"hash\":\"" + hash + "\"" +
+          (unchanged ? ",\"unchanged\":true" : "") + ",\"width\":" + width + ",\"height\":" + height +
+          ",\"nativeWidth\":" + chosen.PixelWidth + ",\"nativeHeight\":" + chosen.PixelHeight +
+          ",\"rect\":{\"x\":" + current.Bounds.Left + ",\"y\":" + current.Bounds.Top + ",\"w\":" +
+          (current.Bounds.Right - current.Bounds.Left) + ",\"h\":" + (current.Bounds.Bottom - current.Bounds.Top) + "}" +
+          (image ? ",\"pngBase64\":\"" + png + "\"" : "") + "}";
+      }
+    } catch (CaptureCapacityException) {
+      return StrictFailure("capture_capacity", "WGC session or native surface budget is exhausted");
+    } catch (Exception ex) {
+      ResetDeviceIfLost(ex);
+      DropStrictLease(lease);
+      return StrictFailure("fresh_unsupported", "the helper could not verify a fresh WGC sample");
+    } finally {
+      if (ws != null) {
+        lock (s_sessionLock) {
+          if (!object.ReferenceEquals(s_warm, ws) || !keep) {
+            if (object.ReferenceEquals(s_warm, ws)) DisposeWarmSessionLocked();
+            else ws.Dispose();
+          } else {
+            ws.LastUsedTicks = Stopwatch.GetTimestamp();
+            ws.InUse = false;
+          }
+        }
+      }
+      ReturnWarmSlot();
+    }
+  }
+
+  static bool DropStrictLease(string lease) {
+    lock (s_sessionLock) {
+      if (s_warm != null && s_warm.Lease == lease) { DisposeWarmSessionLocked(); return true; }
+      for (int i = 0; i < s_parked.Count; i++)
+        if (s_parked[i].Lease == lease) { RemoveParkedLocked(i); return true; }
+      return false;
+    }
+  }
+
 
   static int Main(string[] args) {
     Console.OutputEncoding = new UTF8Encoding(false);
     Console.InputEncoding = new UTF8Encoding(false);
     try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { try { SetProcessDPIAware(); } catch { } }
     if (args.Length >= 1 && string.Equals(args[0], "--daemon", StringComparison.OrdinalIgnoreCase)) {
-      if (AllowWarmSession()) EnsureIdleTimer();
-      Console.WriteLine("{\"ready\":true,\"wgc\":true}");
+      bool warmAllowed = AllowWarmSession();
+      if (warmAllowed) EnsureIdleTimer();
+      Console.WriteLine("{\"ready\":true,\"wgc\":true,\"capV2Try\":" + (warmAllowed ? "true" : "false") + ",\"capRaw\":" + (warmAllowed ? "true" : "false") + "}");
       Console.Out.Flush();
       string line;
       while ((line = Console.ReadLine()) != null) {
         if (line.Length == 0) continue;
         if (line == "QUIT") break;
-        if (line.StartsWith("CAPHASH|", StringComparison.Ordinal)) {
+        if (line.StartsWith("CAPV2TRY|", StringComparison.Ordinal)) {
+          Console.WriteLine(CaptureStrict(line, true));
+          Console.Out.Flush();
+        } else if (line.StartsWith("CAPV2|", StringComparison.Ordinal)) {
+          Console.WriteLine(CaptureStrict(line, false));
+          Console.Out.Flush();
+        } else if (line.StartsWith("CAPV2DROP|", StringComparison.Ordinal)) {
+          string lease = line.Substring("CAPV2DROP|".Length);
+          Console.WriteLine(Hex(lease, 32)
+            ? "{\"ok\":true,\"dropped\":" + (DropStrictLease(lease) ? "true" : "false") + "}"
+            : StrictFailure("bad_arg", "invalid fresh capture lease"));
+          Console.Out.Flush();
+        } else if (line.StartsWith("CAPHASH|", StringComparison.Ordinal)) {
           // Tested before CAP| so the two request families can never be confused.
           string[] ph = line.Split('|');
           long hwndH = 0; int maxDimH = 0; int timeoutH = 4000;
@@ -965,7 +1692,14 @@ class WgcTool {
           }
           Console.WriteLine(answer);
           Console.Out.Flush();
-        } else if (line.StartsWith("CAP|", StringComparison.Ordinal)) {
+        } else if (line.StartsWith("SHMREL|", StringComparison.Ordinal)) {
+          string id = line.Substring("SHMREL|".Length);
+          Console.WriteLine(Hex(id, 16)
+            ? "{\"ok\":true,\"released\":" + (ReleaseShm(id) ? "true" : "false") + "}"
+            : StrictFailure("bad_arg", "invalid shm id"));
+          Console.Out.Flush();
+        } else if (line.StartsWith("CAPRAW|", StringComparison.Ordinal) || line.StartsWith("CAP|", StringComparison.Ordinal)) {
+          bool isRaw = line.StartsWith("CAPRAW|", StringComparison.Ordinal);
           string[] p = line.Split('|');
           long hwnd = 0; int maxDim = 0; int timeoutMs = 4000;
           string expectedHash = null;
@@ -976,7 +1710,7 @@ class WgcTool {
           if (p.Length >= 5 && p[4].Length > 0) expectedHash = p[4];
           if (timeoutMs < 500) timeoutMs = 500;
           if (timeoutMs > 15000) timeoutMs = 15000;
-          Console.WriteLine(CaptureOne(hwnd, maxDim, timeoutMs, expectedHash));
+          Console.WriteLine(CaptureOne(hwnd, maxDim, timeoutMs, expectedHash, isRaw));
           Console.Out.Flush();
         } else {
           Console.WriteLine("{\"ok\":false,\"code\":\"bad_cmd\",\"error\":\"expected CAP|<hwnd>|<maxDim>|<timeoutMs>|[expectedHash], CAPHASH|<hwnd>|<maxDim>|<timeoutMs> or QUIT\"}");
@@ -984,7 +1718,8 @@ class WgcTool {
         }
       }
       try { if (s_idleTimer != null) { s_idleTimer.Dispose(); s_idleTimer = null; } } catch { }
-      lock (s_sessionLock) { DisposeWarmSessionLocked(); }
+      lock (s_sessionLock) { ClearSessionsLocked(); }
+      lock (s_shmLock) { ClearShmLocked(); }
       try { if (s_device != null) s_device.Dispose(); } catch { }
       return 0;
     }

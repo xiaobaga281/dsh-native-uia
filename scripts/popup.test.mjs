@@ -8,6 +8,9 @@
  * contract itself is covered by the structural checks (and by manual live verification).
  */
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { PopupDaemon } from '../src/line-daemon.js';
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -46,7 +49,7 @@ const hook = registerHooks({
 const mod = await import('../src/toolkit/popup-tools.js');
 const {
   popupOcrRows, choosePanelPopup, formatPopupWindowLine, registerPopupTools,
-  popupPayload, popupFailure, clickEffect, POPUP_ERROR_HINTS,
+  popupPayload, popupTargetBinding, popupFailure, clickEffect, POPUP_ERROR_HINTS,
 } = mod;
 
 const LISTING = {
@@ -60,6 +63,8 @@ const LISTING = {
   ],
 };
 
+const BINDING = createHash('sha256').update(['5310158', '22308', 'Qt51514QWindowToolSaveBits', 'Weixin', '729', '467', '771', '771'].join(String.fromCharCode(0))).digest('hex');
+
 // A tiny valid PNG (1x1) is enough for the tool to write and attach.
 const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -71,18 +76,21 @@ function makeEnv(overrides = {}) {
     calls.runner.push(args);
     if (args[0] === 'list') return LISTING;
     if (args[0] === 'capture') return { ok: true, width: 771, height: 771, imageWidth: 771, imageHeight: 771, scale: 1, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
-    if (args[0] === 'click') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: Number(args[4]) };
+    if (args[0] === 'move-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), messages: 1 };
+    if (args[0] === 'click-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: Number(args[4]), button: args[7] || 'left' };
+    if (args[0] === 'scroll-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), deltaLinesX: Number(args[4]), deltaLinesY: Number(args[5]), messages: 2 };
     return { ok: false, error: 'unexpected' };
   });
+  const cuaAccess = {
+    authorizeWindowRead: async (sid, handle, windowId) => (
+      sid === 's1' && handle === 'h' && String(windowId) === '854186'
+        ? { id: 'a'.repeat(64), name: overrides.wechat?'Weixin':'PopupFixture', executablePath: overrides.wechat?'C:\\Weixin\\Weixin.exe':'C:\\Fixture.exe' }
+        : undefined
+    ),
+  };
   const ctx = {
-    get: (name) => (name === 'cuaAccess'
-      ? {
-        authorizeWindowRead: async (sid, handle, windowId) => (
-          sid === 's1' && handle === 'h' && String(windowId) === '854186'
-            ? { id: 'a'.repeat(64), name: 'Weixin', executablePath: 'C:\\Weixin\\Weixin.exe' }
-            : undefined
-        ),
-      }
+    get: (name) => (name === 'yupingSceneMutation' ? overrides.sceneService?.()
+      : name === 'cuaAccess' ? cuaAccess
       : name === 'userQuestions' && overrides.userQuestions ? overrides.userQuestions : undefined),
     tools: { register: (def) => { defs[def.name] = def; return () => {}; } },
   };
@@ -99,7 +107,7 @@ function makeEnv(overrides = {}) {
     customApps: overrides.customApps ?? [],
     customKeywords: overrides.customKeywords ?? [],
     target: { appName: '微信' },
-    step: (s) => calls.steps.push(s),
+    step: (s) => { const row = { at: Date.now(), ...s }; calls.steps.push(row); return row; },
     actionDone: (n) => { calls.actionsDone += n; },
   };
   const audit = { record: (entry) => calls.audits.push(entry) };
@@ -112,13 +120,88 @@ function makeEnv(overrides = {}) {
     images,
     // `useDaemon` exercises the resident-helper path: no injected runner, so the tool must reach
     // `vision.popupCall` exactly as it does in production.
+    pickerProbe: overrides.pickerProbe,
     popupRunner: overrides.useDaemon === true ? undefined : runner,
     popupOneShot: overrides.useDaemon === true ? runner : undefined,
   });
   const dispose = () => { for (const off of disposers) { try { off(); } catch { } } };
   const execution = { agent: { id: 's1' } };
-  return { defs, calls, dataDir, dispose, execution, tool: defs.computer_popup };
+  return { defs, calls, store, dataDir, dispose, execution, tool: defs.computer_popup };
 }
+
+await test('click holds a global scene receipt through uncertain popup dispatch; listing and denied clicks do not reserve', async () => {
+  const seen = [], enter = Promise.withResolvers(), release = Promise.withResolvers();
+  const { createSceneMutationLedger } = await import('../src/scene-fence.js');
+  const ledger = createSceneMutationLedger();
+  const unrelatedApp = 'b'.repeat(64);
+  const proof = ledger.stamp('9999', unrelatedApp);
+  assert.ok(proof);
+  let service = (hwnd, scope) => {
+    assert.equal(hwnd, undefined); assert.deepEqual(scope, { global: true });
+    seen.push('reserve');
+    const finish = ledger.beginExternal(hwnd, scope);
+    return (result) => { seen.push('old-finish'); seen.result = result; finish(result); };
+  };
+  const env = makeEnv({ sceneService: () => service, runner: async (argv) => {
+    if (argv[0] === 'list') return LISTING;
+    assert.equal(argv[0], 'click-bound');
+    seen.push('native');
+    enter.resolve();
+    await release.promise;
+    return { ok: false, code: 'OUTCOME_UNKNOWN' };
+  } });
+  const args = { appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 15, y: 10 };
+  try {
+    await env.tool.execute({ ...args, action: 'list' }, env.execution);
+    env.store.readOnly = true;
+    await env.tool.execute({ ...args, action: 'click' }, env.execution);
+    env.store.readOnly = false;
+    assert.deepEqual(seen, []);
+    const click = env.tool.execute({ ...args, action: 'click' }, env.execution);
+    let timeout;
+    try {
+      await Promise.race([enter.promise, new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('native sink not reached')), 500);
+      })]);
+      assert.deepEqual([...seen], ['reserve', 'native']);
+      assert.equal(ledger.stillObserved(proof), false);
+      assert.equal(ledger.stamp('9999', unrelatedApp), null);
+      service = () => { throw Error('wrong receipt'); };
+    } finally { clearTimeout(timeout); release.resolve(); }
+    assert.match(await click, /结果未知/);
+    assert.deepEqual([...seen], ['reserve', 'native', 'old-finish']);
+    assert.deepEqual(seen.result, { uncertain: true });
+    assert.equal(ledger.needsRecovery('9999', unrelatedApp), true);
+    assert.equal(ledger.stamp('9999', unrelatedApp), null);
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('popup tool separates partial release evidence, confirmed no-send, and unknown replies regardless of cancellation labels', async () => {
+  const args = { action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 5, y: 6 };
+  for (const [reply, outcome, uncertain, hint] of [
+    [{ phase:'terminal', dispatched:false }, 'not-dispatched', false, /确认未派发/],
+    [{ phase:'terminal', completedClicks:1, releasePosted:true }, 'partial', false, /部分执行/],
+    [{ phase:'terminal', completedClicks:1, releasePosted:false }, 'unknown', true, /结果未知.*|抬起/],
+    [{ phase:'terminal' }, 'unknown', false, /结果未知/],
+    [{ phase:'unknown', code:'LINE_TIMEOUT' }, 'unknown', true, /结果未知/],
+    [{ phase:'unknown', code:'LINE_STOPPED' }, 'unknown', true, /结果未知/],
+  ]) {
+    let finish, clicks = 0;
+    const env = makeEnv({ sceneService: () => () => (result) => { finish = result; },
+      runner: async argv => {
+        if (argv[0] === 'list') return LISTING;
+        clicks++;
+        return { ok:false, code:'CANCELLED', ...reply };
+      } });
+    try {
+      assert.match(await env.tool.execute(args, env.execution), hint);
+      assert.equal(clicks, 1); assert.equal(env.calls.actionsDone, 0);
+      assert.equal(env.calls.steps.at(-1).status, outcome);
+      assert.equal(env.calls.audits.at(-1).outcome, outcome);
+      assert.deepEqual(finish, { uncertain });
+    } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+  }
+});
 
 await test('结构：computer_popup 注册、平台禁用开关与危险动作回退提示', async () => {
   const src = readFileSync(join(ROOT, 'src/toolkit/popup-tools.js'), 'utf8');
@@ -126,7 +209,7 @@ await test('结构：computer_popup 注册、平台禁用开关与危险动作�
     "name: 'computer_popup'",
     'DSH_NATIVE_UIA_POPUP',
     'authorizeVisionWindow',
-    'confirmHighRisk',
+    'confirmPointerRisk',
     'prunePopupCaptures',
     'WM_MOUSEMOVE',
   ]) {
@@ -138,16 +221,20 @@ await test('结构：computer_popup 注册、平台禁用开关与危险动作�
   for (const needle of ['EnumWindows', 'IsWindowVisible', 'GetWindowThreadProcessId', 'GetClientRect', 'CopyFromScreen', 'WM_MOUSEMOVE', '0x0200', '0x0201', '0x0202', 'SendMessage', 'GetDpiForWindow']) {
     assert(helperSrc.includes(needle), `popup.cs missing primitive: ${needle}`);
   }
-  assert(!helperSrc.includes('SendInput'), 'helper must not inject raw SendInput keyboard/mouse sequences');
-  assert(helperSrc.includes('SetCursorPos') && helperSrc.includes('mouse_event') && helperSrc.includes('--system'), 'foreground system click path must exist');
+  assert(helperSrc.includes('SetCursorPos') && helperSrc.includes('SendInput') && helperSrc.includes('a[5] == "system"'), 'foreground system click path must exist');
   const toolSrc = readFileSync(join(ROOT, 'src/toolkit/popup-tools.js'), 'utf8');
-  assert(toolSrc.includes("store?.pointerMode === 'foreground'"), 'system click must be gated by pointerMode foreground');
+  assert(toolSrc.includes("pointerMode === 'foreground'"), 'system click must be gated by pointerMode foreground');
   // The --system branch is the only place allowed to move the cursor; message branch must not.
-  const msgBranch = helperSrc.slice(helperSrc.indexOf('static string Click('), helperSrc.indexOf('static int Main('));
+  const msgBranch = helperSrc.slice(helperSrc.indexOf('static string ClickInner('), helperSrc.indexOf('static string Handle('));
   const sysIdx = msgBranch.indexOf('if (system) {');
   const msgIdx = msgBranch.indexOf('IntPtr lp = new IntPtr');
   assert(sysIdx > 0 && msgIdx > sysIdx, 'message branch must stay separate from the system branch');
-  assert(!msgBranch.slice(msgIdx).includes('SetCursorPos') && !msgBranch.slice(msgIdx).includes('mouse_event'), 'message-mode click must never touch the system cursor/buttons');
+  assert(!/SetCursorPos|SendInput|mouse_event/.test(msgBranch.slice(msgIdx)), 'message-mode click must never touch the system cursor/buttons');
+  assert(helperSrc.includes('PopupForeground(h, anchor, pid)') && !helperSrc.includes('SetForegroundWindow') && helperSrc.includes('WindowFromPoint(point)'), 'foreground checks the exact popup and hit point');
+  assert(msgBranch.includes('StillForegroundPoint(h, anchor, pid, x, y, gx, gy, true, binding)')
+    && msgBranch.includes('SendInput(2, new INPUT[] { down, up }'), 'foreground down/up are paired only after recheck');
+  assert(msgBranch.includes('if (!PostMessage(h, WM_LBUTTONDOWN') && msgBranch.includes('if (!PostMessage(h, WM_LBUTTONUP'),
+    'each native background post is checked');
 });
 
 await test('纯函数：choosePanelPopup 拒绝锚点主窗口，未知句柄返回可操作错误', async () => {
@@ -177,12 +264,12 @@ await test('纯函数：popupOcrRows 将 OCR 图像坐标换算到客户区像�
   assert(filtered.rows[0].includes('px=(800,600)'));
 });
 
-await test('纯函数：choosePanelPopup 在悬停提示与主弹窗并存时自动改用最大主弹窗', async () => {
-  // Passing the small owned tooltip 3804040 must redirect to the 771x771 panel 5310158.
+await test('纯函数：choosePanelPopup 在悬停提示与主弹窗并存时始终保持原目标', async () => {
+  // The exact requested target never becomes a larger panel.
   const fromTooltip = choosePanelPopup(LISTING.windows, '3804040', '854186');
   assert.equal(fromTooltip.ok, true);
-  assert.equal(fromTooltip.popup.hwnd, '5310158');
-  assert.equal(fromTooltip.redirected, true);
+  assert.equal(fromTooltip.popup.hwnd, '3804040');
+  assert.equal(fromTooltip.redirected, false);
   const fromPanel = choosePanelPopup(LISTING.windows, '5310158', '854186');
   assert.equal(fromPanel.popup.hwnd, '5310158');
   assert.equal(fromPanel.redirected, false);
@@ -220,7 +307,7 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
     env.dispose();
     const env2 = makeEnv({ runner: captureRunner });
     try {
-      const cap = await env2.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', maxDim: 500 }, env2.execution);
+      const cap = await env2.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', maxDim: 500, includeImage:true }, env2.execution);
       assert(cap.includes('弹窗截图'), `capture output: ${cap}`);
       assert(env2.calls.ocrFile, 'OCR should have been called');
       assert.equal(env2.calls.ocrFile.opts.upscale, 2);
@@ -240,39 +327,39 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
 
       const click = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 170, y: 123 }, env2.execution);
       assert(click.includes('窗口消息') && click.includes('(170,123)'), `click output: ${click}`);
-      const clickCall = env2.calls.runner.find((c) => c[0] === 'click');
-      assert.deepEqual(clickCall, ['click', '5310158', '170', '123', '1'], `background-mode helper click args: ${JSON.stringify(clickCall)}`);
+      const clickCall = env2.calls.runner.find((c) => c[0] === 'click-bound');
+      assert.deepEqual(clickCall, ['click-bound', '5310158', '170', '123', '1', 'message', BINDING], `background-mode helper click args: ${JSON.stringify(clickCall)}`);
       assert(click.includes('仅窗口消息'), 'background click must say it did not move the real cursor');
       // Pointer mode foreground: same call must request the real system mouse branch (matching official CUA).
       const fgEnv = makeEnv({ pointerMode: 'foreground' });
       try {
         const fgOut = await fgEnv.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 170, y: 123 }, fgEnv.execution);
-        const fgCall = fgEnv.calls.runner.find((c) => c[0] === 'click');
-      assert.deepEqual(fgCall, ['click', '5310158', '170', '123', '1', '--system'], `foreground helper click args: ${JSON.stringify(fgCall)}`);
+        const fgCall = fgEnv.calls.runner.find((c) => c[0] === 'click-bound');
+      assert.deepEqual(fgCall, ['click-bound', '5310158', '170', '123', '1', 'system', BINDING], `foreground helper click args: ${JSON.stringify(fgCall)}`);
       assert(fgOut.includes('真实系统鼠标'), fgOut);
       // Background mode must never add --system
-        assert(!clickCall.includes('--system'), 'background click must not request system input');
+        assert(clickCall[5] === 'message', 'background click must not request system input');
       } finally { fgEnv.dispose(); rmSync(fgEnv.dataDir, { recursive: true, force: true }); }
 
-      // Passing the small tooltip HWND must be transparently redirected to the real panel.
+      // Even a small requested popup must be dispatched to exactly that popup.
       const actionsBeforeRedirect = env2.calls.actionsDone;
-      const clicksBeforeRedirect = env2.calls.runner.filter((c) => c[0] === 'click').length;
+      const clicksBeforeRedirect = env2.calls.runner.filter((c) => c[0] === 'click-bound').length;
       const stepsBeforeRedirect = env2.calls.steps.length;
       assert.equal(actionsBeforeRedirect, 1, 'first click counts as one action');
       const tip = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '3804040', x: 86, y: 148 }, env2.execution);
-      assert(tip.includes('已自动改用主弹窗 5310158'), `tooltip click should redirect to panel: ${tip}`);
-      const lastClick = env2.calls.runner.filter((c) => c[0] === 'click').pop();
-      assert.equal(lastClick[1], '5310158', 'redirected click must target the real panel HWND');
+      assert(tip.includes('hwnd=3804040') && !tip.includes('已自动改用'), tip);
+      const lastClick = env2.calls.runner.filter((c) => c[0] === 'click-bound').pop();
+      assert.equal(lastClick[1], '3804040', 'a larger unrelated popup must not be substituted');
       assert.equal(env2.calls.actionsDone, actionsBeforeRedirect + 1, 'redirected click counts as one action');
-      assert.equal(env2.calls.runner.filter((c) => c[0] === 'click').length, clicksBeforeRedirect + 1, 'one helper click per tool click');
+      assert.equal(env2.calls.runner.filter((c) => c[0] === 'click-bound').length, clicksBeforeRedirect + 1, 'one helper click per tool click');
       assert(env2.calls.steps.length > stepsBeforeRedirect, 'click records a store step');
       assert(env2.calls.steps.some((s) => s.kind === 'cua' && s.label.includes('弹窗点击')), 'click records a store step');
       assert.equal(env2.calls.audits.at(-1).decision, 'allowed');
-      assert.equal(env2.calls.audits.at(-1).windowId, '5310158');
+      assert.equal(env2.calls.audits.at(-1).windowId, '3804040');
       const bad = await env2.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: -1, y: 2 }, env2.execution);
       assert(bad.includes('非负整数'), `negative coordinates should be rejected: ${bad}`);
       // No click call was made for the rejected coordinate
-      assert.equal(env2.calls.runner.filter((c) => c[0] === 'click').length, clicksBeforeRedirect + 1);
+      assert.equal(env2.calls.runner.filter((c) => c[0] === 'click-bound').length, clicksBeforeRedirect + 1);
     } finally { env2.dispose(); rmSync(env2.dataDir, { recursive: true, force: true }); }
   } finally {
     try { env.dispose(); } catch { }
@@ -313,11 +400,11 @@ await test('守卫：只读 / Esc 急停 / 自定义敏感应用都会拦截 cli
     assert.equal(killed.calls.audits.at(-1).decision, 'blocked');
   } finally { killed.dispose(); rmSync(killed.dataDir, { recursive: true, force: true }); }
 
-  const sensitive = makeEnv({ customApps: ['Weixin'] });
+  const sensitive = makeEnv({ customApps: ['PopupFixture'] });
   try {
     const out = await sensitive.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 10, y: 10 }, sensitive.execution);
     assert(out.includes('敏感应用') && out.includes('USER_DENIED_HIGH_RISK'), out);
-    assert.equal(sensitive.calls.runner.length, 0, 'sensitive-app click must not reach the helper without confirmation');
+    assert.equal(sensitive.calls.runner.filter(([cmd]) => cmd === 'click-bound').length, 0, 'sensitive-app click must not reach the helper without confirmation');
     assert.equal(sensitive.calls.audits.at(-1).decision, 'blocked');
   } finally { sensitive.dispose(); rmSync(sensitive.dataDir, { recursive: true, force: true }); }
 });
@@ -344,21 +431,60 @@ await test('纯函数：popupPayload 把 argv 请求翻译成常驻行协议，�
   assert.deepEqual(popupPayload(['list', '854186']), { cmd: 'list', hwnd: '854186' });
   assert.deepEqual(popupPayload(['capture', '5310158', '1440']), { cmd: 'cap', hwnd: '5310158', maxDim: 1440 });
   assert.deepEqual(popupPayload(['capture', '5310158']), { cmd: 'cap', hwnd: '5310158', maxDim: 1440 });
-  assert.deepEqual(popupPayload(['click', '5310158', '86', '148', '1']), {
-    cmd: 'click', hwnd: '5310158', x: 86, y: 148, count: 1, system: false,
-  });
-  assert.equal(popupPayload(['click', '5310158', '86', '148', '2', '--system']).system, true);
-  assert.equal(popupPayload(['click', '5310158', '86', '148', '2', '--system']).count, 2);
+  const cli = ['click-bound', '5310158', '86', '148', '1', 'message', BINDING];
+  const payload = popupPayload(cli);
+  assert.deepEqual(payload, { cmd: 'click', hwnd: '5310158', x: 86, y: 148, count: 1, system: false, binding: BINDING });
+  assert.throws(() => popupPayload(cli.slice(0, -1)), /binding/);
+  assert.throws(() => popupPayload(['click', ...cli.slice(1)]), /binding/);
+  const daemon = new PopupDaemon();
+  try {
+    assert.equal(daemon.encode(payload), ['CLICK_BOUND', ...cli.slice(1)].join('|'));
+    assert.equal(daemon.encode({ ...payload, system: true }), ['CLICK_BOUND', ...cli.slice(1, 5), 'system', BINDING].join('|'));
+    assert.throws(() => daemon.encode({ ...payload, binding: '' }), /binding/);
+  } finally { daemon.stop(); }
 });
 
-await test('错误码：每个失败码都有明确下一步，且文案不再是无出路的死胡同', async () => {
+await test('身份绑定覆盖原始 HWND、PID、类、完整标题和客户区四维（含 Unicode/负坐标）', async () => {
+  const original = LISTING.windows[0];
+  assert.equal(popupTargetBinding(original, LISTING.pid), BINDING);
+  const unusual = { ...original, title: '测试|标题\n' + 'a'.repeat(512), client: { ...original.client, x: -85 } };
+  const originalDigest = popupTargetBinding(unusual, LISTING.pid);
+  assert.match(originalDigest, /^[0-9a-f]{64}$/);
+  const compare = (changed, pid = LISTING.pid) => assert.notEqual(popupTargetBinding(changed, pid), originalDigest);
+  compare(unusual, LISTING.pid + 1);
+  for (const key of ['hwnd', 'class', 'title']) compare({ ...unusual, [key]: unusual[key] + '1' });
+  for (const key of ['x', 'y', 'w', 'h']) compare({ ...unusual, client: { ...unusual.client, [key]: unusual.client[key] + 1 } });
+  assert.throws(() => popupTargetBinding({ ...original, title: null }, LISTING.pid), /不完整/);
+  assert.throws(() => popupTargetBinding({ ...original, title: 'a' + String.fromCharCode(0) }, LISTING.pid), /不完整/);
+  assert.throws(() => popupTargetBinding(original, undefined), /不完整/);
+  assert.doesNotThrow(() => popupTargetBinding({ ...original, title: '' }, LISTING.pid));
+});
+
+await test('真实助手的 CLI 与常驻协议在缺失绑定/旧指令时均不派发', async () => {
+  if (process.platform !== 'win32') return;
+  const exe = join(ROOT, 'worker/bin/popup.exe');
+  const options = { encoding: 'utf8', windowsHide: true, timeout: 5000 };
+  // Use only an invalid handle. No enumerating, capturing, activating or sending to any window.
+  for (const args of [['click', '0', '0', '0', '1'], ['click-bound', '0', '0', '0', '1', 'message'],
+        ['click-bound', '0', '0', '0', '1', 'system', 'z'.repeat(64)]]) {
+    assert.equal(JSON.parse(execFileSync(exe, args, options)).code, 'ARGS');
+  }
+  const lines = execFileSync(exe, ['--daemon'], { ...options, input: [
+    'CLICK|0|0|0|1|message', 'CLICK_BOUND|0|0|0|1|system', 'CLICK_BOUND|0|0|0|1|message|' + BINDING, 'QUIT', ''
+  ].join('\n') }).trim().split(/\r?\n/).map((line) => JSON.parse(line));
+  assert.equal(lines[0].ready, true);
+  assert.deepEqual(lines.slice(1).map((line) => line.code), ['ARGS', 'ARGS', 'NO_WINDOW']);
+});
+
+await test('错误码：读操作说明原因；未知写操作只投影宿主下一步，不诱导重开', async () => {
   for (const code of ['NO_WINDOW', 'NOT_VISIBLE', 'OUT_OF_BOUNDS', 'NOT_FOREGROUND', 'CURSOR_BLOCKED', 'TIMEOUT', 'GEOMETRY', 'CAPTURE', 'ARGS', 'EXCEPTION']) {
     assert(typeof POPUP_ERROR_HINTS[code] === 'string' && POPUP_ERROR_HINTS[code].length > 8, `missing hint for ${code}`);
   }
-  const closed = popupFailure('弹窗点击失败（hwnd=1，x=2，y=3）', { ok: false, error: 'popup window is not visible', code: 'NOT_VISIBLE' });
-  assert(closed.includes('NOT_VISIBLE') && closed.includes('重新打开'), closed);
-  const fg = popupFailure('弹窗点击失败', { ok: false, error: 'not foreground', code: 'NOT_FOREGROUND' });
-  assert(fg.includes('activate()'), `foreground failure must name the remedy: ${fg}`);
+  const closed = popupFailure('弹窗点击失败（hwnd=1，x=2，y=3）',
+    { ok: false, error: 'popup window is not visible', code: 'NOT_VISIBLE' }, 'unknown');
+  assert(closed.includes('NOT_VISIBLE') && !closed.includes('重新打开') && closed.includes('Next: wait_for_confirmation'), closed);
+  const fg = popupFailure('弹窗点击失败', { ok: false, error: 'not foreground', code: 'NOT_FOREGROUND' }, 'not-dispatched');
+  assert(fg.includes('Next: stop_this_attempt') && !fg.includes('后台模式'), `refusal must not encourage a route switch: ${fg}`);
   // An unknown code still surfaces the raw reason rather than swallowing it.
   const unknown = popupFailure('弹窗枚举失败', { ok: false, error: 'weird', code: 'ZZZ' });
   assert(unknown.includes('weird') && unknown.includes('ZZZ'), unknown);
@@ -371,7 +497,7 @@ await test('效果信号：点击后弹窗关闭/仍打开/自动置前都会如
   assert(open.includes('仍然打开'), open);
   const activated = clickEffect({ closed: true, activated: true });
   assert(activated.includes('置前') && activated.includes('关闭'), activated);
-  assert(clickEffect({}).includes('getState'), 'no signal must still ask for verification');
+  assert(clickEffect({}).includes('Next: verify_expected_effect'), 'verification next comes from the shared outcome policy');
 });
 
 await test('常驻优先：有 vision.popupCall 时走常驻，不启动一次性助手', async () => {
@@ -383,6 +509,7 @@ await test('常驻优先：有 vision.popupCall 时走常驻，不启动一次�
         seen.push({ payload, hasOneShot: typeof opts?.oneShot === 'function' });
         if (payload.cmd === 'list') return LISTING;
         if (payload.cmd === 'cap') return { ok: true, width: 771, height: 771, imageWidth: 771, imageHeight: 771, origin: { x: 729, y: 467 }, pngBase64: PNG_B64, source: 'printwindow' };
+        opts.beforeSend();
         return { ok: true, hwnd: payload.hwnd, x: payload.x, y: payload.y, count: payload.count, closed: true };
       },
       ocrFile: async () => ({ ok: true, lines: [], ms: 3 }),
@@ -397,7 +524,7 @@ await test('常驻优先：有 vision.popupCall 时走常驻，不启动一次�
     assert(click.includes('弹窗已在点击后关闭'), `click must report the observed effect: ${click}`);
     // Each capture/click re-lists first so the target HWND is revalidated against the live window
     // set (a popup that closed mid-turn must fail instead of clicking a recycled handle).
-    assert.deepEqual(seen.map((s) => s.payload.cmd), ['list', 'list', 'cap', 'list', 'click']);
+    assert.deepEqual(seen.map((s) => s.payload.cmd), ['list', 'list', 'cap', 'list', 'list', 'click']);
     assert.equal(seen.filter((s) => s.payload.cmd === 'click').length, 1, 'exactly one click request');
     assert(seen.every((s) => s.hasOneShot), 'resident calls must carry the one-shot fallback');
     assert.equal(env.calls.runner.length, 0, 'the injected runner must not be used when the daemon answers');
@@ -413,8 +540,8 @@ await test('常驻失败回退：助手启动失败时改用一次性路径，�
         daemonCalls += 1;
         if (payload.cmd === 'list') return LISTING;
         // A resident generation that cannot start must delegate to the one-shot path once.
-        if (payload.cmd === 'click') return opts.oneShot(['click', payload.hwnd, String(payload.x), String(payload.y), '1']);
-        return opts.oneShot(['capture', payload.hwnd, '1440']);
+        opts.beforeSend();
+        return opts.oneShot(payload); // real VisionDaemon forwards the payload, not a CLI argv array.
       },
       ocrFile: async () => ({ ok: true, lines: [], ms: 2 }),
     },
@@ -422,8 +549,58 @@ await test('常驻失败回退：助手启动失败时改用一次性路径，�
   try {
     const click = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 5, y: 6 }, env.execution);
     assert(click.includes('已向弹窗'), click);
-    assert.equal(daemonCalls, 2, 'one resident attempt for list and one for the click');
-    assert.equal(env.calls.runner.filter((c) => c[0] === 'click').length, 1, 'exactly one click helper call');
+    assert.equal(daemonCalls, 3, 'two listings bracket consent and only one click request is made');
+    assert.deepEqual(env.calls.runner.filter((c) => c[0] === 'click-bound'), [['click-bound', '5310158', '5', '6', '1', 'message', BINDING]]);
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('点击等待确认时取消或窗口标题变化，不派发输入', async () => {
+  for (const reason of ['cancel', 'title']) {
+    const answer = Promise.withResolvers();
+    const ready = Promise.withResolvers();
+    const control = new AbortController();
+    let listing = LISTING;
+    let clicks = 0;
+    const env = makeEnv({
+      customApps: ['PopupFixture'],
+      userQuestions: { ask: async () => { ready.resolve(); return answer.promise; } },
+      runner: async (args) => {
+        if (args[0] === 'list') return listing;
+        if (args[0] === 'click-bound') { clicks += 1; return { ok: true }; }
+        return { ok: false };
+      },
+    });
+    try {
+      env.execution.signal = control.signal;
+      const result = env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 5, y: 6 }, env.execution);
+      await ready.promise;
+      if (reason === 'cancel') control.abort();
+      else {
+        listing = structuredClone(LISTING);
+        listing.windows[0].title = 'Unconfirmed changed page';
+      }
+      answer.resolve({ answers: [{ selected: ['允许本次操作'] }] });
+      assert.match(await result, /未执行弹窗点击/);
+      assert.equal(clicks, 0);
+      assert.equal(env.calls.actionsDone, 0);
+      assert.equal(env.calls.audits.at(-1).code, reason === 'cancel' ? 'CANCELLED' : 'TARGET_CHANGED');
+    } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+  }
+});
+
+await test('已派发与未派发结果分开，分发窗口与锚点同失效', async () => {
+  const seen = [];
+  const env = makeEnv({
+    runner: async (args) => args[0] === 'list' ? LISTING : ({ ok: false, phase: 'terminal', dispatched: false, code: 'OUT_OF_BOUNDS', error: 'synthetic failure' }),
+    vision: { invalidateCache: (hwnd) => seen.push(hwnd) },
+  });
+  try {
+    const result = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 5, y: 6 }, env.execution);
+    assert.match(result, /OUT_OF_BOUNDS/);
+    assert.deepEqual(seen, ['854186', '5310158', '854186', '5310158']);
+    assert.equal(env.calls.actionsDone, 0);
+    assert.equal(env.calls.steps.at(-1).status, 'not-dispatched');
+    assert.equal(env.calls.audits.at(-1).outcome, 'not-dispatched');
   } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
 });
 
@@ -447,6 +624,92 @@ await test('保留策略：prunePopupCaptures 仅清理 popup-*.png 并保留最
     assert.deepEqual(left, ['popup-1-4.png', 'popup-1-5.png', 'screen-keep.png', 'window-keep-som.png']);
     assert(shared.prunePopupCaptures(dir) >= 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+await test('泛型扩展：popupPayload/PopupDaemon 支持右键/中键点击与 scroll-bound，实机 helper 校验非法参数且受只读守卫约束', async () => {
+  const rightPayload = popupPayload(['click-bound', '5310158', '86', '148', '1', 'message', BINDING, 'right']);
+  assert.deepEqual(rightPayload, { cmd: 'click', hwnd: '5310158', x: 86, y: 148, count: 1, system: false, binding: BINDING, button: 'right' });
+  const scrollPayload = popupPayload(['scroll-bound', '5310158', '40', '60', '2', '-3', 'message', BINDING]);
+  assert.deepEqual(scrollPayload, { cmd: 'scroll', hwnd: '5310158', x: 40, y: 60, deltaLinesX: 2, deltaLinesY: -3, system: false, binding: BINDING });
+  assert.throws(() => popupPayload(['click-bound', '5310158', '86', '148', '1', 'message', BINDING, 'side']), /binding/);
+  assert.throws(() => popupPayload(['scroll-bound', '5310158', '40', '60', '0', '0', 'message', BINDING]), /binding/);
+  const daemon = new PopupDaemon();
+  try {
+    assert.equal(daemon.encode(rightPayload), `CLICK_BOUND|5310158|86|148|1|message|${BINDING}|right`);
+    assert.equal(daemon.encode(scrollPayload), `SCROLL_BOUND|5310158|40|60|2|-3|message|${BINDING}`);
+  } finally { daemon.stop(); }
+
+  if (process.platform === 'win32') {
+    const exe = join(ROOT, 'worker/bin/popup.exe');
+    const lines = execFileSync(exe, ['--daemon'], {
+      encoding: 'utf8', windowsHide: true, timeout: 5000,
+      input: [
+        `CLICK_BOUND|0|0|0|1|message|${BINDING}|bogus`,
+        `SCROLL_BOUND|0|0|0|0|0|message|${BINDING}`,
+        `SCROLL_BOUND|0|0|0|0|-2|message|${BINDING}`,
+        'QUIT', '',
+      ].join('\n'),
+    }).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.deepEqual(lines.slice(1).map((l) => l.code), ['ARGS', 'ARGS', 'NO_WINDOW']);
+  }
+
+  const env = makeEnv();
+  try {
+    const rightOut = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 20, y: 30, button: 'right' }, env.execution);
+    assert(rightOut.includes('右键单击'), rightOut);
+    assert.deepEqual(env.calls.runner.filter((c) => c[0] === 'click-bound').at(-1), ['click-bound', '5310158', '20', '30', '1', 'message', BINDING, 'right']);
+    const scrollOut = await env.tool.execute({ action: 'scroll', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 25, y: 35, deltaLinesY: -4 }, env.execution);
+    assert(scrollOut.includes('deltaY=-4'), scrollOut);
+    assert.deepEqual(env.calls.runner.filter((c) => c[0] === 'scroll-bound').at(-1), ['scroll-bound', '5310158', '25', '35', '0', '-4', 'message', BINDING]);
+    const badDelta = await env.tool.execute({ action: 'scroll', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 25, y: 35 }, env.execution);
+    assert(badDelta.includes('非零'), badDelta);
+    env.store.readOnly = true;
+    const ro = await env.tool.execute({ action: 'scroll', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 25, y: 35, deltaLinesY: -2 }, env.execution);
+    assert(ro.includes('只读观察模式'), ro);
+    assert.equal(env.calls.audits.at(-1).code, 'READ_ONLY_MODE');
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('泛型扩展：move-bound、waitClose:false 与 scroll-bound 协议编码、实机参数校验及守卫约束', async () => {
+  const movePayload = popupPayload(['move-bound', '5310158', '86', '148', 'message', BINDING]);
+  assert.deepEqual(movePayload, { cmd: 'move', hwnd: '5310158', x: 86, y: 148, system: false, binding: BINDING });
+  const fastClickPayload = popupPayload(['click-bound', '5310158', '86', '148', '1', 'message', BINDING, 'left', '0']);
+  assert.deepEqual(fastClickPayload, { cmd: 'click', hwnd: '5310158', x: 86, y: 148, count: 1, system: false, binding: BINDING, waitClose: false });
+  assert.throws(() => popupPayload(['move-bound', '5310158', '86', '148', 'bogus', BINDING]), /binding/);
+  assert.throws(() => popupPayload(['click-bound', '5310158', '86', '148', '1', 'message', BINDING, 'left', '2']), /binding/);
+  const daemon = new PopupDaemon();
+  try {
+    assert.equal(daemon.encode(movePayload), `MOVE_BOUND|5310158|86|148|message|${BINDING}`);
+    assert.equal(daemon.encode(fastClickPayload), `CLICK_BOUND|5310158|86|148|1|message|${BINDING}|left|0`);
+  } finally { daemon.stop(); }
+
+  if (process.platform === 'win32') {
+    const exe = join(ROOT, 'worker/bin/popup.exe');
+    const lines = execFileSync(exe, ['--daemon'], {
+      encoding: 'utf8', windowsHide: true, timeout: 5000,
+      input: [
+        `MOVE_BOUND|0|0|0|bogus|${BINDING}`,
+        `MOVE_BOUND|0|0|0|message|${BINDING}`,
+        `CLICK_BOUND|0|0|0|1|message|${BINDING}|left|2`,
+        `CLICK_BOUND|0|0|0|1|message|${BINDING}|left|0`,
+        'QUIT', '',
+      ].join('\n'),
+    }).trim().split(/\r?\n/).map((l) => JSON.parse(l));
+    assert.deepEqual(lines.slice(1).map((l) => l.code), ['ARGS', 'NO_WINDOW', 'ARGS', 'NO_WINDOW']);
+  }
+
+  const env = makeEnv();
+  try {
+    const moveOut = await env.tool.execute({ action: 'move', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 18, y: 28 }, env.execution);
+    assert(moveOut.includes('悬停移动'), moveOut);
+    assert.deepEqual(env.calls.runner.filter((c) => c[0] === 'move-bound').at(-1), ['move-bound', '5310158', '18', '28', 'message', BINDING]);
+    const fastOut = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 20, y: 30, button: 'right', waitClose: false }, env.execution);
+    assert(fastOut.includes('右键单击'), fastOut);
+    assert.deepEqual(env.calls.runner.filter((c) => c[0] === 'click-bound').at(-1), ['click-bound', '5310158', '20', '30', '1', 'message', BINDING, 'right', '0']);
+    env.store.readOnly = true;
+    const roMove = await env.tool.execute({ action: 'move', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 18, y: 28 }, env.execution);
+    assert(roMove.includes('只读观察模式'), roMove);
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
 });
 
 hook.deregister();

@@ -6,6 +6,12 @@ function trim(list, max) {
   while (list.length > max) list.shift();
 }
 
+export function savedParallelPreference(saved) {
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return false;
+  return Object.hasOwn(saved, 'parallelWindows')
+    ? saved.parallelWindows === true : saved.multiPointer === true && saved.scenarioBatches === true;
+}
+
 export class Store {
   steps = [];
   log = [];
@@ -32,6 +38,13 @@ export class Store {
   livePreview = process.env.DSH_INDICATOR_LIVE_PREVIEW !== '0';
   // Official Direct3D12 per-window highlight & pointer click ripple animations (`dsh-cua-animations`).
   winAnimOn = process.env.DSH_INDICATOR_WIN_ANIM !== '0';
+  // Prompt-level "scenario-driven batches" rule (gain prompt item 6): on by default, persisted in
+  // settings.json. Only changes what the model is told; never whitelists irreversible actions.
+  scenarioBatches = true;
+  // Multi-pointer layer (`computer_mouse`): strictly opt-in, persisted in settings.json. Off keeps
+  // the legacy 8-tool surface and never starts pointerhost.
+  multiPointer = false;
+  parallelWindows = false;
   running = false;
   busy = false;
   counters = { stepsRun: 0, actions: 0, stepMsTotal: 0, stepSamples: 0 };
@@ -50,7 +63,7 @@ export class Store {
   }
 
   step(step) {
-    this.steps.push({ id: `s${this.steps.length + 1}`, at: Date.now(), ...step });
+    this.steps.push({ id: `s${this.counters.stepsRun + 1}`, at: Date.now(), ...step });
     trim(this.steps, LIMITS.steps);
     this.counters.stepsRun += 1;
     if (typeof step.ms === 'number') {
@@ -127,6 +140,33 @@ export class Store {
     return true;
   }
 
+  setScenarioBatches(value) {
+    if (typeof value !== 'boolean') return false;
+    this.scenarioBatches = value;
+    return true;
+  }
+
+  #multiPointerListeners = new Set();
+  onMultiPointerChange(listener) {
+    this.#multiPointerListeners.add(listener);
+    return () => this.#multiPointerListeners.delete(listener);
+  }
+  setMultiPointer(value) {
+    if (typeof value !== 'boolean') return false;
+    if (value === this.multiPointer) return true;
+    this.multiPointer = value;
+    for (const listener of this.#multiPointerListeners) {
+      try { listener(value); } catch { /* The safety switch remains effective if an observer fails. */ }
+    }
+    return true;
+  }
+
+  setParallelWindows(value) {
+    if (typeof value !== 'boolean') return false;
+    this.parallelWindows = value;
+    return true;
+  }
+
   setReadOnly(value) {
     if (typeof value !== 'boolean') return false;
     this.readOnly = value;
@@ -166,6 +206,9 @@ export class Store {
       captureExclude: this.captureExclude === true,
       livePreview: this.livePreview === true,
       winAnim: this.winAnimOn === true,
+      scenarioBatches: this.scenarioBatches === true,
+      multiPointer: this.multiPointer === true,
+      parallelWindows: this.parallelWindows === true,
       target: this.#targetView(),
     };
   }

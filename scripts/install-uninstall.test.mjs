@@ -5,16 +5,8 @@
  * Two independent layers are checked, both offline and without touching the
  * real DSH profile:
  *
- *   1. cordis.patch.yml composition, modelled with the same semantics DSH uses
- *      (bundle patches apply in profile order; later `disabled: true` overrides
- *      an earlier row; uninstalling simply removes this bundle's patch layer):
- *        - installed: shared modules have exactly one enabled row, owned by
- *          御屏's `native-uia-*` ids, while the host rows are disabled;
- *        - uninstalled: all `native-uia-*` rows disappear, host rows recover,
- *          and no remaining row matches a御屏 contribution by `id + name`.
- *      DSH's plugin manager refuses removal with `bundle-in-use` exactly when
- *      a still-active entry has the same id *and* name as one of the bundle's
- *      inserted rows. The distinct ids above are what prevents that.
+ *   1. Check contribution IDs and the absence of overrides to the host's rows.
+ *      The real RC.4 Include composition is checked in host-config-rc4.test.mjs.
  *
  *   2. scripts/install.mjs profile round-trip on a throw-away manifest:
  *      status -> install -> install(no-op) -> status -> remove -> status ->
@@ -34,132 +26,19 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const PKG = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
 const PATCH = readFileSync(join(ROOT, 'cordis.patch.yml'), 'utf8');
-const unquote = (s) => s.trim().replace(/^['"]|['"]$/g, '');
-
-// ---------------------------------------------------------------------------
-// 1. Parse cordis.patch.yml (only the small, fixed subset used by this repo).
-// ---------------------------------------------------------------------------
-const overrides = [];
-const inserts = [];
-let inInsert = false;
-let cur = null;
-for (const raw of PATCH.split(/\r?\n/)) {
-  if (/^- insert:\s*$/.test(raw)) { inInsert = true; cur = null; continue; }
-  if (!inInsert) {
-    const m = /^- id:\s*(\S+)\s*$/.exec(raw);
-    if (m) { cur = { id: unquote(m[1]) }; overrides.push(cur); continue; }
-    if (cur) {
-      const nm = /^  name:\s*(.+?)\s*$/.exec(raw);
-      const dm = /^  disabled:\s*(true|false)\s*$/.exec(raw);
-      if (nm) cur.name = unquote(nm[1]);
-      if (dm) cur.disabled = dm[1] === 'true';
-    }
-    continue;
-  }
-  const im = /^    - id:\s*(\S+)\s*$/.exec(raw);
-  if (im) { cur = { id: unquote(im[1]) }; inserts.push(cur); continue; }
-  if (cur) {
-    const nm = /^      name:\s*(.+?)\s*$/.exec(raw);
-    const inj = /^      inject:\s*(.+?)\s*$/.exec(raw);
-    if (nm) cur.name = unquote(nm[1]);
-    if (inj) cur.inject = inj[1].trim();
-  }
-}
-
-const hostShared = [
-  ['frame-forwarding', '@deepseek-ai/dsh-frame-forwarding'],
-  ['app-cast', '@deepseek-ai/dsh-app-cast'],
-  ['cua-animations', '@deepseek-ai/dsh-cua-animations'],
-];
-const hostIds = new Set([...hostShared.map(([id]) => id), 'ui-cua']);
-const contributionIds = inserts.map((row) => row.id);
-const contributionNames = inserts.map((row) => row.name);
-
-assert.equal(inserts.length, 4, 'expected 4 inserted rows (native-uia + 3 shared modules)');
-assert.equal(new Set(contributionIds).size, contributionIds.length, 'inserted row ids must be unique');
-assert.ok(contributionIds.every((id) => id === 'native-uia' || id.startsWith('native-uia-')),
-  `every inserted row id must be owned by御屏 (native-uia*): ${contributionIds.join(', ')}`);
-assert.ok(inserts.every((row) => !hostIds.has(row.id)),
-  'an inserted row must never reuse a host row id (would make DSH uninstall see bundle-in-use)');
-assert.ok(inserts.some((row) => row.id === 'native-uia' && row.name === 'dsh-native-uia'),
-  'native-uia row must still point at dsh-native-uia');
-for (const [hostId, moduleName] of hostShared) {
-  const row = inserts.find((r) => r.id === `native-uia-${hostId}`);
-  assert(row, `missing owned row native-uia-${hostId}`);
-  assert.equal(row.name, moduleName, `native-uia-${hostId} must mount ${moduleName}`);
-  const ov = overrides.find((o) => o.id === hostId);
-  assert(ov, `missing disabled override for host row ${hostId}`);
-  assert.equal(ov.disabled, true, `host row ${hostId} must be disabled while御屏 is installed`);
-  assert.equal(ov.name, moduleName, `override for ${hostId} must keep the host module name`);
-}
-assert(!overrides.some((o) => o.id === 'ui-cua'), 'ui-cua belongs to the host and must not be overridden');
-assert(!inserts.some((r) => r.name === '@deepseek-ai/dsh-cua' || r.id === 'ui-cua'),
-  'ui-cua must never be inserted again (official CUA is mutually exclusive)');
-assert.equal(inserts.filter((r) => r.name === '@deepseek-ai/dsh-frame-forwarding').length, 1);
-assert.equal(inserts.filter((r) => r.name === '@deepseek-ai/dsh-app-cast').length, 1);
-assert.equal(inserts.filter((r) => r.name === '@deepseek-ai/dsh-cua-animations').length, 1);
-
-// Minimal model of DSH's patch application for the rows that matter.
-function compose(baseRows, patchRows) {
-  const rows = baseRows.map((row) => ({ ...row }));
-  for (const p of patchRows) {
-    if (p.insert) { rows.push(...p.insert.map((row) => ({ ...row }))); continue; }
-    const target = rows.find((row) => row.id === p.id);
-    if (!target) continue;
-    if (p.name && p.name !== target.name) continue;
-    if (p.disabled !== undefined) target.disabled = p.disabled;
-  }
-  return rows;
-}
-function flatten(rows) {
-  return rows.flatMap((row) => [row, ...(Array.isArray(row.config) ? flatten(row.config) : [])]);
-}
-
-const hostBase = flatten([
-  { id: 'ui-cua', name: '@deepseek-ai/dsh-cua' },
-  {
-    id: 'cua-runtime', name: '@deepseek-ai/dsh-cua/runtime-group', group: true,
-    config: hostShared.map(([id, name]) => ({ id, name })),
-  },
-]);
-const ourPatch = [
-  ...overrides.map((row) => ({ ...row })),
-  { insert: inserts.map((row) => ({ ...row })) },
-];
-
-// installed composition
-const installed = compose(hostBase, ourPatch);
-for (const [hostId] of hostShared) {
-  const hostRow = installed.find((row) => row.id === hostId);
-  assert.equal(hostRow.disabled, true, `host row ${hostId} must be disabled while installed`);
-  const active = installed.filter((row) => row.name === hostRow.name && !row.disabled);
-  assert.equal(active.length, 1, `installed: exactly one active ${hostRow.name} instance`);
-  assert.equal(active[0].id, `native-uia-${hostId}`, 'the active instance must be御屏\'s own row');
-}
-assert.equal(installed.filter((row) => row.name === '@deepseek-ai/dsh-cua' && !row.disabled).length, 1,
-  'ui-cua is provided by the host exactly once');
-assert.equal(new Set(installed.map((row) => row.id)).size, installed.length, 'installed row ids are unique');
-
-// simulate uninstall: the bundle layer is gone (DSH removes the name from dsh.profile.bundles)
-const afterRemove = compose(hostBase, []);
-for (const [hostId] of hostShared) {
-  const row = afterRemove.find((r) => r.id === hostId);
-  assert.ok(row, `host row ${hostId} must still be declared by the host after uninstall`);
-  assert.ok(!row.disabled, `host row ${hostId} must be active again after御屏 uninstall`);
-}
-assert.equal(afterRemove.filter((r) => r.id.startsWith('native-uia')).length, 0,
-  'no御屏 row may remain in the composition after uninstall');
-// This is the exact condition DSH plugin-manager removeBundle() uses: after disabling and
-// reloading, an active entry matching one of the bundle's inserted rows by *both* id and name
-// throws bundle-in-use.
-const us = new Map(inserts.map((row) => [row.id, row.name]));
-const collisions = afterRemove.filter((row) => !row.disabled && us.get(row.id) === row.name);
-assert.equal(collisions.length, 0,
-  `uninstall would throw bundle-in-use for: ${collisions.map((row) => `${row.id}=${row.name}`).join(', ')}`);
-for (const row of inserts) {
-  assert(!hostIds.has(row.id), `inserted row id ${row.id} must not equal a host row id`);
-}
-console.log('✅ 1. cordis.patch.yml：安装时共享模块只有一个御屏自有实例、宿主行被禁用；卸载后御屏行全部消失、宿主行恢复、无 id+name 冲突（不会 bundle-in-use）');
+// Portable structural gate. Whether a declared row starts is determined by
+// Cordis dependency injection and verified separately against installed RC.4.
+const rows = PATCH.split(/\r?\n/u).filter((line) => line.trim() && !line.trimStart().startsWith('#')).join('\n');
+assert.match(rows, /^- insert:\s*$/m);
+assert(!/^- id:/m.test(rows), 'bundle must not permanently override official host rows');
+const parts = rows.split(/\n {4}- id: /).slice(1);
+const entries = new Map(parts.map((part) => [part.split('\n', 1)[0].trim(), part]));
+assert.equal(entries.size, parts.length, 'contribution IDs must be unique');
+assert.deepEqual([...entries.keys()], ['native-uia']);
+assert.match(entries.get('native-uia'), /name: 'dsh-native-uia'/);
+assert.match(entries.get('native-uia'), /inject: \[cuaInputPreference\]/);
+assert(!rows.includes("'@deepseek-ai/dsh-cua'"));
+console.log('✅ 1. 仅御屏主行为启用必需项；官方配置不受覆盖，投屏附属服务由内核按需挂载。');
 
 // ---------------------------------------------------------------------------
 // 2. scripts/install.mjs round-trip on a throw-away profile.

@@ -4,6 +4,8 @@
  * Every entry point is fire-and-forget: an unavailable overlay must never break desktop automation.
  */
 
+export const DEFAULT_SETTLE_MS = 5000;
+
 const PALETTE = {
   ringFrom: '#2A2E34',
   ringTo: '#000000',
@@ -22,8 +24,9 @@ export function composeSubtext(store) {
 }
 
 export class ActivityWindow {
-  constructor({ indicator, resolveBounds, resolveTargetHwnd, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveRing, resolvePill, resolveMist, resolveCaptureExclude, logger, onState, canEnd, leaseMs = 300000, beatMs = 30000 }) {
+  constructor({ indicator, resolveBounds, resolveTargetHwnd, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveRing, resolvePill, resolveMist, resolveCaptureExclude, logger, onState, canEnd, metrics = null, leaseMs = 300000, beatMs = 30000 }) {
     this.indicator = indicator;
+    this.metrics = metrics;
     this.resolveBounds = resolveBounds;
     this.resolveTargetHwnd = resolveTargetHwnd;
     this.resolveLabel = resolveLabel;
@@ -58,11 +61,11 @@ export class ActivityWindow {
 
   claim(opts) {
     this.#clearPreview();
-    this.#clearGrace();
     const mode = opts?.visible ? 'foreground' : (this.resolveMode?.() ?? 'background');
     if (this.active) {
-      this.#renewLease();
-      if (this.phase !== 'acting') {
+      const resumed = this.#resumeHold();
+      if (!resumed) this.#renewLease();
+      if (resumed || this.phase !== 'acting') {
         this.phase = 'acting';
         void this.#send('phase', { phase: 'acting', subtext: this.resolveLabel?.() ?? '', mode });
         return;
@@ -100,7 +103,8 @@ export class ActivityWindow {
       this.claim();
       return;
     }
-    this.#renewLease();
+    // Keep the observation's target-aware beat even when it resumes a hold.
+    if (!this.#resumeHold()) this.#renewLease();
     const th = Number(this.resolveTargetHwnd?.() ?? 0);
     void this.#send('beat', {
       ...(Number.isFinite(th) && th > 0 ? { targetHwnd: th } : {}),
@@ -109,7 +113,7 @@ export class ActivityWindow {
     });
   }
 
-  async end({ reason = 'done' } = {}) {
+  async end({ reason = 'done', emergency = false } = {}) {
     if (!this.active) return;
     this.#clearPreview();
     this.active = false;
@@ -118,7 +122,7 @@ export class ActivityWindow {
     this.#stopHeartbeat();
     this.phase = 'stopped';
     this.onState(false);
-    await this.#send('phase', { phase: 'stopped' });
+    await this.#send('phase', { phase: 'stopped', emergency });
     this.logger(`指示器已收尾（${reason}）`);
   }
 
@@ -129,7 +133,7 @@ export class ActivityWindow {
    * for a few milliseconds.
    * @param opts - Reason for the log and the hold duration before the overlay stops.
    */
-  async settle({ reason = 'done', holdMs = 15000 } = {}) {
+  async settle({ reason = 'done', holdMs = DEFAULT_SETTLE_MS } = {}) {
     if (!this.active) return;
     this.#clearPreview();
     this.#clearLease();
@@ -145,14 +149,19 @@ export class ActivityWindow {
     this.graceTimer = timer;
   }
 
-  /** Cancel a pending turn-end hold when another session starts using the desktop. */
-  async resume() {
+  // A hold only exists locally. Cancel it before any asynchronous indicator work.
+  #resumeHold() {
     if (!this.active || this.graceTimer === null) return false;
     this.#clearGrace();
     this.#clearPreview();
     this.phase = 'acting';
     this.#renewLease();
     this.#startHeartbeat();
+    return true;
+  }
+
+  async resume() {
+    if (!this.#resumeHold()) return false;
     await this.#send('phase', {
       phase: 'acting',
       subtext: this.resolveLabel?.() ?? '',
@@ -262,11 +271,15 @@ export class ActivityWindow {
         captureExclude: this.resolveCaptureExclude?.() === true,
       }
       : args;
+    const started = this.metrics?.now();
     try {
       const result = await this.indicator.call(cmd, payload, { timeoutMs: 4000 });
+      this.metrics?.elapsed(`overlay.${cmd}.rtt`, started);
+      this.metrics?.add(`overlay.${cmd}.worker`, result?.ms);
       this.failures = 0;
       return withResult ? (result ?? true) : true;
     } catch (error) {
+      this.metrics?.elapsed(`overlay.${cmd}.rtt`, started, true);
       this.failures += 1;
       if (this.failures <= 3 || !swallow) this.logger(`指示器 ${cmd} 失败：${error?.message ?? error}`, 'warn');
       return false;

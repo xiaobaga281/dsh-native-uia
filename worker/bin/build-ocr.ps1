@@ -34,6 +34,7 @@ if (($wmRefs | Where-Object { -not (Test-Path $_) }).Count -eq 0) {
 
 $refs = $metaRefs + @(
   "-reference:$FW\System.Runtime.WindowsRuntime.dll",
+  "-reference:$FW\System.Core.dll",
   "-reference:$FW\System.Drawing.dll",
   "-reference:$FW\System.Runtime.dll",
   "-reference:$FW\System.ObjectModel.dll",

@@ -131,6 +131,7 @@ export class LineDaemon {
     this.idleTimeoutMs = resolveVisionIdleMs(idleTimeoutMs);
     this.idleTimer = null;
     this.readyPromise = null;
+    this.readyInfo = null;
     this.startupReject = null;
     this.handshake = null;
     this.queue = [];
@@ -196,10 +197,12 @@ export class LineDaemon {
       handshake.rejectReady(error);
     };
     try {
-      this.transport.start(launchExe, this.args, {
+      const child = this.transport.start(launchExe, this.args, {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
+      // stdin can emit an error after invoking the write callback. Bind it to the exact child.
+      child?.stdin?.on?.('error', (error) => this.#retireWriteGeneration(child, error));
     } catch (error) {
       this.handshake = null;
       this.readyPromise = null;
@@ -227,6 +230,7 @@ export class LineDaemon {
       this.stats.readyFailures = 0;
       clearTimeout(handshake.timer);
       this.startupReject = null;
+      this.readyInfo = parsed && typeof parsed === 'object' ? parsed : null;
       handshake.resolveReady(parsed);
       // A prewarmed generation that never receives a request would otherwise stay resident
       // forever: the idle timer is armed by the ready line as well as by a reply. A queued call
@@ -234,8 +238,9 @@ export class LineDaemon {
       this.#armIdle();
       return;
     }
-    const active = this.queue.shift();
-    if (active !== undefined) {
+    const active = this.queue[0];
+    if (active !== undefined && active.maybeSent) {
+      this.queue.shift();
       clearTimeout(active.timer);
       this.busy = false;
       active.resolve(parsed);
@@ -247,6 +252,7 @@ export class LineDaemon {
   /** A dead generation rejects the startup handshake and the whole queue. */
   #onExit(kind, info) {
     this.#disarmIdle();
+    this.readyInfo = null;
     this.#failAll(kind === 'error'
       ? info.error
       : new Error(`${this.label} daemon exited (${info.code ?? 'signal'})`));
@@ -258,13 +264,30 @@ export class LineDaemon {
     this.#rejectQueue(error);
   }
 
+  #sendError(cause, entry) {
+    const error = new Error(cause?.message ?? String(cause), { cause });
+    return Object.assign(error, cause, {
+      phase: entry?.maybeSent ? 'unknown' : 'not-dispatched',
+      notSent: !entry?.maybeSent,
+    });
+  }
+
   #rejectQueue(error) {
     while (this.queue.length > 0) {
       const item = this.queue.shift();
       clearTimeout(item.timer);
-      item.reject(error);
+      item.reject(this.#sendError(error, item));
     }
     this.busy = false;
+  }
+
+  #retireWriteGeneration(child, cause) {
+    if (!child || this.transport.proc !== child) return;
+    const error = new Error(cause?.message ?? 'native helper stdin failed', { cause });
+    error.code = 'LINE_WRITE_FAILED';
+    // Untagged responses cannot be correlated after a possible-write failure. Retire before
+    // rejecting the queue and skip the subclass QUIT write on the ambiguous transport.
+    LineDaemon.prototype.stop.call(this, error);
   }
 
   #pump() {
@@ -276,25 +299,55 @@ export class LineDaemon {
       return;
     }
     this.#disarmIdle();
-    const next = this.queue[0];
+    const next = this.queue[0], child = this.transport.proc;
     this.busy = true;
+    let encoded;
     try {
-      this.transport.writeLine(this.encode(next.payload));
-    } catch (err) {
+      next.beforeSend?.();
+      encoded = this.encode(next.payload);
+    } catch (error) {
+      if (this.transport.proc !== child || this.queue[0] !== next) return;
       this.queue.shift();
       clearTimeout(next.timer);
       this.busy = false;
-      next.reject(err);
+      next.reject(this.#sendError(error, next));
       this.#pump();
+      return;
+    }
+    if (this.transport.proc !== child || this.queue[0] !== next) return;
+    next.maybeSent = true;
+    try {
+      if (!this.transport.writeLine(encoded, (error) => this.#retireWriteGeneration(child, error))) {
+        next.maybeSent = false; // LineProcess guarantees it did not have a writable pipe.
+        this.#retireWriteGeneration(child, new Error('native helper stdin closed'));
+      }
+    } catch (error) {
+      this.#retireWriteGeneration(child, error);
     }
   }
 
-  async call(payload, timeoutMs = 10000) {
+  async call(payload, timeoutMs = 10000, { beforeSend, existingOnly = false } = {}) {
     this.#disarmIdle();
-    await this.#ensureStarted();
+    let child, readyInfo;
+    try {
+      const ready = existingOnly ? this.readyPromise : this.#ensureStarted();
+      if (existingOnly && (!ready || !this.running)) throw Object.assign(new Error('no active helper generation'), { code: 'LINE_RETIRED' });
+      child = this.transport.proc;
+      readyInfo = await ready;
+    } catch (cause) {
+      throw Object.assign(new Error(cause?.message ?? this.label + ' failed to start', { cause }), {
+        code: cause?.code, notSent: true, phase: existingOnly ? "not-dispatched" : "startup", startupFailure: !existingOnly,
+      });
+    }
+    if (!child || this.transport.proc !== child) {
+      throw Object.assign(new Error(`${this.label} generation retired before send`), {
+        code: 'LINE_RETIRED', phase: 'not-dispatched', notSent: true,
+      });
+    }
     if (!this.transport.running || !this.transport.stdinWritable) {
       const error = new Error(`${this.label} daemon stopped`);
       error.code = 'LINE_STOPPED';
+      error.notSent = true;
       // Retire the wedged generation before throwing, exactly like #pump() does: without this a
       // dead stdin with a still-alive child would keep `running === true` forever and every later
       // call would fail here without ever reaching the restart path.
@@ -302,14 +355,15 @@ export class LineDaemon {
       throw error;
     }
     return new Promise((resolve, reject) => {
-      const entry = { payload, resolve, reject, timer: null };
+      const entry = { payload, resolve, reject, timer: null, maybeSent: false,
+        beforeSend: beforeSend ? () => beforeSend(readyInfo) : undefined };
       entry.timer = setTimeout(() => {
         const idx = this.queue.indexOf(entry);
         if (idx >= 0) this.queue.splice(idx, 1);
         const error = new Error(`${this.label} timeout after ${timeoutMs}ms`);
         error.code = 'LINE_TIMEOUT';
-        this.stop(error);
-        reject(error);
+        if (entry.maybeSent) LineDaemon.prototype.stop.call(this, error);
+        reject(this.#sendError(error, entry));
       }, timeoutMs);
       entry.timer.unref?.();
       this.queue.push(entry);
@@ -329,6 +383,7 @@ export class LineDaemon {
     // Retiring the generation first makes any late stdout/exit of that child inert.
     this.transport.stop();
     this.readyPromise = null;
+    this.readyInfo = null;
     const rejectStartup = this.startupReject;
     this.startupReject = null;
     this.handshake = null;
@@ -381,7 +436,9 @@ export class ScreenDaemon extends LineDaemon {
  * Protocol (one line per request, one JSON line per answer):
  *   LIST|<anchorHwnd>
  *   CAP|<hwnd>|<maxDim>
- *   CLICK|<hwnd>|<x>|<y>|<count>|<message|system>
+ *   MOVE_BOUND|<hwnd>|<x>|<y>|<message|system>|<snapshot-sha256>
+ *   CLICK_BOUND|<hwnd>|<x>|<y>|<count>|<message|system>|<snapshot-sha256>[|<button>[|<0|1>]]
+ *   SCROLL_BOUND|<hwnd>|<x>|<y>|<dx>|<dy>|<message|system>|<snapshot-sha256>
  */
 export class PopupDaemon extends LineDaemon {
   constructor({ spawnImpl, idleTimeoutMs, exePath = POPUP_EXE } = {}) {
@@ -391,8 +448,26 @@ export class PopupDaemon extends LineDaemon {
       'popup',
       (p) => {
         const cmd = String(p?.cmd ?? '').toUpperCase();
+        if (cmd === 'MOVE') {
+          if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
+          return ['MOVE_BOUND', p.hwnd, p.x, p.y, p.system ? 'system' : 'message', p.binding].join('|');
+        }
         if (cmd === 'CLICK') {
-          return `CLICK|${p.hwnd}|${p.x}|${p.y}|${p.count ?? 1}|${p.system ? 'system' : 'message'}`;
+          // New opcode prevents a stale resident helper from executing an unbound click.
+          if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
+          if (p.anchor !== undefined && !/^[1-9]\d*$/.test(p.anchor)) throw new Error('Invalid popup anchor');
+          const btn = p.button === undefined || p.button === 'left' ? null : String(p.button);
+          if (btn && btn !== 'right' && btn !== 'middle') throw new Error('Invalid popup button');
+          if (p.anchor !== undefined && btn) throw new Error('Scoped popup click only supports left button');
+          const fields = [p.hwnd, p.x, p.y, p.count ?? 1, p.system ? 'system' : 'message', p.binding];
+          if (p.anchor !== undefined) fields.push(p.anchor);
+          else if (p.waitClose === false) { fields.push(btn ?? 'left', '0'); }
+          else if (btn) fields.push(btn);
+          return (p.anchor === undefined ? 'CLICK_BOUND' : 'CLICK_SCOPED') + '|' + fields.join('|');
+        }
+        if (cmd === 'SCROLL') {
+          if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
+          return ['SCROLL_BOUND', p.hwnd, p.x, p.y, p.deltaLinesX ?? 0, p.deltaLinesY ?? 0, p.system ? 'system' : 'message', p.binding].join('|');
         }
         if (cmd === 'CAP') return `CAP|${p.hwnd}|${p.maxDim ?? 1440}`;
         return `LIST|${p?.hwnd ?? ''}`;

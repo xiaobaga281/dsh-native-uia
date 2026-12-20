@@ -13,11 +13,6 @@ window.__ModuleLoader__.load({
     const ROW_KEY = 'dsh-native-uia#native-uia';
     /** The page header carries this title; the settings region names itself from the same word. */
     const PANEL_TITLE = '御屏';
-    const SERVICE = 'http://127.0.0.1:3099';
-    /** Writes must carry this; the server refuses anything else. It is a CSRF marker, not a secret. */
-    const API_HEADER = 'x-dsh-cua';
-    const API_TOKEN_HEADER = 'x-dsh-cua-token';
-    let apiToken = '';
     const POLL_MS = 1500;
 
     // Exact DSH whale vector path from worker/assets/dsh-whale.path (zero approximation).
@@ -295,10 +290,7 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-stage{position:relative;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;height:106px;padding-top:20px;border-radius:11px;border:1px solid var(--dsw-alias-border-l2);overflow:hidden;transition:background 220ms ease}'
       + '.dsh-uia-stage[data-surface=dark]{background:radial-gradient(90% 130% at 50% 0%,rgba(28,36,50,.72),rgba(11,13,18,.96) 72%)}'
       + '.dsh-uia-stage[data-surface=paper]{background:radial-gradient(90% 130% at 50% 0%,rgba(246,248,252,.98),rgba(229,235,244,.96) 74%)}'
-      + '.dsh-uia-stage-ring{position:absolute;inset:0;border-radius:11px;pointer-events:none;opacity:0;transition:opacity 420ms cubic-bezier(.22,1,.36,1) 0ms,box-shadow 220ms ease}'
-      + '.dsh-uia-stage-ring[data-on=true]{opacity:1}'
-      + '.dsh-uia-stage-ring-act[data-on=true]{transition:opacity 380ms cubic-bezier(.22,1,.36,1) 20ms,box-shadow 220ms ease}'
-      + '.dsh-uia-stage-ring-end[data-on=true]{transition:opacity 380ms cubic-bezier(.22,1,.36,1) 40ms,box-shadow 220ms ease}'
+      + '.dsh-uia-stage-ring{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}'
       + '.dsh-uia-stage-bar{position:absolute;left:10px;right:10px;bottom:7px;display:flex;align-items:center;justify-content:space-between;gap:8px;z-index:2}'
       + '.dsh-uia-stage-hint{font-size:10px;line-height:14px;opacity:.62;user-select:none}'
       + '.dsh-uia-stage[data-surface=dark] .dsh-uia-stage-hint{color:rgb(214,221,230)}'
@@ -416,7 +408,7 @@ window.__ModuleLoader__.load({
       + '.dsh-uia-fu-btn:disabled{opacity:.5;cursor:default}'
       + '.dsh-uia-fu-btn[data-primary=true]{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-brand-primary);color:#fff;font-weight:500}'
       + '.dsh-uia-fu-btn[data-primary=true]:hover{background:var(--dsw-alias-brand-primary);filter:brightness(1.05)}'
-      + '.dsh-uia-fu-ack{font-variant-numeric:tabular-nums}';
+      + '.dsh-uia-fu-ack{font-variant-numeric:tabular-nums}'
       + '.dsh-uia-approval-list{display:flex;flex-direction:column;gap:6px}'
       + '.dsh-uia-approval-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);background:color-mix(in srgb,var(--dsw-alias-bg-layer-1) 72%,var(--dsw-alias-interactive-bg-hover) 28%)}'
       + '.dsh-uia-approval-icon{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;flex-shrink:0;border-radius:6px;background:var(--dsw-alias-interactive-bg-hover);overflow:hidden}'
@@ -461,7 +453,7 @@ window.__ModuleLoader__.load({
     const FIRST_USE_POINTS = [
       { label: '按应用授权', body: '智能体访问任何应用前，都会先征得你的同意。' },
       { label: '优先后台运行', body: '操作会尽量在后台完成，除非你允许，否则不会接管你的鼠标和键盘。' },
-      { label: '随时停止', body: '在对话中点击停止，或按 Esc 即可中断当前操作。' },
+      { label: '随时停止', body: '可在对话中点击停止。御屏 Esc 急停的适用范围见插件详情页。' },
     ];
 
     /** Same exact host-payload check the official client uses, so only the real notice is taken over. */
@@ -612,54 +604,187 @@ window.__ModuleLoader__.load({
       return keys;
     }
 
-    /**
-     * The single reader of the loopback summary endpoint. The panel poll and the write path both
-     * go through here, so the URL, the `no-store` cache policy and the token-adoption rule exist
-     * once. The base fields are cheap and always answered; the heavy `notes` / `recipes` payload is
-     * only appended to the query when the caller asks for it, so the bundle config panel keeps
-     * polling the light document while the row panel pays for the recipe code.
-     * Non-2xx responses throw `HTTP <status>`; each caller decides how to report that.
-     */
-    async function pullSummaryData(options = {}) {
-      const keys = summaryIncludeKeys(options?.include);
-      const query = keys.length === 0 ? '' : `?include=${keys.join(',')}`;
-      const res = await fetch(`${SERVICE}/api/summary` + query, { cache: 'no-store' });
-      if (res.ok !== true) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (typeof data.apiToken === 'string' && data.apiToken.length > 0) apiToken = data.apiToken;
-      return data;
+    /** Use the host's authenticated per-instance transport; never discover an endpoint by port. */
+    async function callHost(connection, endpoint, payload, signal) {
+      if (!connection?.rpc?.call) throw new Error('当前 DSH 未提供御屏插件详情页连接。');
+      const result = await connection.rpc.call('/dsh-native-uia', endpoint, payload, signal);
+      if (result?.ok !== true) throw new Error(result?.error?.message || '当前 DSH 的御屏服务不可用。');
+      return result.value;
+    }
+
+    /** Visible for this instance only. The next read is held by the host until a change or
+     * short heartbeat. A lost connection/late response must never leave green protection claims. */
+    function useProtection(connection, instanceId) {
+      const [view, setView] = react.useState(null);
+      react.useEffect(() => {
+        if (!instanceId) { setView(null); return; }
+        let alive = true, seq = 0, after = 0, retry, deadline, pending;
+        function reset() {
+          seq++;
+          clearTimeout(retry); clearTimeout(deadline);
+          pending?.abort(); pending = null;
+          after = 0; setView(null);
+        }
+        function schedule(ms) { if (alive && document.visibilityState !== 'hidden') retry = setTimeout(read, ms); }
+        async function read() {
+          if (!alive || document.visibilityState === 'hidden') return;
+          const ticket = ++seq;
+          const controller = new AbortController();
+          pending = controller;
+          deadline = setTimeout(() => {
+            if (!alive || seq !== ticket) return;
+            reset();
+            schedule(500);
+          }, 2600);
+          try {
+            const value = await callHost(connection, 'protection', { instanceId, after }, controller.signal);
+            if (!alive || seq !== ticket) return;
+            const cap = value?.capabilities;
+            if (value.instanceId !== instanceId || !Number.isSafeInteger(value.revision) || value.revision < 1
+              || !['embedded', 'official', 'other', 'none', 'unknown'].includes(cap?.owner)
+              || !['embeddedKernel','readOnlyRequested','kernelReadOnly','kernelRiskGuard','emergencyStop',
+                'resultEnrichment','virtualPointer','popup'].every(k => typeof cap[k] === 'boolean')) throw new Error('无有效保护状态');
+            after = value.revision;
+            setView({ connection, instanceId, cap });
+            schedule(0);
+          } catch {
+            if (!alive || seq !== ticket) return;
+            after = 0; setView(null); schedule(500);
+          } finally {
+            if (alive && seq === ticket) { clearTimeout(deadline); pending = null; }
+          }
+        }
+        const onVisible = () => { reset(); if (document.visibilityState !== 'hidden') void read(); };
+        onVisible();
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+          alive = false; seq++; pending?.abort();
+          clearTimeout(retry); clearTimeout(deadline);
+          document.removeEventListener('visibilitychange', onVisible);
+        };
+      }, [connection, instanceId]);
+      return view?.connection === connection && view?.instanceId === instanceId ? view.cap : null;
+    }
+
+    function protectionDetails(cap) {
+      if (!cap) return h('div', { className: 'dsh-uia-warn', role: 'status' },
+        '保护状态未确认。请勿假定当前内核受到御屏只读、风险确认或急停保护。');
+      const owners = { embedded: '御屏内嵌内核', official: 'DSH 官方内核', other: '其他提供者', none: '暂无操控提供者', unknown: '未确认' };
+      const unavailable = cap.owner === 'unknown' ? '未确认' : cap.owner === 'none' ? '暂无内核'
+        : cap.owner === 'embedded' && !cap.embeddedKernel ? '内核未就绪' : '御屏未覆盖';
+      const shield = cap.kernelReadOnly ? '已拦截写入' : cap.kernelRiskGuard && !cap.readOnlyRequested ? '未开启' : unavailable;
+      const available = x => x ? '可用' : unavailable;
+      const warn = cap.readOnlyRequested && !cap.kernelReadOnly;
+      const warning = cap.owner === 'unknown' ? '注意：只读已开启，但内核的保护范围尚未确认。'
+        : cap.owner === 'none' ? '只读已开启，当前没有操控内核。'
+        : cap.owner === 'embedded' ? '注意：只读已开启，但当前内核的只读守卫未就绪。'
+        : '注意：御屏只读已开启，但不限制当前提供者。';
+      return h('div', { className: 'dsh-uia-warn', role: warn ? 'alert' : 'status', 'aria-atomic': 'true' },
+        h('strong', null, '当前保护范围'),
+        warn ? h('div', null, warning) : null,
+        h('div', null, '提供者：' + (owners[cap.owner] ?? '未确认')),
+        h('div', null, '内核只读：' + shield + ' · 自定义高危确认：' + available(cap.kernelRiskGuard)
+          + ' · 内核级急停：' + available(cap.emergencyStop) + ' · 结果增强：' + available(cap.resultEnrichment)),
+        h('div', null, '御屏自身工具：虚拟鼠标' + (cap.virtualPointer ? '已启用' : '未启用') + '，独立弹窗' + (cap.popup ? '已启用' : '未启用')
+          + (cap.virtualPointer || cap.popup ? '。启用的工具写入仍检查御屏守卫和应用授权。' : '。')),
+        warn && cap.owner !== 'none' ? h('div', null, '需要只读保证时，请先暂停未受保护的操控。') : null);
+    }
+
+    function kernelDetails(cap) {
+      const recovery = cap?.recovery;
+      const helper = cap?.nativeHelper;
+      const sceneRecovery = cap?.sceneRecovery;
+      const scenePending = Number.isSafeInteger(sceneRecovery?.pendingCount) && sceneRecovery.pendingCount > 0;
+      const restart = cap?.phase === 'restart_required';
+      const helperLabel = ({
+        verified: '随包助手已通过清单校验',
+        unverified: '自定义助手未经校验',
+        rejected: '原生助手校验失败，未启用',
+        pending: '正在校验原生助手',
+      })[helper?.verification];
+      return h('div', { className: 'dsh-uia-warn', role: restart || scenePending ? 'alert' : 'status' },
+        h('strong', null, '操控内核：' + ({
+          waiting: '等待就绪', mounting: '正在挂载', active: '已就绪', disposing: '正在释放',
+          conflict: cap?.owner === 'official' ? '已让位' : '存在冲突', failed: '启动失败', waiting_release: '等待释放', restart_required: '需要手动重启',
+        }[cap?.phase] ?? '状态未确认')),
+        recovery ? h('div', null, '停滞组件：' + recovery.component + '（' + recovery.operation + '）') : null,
+        cap?.detail ? h('div', null, cap.detail) : null,
+        recovery?.leaseRetained ? h('div', null, '原操作尚未确认结束，御屏不会启动第二个内核。') : null,
+        restart ? h('div', null, '请先保存工作，再完全退出并重新打开 DSH。御屏不会自动重启。') : null,
+        scenePending ? h('div', null,
+          '批次隔离：有 ' + sceneRecovery.pendingCount + ' 项原生操作未确认结束。请先核对目标状态，御屏不会自动重试。',
+          h('br'),
+          sceneRecovery.state === 'auto-recovering'
+            ? '宽松模式下将在约 5 秒后自动解除隔离；重新观察目标后即可继续新批次。'
+            : sceneRecovery.state === 'awaiting-native-confirmation'
+              ? '需要原执行器确认不再继续派发；重新观察不能解除隔离。'
+              : '严格模式下重新观察不能解除隔离。可切换至「宽松」模式等待自动解除，或在安全时重启 DSH。') : null,
+        helperLabel ? h('div', null, '原生助手：' + helperLabel
+          + (['rejected', 'unverified'].includes(helper.verification) && helper.detail ? '。' + helper.detail : '')) : null,
+        (!recovery && (cap?.owner === 'official' || cap?.lifecycleCode === 'OFFICIAL_SELECTED')) ? h('div', null, '需要御屏接管时，请关闭官方 CUA 设置中的电脑操控，保留官方 ui-cua 插件行。') : null);
+    }
+
+    function runtimeCapabilitySummary(summary, coverage) {
+      const component = (label, registered, desired) => {
+        if (registered === true) return label + (desired === false ? '已关闭（组件已就绪）' : '组件已就绪');
+        if (registered !== false) return label + '状态未确认';
+        if (coverage?.recovery || ['waiting','mounting','disposing'].includes(coverage?.phase)) return label + '等待组件就绪';
+        if (coverage?.phase === 'failed') return label + '未就绪（内核启动失败）';
+        if (coverage?.owner === 'none') return label + '未就绪（暂无内核）';
+        return label + '组件未注册';
+      };
+      const vision = summary?.visionStatus;
+      const ocr = vision?.ocrRunning === true ? '运行中'
+        : vision?.ocrAvailable === true ? '助手已找到，未运行'
+        : vision?.ocrAvailable === false ? '助手不可用' : '状态未确认';
+      return {
+        line: [component('投屏', summary?.gpuCastAvailable, summary?.livePreview),
+          component('动效', summary?.winAnimAvailable, summary?.winAnim), 'OCR ' + ocr].join(' · '),
+        ocr,
+      };
     }
 
     /**
-     * Poll the loopback service while the panel is on screen. The base summary is a few hundred
+     * Poll the current host while the panel is on screen. The base summary is a few hundred
      * bytes and `options.include` adds the heavy `notes` / `recipes` payload only for the panel that
      * renders it; there is no stream because a panel does not need one, and an EventSource would
      * keep a socket open for a page nobody is looking at once they leave it.
      */
-    function useSummary(enabled, options = {}) {
+    function useSummary(connection, options = {}) {
       // Snapshot the include request as a primitive: callers pass a fresh array literal, and using
       // the array itself as an effect dependency would re-arm the poll on every render.
       const includeKey = summaryIncludeKeys(options?.include).join(',');
       const [summary, setSummary] = react.useState(null);
       const [error, setError] = react.useState('');
       const pullRef = react.useRef(null);
+      const instanceRef = react.useRef(null);
       // Bumped on every optimistic apply() so an in-flight background poll that started before a
       // click cannot overwrite the newly toggled control with stale pre-write server state.
       const genRef = react.useRef(0);
       react.useEffect(() => {
-        if (enabled !== true) return undefined;
+        instanceRef.current = null;
+        setSummary(null);
         let alive = true;
-        let timer = null;
+        let timer = null, issued = 0, settled = 0;
         const pull = async () => {
+          const order = ++issued;
           const seq = genRef.current;
           try {
-            const data = await pullSummaryData({ include: includeKey });
-            if (alive && seq === genRef.current) {
+            const data = await callHost(connection, 'summary', { include: includeKey });
+            if (alive && seq === genRef.current && order >= settled) {
+              settled = order;
+              if (typeof data?.instanceId !== 'string' || !/^[a-f0-9]{48}$/.test(data.instanceId)) throw new Error('当前宿主未确认御屏实例。');
+              if (instanceRef.current !== null && data.instanceId !== instanceRef.current) throw new Error('御屏实例已更换，请重新打开插件详情页。');
+              instanceRef.current = data.instanceId;
               setSummary(data);
               setError('');
             }
-          } catch {
-            if (alive) setError('本机状态接口未响应：插件正在加载，或 127.0.0.1:3099 被另一个 DSH 实例占用。请稍等重试；若持续出现，关闭多余的 DSH 后重新打开本页');
+          } catch (err) {
+            if (alive && seq === genRef.current && order >= settled) {
+              settled = order;
+              setSummary(null);
+              setError(err?.message || '无法连接当前 DSH 的御屏服务。');
+            }
           }
         };
         pullRef.current = pull;
@@ -677,7 +802,7 @@ window.__ModuleLoader__.load({
           if (timer !== null) clearTimeout(timer);
           document.removeEventListener('visibilitychange', onVisible);
         };
-      }, [enabled, includeKey]);
+      }, [connection, includeKey]);
       const apply = (patch) => {
         genRef.current += 1;
         setSummary((prev) => (prev === null ? prev : { ...prev, ...patch }));
@@ -686,7 +811,11 @@ window.__ModuleLoader__.load({
         const pull = pullRef.current;
         if (pull !== null) void pull();
       };
-      return { summary, error, apply, refresh };
+      const send = (body) => {
+        if (!summary?.instanceId || instanceRef.current !== summary.instanceId) throw new Error('请先等待当前实例状态就绪。');
+        return callHost(connection, 'action', { instanceId: summary.instanceId, body });
+      };
+      return { summary, error, apply, refresh, send };
     }
 
     /**
@@ -811,36 +940,6 @@ window.__ModuleLoader__.load({
             }, '确认开启'))));
     }
 
-    async function refreshApiToken() {
-      await pullSummaryData();
-      return apiToken;
-    }
-
-    async function postAction(body, token) {
-      return fetch(`${SERVICE}/api/action`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          [API_HEADER]: '1',
-          [API_TOKEN_HEADER]: token,
-        },
-        body: JSON.stringify(body),
-      });
-    }
-
-    async function send(body) {
-      let token = apiToken;
-      if (token === '') token = await refreshApiToken();
-      let res = await postAction(body, token);
-      if (res.status === 403) {
-        // A restarted Desktop host rotates the per-launch token. Re-read it once and retry;
-        // the server still enforces exact Origin + Host + token on the retried request.
-        token = await refreshApiToken();
-        res = await postAction(body, token);
-      }
-      return res.json();
-    }
-
     function humanMs(ms) {
       if (typeof ms !== 'number' || Number.isFinite(ms) !== true) return '—';
       if (ms < 60000) return `${Math.round(ms / 1000)} 秒`;
@@ -922,14 +1021,118 @@ window.__ModuleLoader__.load({
      * hairline border, 3-column DSH typography, procedural IndSmoke silk mist tiles, and
      * 4-edge ambient glow driven by the chosen palette.
      */
+    // Measure both fronts along one rounded perimeter so the taper continues through corners.
+    function previewRibbon(canvas, from, to) {
+      const ctx = canvas.getContext('2d');
+      const scale = Math.min(window.devicePixelRatio || 1, 2);
+      const w = canvas.width = Math.max(1, Math.round(canvas.clientWidth * scale));
+      const h = canvas.height = Math.max(1, Math.round(canvas.clientHeight * scale));
+      const r = Math.min(10 * scale, w / 2, h / 2);
+      const length = w + h + (Math.PI - 4) * r;
+      const taper = Math.min(h * .39, length * .2);
+      const image = ctx.createImageData(w, h);
+      const data = image.data;
+      const edges = [];
+      for (let y = 0; y < h; y++) {
+        const v = r - Math.min(y + .5, h - y - .5);
+        for (let x = 0; x < w; x++) {
+          const dx = Math.abs(x + .5 - w / 2);
+          const u = dx - (w / 2 - r);
+          if (u <= 0 && v <= 0) continue;
+          const depth = 1 - Math.hypot(Math.max(0, u), Math.max(0, v)) / r;
+          if (depth < 0) continue;
+          const d = u <= 0 ? dx : w / 2 - r +
+            (v > 0 ? r * Math.atan2(u, v) : r * Math.PI / 2 - v);
+          edges.push((y * w + x) * 4, y < h / 2 ? d : length - d, depth);
+        }
+      }
+      const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+      const start = rgb(from), end = rgb(to);
+      const red = rgb('#ff5d5d'), rose = rgb('#e8365d');
+      const silver = [195, 225, 255], coral = [255, 161, 171];
+      const smooth = x => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
+      return (ms, stopped) => {
+        const progress = (ms - (stopped ? 680 : 65)) / (stopped ? 640 : 700);
+        const front = (stopped ? 1 - progress : progress) * length;
+        const mix = stopped ? smooth(ms / 420) : 0;
+        const shine = smooth(progress * 10) * smooth((1 - progress) * 8);
+        const head = stopped ? coral : silver;
+        for (let i = 0; i < edges.length; i += 3) {
+          const p = edges[i], gap = front - edges[i + 1], depth = edges[i + 2];
+          const width = smooth(gap / taper + .28);
+          const z = width ? Math.min(1, depth / width) : 1;
+          const a = z < 1 ? .85 * (1 - z ** 3 * (10 + z * (6 * z - 15))) : 0;
+          const glow = shine && shine * Math.exp(-((gap / taper) ** 2 + 6 * depth * depth));
+          const alpha = a + glow * (1 - a);
+          data[p + 3] = 255 * alpha;
+          if (!data[p + 3]) continue;
+          for (let c = 0; c < 3; c++) {
+            const base = start[c] + (end[c] - start[c]) * z;
+            const stop = red[c] + (rose[c] - red[c]) * z;
+            data[p + c] = (head[c] * glow + (base + (stop - base) * mix) * a * (1 - glow)) / alpha;
+          }
+        }
+        ctx.putImageData(image, 0, 0);
+      };
+    }
+
+    function playPreview(canvas, pill, stopped, from, to) {
+      if (!canvas?.getContext) canvas = null;
+      if (!pill?.animate) pill = null;
+      if (!canvas && !pill) return;
+      const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+      const animations = [];
+      if (pill && !reduced) {
+        animations.push(pill.animate(stopped ? [
+          { opacity: 1, transform: 'scale(1)' }, { opacity: 0, transform: 'scale(.96)' },
+        ] : [
+          { opacity: 0, transform: 'scale(.9)' }, { opacity: 1, transform: 'scale(1.012)', offset: .53 },
+          { opacity: 1, transform: 'scale(1)' },
+        ], { duration: stopped ? 360 : 340, delay: stopped ? 1200 : 0, fill: 'both', easing: 'ease-out' }));
+      }
+      let observer, frame;
+      if (canvas) {
+        const began = performance.now();
+        const duration = stopped ? 1410 : 1035;
+        let paint;
+        const draw = () => {
+          const ms = reduced ? (stopped ? 500 : duration) : performance.now() - began;
+          paint(ms, stopped);
+          if (!reduced && ms < duration) frame = requestAnimationFrame(draw);
+        };
+        observer = new ResizeObserver(() => {
+          cancelAnimationFrame(frame);
+          paint = previewRibbon(canvas, from, to);
+          draw();
+        });
+        observer.observe(canvas);
+        if (!reduced) animations.push(stopped
+          ? canvas.animate([{ opacity: .72 }, { opacity: 0 }], { delay: 1200, duration: 210, fill: 'both' })
+          : canvas.animate([{ opacity: .72 }, { opacity: .49 }, { opacity: .72 }],
+            { delay: duration, duration: 2400, iterations: Infinity, easing: 'ease-in-out', fill: 'both' }));
+      }
+      return () => {
+        observer?.disconnect();
+        cancelAnimationFrame(frame);
+        animations.forEach(animation => animation.cancel());
+      };
+    }
+
     function CapsulePreview(props) {
       const theme = props.theme;
       const styleId = props.styleId;
       const ringOn = props.ringOn !== false;
       const pillOn = props.pillOn !== false;
       const mistOn = props.mistOn;
-      const [phase, setPhase] = react.useState('acting');
-      const ended = phase === 'ended';
+      const [preview, setPreview] = react.useState({ ended: false });
+      const ended = preview.ended;
+      const canvas = react.useRef(null);
+      const pill = react.useRef(null);
+      const from = theme?.ringFrom ?? '#2A2E34';
+      const to = theme?.ringTo ?? '#000000';
+      const usePreviewEffect = react.useLayoutEffect ?? react.useEffect;
+      usePreviewEffect(() => playPreview(canvas.current, pill.current, ended, from, to),
+        [preview, ringOn, pillOn, from, to]);
       const inverse = styleId === 'inverse';
 
       const renderToneSheet = (isEnded, active) => {
@@ -970,14 +1173,6 @@ window.__ModuleLoader__.load({
         ? (inverse ? '0 0 22px rgba(235,96,100,.24)' : '0 0 24px rgba(255,95,99,.40)')
         : (inverse ? '0 4px 20px rgba(15,23,36,.10), 0 0 22px rgba(214,220,228,.45)' : '0 4px 22px rgba(0,0,0,.45), 0 0 24px rgba(169,180,196,.22)');
 
-      // Dual-layer staggered silk crossfade matching indicator-server.ps1 (Proposal A):
-      // running aura fades out 420 ms while crimson rises 380 ms after a 40 ms stagger, avoiding
-      // muddy dark-plus-red interpolation on Brand Black.
-      const auraFrom = theme?.ringFrom ?? 'var(--dsw-alias-brand-primary)';
-      const auraTo = theme?.ringTo ?? 'var(--dsw-alias-border-l2)';
-      const actingRingShadow = `inset 0 0 0 1.5px color-mix(in srgb, ${auraFrom} 58%, transparent), inset 0 0 24px color-mix(in srgb, ${auraTo} 46%, transparent)`;
-      const endedRingShadow = 'inset 0 0 0 1.5px rgba(255,93,93,.52), inset 0 0 24px rgba(232,54,93,.34)';
-
       let markNode = h('span', { className: 'dsh-uia-pill-mark-slot' },
         h(WhaleMark, { tone: inverse ? 'paper' : 'silver', size: 18, animate: !ended }));
       if (styleId === 'wave') {
@@ -992,18 +1187,10 @@ window.__ModuleLoader__.load({
       }
 
       return h('div', { className: 'dsh-uia-stage', 'data-surface': inverse ? 'paper' : 'dark' },
-        h('div', {
-          className: 'dsh-uia-stage-ring dsh-uia-stage-ring-act',
-          'data-on': ringOn && !ended ? 'true' : undefined,
-          style: { boxShadow: actingRingShadow },
-        }),
-        h('div', {
-          className: 'dsh-uia-stage-ring dsh-uia-stage-ring-end',
-          'data-on': ringOn && ended ? 'true' : undefined,
-          style: { boxShadow: endedRingShadow },
-        }),
+        ringOn ? h('canvas', { ref: canvas, className: 'dsh-uia-stage-ring', 'aria-hidden': 'true' }) : null,
         pillOn
           ? h('div', {
+              ref: pill,
               className: 'dsh-uia-pill',
               'aria-hidden': 'true',
               style: { background: hairline, boxShadow: pillBloom },
@@ -1016,21 +1203,21 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'dsh-uia-pill-brand' }, 'DSH'),
                 h('span', { className: 'dsh-uia-pill-state' }, ended ? '已停止' : '正在操控电脑')))
           : h('div', { className: 'dsh-uia-pill-off' },
-              ringOn ? '胶囊已关闭 · 仅显示屏幕边缘氛围光' : '胶囊与氛围光均已关闭 · 仍支持实时预览与 Esc 终止'),
+              ringOn ? '胶囊已关闭 · 仅显示屏幕边缘氛围光' : '胶囊与氛围光均已关闭 · 仍支持实时预览'),
         h('div', { className: 'dsh-uia-stage-bar' },
-          h('span', { className: 'dsh-uia-stage-hint' }, '1:1 桌面胶囊预览 · 真实运行按 Esc 随时终止'),
+          h('span', { className: 'dsh-uia-stage-hint' }, '1:1 桌面胶囊预览 · 实际急停范围以上方保护状态为准'),
           h('div', { className: 'dsh-uia-phase-sw', role: 'group', 'aria-label': '预览状态' },
             h('button', {
               type: 'button',
               className: 'dsh-uia-phase-btn',
               'data-on': !ended ? 'true' : undefined,
-              onClick: () => setPhase('acting'),
+              onClick: () => setPreview({ ended: false }),
             }, '操控态'),
             h('button', {
               type: 'button',
               className: 'dsh-uia-phase-btn',
               'data-on': ended ? 'true' : undefined,
-              onClick: () => setPhase('ended'),
+              onClick: () => setPreview({ ended: true }),
             }, '已停止'))));
     }
 
@@ -1056,10 +1243,11 @@ window.__ModuleLoader__.load({
      * here is a fact read back from the process -- printing it as a disabled control would suggest
      * it can be edited from here.
      */
-    function ConfigPanel() {
-      const { summary, error, apply, refresh } = useSummary(true);
+    function ConfigPanel(connection) {
+      const { summary, error, apply, refresh, send } = useSummary(connection);
       const mode = summary?.pointerMode ?? 'background';
       const cfg = summary?.config ?? null;
+      const coverage = useProtection(connection, summary?.instanceId);
       const themeId = summary?.theme ?? cfg?.defaultTheme ?? 'brand';
       const themes = cfg?.themes ?? [];
       const styles = cfg?.styles ?? [];
@@ -1119,7 +1307,14 @@ window.__ModuleLoader__.load({
       const onPreview = (next) => void commit('livePreview', next, { kind: 'preview', livePreview: next });
       const winAnimOn = summary?.winAnim !== false;
       const onWinAnim = (next) => void commit('winAnim', next, { kind: 'anim', winAnim: next });
-      const readOnlyOn = summary?.readOnly === true || cfg?.readOnly === true;
+      const scenarioOn = summary?.scenarioBatches !== false;
+      const onScenarioBatches = (next) => void commit('scenarioBatches', next, { kind: 'scenario_batches', scenarioBatches: next });
+      const multiPointerOn = summary?.multiPointer === true;
+      const onMultiPointer = (next) => void commit('multiPointer', next, { kind: 'multi_pointer', multiPointer: next });
+      // Follow the live summary only: `cfg.readOnly` is a config snapshot from the last poll (it
+      // lags an optimistic write), so letting it win would bounce the switch back on until the
+      // follow-up refresh arrives. The summary always carries `readOnly`.
+      const readOnlyOn = summary?.readOnly === true;
       const onReadOnly = (next) => void commit('readOnly', next, { kind: 'read_only', readOnly: next });
       const customKeywords = Array.isArray(summary?.customKeywords) ? summary.customKeywords : [];
       const customApps = Array.isArray(summary?.customApps) ? summary.customApps : [];
@@ -1130,14 +1325,14 @@ window.__ModuleLoader__.load({
       const appGrantsError = typeof summary?.appGrantsError === 'string' && summary.appGrantsError ? summary.appGrantsError : '';
       const appIconsError = typeof summary?.appIconsError === 'string' && summary.appIconsError ? summary.appIconsError : '';
       const auditTail = Array.isArray(summary?.auditTail) ? summary.auditTail : [];
-      const capabilityBits = [
-        { label: '投屏', ok: summary?.gpuCastAvailable ?? cfg?.gpuCastAvailable },
-        { label: '动效', ok: summary?.winAnimAvailable ?? cfg?.winAnimAvailable },
-        { label: 'OCR', ok: summary?.visionStatus?.ocrAvailable !== false },
-      ];
-      const capabilityText = capabilityBits.every((item) => item.ok)
-        ? '投屏、动效、OCR 均可用'
-        : capabilityBits.map((item) => `${item.label}${item.ok ? '可用' : '不可用'}`).join(' · ');
+      const auditLabels = {
+        running: '进行中', dispatched: '已投递，未复核', posted: '已投递，未复核',
+        failed: '失败', cancelled: '已取消', unknown: '结果未知', observed: '已读取',
+        'not-dispatched': '确认未派发', rejected: '系统拒绝', partial: '部分执行，待复核',
+        succeeded: '执行成功', allowed: '已授权', blocked: '已拦截',
+        created: '已创建', closed: '已关闭',
+      };
+      const capability = runtimeCapabilitySummary(summary, coverage);
       const onRevokeGrant = async (g) => {
         await fb.run(() => send({ kind: 'revoke_grant', id: g.id, name: g.name, decision: g.decision }), {
           failure: '撤销失败',
@@ -1191,7 +1386,7 @@ window.__ModuleLoader__.load({
       const onKillRun = async () => {
         await fb.run(() => send({ kind: 'kill' }), {
           failure: '终止失败',
-          success: '已中止在途操控，可随时重新发起',
+          success: '已请求停止御屏可控的操作',
           after: refresh,
         });
       };
@@ -1206,13 +1401,12 @@ window.__ModuleLoader__.load({
         ringOn ? (activeTheme?.name ?? '氛围光开') : '氛围光关',
         pillOn ? (activeStyle?.name ?? '胶囊开') : '胶囊关',
         pillOn ? (mistOn ? '薄云开' : '薄云关') : '',
+        captureOn ? '截屏排除开' : '',
       ].filter(Boolean).join(' · ');
 
-      return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}设置` },
-        // Mutually exclusive with the official CUA plugin: both ship the same kernel and would
-        // register the `computerUse` service twice. Stated at the top so it is read first.
-        h('div', { className: 'dsh-uia-warn', role: 'note' },
-          '与官方操控插件二择一：御屏已内嵌同一份官方 CUA 内核，请勿同时启用官方 @deepseek-ai/dsh-cua（ui-cua），否则会重复注册操控服务导致启用失败。'),
+      return h('section', { className: 'dsh-uia-cfg', 'aria-label': `${PANEL_TITLE}插件详情` },
+        kernelDetails(coverage),
+        protectionDetails(coverage),
         h('div', { className: 'dsh-uia-group' },
           h('div', { className: 'dsh-uia-head' },
             h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '外观'),
@@ -1287,28 +1481,6 @@ window.__ModuleLoader__.load({
                 pending: pending === 'mist',
                 title: mistOn ? '底缘薄云正在显示，点击关闭' : '底缘薄云已关闭，点击开启',
                 onClick: () => onMist(!mistOn),
-              })))),
-
-        h('div', { className: 'dsh-uia-group' },
-          h('div', { className: 'dsh-uia-head' },
-            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '行为')),
-          h('div', { className: 'dsh-uia-card' },
-            h('div', { className: 'dsh-uia-item' },
-              h('div', { className: 'dsh-uia-copy' },
-                h('div', { className: 'dsh-uia-title-row' },
-                  h('span', {
-                    className: 'dsh-uia-label',
-                    title: '实时同步到内置官方操控内核的 cuaInputPreference：开启后允许内核在前台接管真实鼠标和键盘，关闭则仅限后台无干扰操控',
-                  }, '允许请求使用系统鼠标和键盘'),
-                  h('span', { className: 'dsh-uia-tag' }, '即时同步内核')),
-                h('span', { className: 'dsh-uia-note' }, allowSysInput
-                  ? '允许智能体在会话中申请接管你的鼠标和键盘（每次会话仍需你手动确认后才会生效）'
-                  : '已禁止接管系统键鼠：默认仅后台操控，不抢焦点、不动真实鼠标')),
-              h(PillSwitch, {
-                on: allowSysInput,
-                pending: pending === 'pointerMode',
-                title: allowSysInput ? '已允许请求使用系统鼠标和键盘，点击切回纯后台操控' : '已禁止接管系统鼠标和键盘，点击允许按会话申请接管',
-                onClick: () => onMode(allowSysInput ? 'background' : 'foreground'),
               })),
             h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
@@ -1322,12 +1494,34 @@ window.__ModuleLoader__.load({
                 pending: pending === 'captureExclude',
                 title: captureOn ? '截屏排除已开启，点击关闭' : '截屏排除已关闭，点击开启',
                 onClick: () => onCapture(!captureOn),
+              })))),
+
+        h('div', { className: 'dsh-uia-group' },
+          h('div', { className: 'dsh-uia-head' },
+            h('div', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '行为')),
+          h('div', { className: 'dsh-uia-card' },
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('div', { className: 'dsh-uia-title-row' },
+                  h('span', {
+                    className: 'dsh-uia-label',
+                    title: '与内置官方操控内核 cuaInputPreference 双向实时同步：开启允许会话确认后接管系统键鼠，并让独立弹窗改用系统输入；开启期间背景多路虚拟鼠标消息不可用',
+                  }, '允许请求使用系统鼠标和键盘'),
+                  h('span', { className: 'dsh-uia-tag' }, '双向同步内核')),
+                h('span', { className: 'dsh-uia-note' }, allowSysInput
+                  ? '已允许在会话中申请接管系统键鼠（每次会话仍需手动确认；独立弹窗同步改用系统输入，多路虚拟鼠标消息在此模式下不可用）'
+                  : '已禁止接管系统键鼠：默认仅后台操控，不抢焦点、不动真实鼠标（多路虚拟鼠标可用）')),
+              h(PillSwitch, {
+                on: allowSysInput,
+                pending: pending === 'pointerMode',
+                title: allowSysInput ? '已允许请求使用系统鼠标和键盘，点击切回纯后台操控' : '已禁止接管系统鼠标和键盘，点击允许按会话申请接管',
+                onClick: () => onMode(allowSysInput ? 'background' : 'foreground'),
               })),
             h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
                 h('span', {
                   className: 'dsh-uia-label',
-                  title: '智能体自动化操作应用时，在 DeepSeek Harness 中通过 GPU App-Cast 实时预览窗口（60fps 零拷贝，支持右侧栏停靠）',
+                  title: '与官方 ui-cua cuaPreviewPreference 双向同步：智能体自动化操作应用时，在 DeepSeek Harness 中通过 GPU App-Cast 实时预览窗口（60fps 零拷贝，支持右侧栏停靠）',
                 }, '显示实时预览'),
                 h('span', { className: 'dsh-uia-note' }, previewOn
                   ? '智能体自动化操作应用时，在 DeepSeek Harness 中实时预览窗口（Win11 预览期间目标窗四周会显示系统浅红捕获框，关闭即消失）'
@@ -1342,7 +1536,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dsh-uia-copy' },
                 h('span', {
                   className: 'dsh-uia-label',
-                  title: '控制官方 Direct3D12 窗口级动效与虚拟指针操作动画；关闭可减少延迟、加快执行速度',
+                  title: '与官方 ui-cua cuaAnimationPreference 双向同步：控制 Direct3D12 窗口级动效与虚拟指针操作动画；关闭可减少延迟、加快执行速度',
                 }, '逐窗与点击动效'),
                 h('span', { className: 'dsh-uia-note' }, winAnimOn
                   ? '显示目标窗高亮边框与虚拟指针操作动画；这会给指针操作增加一定延迟并占用额外性能开销，关闭可获得更快的执行速度'
@@ -1355,13 +1549,57 @@ window.__ModuleLoader__.load({
               })),
             h('div', { className: 'dsh-uia-item' },
               h('div', { className: 'dsh-uia-copy' },
+                h('div', { className: 'dsh-uia-title-row' },
+                  h('span', {
+                    className: 'dsh-uia-label',
+                    title: '控制给模型的执行节奏提示：开启鼓励同一窗口内已确定的可逆步骤在一次 cua_run_code 中连续完成；关闭切为保守单步模式（每写入一步先读取窗口核对）',
+                  }, '同窗连续多步执行'),
+                  h('span', { className: 'dsh-uia-tag' }, '提示词偏好')),
+                h('span', { className: 'dsh-uia-note' }, scenarioOn
+                  ? '连续多步（默认）：提示模型将同一窗口已确定的可逆步骤在一次 cua_run_code 中连续完成，减少来回观察；结果未知、需确认或不可逆动作仍停下核对'
+                  : '保守单步：提示模型每次写入后先读取窗口核对实际变化再做下一步，不做连续多步批量派发；运行时安全守卫与授权检查仍照常生效')),
+              h(PillSwitch, {
+                on: scenarioOn,
+                pending: pending === 'scenarioBatches',
+                title: scenarioOn ? '同窗连续多步执行已开启，点击切为保守单步' : '保守单步模式已开启，点击恢复连续多步',
+                onClick: () => onScenarioBatches(!scenarioOn),
+              })),
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
+                h('div', { className: 'dsh-uia-title-row' },
+                  h('span', {
+                    className: 'dsh-uia-label',
+                    title: '开启后可同时使用两项纯后台能力：① computer_mouse 创建彩色虚拟指针，向目标窗口投递真实后台窗口消息（PostMessage）完成点击、移动、拖拽、滚轮与修饰键操作；② 2–4 个已授权异应用窗口并行鼠标与并行填字（parallelInput）。不移动系统光标、不抢焦点；开启系统键鼠接管时多路鼠标消息暂不可用。默认关闭',
+                  }, '多路虚拟鼠标与跨窗并行'),
+                  allowSysInput && multiPointerOn ? h('span', {
+                    className: 'dsh-uia-tag',
+                    style: {
+                      color: 'var(--dsw-alias-state-warn-primary)',
+                      borderColor: 'color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent)',
+                    },
+                  }, '系统键鼠已开，鼠标消息暂不可用') : null),
+                h('span', { className: 'dsh-uia-note' }, multiPointerOn
+                  ? (allowSysInput
+                    ? '已开启，但当前允许请求系统键鼠导致多路鼠标消息暂被拦截（关闭上方系统键鼠后恢复）；支持统一彩色指针层真实后台窗口消息（PostMessage 点击/移动/拖拽/滚轮/修饰键）与 2–4 窗并行填字'
+                    : '已开启：统一彩色指针层，使用真实后台窗口消息（PostMessage）点击、移动、拖拽、滚轮及修饰键，并开放 2–4 窗并行鼠标与并行填字（parallelInput）；posted 不代表控件已响应，请读树/OCR/截图复核')
+                  : '已关闭：computer_mouse 与跨窗并行均禁用（MULTI_POINTER_DISABLED / PARALLEL_WINDOWS_DISABLED）；默认关闭，开启后才创建虚拟指针层')),
+              h(PillSwitch, {
+                on: multiPointerOn,
+                pending: pending === 'multiPointer',
+                title: multiPointerOn ? '多路虚拟鼠标与跨窗并行已开启，点击关闭' : '多路虚拟鼠标与跨窗并行已关闭，点击开启',
+                onClick: () => onMultiPointer(!multiPointerOn),
+              })),
+            summary?.parallelTimings ? h('div', { className: 'dsh-uia-note' },
+              `最近一组 ${summary.parallelTimings.lanes} 路，共 ${summary.parallelTimings.totalMs} ms；单次最长：排队 ${summary.parallelTimings.queueWaitMs}、授权 ${summary.parallelTimings.authorizationMs}（${summary.parallelTimings.authorizationChecks} 次）、守卫 ${summary.parallelTimings.guardMs}、整组复核 ${summary.parallelTimings.preflightMs}、原生派发 ${summary.parallelTimings.nativeDispatchMs} ms。各阶段可重叠。`) : null,
+            h('div', { className: 'dsh-uia-item' },
+              h('div', { className: 'dsh-uia-copy' },
                 h('span', {
                   className: 'dsh-uia-label',
-                  title: '开启后仅允许读取窗口/控件树/截图/OCR，拦截一切点击、输入与按键操控',
+                  title: '只限制经过御屏守卫的写入；不会更改官方或第三方内核的授权',
                 }, '只读观察模式'),
-                h('span', { className: 'dsh-uia-note' }, readOnlyOn
-                  ? '已开启：仅允许读屏与 OCR 观察，拦截所有桌面控制动作'
-                  : '已关闭：允许在授权与高危守卫保护下执行桌面操控')),
+                h('span', { className: 'dsh-uia-note' }, !summary ? '当前偏好未确认' : readOnlyOn
+                  ? '已开启：经过御屏守卫的点击、输入和按键会被拦截。实际范围见上方。'
+                  : '已关闭：御屏不以只读模式拦截写入。')),
               h(PillSwitch, {
                 on: readOnlyOn,
                 pending: pending === 'readOnly',
@@ -1449,7 +1687,7 @@ window.__ModuleLoader__.load({
                 ? h('button', {
                     type: 'button',
                     className: 'dsh-uia-del',
-                    title: '立即中止在途操控（不影响之后的重新发起）',
+                    title: '请求中止御屏可控的操作，不保证停止其他提供者',
                     onClick: () => void onKillRun(),
                   }, '立即停止本轮')
                 : null)),
@@ -1458,12 +1696,12 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dsh-uia-k' }, '监听'),
               h('span', { className: 'dsh-uia-v' }, `${cfg.host}:${cfg.port}`)),
             h('div', { className: 'dsh-uia-stat' },
-              h('span', { className: 'dsh-uia-k' }, '能力就绪'),
-              h('span', { className: 'dsh-uia-v' }, capabilityText)),
+              h('span', { className: 'dsh-uia-k' }, '运行能力'),
+              h('span', { className: 'dsh-uia-v' }, capability.line)),
             h('div', { className: 'dsh-uia-stat' },
               h('span', { className: 'dsh-uia-k' }, '视觉与指示层'),
               h('span', { className: 'dsh-uia-v' },
-                `OCR ${summary?.visionStatus?.ocrRunning ? '运行中' : (summary?.visionStatus?.ocrAvailable === false ? '不可用' : '空闲待命')}${(summary?.indicatorScreens ?? 0) > 0 ? ` · ${summary.indicatorScreens} 块屏` : ''}`)),
+                `OCR ${capability.ocr}${(summary?.indicatorScreens ?? 0) > 0 ? ` · ${summary.indicatorScreens} 块屏` : ''}`)),
             h('div', { className: 'dsh-uia-stat' },
               h('span', { className: 'dsh-uia-k' }, '租约 / 空转'),
               h('span', { className: 'dsh-uia-v' }, `${humanMs(cfg.leaseMs)} / ${humanMs(cfg.idleMs)}`)))),
@@ -1481,7 +1719,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-uia-card' },
             auditTail.slice(-8).reverse().map((entry, i) => h('div', { key: `${entry.at}-${i}`, className: 'dsh-uia-row' },
               h('span', { className: 'dsh-uia-note' },
-                `${entry.method} · ${entry.decision}${entry.application?.name ? ` · ${entry.application.name}` : ''}${entry.code ? ` · ${entry.code}` : ''}${entry.windowId ? ` · 窗口 ${entry.windowId}` : ''}`))))),
+                `${entry.method}${entry.outcome ? ` · ${auditLabels[entry.outcome] ?? entry.outcome}` : ` · ${auditLabels[entry.decision] ?? entry.decision}`}${entry.partial === true && entry.outcome === 'unknown' ? ' · 已有部分输入' : ''}${entry.releasePosted === false ? ' · 抬键未确认' : ''}${entry.application?.name ? ` · ${entry.application.name}` : ''}${entry.code ? ` · ${entry.code}` : ''}${entry.windowId ? ` · 窗口 ${entry.windowId}` : ''}`))))),
         h(PanelFeedback, { error: fb.error, failed: fb.failed }),
         h(CaptureExcludeDialog, {
           open: captureDialogOpen,
@@ -1496,10 +1734,19 @@ window.__ModuleLoader__.load({
      * the plugin details page opens the dedicated Recipe Library & App Notes manager without
      * cluttering the main bundle configuration panel.
      */
-    function RecipeNotesPanel() {
-      // Only this panel needs the full payload: recipe code (truncated at 16 K per entry) is what
-      // makes `/api/summary` heavy, and the bundle config panel never reads it.
-      const { summary, error, refresh } = useSummary(true, { include: ['notes', 'recipes'] });
+    const NOTE_KIND_LABELS = {
+      control: '控件',
+      shortcut: '快捷键',
+      popup: '弹窗',
+      focus: '焦点',
+      quirk: '避坑',
+      general: '通用',
+    };
+
+    function RecipeNotesPanel(connection) {
+      // Only this panel needs the full payload: recipe code (up to 32 KiB per entry) is what makes
+      // `/api/summary` heavy, and the bundle config panel never reads it.
+      const { summary, error, refresh, send } = useSummary(connection, { include: ['notes', 'recipes'] });
       /** Same feedback scaffold as ConfigPanel: one success/failure/network-error state. */
       const fb = usePanelFeedback(error);
       const [expanded, setExpanded] = react.useState(null);
@@ -1509,19 +1756,24 @@ window.__ModuleLoader__.load({
       const fileRef = react.useRef(null);
       const rawRecipes = Array.isArray(summary?.recipes) ? summary.recipes : [];
       const rawNotes = Array.isArray(summary?.notes) ? summary.notes : [];
+      const legacyRecipesCount = Number(summary?.legacyRecipesCount ?? 0);
       const q = query.trim().toLowerCase();
       const recipeList = q
-        ? rawRecipes.filter((r) => [r.name, r.app, r.description, r.code]
+        ? rawRecipes.filter((r) => [r.name, r.app, ...(r.aliases ?? []), ...(r.tags ?? []), r.description, r.code]
           .some((s) => String(s ?? '').toLowerCase().includes(q)))
         : rawRecipes;
       const noteGroups = q
         ? rawNotes
           .map((g) => {
-            const appMatch = String(g.app ?? '').toLowerCase().includes(q);
-            const lines = appMatch
-              ? (g.notes ?? [])
-              : (g.notes ?? []).filter((line) => String(line ?? '').toLowerCase().includes(q));
-            return { ...g, notes: lines };
+            const appMatch = [g.app, ...(g.aliases ?? [])].some((s) => String(s ?? '').toLowerCase().includes(q));
+            const rawItems = Array.isArray(g.items) && g.items.length
+              ? g.items
+              : (g.notes ?? []).map((t) => ({ text: t, kind: 'general', tags: [], hits: 0, stale: false }));
+            const filteredItems = appMatch
+              ? rawItems
+              : rawItems.filter((it) => [it.text, NOTE_KIND_LABELS[it.kind], ...(it.tags ?? [])]
+                .some((s) => String(s ?? '').toLowerCase().includes(q)));
+            return { ...g, items: filteredItems, notes: filteredItems.map((it) => it.text) };
           })
           .filter((g) => (g.notes ?? []).length > 0)
         : rawNotes;
@@ -1549,6 +1801,27 @@ window.__ModuleLoader__.load({
           },
         });
       };
+      const onRollbackRecipe = async (name) => {
+        await fb.run(() => send({ kind: 'rollback_recipe', name }), {
+          failure: '回滚配方失败',
+          success: (outcome) => `已回滚配方「${outcome?.recipe?.name ?? name}」`,
+          after: refresh,
+        });
+      };
+      const onRecipeFeedback = async (name, outcome) => {
+        await fb.run(() => send({ kind: 'recipe_feedback', name, outcome }), {
+          failure: '更新配方状态失败',
+          success: () => outcome === 'stale' ? `已标记配方「${name}」为过期` : `已恢复配方「${name}」可用状态`,
+          after: refresh,
+        });
+      };
+      const onPruneLegacy = async () => {
+        await fb.run(() => send({ kind: 'prune_legacy_recipes' }), {
+          failure: '清理旧配方失败',
+          success: (outcome) => `已清理 ${outcome?.removed ?? 0} 个旧格式无效配方`,
+          after: refresh,
+        });
+      };
       const onExportRecipes = () => {
         if (recipeList.length === 0 || typeof document === 'undefined') return;
         const payload = {
@@ -1557,6 +1830,8 @@ window.__ModuleLoader__.load({
           recipes: recipeList.map((r) => ({
             name: r.name,
             app: r.app || '',
+            aliases: r.aliases || [],
+            tags: r.tags || [],
             description: r.description || '',
             code: r.code || '',
           })),
@@ -1587,13 +1862,27 @@ window.__ModuleLoader__.load({
       };
       const onSaveNote = async () => {
         if (!noteForm) return;
-        await fb.run(() => send({ kind: 'save_note', app: noteForm.app, note: noteForm.note }), {
+        await fb.run(() => send({
+          kind: 'save_note',
+          app: noteForm.app,
+          aliases: noteForm.aliases,
+          kind: noteForm.kind,
+          tags: noteForm.tags,
+          note: noteForm.note,
+        }), {
           failure: '保存笔记失败',
           success: (outcome) => `已添加「${outcome?.app ?? noteForm.app}」应用笔记`,
           after: () => {
             setNoteForm(null);
             refresh();
           },
+        });
+      };
+      const onNoteFeedback = async (app, index, outcome) => {
+        await fb.run(() => send({ kind: 'note_feedback', app, index, outcome }), {
+          failure: '更新笔记状态失败',
+          success: () => outcome === 'stale' ? `已标记「${app}」#${index} 为过期` : `已恢复「${app}」#${index} 为有效`,
+          after: refresh,
         });
       };
       const onDeleteNote = async (app, index) => {
@@ -1608,7 +1897,7 @@ window.__ModuleLoader__.load({
           type: 'text',
           className: 'dsh-uia-input',
           value: query,
-          placeholder: '搜索配方或应用笔记（应用名 / 名称 / 内容）',
+          placeholder: '搜索配方或应用笔记（应用 / 别名 / 标签 / 内容）',
           onChange: (e) => setQuery(e.target.value),
         }),
         h('div', { className: 'dsh-uia-group' },
@@ -1621,8 +1910,14 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-uia-copy' },
                   h('span', { className: 'dsh-uia-note' }, recipeList.length === 0
                     ? '暂无已保存配方（可导入 JSON，或在操控成功后让模型沉淀为可复用配方）'
-                    : '点击配方名展开代码；支持 {{param}} / {{param|json}} / {{param|str}} 参数模板、版本历史与 JSON 批量导入导出')),
+                    : '点击配方名展开代码；支持应用别名、标签、参数模板、历史回滚与过期标记')),
                 h('div', { className: 'dsh-uia-act-bar' },
+                  legacyRecipesCount > 0 ? h('button', {
+                    type: 'button',
+                    className: 'dsh-uia-del',
+                    title: '清理早期不兼容且无法执行的无代码旧配方文件',
+                    onClick: () => void onPruneLegacy(),
+                  }, `清理旧格式 (${legacyRecipesCount})`) : null,
                   h('input', {
                     ref: fileRef,
                     type: 'file',
@@ -1649,6 +1944,8 @@ window.__ModuleLoader__.load({
                   const open = expanded === key;
                   const isEditing = editing?.previousName === r.name;
                   const pList = Array.isArray(r.params) ? r.params : [];
+                  const aliasList = Array.isArray(r.aliases) ? r.aliases : [];
+                  const tagList = Array.isArray(r.tags) ? r.tags : [];
                   return h('div', { key, className: 'dsh-uia-row', style: { flexDirection: 'column', alignItems: 'stretch' } },
                     h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
                       h('div', {
@@ -1659,11 +1956,27 @@ window.__ModuleLoader__.load({
                         h('div', { className: 'dsh-uia-row-title' },
                           h('span', null, `${open ? '▾ ' : '▸ '}${r.name}`),
                           r.app ? h('span', { className: 'dsh-uia-tag' }, r.app) : null,
+                          aliasList.map((a) => h('span', { key: `al-${a}`, className: 'dsh-uia-tag' }, a)),
                           r.version ? h('span', { className: 'dsh-uia-tag' }, `v${r.version}`) : null,
                           Number(r.useCount) > 0 ? h('span', { className: 'dsh-uia-tag' }, `已用 ${r.useCount} 次`) : null,
+                          r.stale ? h('span', { className: 'dsh-uia-tag', style: { color: 'var(--dsw-alias-state-warn-primary)' } }, '已过期') : null,
+                          Number(r.failCount) > 0 && !r.stale ? h('span', { className: 'dsh-uia-tag' }, `失败 ${r.failCount}`) : null,
+                          tagList.map((t) => h('span', { key: `tg-${t}`, className: 'dsh-uia-tag' }, `#${t}`)),
                           pList.map((p) => h('span', { key: p, className: 'dsh-uia-tag' }, `{{${p}}}`))),
                         r.description ? h('span', { className: 'dsh-uia-row-desc', title: r.description }, r.description) : null),
                       h('div', { className: 'dsh-uia-act-bar' },
+                        Number(r.historyCount) > 0 ? h('button', {
+                          type: 'button',
+                          className: 'dsh-uia-btn',
+                          title: `回滚配方 ${r.name} 到上一版本`,
+                          onClick: () => void onRollbackRecipe(r.name),
+                        }, '回滚') : null,
+                        h('button', {
+                          type: 'button',
+                          className: 'dsh-uia-btn',
+                          title: r.stale ? '恢复为可用状态' : '标记为已过期（检索默认跳过）',
+                          onClick: () => void onRecipeFeedback(r.name, r.stale ? 'helpful' : 'stale'),
+                        }, r.stale ? '恢复' : '标旧'),
                         h('button', {
                           type: 'button',
                           className: 'dsh-uia-btn',
@@ -1672,6 +1985,8 @@ window.__ModuleLoader__.load({
                             previousName: r.name,
                             name: r.name,
                             app: r.app || '',
+                            aliases: aliasList.join(', '),
+                            tags: tagList.join(', '),
                             description: r.description || '',
                             code: r.code || '',
                           }),
@@ -1695,8 +2010,23 @@ window.__ModuleLoader__.load({
                           type: 'text',
                           className: 'dsh-uia-input dsh-uia-input-half',
                           value: editing.app,
-                          placeholder: '适用应用（如 WeChat）',
+                          placeholder: '适用应用（如 微信 或 WeChat）',
                           onChange: (e) => setEditing({ ...editing, app: e.target.value }),
+                        })),
+                      h('div', { className: 'dsh-uia-form-row' },
+                        h('input', {
+                          type: 'text',
+                          className: 'dsh-uia-input dsh-uia-input-half',
+                          value: editing.aliases,
+                          placeholder: '应用别名（逗号分隔，如 weixin, WeChat）',
+                          onChange: (e) => setEditing({ ...editing, aliases: e.target.value }),
+                        }),
+                        h('input', {
+                          type: 'text',
+                          className: 'dsh-uia-input dsh-uia-input-half',
+                          value: editing.tags,
+                          placeholder: '标签（逗号分隔，如 发图, 快捷键）',
+                          onChange: (e) => setEditing({ ...editing, tags: e.target.value }),
                         })),
                       h('input', {
                         type: 'text',
@@ -1736,13 +2066,13 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-uia-copy' },
                   h('span', { className: 'dsh-uia-note' }, noteGroups.length === 0
                     ? (q ? '未找到匹配的应用笔记' : '暂无应用笔记（模型可通过 computer_note 记住各应用快捷键与避坑要点，或手动新增）')
-                    : '按应用持久化存储并自动回注到系统提示词中，支持手动新增、逐条删除或清空')),
+                    : '按应用持久化存储，操控时按需检索（不自动注入系统提示词），支持分类、别名、标记过期与逐条管理')),
                 h('div', { className: 'dsh-uia-act-bar' },
                   h('button', {
                     type: 'button',
                     className: 'dsh-uia-btn',
                     title: '手动为指定应用添加一条经验笔记',
-                    onClick: () => setNoteForm(noteForm ? null : { app: '', note: '' }),
+                    onClick: () => setNoteForm(noteForm ? null : { app: '', aliases: '', kind: 'general', tags: '', note: '' }),
                   }, noteForm ? '收起' : '+ 新增笔记'))),
               noteForm ? h('div', { className: 'dsh-uia-form' },
                 h('div', { className: 'dsh-uia-form-row' },
@@ -1750,16 +2080,37 @@ window.__ModuleLoader__.load({
                     type: 'text',
                     className: 'dsh-uia-input dsh-uia-input-half',
                     value: noteForm.app,
-                    placeholder: '应用名（如 WeChat、Excel）',
+                    placeholder: '应用名（如 微信、Excel）',
                     onChange: (e) => setNoteForm({ ...noteForm, app: e.target.value }),
                   }),
                   h('input', {
                     type: 'text',
                     className: 'dsh-uia-input dsh-uia-input-half',
-                    value: noteForm.note,
-                    placeholder: '快捷键 / 避坑要点（最多 240 字）',
-                    onChange: (e) => setNoteForm({ ...noteForm, note: e.target.value }),
+                    value: noteForm.aliases,
+                    placeholder: '进程/英文别名（如 weixin, WeChat）',
+                    onChange: (e) => setNoteForm({ ...noteForm, aliases: e.target.value }),
                   })),
+                h('div', { className: 'dsh-uia-form-row' },
+                  h('select', {
+                    className: 'dsh-uia-input dsh-uia-input-half',
+                    value: noteForm.kind,
+                    onChange: (e) => setNoteForm({ ...noteForm, kind: e.target.value }),
+                  },
+                    Object.entries(NOTE_KIND_LABELS).map(([k, label]) => h('option', { key: k, value: k }, `类型：${label}`))),
+                  h('input', {
+                    type: 'text',
+                    className: 'dsh-uia-input dsh-uia-input-half',
+                    value: noteForm.tags,
+                    placeholder: '标签（逗号分隔，可选）',
+                    onChange: (e) => setNoteForm({ ...noteForm, tags: e.target.value }),
+                  })),
+                h('input', {
+                  type: 'text',
+                  className: 'dsh-uia-input',
+                  value: noteForm.note,
+                  placeholder: '可复用的控件规律 / 快捷键 / 避坑要点（3–240 字）',
+                  onChange: (e) => setNoteForm({ ...noteForm, note: e.target.value }),
+                }),
                 h('div', { className: 'dsh-uia-act-bar', style: { justifyContent: 'flex-end' } },
                   h('button', {
                     type: 'button',
@@ -1773,42 +2124,64 @@ window.__ModuleLoader__.load({
                     onClick: () => void onSaveNote(),
                   }, '保存笔记'))) : null,
               noteGroups.length === 0 ? null : h('div', { className: 'dsh-uia-list' },
-                noteGroups.map((g) => h('div', { key: g.slug || g.app, className: 'dsh-uia-row', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
-                  h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
-                    h('div', { className: 'dsh-uia-row-title' },
-                      h('span', null, g.app),
-                      h('span', { className: 'dsh-uia-tag' }, `${(g.notes ?? []).length} 条`)),
-                    h('button', {
-                      type: 'button',
-                      className: 'dsh-uia-del',
-                      title: `清空 ${g.app} 的全部笔记`,
-                      onClick: () => void onDeleteNote(g.app),
-                    }, '清空')),
-                  h('div', null,
-                    (g.notes ?? []).map((line, i) => h('div', { key: `${g.slug}-${i}`, className: 'dsh-uia-note-line' },
-                      h('span', null, `${i + 1}. ${line}`),
+                noteGroups.map((g) => {
+                  const groupItems = Array.isArray(g.items) && g.items.length
+                    ? g.items
+                    : (g.notes ?? []).map((t) => ({ text: t, kind: 'general', tags: [], hits: 0, stale: false }));
+                  const groupAliases = Array.isArray(g.aliases) ? g.aliases : [];
+                  return h('div', { key: g.slug || g.app, className: 'dsh-uia-row', style: { flexDirection: 'column', alignItems: 'stretch', gap: '4px' } },
+                    h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' } },
+                      h('div', { className: 'dsh-uia-row-title' },
+                        h('span', null, g.app),
+                        groupAliases.map((a) => h('span', { key: `na-${a}`, className: 'dsh-uia-tag' }, a)),
+                        h('span', { className: 'dsh-uia-tag' }, `${groupItems.length} 条`)),
                       h('button', {
                         type: 'button',
                         className: 'dsh-uia-del',
-                        title: '删除此条笔记',
-                        onClick: () => void onDeleteNote(g.app, i + 1),
-                      }, '×')))))))))),
+                        title: `清空 ${g.app} 的全部笔记`,
+                        onClick: () => void onDeleteNote(g.app),
+                      }, '清空')),
+                    h('div', null,
+                      groupItems.map((item, i) => h('div', { key: item.id || `${g.slug}-${i}`, className: 'dsh-uia-note-line' },
+                        h('span', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', flex: 1, opacity: item.stale ? 0.65 : 1 } },
+                          h('span', null, `${i + 1}.`),
+                          item.kind && item.kind !== 'general'
+                            ? h('span', { className: 'dsh-uia-tag' }, NOTE_KIND_LABELS[item.kind] ?? item.kind)
+                            : null,
+                          h('span', null, item.text),
+                          (item.tags ?? []).map((t) => h('span', { key: `nt-${t}`, className: 'dsh-uia-tag' }, `#${t}`)),
+                          Number(item.hits) > 0 ? h('span', { className: 'dsh-uia-tag' }, `命中 ${item.hits}`) : null,
+                          item.stale ? h('span', { className: 'dsh-uia-tag', style: { color: 'var(--dsw-alias-state-warn-primary)' } }, '已过期') : null),
+                        h('div', { className: 'dsh-uia-act-bar', style: { flexShrink: 0 } },
+                          h('button', {
+                            type: 'button',
+                            className: 'dsh-uia-del',
+                            title: item.stale ? '恢复为有效状态' : '标记为已过期',
+                            onClick: () => void onNoteFeedback(g.app, i + 1, item.stale ? 'helpful' : 'stale'),
+                          }, item.stale ? '恢复' : '标旧'),
+                          h('button', {
+                            type: 'button',
+                            className: 'dsh-uia-del',
+                            title: '删除此条笔记',
+                            onClick: () => void onDeleteNote(g.app, i + 1),
+                          }, '×'))))));
+                }))))),
 
         h(PanelFeedback, { notice: fb.notice, error: fb.error, failed: fb.failed }));
     }
 
-    const inject = ['slots'];
+    const inject = ['slots', 'connection'];
 
     function apply(ctx) {
       ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
         name: 'plugins.bundle.config',
         key: PKG,
         order: 40,
-      }, ConfigPanel));
+      }, () => ConfigPanel(ctx.connection)));
       ctx.slots.inject('plugins.row.config', () => ctx.slots.register({
         name: 'plugins.row.config',
         key: ROW_KEY,
-      }, RecipeNotesPanel));
+      }, () => RecipeNotesPanel(ctx.connection)));
       // Take over the embedded CUA kernel's one-time first-use question with 御屏's own card.
       // The host's official dsh-cua client registers the same selector at priority -1; chain
       // selectors run in ascending priority order, so -10 is evaluated first and wins.

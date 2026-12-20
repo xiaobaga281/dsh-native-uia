@@ -1,4 +1,13 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import z from '@deepseek-ai/schemastery';
+import { bundledHelperVersion, createHelperPreparation } from './cua-helper-stage.js';
+import { createWindowGainProvider } from './host/window-gain-provider.js';
+import { sceneLedgerForHost } from './host/cordis-adapter.js';
+import { observationScope, sameScope } from './observation-results.js';
+import { classifyDispatch } from './dispatch-classification.js';
+import { protectionScope, protectionFeed } from './protection-scope.js';
+import { superviseKernel } from './kernel-lifecycle.js';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,9 +16,9 @@ import * as cuaWindows from '../kernel/cua-windows/lib/index.js';
 import { THEMES, STYLES, DEFAULT_THEME, DEFAULT_STYLE, themeOf, styleOf, paletteOf } from './themes.js';
 import { Store } from './state.js';
 import { SessionRegistry } from './session-registry.js';
-import { OBSERVE_METHODS, POLICY, confirmHighRisk, clearSessionApprovals } from './guard.js';
-import { Dashboard, listenDashboardWithRetry } from './dashboard.js';
-import { ActivityWindow, composeSubtext } from './activity-window.js';
+import { OBSERVE_METHODS, POLICY, assertCurrentGuard, confirmHighRisk, clearSessionApprovals } from './guard.js';
+import { Dashboard, listenDashboardWithRetry, summaryLibraryExtra } from './dashboard.js';
+import { ActivityWindow, composeSubtext, DEFAULT_SETTLE_MS } from './activity-window.js';
 import { CuaWorker } from './worker-client.js';
 import { VisionDaemon, enrichSparseState } from './vision-daemon.js';
 import { registerYupingTools } from './yuping-tools.js';
@@ -17,47 +26,41 @@ import { createPreferenceBridge } from './preferences.js';
 import { AppNotes } from './notes.js';
 import { RecipeLibrary } from './recipes.js';
 import { AuditLog } from './audit.js';
+import { createPerfMetrics } from './perf-metrics.js';
 import { buildDoctorReport } from './doctor.js';
 import { readAppGrants, invalidateAppIconCache } from './application-grants.js';
 import { createEscWatchdog } from './esc-watchdog.js';
 import { UserQuestionError as HostUserQuestionError } from '@deepseek-ai/dsh-user-questions';
-import { installHostCompat, RC3_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { installHostCompat, RC3_HOST, RC4_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { PointerHub } from './pointers/hub.js';
+import { BorderRelay, resolveAnimatorExe } from './pointers/border-relay.js';
+import { resolveRuntimeExe } from './line-daemon.js';
+import { createPostWritePrefetch } from './vision-prefetch.js';
 
 export const name = 'dsh-native-uia';
+export const Config = z.object({
+  ocrConcurrency: z.union([z.const('auto'), z.const(1), z.const(2)]).default('auto')
+    .description('OCR 并发：auto 在资源充足且确有并发任务时开启第二路；1 固定单路；2 允许双路。'),
+  minimalModePolicy: z.union([z.const('off'), z.const('discovery')]).default('off')
+    .description('Minimal 预设的御屏增益：off 完全隐藏；discovery 只显示说明入口，不开放操控。'),
+});
 export const inject = ['tools', 'systemPrompt', 'subprocess', 'agents'];
 
 const INDICATOR_SCRIPT = fileURLToPath(new URL('../worker/indicator-server.ps1', import.meta.url));
-const CUA_WIN_BIN_DIR = fileURLToPath(new URL(`../kernel/cua-windows/native/bin/win-${process.arch}/`, import.meta.url));
+const POINTERHOST_EXE = fileURLToPath(new URL('../worker/bin/pointerhost.exe', import.meta.url));
+// Shown in the settings panel; derived from the same pin manifest the helper staker verifies, so
+// bumping the bundled binaries without touching this file still reports the real version.
+const HELPER_VERSION = bundledHelperVersion();
 
 /**
- * Mirror the embedded `dsh-cua-windows.exe` directory into `~/.dsh/native-uia/bin/cua-windows/`
- * so the native helper launches at normal Medium Integrity even when the plugin repo sits under
- * a Low Mandatory Level directory (avoiding Windows UIPI blocks on WGC / UIA / input).
+ * Stage pointerhost beside the other helpers (~/.dsh/native-uia/bin) so it starts at the user's
+ * normal integrity level even when the plugin directory carries a Low Mandatory Label. Windows
+ * UIPI would otherwise reject its window messages to Medium-integrity targets. Same versioned
+ * copy strategy as the OCR/WGC/popup helpers; a failure falls back to the repo path.
  */
-function stageCuaHelper(dataDir) {
-  if (process.platform !== 'win32' || !existsSync(join(CUA_WIN_BIN_DIR, 'dsh-cua-windows.exe'))) return undefined;
-  try {
-    const destRoot = join(dataDir, 'bin', `cua-windows-${process.arch}`);
-    const syncDir = (src, dst) => {
-      mkdirSync(dst, { recursive: true });
-      for (const name of readdirSync(src)) {
-        const s = join(src, name);
-        const d = join(dst, name);
-        const st = statSync(s);
-        if (st.isDirectory()) { syncDir(s, d); continue; }
-        let need = true;
-        if (existsSync(d)) {
-          const dt = statSync(d);
-          need = dt.size !== st.size || dt.mtimeMs < st.mtimeMs;
-        }
-        if (need) copyFileSync(s, d);
-      }
-    };
-    syncDir(CUA_WIN_BIN_DIR, destRoot);
-    return join(destRoot, 'dsh-cua-windows.exe');
-  } catch {
-    return undefined;
-  }
+function stagePointerHostExe() {
+  if (process.platform !== 'win32' || !existsSync(POINTERHOST_EXE)) return POINTERHOST_EXE;
+  return resolveRuntimeExe(POINTERHOST_EXE);
 }
 
 const METHOD_LABELS = {
@@ -96,7 +99,10 @@ export function apply(ctx, config = {}) {
   mkdirSync(dataDir, { recursive: true });
 
   const store = new Store();
-  const leaseMs = Math.min(2_147_483_647, Math.max(1000, Number(config.leaseMs ?? envMs('DSH_NATIVE_UIA_LEASE_MS', 300000, 1000))));
+  const leaseDefault = envMs('DSH_NATIVE_UIA_LEASE_MS', 300000, 1000);
+  const configuredLease = Number(config.leaseMs ?? leaseDefault);
+  const leaseMs = Number.isFinite(configuredLease)
+    ? Math.min(2_147_483_647, Math.max(1000, configuredLease)) : leaseDefault;
   const settingsPath = join(dataDir, 'settings.json');
   const logger = (text, level = 'info') => store.line(text, level);
 
@@ -112,6 +118,9 @@ export function apply(ctx, config = {}) {
         captureExclude: store.captureExclude === true,
         livePreview: store.livePreview === true,
         winAnim: store.winAnimOn === true,
+        scenarioBatches: store.scenarioBatches === true,
+        multiPointer: store.multiPointer === true,
+        parallelWindows: store.parallelWindows === true,
         readOnly: store.readOnly === true,
         customKeywords: store.customKeywords,
         customApps: store.customApps,
@@ -132,6 +141,11 @@ export function apply(ctx, config = {}) {
     if (saved && typeof saved.captureExclude === 'boolean') store.captureExclude = saved.captureExclude;
     if (saved && typeof saved.livePreview === 'boolean') store.livePreview = saved.livePreview;
     if (saved && typeof saved.winAnim === 'boolean') store.winAnimOn = saved.winAnim;
+    if (saved && typeof saved.scenarioBatches === 'boolean') store.setScenarioBatches(saved.scenarioBatches);
+    if (saved && typeof saved.multiPointer === 'boolean') {
+      store.setMultiPointer(saved.multiPointer);
+      store.setParallelWindows(saved.multiPointer);
+    }
     if (saved && typeof saved.readOnly === 'boolean') store.setReadOnly(saved.readOnly);
     if (saved && (Array.isArray(saved.customKeywords) || Array.isArray(saved.customApps))) {
       store.setCustomGuard({ keywords: saved.customKeywords, apps: saved.customApps });
@@ -142,16 +156,12 @@ export function apply(ctx, config = {}) {
     try { return typeof ctx.get === 'function' ? ctx.get(svc) : undefined; } catch { return undefined; }
   };
 
-  // ---- Host compatibility shim: rc.2 lacks userQuestions.ask({ timeoutMs }) ----
-  // The embedded rc.3 kernel asks with a 30s deadline; on an rc.2 host the gain layer
-  // supplies the missing deadline (abort card + UserQuestionError ASK_TIMED_OUT).
-  // rc.3 hosts are untouched and use their native implementation.
   let hostCompat = null;
   try {
     const hostVersion = detectHostVersion(ctx);
     const uq = optional('userQuestions');
     const nativeAsk = hasNativeQuestionTimeout(uq);
-    if (hostVersion === RC3_HOST || nativeAsk) {
+    if (hostVersion === RC3_HOST || hostVersion === RC4_HOST || nativeAsk) {
       hostCompat = installHostCompat({ ctx, optional, logger, errorClass: null });
     } else {
       // rc.2: keep the host's own UserQuestionError so instanceof checks in the
@@ -162,6 +172,7 @@ export function apply(ctx, config = {}) {
     logger(`宿主兼容补偿安装失败（不影响其它功能）：${error?.message ?? error}`, 'warn');
   }
   // ---- Desktop whale capsule + ambient glow overlay (indicator-server.ps1) ----
+  const perfMetrics = createPerfMetrics();
   const indicator = new CuaWorker({
     script: INDICATOR_SCRIPT,
     logger,
@@ -174,6 +185,7 @@ export function apply(ctx, config = {}) {
 
   const activity = new ActivityWindow({
     indicator,
+    metrics: perfMetrics,
     logger,
     resolveBounds: () => null,
     resolveTargetHwnd: () => (Number(store.target?.hwnd) > 0 ? Number(store.target.hwnd) : 0),
@@ -194,10 +206,10 @@ export function apply(ctx, config = {}) {
   });
 
   // ---- Pure-gain native vision daemon (WGC + WinRT OCR/SoM), app notes & recipe library ----
-  const vision = new VisionDaemon();
+  const vision = new VisionDaemon({ ocrConcurrency: config.ocrConcurrency, metrics: perfMetrics });
   const notes = new AppNotes(dataDir);
   const recipes = new RecipeLibrary(dataDir);
-  const audit = new AuditLog(dataDir);
+  const audit = new AuditLog(dataDir, { metrics: perfMetrics });
   const appIconCache = {};
 
   // One registry owns session targets, active turns/agents, the current session and the per-agent
@@ -207,6 +219,36 @@ export function apply(ctx, config = {}) {
   const registry = new SessionRegistry({
     setTarget: (target) => store.setTarget(target),
   });
+  const invalidateVisualState = (hwnd) => {
+    vision.invalidateCache(hwnd);
+    registry.invalidateState(hwnd);
+  };
+  const windowGainProvider = createWindowGainProvider(ctx);
+  const observedVersions = new WeakMap();
+  const retiredAgents = new WeakSet();
+  let readOnlyGeneration = 0;
+  let haltGeneration = 0;
+  let revokeGeneration = 0;
+  let revokeGlobal = 0;
+  const appRevokes = new Map();
+  const revokingApps = new Map();
+  let lifecycleDisposed = false;
+  const currentWriteGuard = (agent, appId) => {
+    const startingRevoke = appRevokes.get(appId) ?? 0;
+    const startingRevokeGlobal = revokeGlobal;
+    const startingReadOnly = readOnlyGeneration;
+    const startingHalt = haltGeneration;
+    const startingProvider = windowGainProvider.snapshot();
+    return () => ({
+      readOnly: store.readOnly === true || startingReadOnly !== readOnlyGeneration,
+      haltUntil,
+      stale: lifecycleDisposed || startingHalt !== haltGeneration || startingProvider !== windowGainProvider.snapshot()
+        || (appId && (startingRevokeGlobal !== revokeGlobal || startingRevoke !== (appRevokes.get(appId) ?? 0) || revokingApps.has(appId)))
+        || (agent != null && typeof agent === 'object' && retiredAgents.has(agent)),
+      customKeywords: store.customKeywords,
+      customApps: store.customApps,
+    });
+  };
 
   // Short Esc / panel stop latch: Esc cancels the current run and briefly rejects queued calls
   // at the kernel beforeDispatch choke point. It auto-clears, so a later control attempt goes
@@ -235,6 +277,7 @@ export function apply(ctx, config = {}) {
   };
 
   const triggerHalt = () => {
+    haltGeneration += 1;
     haltUntil = Date.now() + HALT_LATCH_MS;
     store.setKilled(true);
     if (haltTimer !== null) clearTimeout(haltTimer);
@@ -243,17 +286,90 @@ export function apply(ctx, config = {}) {
       if (Date.now() >= haltUntil) store.setKilled(false);
     }, HALT_LATCH_MS + 50);
     haltTimer.unref?.();
-    releaseActivePrograms();
-    const emergency = optional('cuaEmergency');
+    const coverage = currentProtection();
+    if (coverage.embeddedKernel) releaseActivePrograms();
+    const emergency = coverage.emergencyStop ? optional('cuaEmergency') : null;
     if (emergency && typeof emergency.abortAll === 'function') {
       void Promise.resolve(emergency.abortAll('用户按下 Esc 或从面板终止了电脑操控'))
         .catch((error) => logger(`中止在途 CUA 操作失败：${error?.message ?? error}`, 'warn'));
     }
+    void Promise.resolve(pointers.abortAll('esc'))
+      .catch((error) => logger(`中止多路虚拟鼠标操作失败：${error?.message ?? error}`, 'warn'));
   };
 
-  // ---- Unified preference bridge (syncs to ui-cua via configEditor, zero duplicate services) ----
-  const prefs = createPreferenceBridge(ctx, store, optional);
+  // ---- Unified preference bridge (bidirectional sync with ui-cua via configEditor, zero duplicate services) ----
+  let syncExternalPreference = null;
+  const prefs = createPreferenceBridge(ctx, store, optional, {
+    onExternalChange: (field, blocked) => syncExternalPreference?.(field, blocked),
+  });
+  // An official event's finished promise is only settlement, even when it resolves. The native
+  // disposition callback owns audit for the exact guarded request, not the fuzzy event key.
+  const officialByRequest = new WeakMap();
+  const officialExecByRequest = new WeakMap();
+  const waitingOfficial = new Map();
+  const activeOfficial = new Set();
+  const officialKey = (sid, method, appId, windowId) => JSON.stringify(
+    [sid ?? '', method, appId ?? '', windowId ?? ''].map(String),
+  );
+  const completeOfficial = (op, disposition, code = null, evidence = {}) => {
+    if (op.done) return;
+    op.done = true;
+    activeOfficial.delete(op);
+    clearTimeout(op.timer);
+    const list = waitingOfficial.get(op.key);
+    list?.delete(op);
+    if (list?.size === 0) waitingOfficial.delete(op.key);
+    const { decision, outcome } = disposition;
+    Object.assign(op.step, { status: outcome, ms: Math.max(0, Date.now() - op.step.at) });
+    if (outcome === 'dispatched') store.actionDone(1);
+    audit.record({ ...op.base, decision, operationId: op.id, outcome, code,
+      releasePosted: evidence.releasePosted, partial: evidence.partial });
+  };
+  const submitOfficial = (request, base, signal) => {
+    const key = officialKey(base.agentId, base.method, base.application?.id, base.windowId);
+    const step = store.step({ label: METHOD_LABELS[base.method] ?? base.method, kind: 'cua', status: 'running',
+      detail: base.application?.name ?? '' });
+    if (activeOfficial.size >= 512) completeOfficial(activeOfficial.values().next().value, classifyDispatch(), 'NO_RESULT');
+    const op = { id: randomUUID(), key, base, step, signal, done: false };
+    activeOfficial.add(op);
+    const list = waitingOfficial.get(key) ?? new Set();
+    list.add(op);
+    waitingOfficial.set(key, list);
+    officialByRequest.set(request, op);
+    op.timer = setTimeout(() => {
+      completeOfficial(op, classifyDispatch(), 'NO_AUTHORITATIVE_RESULT');
+    }, 120000);
+    op.timer.unref?.();
+  };
+  let toolVisibility = null;
+  const hasVisionTools = (agent) => {
+    if (!toolVisibility) return false;
+    const view = toolVisibility(agent);
+    if (!view || !(view.names instanceof Set)) return false;
+    return view.names.has('computer_find') || view.names.has('computer_wait')
+      || view.names.has('computer_parse') || view.names.has('computer_annotate');
+  };
+  // A successful official write advances the window revision; warm the same-grant observation
+  // cache so the next read does not pay a full capture + OCR. Read-only, coalesced, best-effort.
+  const postWritePrefetch = createPostWritePrefetch({ vision, ctx, shouldRun: (agent) => hasVisionTools(agent) });
+  const recordOfficialDisposition = (request, evidence = {}, code) => {
+    const op = officialByRequest.get(request);
+    if (!op) return;
+    invalidateVisualState(op.base.windowId);
+    const disposition = classifyDispatch(evidence);
+    completeOfficial(op, disposition, code, evidence);
+    if (disposition.outcome === 'dispatched' && op.base.method !== undefined) {
+      const exec = officialExecByRequest.get(request);
+      if (hasVisionTools(exec?.agent)) {
+        postWritePrefetch.schedule(exec?.agent, op.base.params?.appHandle, op.base.windowId);
+      }
+    }
+  };
+  // Keep one ledger for gain writes and every embedded kernel mounted in this plugin instance.
+  const sceneLedger = sceneLedgerForHost(ctx);
   if (typeof ctx.provide === 'function') {
+    ctx.provide('yupingSceneLedger', sceneLedger);
+    ctx.provide('yupingSceneMutation', sceneLedger.beginExternal);
     ctx.provide('yupingGuard', async (request, exec) => {
       const method = String(request?.method ?? '');
       const isObserve = OBSERVE_METHODS.has(method);
@@ -264,21 +380,27 @@ export function apply(ctx, config = {}) {
         application: exec?.application ?? null,
         windowId: request?.params?.windowId ?? null,
       };
+      const getCurrentPolicy = currentWriteGuard(exec?.agent, auditBase.application?.id);
+      officialExecByRequest.set(request, exec);
       try {
         await confirmHighRisk(ctx, request, {
           agent: exec?.agent,
           signal: exec?.signal,
           logger,
-          readOnly: store.readOnly === true,
-          haltUntil,
-          customKeywords: store.customKeywords,
-          customApps: store.customApps,
+          getCurrentPolicy,
           targetApp: registry.sessionTargets.get(String(exec?.agent?.id ?? ''))?.appName ?? store.target?.appName ?? '',
           application: exec?.application ?? null,
         });
+        assertCurrentGuard(request, { ...getCurrentPolicy(), signal: exec?.signal, logger });
         if (!isObserve) {
-          audit.record({ ...auditBase, decision: 'allowed' });
-          vision.invalidateCache(request?.params?.windowId);
+          invalidateVisualState(auditBase.windowId);
+          submitOfficial(request, auditBase, exec?.signal);
+        } else if (method === 'getState') {
+          const binding = auditBase.windowId ? await observationScope(ctx, vision, exec, request.params) : null;
+          observedVersions.set(request, { binding,
+            frame: auditBase.windowId ? vision.frameVersion(auditBase.windowId) : undefined,
+            mutation: vision.mutationVersion,
+          });
         }
       } catch (error) {
         audit.record({
@@ -290,50 +412,70 @@ export function apply(ctx, config = {}) {
         throw error;
       }
     });
-    ctx.provide('yupingEnrich', (request, result, exec) => {
+    ctx.provide('yupingNativeDisposition', recordOfficialDisposition);
+    ctx.provide('yupingEnrich', async (request, result, exec) => {
+      if (!OBSERVE_METHODS.has(request?.method)) return result;
+      const observation = observedVersions.get(request);
+      const windowId = request?.params?.windowId;
+      const current = !observation || (windowId
+        ? observation.frame === vision.frameVersion(windowId)
+        : observation.mutation === vision.mutationVersion);
+      if (!current) return result; // Do not cache or mix a stale UIA tree with post-write OCR.
       if (request?.method === 'getState'
         && request?.params?.showDiff !== true
         && result?.truncated !== true
         && exec?.agent?.id) {
-        registry.rememberState(exec.agent.id, request, result);
+        const bound = observation?.binding && await observationScope(ctx, vision, exec, request.params);
+        if (sameScope(observation?.binding,bound) && !exec.signal?.aborted
+            && String(result?.windowId ?? request.params?.windowId) === bound.window) {
+          registry.rememberState(exec.agent.id, request, result, bound);
+          if (!hasVisionTools(exec.agent)) return result;
+          const valid = () => !exec.signal?.aborted && sameScope(observation.binding,bound);
+          return enrichSparseState(vision, request, result, { logger, current:valid, scope: bound,
+            confirm:async()=>valid() && sameScope(bound, await observationScope(ctx, vision, exec, request.params)) });
+        }
       }
-      return enrichSparseState(vision, request, result, { logger });
+      return result; // Preserve the raw official result when the window binding is not provable.
     });
   }
 
-  // ---- Mount embedded official MIT CUA Windows kernel (kernel/) ----
-  if (typeof ctx.plugin === 'function' && process.platform === 'win32') {
-    // The computer-use service admits exactly one provider. Official `ui-cua` claims the same
-    // slot, so a second kernel mount fails with "already registered" rather than degrading.
-    // Report the owner and skip instead of surfacing an opaque plugin failure.
-    const existingProvider = () => {
-      try { return optional('computerUse')?.providerName; } catch { return undefined; }
-    };
-    const skipFor = (provider) => {
-      logger(`Computer Use 已由 ${String(provider)} 提供，跳过内嵌内核：御屏与官方 @deepseek-ai/dsh-cua 只能二选一。`, 'warn');
-    };
-    const stagedHelper = config.helperPath ?? stageCuaHelper(dataDir);
-    const mountKernel = (scope) => {
-      // Re-check here: the injected scope resolves later, after a competing provider may have won.
-      const provider = existingProvider();
-      if (provider !== undefined) { skipFor(provider); return; }
-      scope.plugin(cuaWindows, {
-        agentPreset: config.agentPreset ?? 'ptc',
-        // rc.3 defaults this on and the skill is not redundant with the kernel prompt section: it
-        // carries the handover, privacy, untrusted-screen-text and irreversible-deletion rules that
-        // the operation guidance never states. Keep the upstream default; opt out only explicitly.
-        offerSkill: config.offerSkill ?? true,
-        ...(stagedHelper ? { helperPath: stagedHelper } : {}),
-      });
-    };
-    const provider = existingProvider();
-    if (provider !== undefined) skipFor(provider);
-    else {
-      if (!optional('computerUse')) ctx.plugin(ComputerUseRegistry);
-      if (typeof ctx.inject === 'function') ctx.inject(['computerUse'], mountKernel);
-      else mountKernel(ctx);
-    }
-  }
+  // The official ui-cua settings row remains mounted; the supervisor follows its runtime switch.
+  let gainToolsReady = false;
+  const helper = createHelperPreparation({
+    dataDir, helperPath: config.helperPath, allowUnverifiedHelper: config.allowUnverifiedHelper,
+    notify: () => protection.notify(),
+  });
+  const currentProtection = () => {
+    const caps = protectionScope({
+      lifecycle: kernelLifecycle.snapshot(), get: optional, readOnly: store.readOnly,
+      gainToolsReady: gainToolsReady && windowGainProvider.snapshot().ready, multiPointer: store.multiPointer, windows: process.platform === 'win32',
+      popupEnabled: String(process.env.DSH_NATIVE_UIA_POPUP ?? '').trim() !== '0',
+    });
+    return { ...caps, nativeHelper: helper.snapshot(caps.owner), sceneRecovery: sceneLedger.recoveryStatus() };
+  };
+  const protection = protectionFeed(currentProtection);
+  const kernelLifecycle = superviseKernel(ctx, {
+    onChange: ({state, owner, code, phase}) => {
+      protection.notify();
+      // Opt-in startup diagnostics only. Never record application names or window contents.
+      if (process.env.DSH_NATIVE_UIA_KERNEL_DIAGNOSTICS === '1') {
+        const access = optional('cuaAccess');
+        writeFileSync(join(dataDir, 'kernel-status.json'), JSON.stringify({
+          at: new Date().toISOString(), pid: process.pid, state, owner, code, phase,
+          provider: optional('computerUse')?.providerName !== undefined,
+          windowRead: typeof access?.authorizeWindowRead === 'function',
+          binding: typeof access?.authorizeObservationBinding === 'function',
+          sharedFrame: !!optional('frameForwarding') && !optional('yupingOwnFrameForwarding'),
+        }));
+      }
+    },
+    registryPlugin: ComputerUseRegistry, kernelPlugin: cuaWindows, logger,
+    config: async ({ signal } = {}) => {
+      const helperPath = await helper.prepare({ signal });
+      return { agentPreset: config.agentPreset ?? 'ptc', offerSkill: config.offerSkill ?? true,
+        ...(helperPath ? { helperPath } : {}) };
+    },
+  });
 
   // ---- Idle auto-close timer for the desktop indicator ----
   let idleTimer = null;
@@ -350,6 +492,134 @@ export function apply(ctx, config = {}) {
       void activity.end({ reason: '静默超时自动收尾' });
     }, ms);
     idleTimer.unref?.();
+  };
+
+  // ---- Unified multi-pointer layer (computer_mouse) & official border relay (A′) ----
+  // Pointer writes share the official in-flight/idle/activity bookkeeping so the capsule and
+  // settle timer never go dark mid-write. BorderRelay only drives the official animator's border
+  // (settle/clear/configure, never `point`): all pointers are drawn by the hub's pointer-host.
+  let inflightOps = 0;
+  let settleAfterInflight = false;
+  const settleIfIdle = (fromTurnBoundary = false) => {
+    if (fromTurnBoundary) settleAfterInflight = true;
+    if (registry.activeTurns.size !== 0 || inflightOps !== 0
+      || pointers.pendingCount() > 0 || !settleAfterInflight) return;
+    settleAfterInflight = false;
+    if (store.running !== true) return;
+    disarmIdle();
+    void activity.settle({ reason: '本轮对话结束', holdMs: envMs('DSH_NATIVE_UIA_SETTLE_MS', DEFAULT_SETTLE_MS, 0) });
+  };
+  const borderAnimatorPath = resolveAnimatorExe();
+  const pointers = new PointerHub(ctx, {
+    borderAnimatorPath,
+    store,
+    audit,
+    sceneMutation: sceneLedger.beginExternal,
+    logger,
+    canRenderOfficialCue: () => kernelLifecycle.snapshot().state === 'active',
+    isHalted: () => Date.now() < haltUntil,
+    exePath: stagePointerHostExe(),
+    onWriteStart: ({ action, pointer } = {}) => {
+      inflightOps += 1;
+      invalidateVisualState(pointer?.windowId ?? pointer?.hwnd);
+      store.busy = true;
+      activity.claim();
+      touchIdle();
+      return store.step({
+        label: `多路鼠标 ${String(action ?? '')}`.trim(),
+        kind: 'cua',
+        status: 'running',
+        detail: pointer?.appName ?? '',
+      });
+    },
+    onWriteEnd: ({ pointer, outcome = 'unknown', writeToken } = {}) => {
+      invalidateVisualState(pointer?.windowId ?? pointer?.hwnd);
+      if (writeToken) {
+        Object.assign(writeToken, { status: outcome, ms: Math.max(0, Date.now() - writeToken.at) });
+        if (outcome === 'dispatched') store.actionDone(1);
+      }
+      inflightOps = Math.max(0, inflightOps - 1);
+      if (inflightOps !== 0) return;
+      store.busy = false;
+      settleIfIdle();
+      // The hub may decrement its own pending counter just after this callback returns; re-check
+      // on the next turn so a turn that ended mid-write can still settle.
+      if (settleAfterInflight) {
+        const retry = setTimeout(() => { settleIfIdle(); }, 0);
+        retry.unref?.();
+      }
+    },
+    // Fired by the hub whenever its pending write count returns to zero. Covers writes that were
+    // refused before onWriteStart (guard/official wait) while a turn had already ended, so the
+    // pending settle is never lost.
+    onWriteIdle: () => { settleIfIdle(); },
+  });
+  const stopWindowProviderRefresh = windowGainProvider.subscribe(() => {
+    invalidateVisualState();
+    protection.notify();
+    void pointers.abortAll('provider_changed').catch(error =>
+      logger(`窗口授权提供者切换后中止虚拟鼠标失败：${error?.message ?? error}`, 'warn'));
+  });
+  let borderRelay = null;
+  ctx.inject?.(['yupingEmbeddedProvider'], (scope) => {
+    const ctx = scope;
+    const relay = new BorderRelay({ ctx, store, logger, exePath: borderAnimatorPath });
+    borderRelay = relay;
+    relay.attach();
+    scope.effect(() => async () => {
+      if (borderRelay === relay) borderRelay = null;
+      pointers.clearOfficialCues();
+      await relay.dispose();
+    }, 'dsh-native-uia.embedded-border');
+  });
+
+  const isYieldedToOtherProvider = () => {
+    const snap = kernelLifecycle.snapshot();
+    return snap.owner === 'official' || snap.owner === 'other' || snap.code === 'OFFICIAL_SELECTED';
+  };
+
+  // Global Esc-to-stop watchdog polled via indicator-server.ps1 (40ms while acting/busy).
+  // Started only while御屏 embedded kernel owns the CUA slot; stopped immediately when yielded.
+  const escWatchdog = createEscWatchdog({
+    indicator,
+    store,
+    activity,
+    logger,
+    onHalt: () => {
+      triggerHalt();
+      disarmIdle();
+      void activity.end({ reason: '用户按下 Esc', emergency: true });
+      logger('检测到 Esc：已请求中止御屏可控的操作', 'warn');
+    },
+  });
+
+  ctx.inject?.(['yupingEmbeddedProvider'], (scope) => {
+    // Only prewarm OCR/WGC, indicator overlay, and Esc polling while御屏 owns the CUA slot.
+    void vision.prewarm?.();
+    if (process.platform === 'win32') {
+      void indicator.call('ping', {}, { timeoutMs: 20000 })
+        .then((info) => {
+          const screens = (info?.screens ?? []).length;
+          store.setIndicatorScreens(screens);
+          logger(`屏幕指示层就绪（${screens} 块屏）`);
+        })
+        .catch((error) => logger(`屏幕指示层不可用，桌面动作照常执行：${error?.message ?? error}`, 'warn'));
+    }
+    escWatchdog.start();
+    scope.effect(() => async () => {
+      escWatchdog.stop();
+      disarmIdle();
+      await activity.end({ reason: '御屏内核已让位' });
+    }, 'dsh-native-uia.embedded-runtime');
+  });
+
+  syncExternalPreference = (field) => {
+    saveSettings();
+    if (field === 'blockSystemInput') void activity.refresh();
+    if (field === 'blockAnimations') {
+      pointers.syncMotion?.();
+      try { borderRelay?.configure?.(); } catch (error) { logger(`窗口边框动效配置失败：${error?.message ?? error}`, 'warn'); }
+    }
   };
 
   // ---- Loopback HTTP commands for client/client.js settings panel ----
@@ -430,16 +700,62 @@ export function apply(ctx, config = {}) {
       if (kind === 'anim') {
         if (typeof body?.winAnim !== 'boolean') return { ok: false, error: 'winAnim 需要一个布尔值' };
         store.setWinAnim(body.winAnim);
+        pointers.syncMotion?.();
         saveSettings();
         prefs.notifyAnim();
+        try { if (borderRelay) borderRelay.configure(); } catch (error) { logger(`窗口边框动效配置失败：${error?.message ?? error}`, 'warn'); }
         logger(`逐窗与点击动效已${store.winAnimOn ? '开启（完整动效）' : '切为低动态模式'}`);
         return { ok: true, winAnim: store.winAnimOn, winAnimAvailable: prefs.winAnimAvailable() };
       }
+      if (kind === 'scenario_batches') {
+        if (typeof body?.scenarioBatches !== 'boolean') return { ok: false, error: 'scenarioBatches 需要一个布尔值' };
+        store.setScenarioBatches(body.scenarioBatches);
+        saveSettings();
+        logger(`执行节奏偏好已切为${store.scenarioBatches ? '连续多步（下一次提示词组装即生效）' : '保守单步（下一次提示词组装即生效）'}`);
+        return { ok: true, scenarioBatches: store.scenarioBatches };
+      }
+      if (kind === 'parallel_windows') {
+        if (typeof body?.parallelWindows !== 'boolean') return { ok: false, error: 'parallelWindows 需要一个布尔值' };
+        if (body.parallelWindows && store.multiPointer !== true) return { ok: false, error: '请先开启多路虚拟鼠标' };
+        store.setParallelWindows(body.parallelWindows);
+        if (!store.parallelWindows) pointers.stopParallel();
+        saveSettings();
+        return { ok: true, parallelWindows: store.parallelWindows };
+      }
+      if (kind === 'multi_pointer') {
+        if (typeof body?.multiPointer !== 'boolean') return { ok: false, error: 'multiPointer 需要一个布尔值' };
+        store.setMultiPointer(body.multiPointer);
+        store.setParallelWindows(body.multiPointer);
+        protection.notify();
+        saveSettings();
+        if (store.multiPointer === false) {
+          pointers.stopParallel();
+          try {
+            await pointers.abortAll('disabled');
+          } catch (error) {
+            logger(`关闭多路虚拟鼠标时中止进行中的操作失败：${error?.message ?? error}`, 'warn');
+          }
+        }
+        logger(`多路虚拟鼠标与跨窗并行已${store.multiPointer
+          ? '开启（统一彩色指针层；后台窗口消息 + 2–4 窗并行鼠标/填字，使用前需 computer_mouse create）'
+          : '关闭（已中止排队/进行中的多路鼠标操作）'}`);
+        return { ok: true, multiPointer: store.multiPointer, parallelWindows: store.parallelWindows };
+      }
       if (kind === 'read_only') {
         if (typeof body?.readOnly !== 'boolean') return { ok: false, error: 'readOnly 需要一个布尔值' };
+        const enteringReadOnly = store.readOnly !== true && body.readOnly;
         store.setReadOnly(body.readOnly);
+        protection.notify();
+        if (enteringReadOnly) readOnlyGeneration += 1;
         saveSettings();
-        logger(`只读观察模式已${store.readOnly ? '开启（仅观察、禁止键鼠操控）' : '关闭（恢复完整操控）'}`);
+        if (store.readOnly === true) {
+          try {
+            await pointers.abortAll('read_only');
+          } catch (error) {
+            logger(`进入只读观察模式时中止多路鼠标操作失败：${error?.message ?? error}`, 'warn');
+          }
+        }
+        logger(`只读观察模式已${store.readOnly ? '开启（御屏守卫覆盖范围内只读）' : '关闭'}`);
         return { ok: true, readOnly: store.readOnly };
       }
       if (kind === 'custom_guard') {
@@ -455,12 +771,25 @@ export function apply(ctx, config = {}) {
         const cuaAccess = optional('cuaAccess');
         if (!cuaAccess) return { ok: false, error: 'cuaAccess 服务尚未就绪' };
         try {
-          if (decision === 'always_deny' && typeof cuaAccess.retryApproval === 'function') {
-            await cuaAccess.retryApproval(id);
-          } else if (typeof cuaAccess.revoke === 'function') {
-            await cuaAccess.revoke(id);
-          } else {
-            return { ok: false, error: '当前内核不支持撤销授权' };
+          const change = decision === 'always_deny' && typeof cuaAccess.retryApproval === 'function'
+            ? () => cuaAccess.retryApproval(id)
+            : typeof cuaAccess.revoke === 'function' ? () => cuaAccess.revoke(id) : null;
+          if (!change) return { ok: false, error: '当前内核不支持撤销授权' };
+          // Revoke cached window-tool choices, never treat permission edits as provider teardown.
+          try { ctx.emit?.('yuping/window-catalog-invalidated'); } catch { /* existing grant checks remain */ }
+          if (!appRevokes.has(id) && appRevokes.size >= 128) {
+            appRevokes.clear();
+            revokeGlobal += 1;
+          }
+          appRevokes.set(id, ++revokeGeneration);
+          const inFlight = (revokingApps.get(id) ?? 0) + 1;
+          revokingApps.set(id, inFlight);
+          try {
+            await pointers.revokeApplication(id, change);
+          } finally {
+            const remaining = (revokingApps.get(id) ?? 1) - 1;
+            if (remaining > 0) revokingApps.set(id, remaining);
+            else revokingApps.delete(id);
           }
           logger(`已撤销应用持久化授权：${body?.name || id.slice(0, 12)}`);
           invalidateAppIconCache(appIconCache);
@@ -470,15 +799,25 @@ export function apply(ctx, config = {}) {
         }
       }
       if (kind === 'save_note') {
-        const r = notes.save(body?.app, body?.note);
+        const r = notes.save(body?.app, body?.note, {
+          aliases: body?.aliases,
+          kind: body?.kind,
+          tags: body?.tags,
+        });
         if (!r.ok) return { ok: false, error: r.error };
         logger(`已添加应用笔记：${r.app}`);
-        return { ok: true, app: r.app, note: r.note, count: r.count };
+        return { ok: true, app: r.app, aliases: r.aliases, note: r.note, kind: r.kind, count: r.count };
+      }
+      if (kind === 'note_feedback') {
+        const r = notes.feedback(body?.app, body?.index, body?.outcome, { aliases: body?.aliases });
+        if (!r.ok) return { ok: false, error: r.error };
+        logger(`已更新应用笔记反馈：${r.app} #${r.index} (${r.item?.stale ? 'stale' : 'helpful'})`);
+        return { ok: true, app: r.app, index: r.index, item: r.item };
       }
       if (kind === 'delete_note') {
         const app = String(body?.app ?? '').trim();
         const idx = body?.index === undefined || body?.index === null ? undefined : Number(body.index);
-        const r = notes.remove(app, idx);
+        const r = notes.remove(app, idx, { aliases: body?.aliases });
         if (!r.ok) return { ok: false, error: r.error };
         logger(`已删除应用笔记：${app}${idx !== undefined ? ` #${idx}` : '（全部）'}`);
         return { ok: true, count: r.count };
@@ -488,6 +827,8 @@ export function apply(ctx, config = {}) {
         const r = recipes.save({
           name: body?.name,
           app: body?.app ?? '',
+          aliases: body?.aliases ?? [],
+          tags: body?.tags ?? [],
           description: body?.description ?? '',
           code: body?.code,
         });
@@ -497,6 +838,25 @@ export function apply(ctx, config = {}) {
         }
         logger(`已保存自动化配方：${r.recipe.name}`);
         return { ok: true, recipe: r.recipe };
+      }
+      if (kind === 'rollback_recipe') {
+        const recName = String(body?.name ?? body?.slug ?? '').trim();
+        const r = recipes.rollback(recName);
+        if (!r.ok) return { ok: false, error: r.error };
+        logger(`已回滚自动化配方：${r.recipe.name} -> v${r.recipe.version}`);
+        return { ok: true, recipe: r.recipe };
+      }
+      if (kind === 'recipe_feedback') {
+        const recName = String(body?.name ?? body?.slug ?? '').trim();
+        const r = recipes.feedback(recName, body?.outcome);
+        if (!r.ok) return { ok: false, error: r.error };
+        logger(`已更新配方反馈：${r.recipe.name} (${r.recipe.stale ? 'stale' : 'helpful'})`);
+        return { ok: true, recipe: r.recipe };
+      }
+      if (kind === 'prune_legacy_recipes') {
+        const r = recipes.pruneLegacy();
+        logger(`已清理旧格式空白配方：${r.removed} 个`);
+        return r;
       }
       if (kind === 'import_recipes') {
         const r = recipes.importMany(body?.payload ?? body?.recipes);
@@ -514,14 +874,14 @@ export function apply(ctx, config = {}) {
       if (kind === 'kill') {
         triggerHalt();
         disarmIdle();
-        await activity.end({ reason: '已从插件面板终止' });
-        logger('已从插件面板中止本轮操控', 'warn');
+        await activity.end({ reason: '已从插件面板终止', emergency: true });
+        logger('已从插件详情页请求中止御屏可控的操作', 'warn');
         return { ok: true };
       }
       if (kind === 'doctor') {
-        const report = await buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx });
+        const report = await buildDoctorReport({ dataDir, vision, store, prefs, optional, ctx, kernelLifecycle });
         const failed = report.failed ?? [];
-        const passed = report.checks.length - report.checks.filter((item) => !item.ok).length;
+        const passed = report.checks.filter((item) => item.ok).length;
         logger(`御屏自检完成：${passed}/${report.checks.length} 项通过${failed.length ? `（未通过：${failed.join('、')}）` : ''}`);
         return { ok: true, report };
       }
@@ -530,6 +890,8 @@ export function apply(ctx, config = {}) {
   };
 
   const dashboard = new Dashboard({
+    protection,
+    performanceMetrics: perfMetrics,
     host,
     port,
     store,
@@ -573,7 +935,9 @@ export function apply(ctx, config = {}) {
       readOnly: store.readOnly === true,
       leaseMs,
       idleMs: envMs('DSH_NATIVE_UIA_IDLE_MS', 120000, 1000),
-      kernel: 'dsh-cua-windows 0.3.0-rc.3 (MIT)',
+      kernel: `dsh-cua-windows ${HELPER_VERSION ?? 'unknown'} (MIT)`,
+      kernelLifecycle: kernelLifecycle.snapshot(),
+      capabilities: currentProtection(),
       gpuCastAvailable: prefs.gpuCastAvailable(),
       winAnimAvailable: prefs.winAnimAvailable(),
       themes: THEMES,
@@ -582,16 +946,18 @@ export function apply(ctx, config = {}) {
       defaultStyle: DEFAULT_STYLE,
     }),
     summaryExtra: async (include = new Set()) => {
-      const allNotes = notes.listAll();
-      const allRecipes = recipes.list();
       const wanted = include instanceof Set ? include : new Set();
+      // Counts stay in the always-on payload but come from the libraries' lightweight counters
+      // (directory signature + cache). The heavy bodies (recipe code up to 32 KiB per entry) are
+      // opt-in: only the `native-uia` row panel asks for them, the bundle config panel polls the
+      // light document, and a plain poll never reads a recipe or note body.
       const extra = {
         gpuCastAvailable: prefs.gpuCastAvailable(),
         winAnimAvailable: prefs.winAnimAvailable(),
         visionStatus: vision.status(),
+        ...(pointers.parallelTimings() ? { parallelTimings: pointers.parallelTimings() } : {}),
         auditTail: audit.tail(20),
-        notesCount: allNotes.reduce((acc, e) => acc + e.notes.length, 0),
-        recipesCount: allRecipes.length,
+        ...summaryLibraryExtra(wanted, notes, recipes),
         appGrants: [],
         appGrantsPersistent: false,
         appGrantsAvailable: false,
@@ -599,26 +965,6 @@ export function apply(ctx, config = {}) {
         appIcons: {},
         appIconsError: null,
       };
-      // The heavy half of this payload (recipe code is ~16 KB per entry) is opt-in: only the
-      // `native-uia` row panel asks for it, the bundle config panel polls the light document.
-      if (wanted.has('notes')) {
-        extra.notes = allNotes.slice(0, 20).map((e) => ({ app: e.app, slug: e.slug, notes: e.notes }));
-      }
-      if (wanted.has('recipes')) {
-        extra.recipes = allRecipes.slice(0, 30).map((r) => ({
-          name: r.name,
-          slug: r.slug,
-          app: r.app,
-          description: r.description,
-          params: r.params ?? [],
-          useCount: Number(r.useCount ?? 0),
-          lastUsedAt: Number(r.lastUsedAt ?? 0),
-          version: Number(r.version ?? 1),
-          historyCount: Array.isArray(r.history) ? r.history.length : 0,
-          code: r.code.slice(0, 16000),
-          updatedAt: r.updatedAt,
-        }));
-      }
       const cuaAccess = optional('cuaAccess');
       if (cuaAccess && typeof cuaAccess.applications === 'function') {
         try {
@@ -635,8 +981,13 @@ export function apply(ctx, config = {}) {
     },
   });
 
+  ctx.inject?.(['connection', 'webServer'], (scope) => { dashboard.bindHost(scope.connection, scope.webServer); });
+
   const unregisterTools = registerYupingTools(ctx, {
+    minimalModePolicy: config.minimalModePolicy,
+    windowGainProvider,
     vision,
+    metrics: perfMetrics,
     store,
     activity,
     notes,
@@ -644,15 +995,14 @@ export function apply(ctx, config = {}) {
     dataDir,
     stateCache: registry.stateCache,
     audit,
+    pointers,
+    invalidateVisualState,
+    currentWriteGuard,
+    sceneMutation: sceneLedger.beginExternal,
   });
+  toolVisibility = unregisterTools.visibility ?? null;
 
-  // 投屏传输层、实时预览与窗口动效模块由 cordis.patch.yml 中的御屏自有行 id
-  // （native-uia-frame-forwarding / native-uia-app-cast / native-uia-cua-animations）挂载，
-  // 宿主同名行则被补丁 disabled 覆盖关闭。这样：
-  //   1. 客户端半仍在启动时进入 DSH 模块清单（实时小屏与动效不会被移除）；
-  //   2. 同一模块只有一个活跃实例；
-  //   3. 卸载时宿主行自动恢复，且行 id 与御屏声明不同，DSH 不会再误判 bundle-in-use。
-  let lifecycleDisposed = false;
+  gainToolsReady = true;
 
   return ctx.effect(async () => {
     // A fast DSH restart can overlap the old process still releasing 3099. Retry in the
@@ -666,36 +1016,14 @@ export function apply(ctx, config = {}) {
       logger(`本机状态接口启动异常（操控照常）：${error?.message ?? error}`, 'error');
     });
 
-    // Push persisted 御屏 preferences to ui-cua once the profile finishes booting.
-    void prefs.syncAll();
+    // Do not rewrite official profile preferences on install, restart or conflict.
 
-    // Warm the resident WGC/OCR helpers in the background: the first computer_parse then skips
-    // the daemon handshake and the WinRT engine load instead of paying them on the hot path.
-    void vision.prewarm?.();
+    // A′ unified mode: the hub draws all pointers and BorderRelay runs the official animator for
+    // borders only. Both own their event subscriptions and cancel them in dispose().
+    pointers.attach();
 
-    // Warm indicator process asynchronously without blocking plugin activation.
-    if (process.platform === 'win32') {
-      void indicator.call('ping', {}, { timeoutMs: 20000 })
-        .then((info) => {
-          const screens = (info?.screens ?? []).length;
-          store.setIndicatorScreens(screens);
-          logger(`屏幕指示层就绪（${screens} 块屏）`);
-        })
-        .catch((error) => logger(`屏幕指示层不可用，桌面动作照常执行：${error?.message ?? error}`, 'warn'));
-    }
-
-    // Bridge official CUA kernel lifecycle events -> 御屏 desktop overlay.
+    // Bridge embedded CUA kernel lifecycle events ->御屏 desktop overlay.
     const offEvents = [];
-    let inflightOps = 0;
-    let settleAfterInflight = false;
-    const settleIfIdle = (fromTurnBoundary = false) => {
-      if (fromTurnBoundary) settleAfterInflight = true;
-      if (registry.activeTurns.size !== 0 || inflightOps !== 0 || !settleAfterInflight) return;
-      settleAfterInflight = false;
-      if (store.running !== true) return;
-      disarmIdle();
-      void activity.settle({ reason: '本轮对话结束', holdMs: envMs('DSH_NATIVE_UIA_SETTLE_MS', 15000, 0) });
-    };
     const sessionIdFrom = (session, event) => String(
       typeof session === 'string'
         ? session
@@ -708,6 +1036,7 @@ export function apply(ctx, config = {}) {
     );
     if (typeof ctx.on === 'function') {
       const offSubmit = ctx.on('cua/operation-submit', (ev) => {
+        if (isYieldedToOtherProvider()) return;
         const method = String(ev?.method ?? '');
         const target = ev?.target;
         // Target bookkeeping, active-agent tracking and "who is current" all live in the registry;
@@ -715,19 +1044,23 @@ export function apply(ctx, config = {}) {
         const { sid, sessionTarget } = registry.beginOperation({ rawSid: ev?.sessionId, target });
         touchIdle();
         const isObserve = OBSERVE_METHODS.has(method);
-        if (!isObserve) vision.invalidateCache(target?.windowId);
         const label = METHOD_LABELS[method] ?? method;
-        store.step({ label, kind: isObserve ? 'observe' : 'cua', status: 'passed', detail: target?.appName ?? '' });
         if (isObserve) {
+          store.step({ label, kind: 'observe', status: 'passed', detail: target?.appName ?? '' });
           activity.observe();
         } else {
-          store.actionDone(1);
+          invalidateVisualState(target?.windowId);
+          const key = officialKey(ev?.sessionId, method, target?.appId, target?.windowId);
+          const candidates = waitingOfficial.get(key);
+          const op = candidates?.size === 1 ? candidates.values().next().value : null;
+          if (op) waitingOfficial.delete(key);
           inflightOps += 1;
           store.busy = true;
           activity.claim();
           Promise.resolve(ev?.finished).then((res) => {
-            registry.recordOperationResult(sid, target, res, sessionTarget);
-          }).catch(() => {}).finally(() => {
+            if (!op?.signal?.aborted) registry.recordOperationResult(sid, target, res, sessionTarget);
+          }).catch(() => { /* Only the exact native disposition updates its audit record. */ }).finally(() => {
+            invalidateVisualState(target?.windowId);
             inflightOps = Math.max(0, inflightOps - 1);
             if (inflightOps === 0) {
               store.busy = false;
@@ -760,9 +1093,10 @@ export function apply(ctx, config = {}) {
       const offDisposed = ctx.on('agent/disposed', ({ agent }) => {
         if (agent) {
           const sid = String(agent.id ?? '');
+          if (typeof agent === 'object') retiredAgents.add(agent);
           // clearSessionApprovals runs at the same point as before: right after the agent leaves
           // activeAgents and before its snapshots/targets/turns are deleted.
-          const shown = registry.disposeAgent(sid, { beforeForget: () => clearSessionApprovals(agent) });
+          const shown = registry.disposeAgent(sid, { beforeForget: () => clearSessionApprovals(agent, ctx) });
           if (shown) store.setTarget(shown);
           settleIfIdle(true);
         }
@@ -770,30 +1104,26 @@ export function apply(ctx, config = {}) {
       if (typeof offDisposed === 'function') offEvents.push(offDisposed);
     }
 
-    // Global Esc-to-stop watchdog polled via indicator-server.ps1 (40ms while acting/busy).
-    // It keeps polling through a dead worker so CuaWorker.call() restarts the indicator.
-    const escWatchdog = createEscWatchdog({
-      indicator,
-      store,
-      activity,
-      logger,
-      onHalt: () => {
-        triggerHalt();
-        disarmIdle();
-        void activity.end({ reason: '用户按下 Esc' });
-        logger('检测到 Esc：已中止本轮操控', 'warn');
-      },
-    });
-    escWatchdog.start();
-
     return async () => {
       lifecycleDisposed = true;
+      clearSessionApprovals(undefined, ctx);
+      gainToolsReady = false;
+      stopWindowProviderRefresh();
+      windowGainProvider.close();
+      protection.close();
+      for (const op of activeOfficial) completeOfficial(op, classifyDispatch(), 'PLUGIN_DISPOSED');
       try { hostCompat?.dispose?.(); } catch { /* best effort */ }
+      prefs.dispose?.();
       clearHalt();
       escWatchdog.stop();
       disarmIdle();
+      // Stop all gain-layer pointer writes and release their subscriptions/child processes before
+      // the tool surface is unregistered; BorderRelay disposes its animator child next.
+      try { await pointers.dispose(); } catch (error) { logger(`关闭多路虚拟鼠标失败：${error?.message ?? error}`, 'warn'); }
+      await kernelLifecycle.dispose();
       for (const off of offEvents) { try { off(); } catch { /* 单个注销抛错不应阻断其余注销 */ } }
       unregisterTools();
+      postWritePrefetch.dispose();
       vision.dispose();
       await Promise.allSettled([
         activity.dispose(),

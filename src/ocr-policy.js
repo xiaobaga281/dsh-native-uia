@@ -113,7 +113,7 @@ export function findOcrOptions() {
  * The cache itself belongs to VisionDaemon; this helper only validates the frame and delegates to
  * `vision.seedCache()`, so the tool layer never touches the daemon's internal fields.
  */
-export function seedVisionFrameCache(vision, hwnd, { lang, cap, ocr } = {}) {
+export function seedVisionFrameCache(vision, hwnd, { lang, cap, ocr, version, replace } = {}) {
   const h = Number(hwnd);
   if (!Number.isFinite(h) || h <= 0) return false;
   if (!cap || cap.ok === false) return false;
@@ -124,6 +124,8 @@ export function seedVisionFrameCache(vision, hwnd, { lang, cap, ocr } = {}) {
       lang: String(lang || 'auto').trim() || 'auto',
       cap,
       ocr,
+      ...(version !== undefined ? { version } : {}),
+      ...(replace === true ? { replace } : {}),
       ...findOcrOptions(),
     }) === true;
   } catch {

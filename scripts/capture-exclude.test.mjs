@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { ActivityWindow } from '../src/activity-window.js';
+import { protectionFeed } from '../src/protection-scope.js';
 import { Store } from '../src/state.js';
 
 /**
@@ -280,48 +281,67 @@ function emitDocumentEvent(type, event) {
   for (const handler of [...(listeners.get(type) ?? [])]) handler(event);
 }
 
+let uiGeneration = 'a'.repeat(48);
 let serverCaptureExclude = false;
+// B-06 fixture: the summary starts read-only while the config snapshot (which lags behind writes)
+// keeps saying readOnly:true for the whole scenario, so a config-based switch would stick on.
+let serverReadOnly = true;
+let owner = 'embedded', loseFeed = false, stallNext = null, recovery = null, nativeHelper = null;
+let visionStatus = { ocrAvailable: true, ocrRunning: false }, gpuCastAvailable = true, winAnimAvailable=true;
+const protection = protectionFeed(() => ({owner, phase: recovery?.state ?? (owner === 'embedded' ? 'active' : 'conflict'), recovery, nativeHelper, detail: owner === 'embedded' ? '已挂载' : '测试提供者正在使用内核',
+  embeddedKernel:owner === 'embedded', readOnlyRequested:serverReadOnly, kernelReadOnly:serverReadOnly && owner === 'embedded', kernelRiskGuard:owner === 'embedded', emergencyStop:owner === 'embedded', resultEnrichment:owner === 'embedded', virtualPointer:false, popup:true}));
+const staleConfigReadOnly = true;
 const actionRequests = [];
-async function fakeFetch(url, options = {}) {
-  if (url.endsWith('/api/summary')) {
+async function fakeRpc(channel, endpoint, payload, signal) {
+  if (endpoint === 'protection') {
+    if (loseFeed) throw new Error('simulated transport loss');
+    if (stallNext) { const stalled = stallNext; stallNext = null; return stalled; }
+    if (payload.instanceId !== uiGeneration) return {ok:false,error:{message:'御屏实例已更换'}};
+    return {ok:true,value:{instanceId:uiGeneration,...await protection.watch(payload.after,[signal])}};
+  }
+  assert.equal(channel, '/dsh-native-uia');
+  if (endpoint === 'summary') {
     const summary = {
-      apiToken: 'test-token',
+      instanceId: uiGeneration,
       pointerMode: 'background', theme: 'brand', style: 'orb',
       ring: true, pill: true, mist: true,
       captureExclude: serverCaptureExclude,
-      livePreview: true, winAnim: true, readOnly: false,
+      livePreview: true, winAnim: true, readOnly: serverReadOnly,
       customKeywords: [], customApps: [], indicatorScreens: 0,
       appGrants: [], appIcons: {}, appGrantsPersistent: true, appGrantsAvailable: true,
-      visionStatus: { ocrAvailable: true, ocrRunning: false },
+      visionStatus, gpuCastAvailable, winAnimAvailable,
       running: false, busy: false, auditTail: [],
       config: {
+        kernelLifecycle: { state: 'conflict', detail: '测试提供者正在使用内核' },
         host: '127.0.0.1', port: 3099, leaseMs: 300000, idleMs: 120000,
         themes: [], styles: [], defaultTheme: 'brand', defaultStyle: 'orb',
-        readOnly: false, gpuCastAvailable: true, winAnimAvailable: true,
+        readOnly: staleConfigReadOnly, gpuCastAvailable: true, winAnimAvailable: true,
       },
     };
-    return { ok: true, status: 200, json: async () => summary };
+    return { ok: true, value: summary };
   }
-  if (url.endsWith('/api/action')) {
-    const body = JSON.parse(options.body);
+  if (endpoint === 'action') {
+    assert.equal(payload.instanceId, 'a'.repeat(48));
+    const body = JSON.parse(JSON.stringify(payload.body));
     actionRequests.push(body);
     if (body.kind === 'capture') serverCaptureExclude = body.captureExclude;
-    return { ok: true, status: 200, json: async () => ({ ok: true, captureExclude: serverCaptureExclude }) };
+    if (body.kind === 'read_only') { serverReadOnly = body.readOnly; protection.notify(); }
+    return { ok: true, value: { ok: true, captureExclude: serverCaptureExclude, readOnly: serverReadOnly } };
   }
-  throw new Error(`unexpected fetch ${url}`);
+  throw new Error(`unexpected RPC ${endpoint}`);
 }
 
 let definition;
 const sandbox = {
   window: { __ModuleLoader__: { load(value) { definition = value; } } },
   document,
-  fetch: fakeFetch,
+  fetch: () => { throw new Error("direct fetch must not be used"); },
   console,
   setTimeout: globalThis.setTimeout,
   clearTimeout: globalThis.clearTimeout,
   setInterval,
   clearInterval,
-  queueMicrotask,
+  queueMicrotask, AbortController,
   performance,
 };
 vm.runInNewContext(readFileSync(new URL('../client/client.js', import.meta.url), 'utf8'), sandbox, { filename: 'client.js' });
@@ -336,6 +356,7 @@ const exported = definition.factory((name) => {
 assert.deepEqual(required, ['react']);
 let ConfigPanel = null;
 exported.apply({
+  connection: { rpc: { call: fakeRpc } },
   slots: {
     inject(name, callback) { if (name === 'plugins.bundle.config') callback(); },
     register(options, component) { if (options.name === 'plugins.bundle.config') ConfigPanel = component; },
@@ -353,6 +374,18 @@ exported.apply({
 });
 assert.equal(typeof ConfigPanel, 'function');
 assert(created.some((node) => node.textContent?.includes('.dsh-uia-modal-backdrop')), 'modal CSS was not injected');
+// B-01 regression: the approval-* rules live behind the same injected style element; a stray `;`
+// after the fu-ack rule used to turn the following concatenations into discarded unary + strings.
+const injectedCss = created.map((node) => node.textContent ?? '').join('\n');
+for (const selector of [
+  '.dsh-uia-approval-list', '.dsh-uia-approval-row', '.dsh-uia-approval-icon',
+  '.dsh-uia-approval-icon img', '.dsh-uia-approval-fallback', '.dsh-uia-approval-copy',
+  '.dsh-uia-approval-name', '.dsh-uia-approval-kind', '.dsh-uia-approval-kind[data-allow=true]',
+  '.dsh-uia-approval-kind[data-allow=false]', '.dsh-uia-approval-empty',
+]) {
+  assert(injectedCss.includes(selector), `approval CSS missing from the injected style: ${selector}`);
+}
+assert(!injectedCss.includes('NaN'), 'injected CSS must not contain NaN from a broken string concat');
 
 const root = react.createElement(ConfigPanel);
 const state = {};
@@ -362,6 +395,61 @@ const settle = async () => {
 let tree = renderRoot(root, state);
 await settle();
 tree = renderRoot(root, state);
+await settle(); tree = renderRoot(root, state);
+assert(textOf(tree).includes('内核只读：已拦截写入'), 'read-only must be positively confirmed by the live owner');
+owner = 'official'; protection.notify(); await settle(); tree = renderRoot(root,state);
+assert(findNode(tree,n=>n.props.role === 'alert' && textOf(n).includes('御屏只读已开启，但不限制当前提供者')));
+assert(textOf(tree).includes('DSH 官方内核') && textOf(tree).includes('内核级急停：御屏未覆盖'));
+assert(textOf(tree).includes('关闭官方 CUA 设置中的电脑操控'));
+assert(textOf(tree).includes('虚拟鼠标未启用，独立弹窗已启用'));
+assert(!textOf(tree).includes('内核只读：已拦截写入') && serverReadOnly, 'no stale coverage or automatic policy edit');
+loseFeed = true; protection.notify(); await settle(); tree = renderRoot(root,state);
+assert(textOf(tree).includes('保护状态未确认') && !textOf(tree).includes('DSH 官方内核'));
+loseFeed = false; owner = 'other'; emitDocumentEvent('visibilitychange', {}); await settle(); tree = renderRoot(root,state);
+assert(textOf(tree).includes('其他提供者'));
+owner='unknown'; protection.notify(); await settle(); tree=renderRoot(root,state);
+assert(textOf(tree).includes('提供者：未确认') && textOf(tree).includes('自定义高危确认：未确认'));
+assert(!textOf(tree).includes('急停：御屏未覆盖') && !textOf(tree).includes('提供者：提供者未确认'));
+assert(textOf(tree).includes('虚拟鼠标未启用，独立弹窗已启用'));
+recovery={state:'waiting_release',component:'操控内核',operation:'释放',leaseRetained:true};
+protection.notify();await settle();tree=renderRoot(root,state);
+assert(textOf(tree).includes('操控内核：等待释放') && textOf(tree).includes('停滞组件：操控内核（释放）'));
+assert(!textOf(tree).includes('需要手动重启'));
+recovery={...recovery,state:'restart_required'};
+nativeHelper={source:'custom',verification:'unverified',detail:'未按清单校验'};
+protection.notify();await settle();tree=renderRoot(root,state);
+assert(findNode(tree,n=>n.props.role==='alert'&&textOf(n).includes('需要手动重启')));
+assert(textOf(tree).includes('完全退出并重新打开 DSH')&&textOf(tree).includes('自定义助手未经校验'));
+const runtime=()=>findNode(tree,n=>n.type==='div' && n.props.className==='dsh-uia-stat' && textOf(n).startsWith('运行能力'));
+assert(textOf(runtime()).includes('OCR 助手已找到，未运行')&&!textOf(tree).includes('能力就绪'));
+visionStatus=undefined;gpuCastAvailable=undefined;winAnimAvailable=undefined;
+// Force the summary poll through the same real panel slot, while stale config still says ready.
+emitDocumentEvent('visibilitychange',{});await settle();tree=renderRoot(root,state);
+assert.match(textOf(runtime()),/投屏状态未确认 · 动效状态未确认 · OCR 状态未确认/);
+visionStatus={ocrAvailable:false};gpuCastAvailable=false;winAnimAvailable=false;recovery=null;nativeHelper=null;owner='official';
+emitDocumentEvent('visibilitychange',{});await settle();tree=renderRoot(root,state);
+assert.match(textOf(runtime()),/投屏组件未注册 · 动效组件未注册 · OCR 助手不可用/);
+assert(!textOf(tree).includes('需要手动重启'),'late recovery clears manual restart guidance');
+visionStatus={ocrAvailable:true,ocrRunning:true};gpuCastAvailable=true;winAnimAvailable=true;
+emitDocumentEvent('visibilitychange',{});await settle();tree=renderRoot(root,state);
+assert.match(textOf(runtime()),/投屏组件已就绪 · 动效组件已就绪 · OCR 运行中/);
+// A transport may ignore abort and resolve late. After the watchdog, the safety indicator
+// must be unknown even when the ordinary dashboard summary is still healthy.
+let releaseStalled;
+owner = 'embedded'; stallNext = new Promise(resolve => { releaseStalled = resolve; });
+protection.notify(); await settle(); tree = renderRoot(root,state);
+assert(textOf(tree).includes('内核只读：已拦截写入'));
+owner = 'other'; await new Promise(resolve => originalSetTimeout(resolve,2700));
+tree = renderRoot(root,state);
+assert(textOf(tree).includes('保护状态未确认') && !textOf(tree).includes('内核只读：已拦截写入'));
+releaseStalled({ok:true,value:{instanceId:uiGeneration,revision:99,capabilities:{
+  owner:'embedded',phase:'active',embeddedKernel:true,kernelReadOnly:true,kernelRiskGuard:true,emergencyStop:true,
+  resultEnrichment:true,readOnlyRequested:true,virtualPointer:true,popup:true
+}}});
+await settle(); tree = renderRoot(root,state);
+assert(!textOf(tree).includes('内核只读：已拦截写入'),'late broad coverage must be ignored');
+emitDocumentEvent('visibilitychange', {}); await settle(); tree = renderRoot(root,state);
+assert(textOf(tree).includes('其他提供者'));
 assert(textOf(tree).includes('截屏排除'), 'config panel did not render');
 const captureToggle = () => findNode(tree, (n) => n.type === 'button' && typeof n.props.title === 'string' && n.props.title.startsWith('截屏排除'));
 let toggle = captureToggle();
@@ -434,6 +522,42 @@ assert.equal(serverCaptureExclude, false);
 await settle();
 tree = renderRoot(root, state);
 assert.equal(captureToggle().props['aria-pressed'], 'false');
+
+// B-06: the read-only switch follows summary.readOnly only. Turning it off must show immediately
+// (optimistic), even though the config snapshot still says readOnly:true, and that stale config
+// must not bounce the switch back on after the follow-up refresh.
+const readOnlyToggle = () => findNode(tree, (n) => n.type === 'button' && typeof n.props.title === 'string' && n.props.title.startsWith('只读观察模式'));
+let readOnly = readOnlyToggle();
+assert(readOnly, 'read-only toggle missing');
+assert.equal(readOnly.props['aria-pressed'], 'true', 'read-only must start on from the summary');
+readOnly.props.onClick();
+tree = renderRoot(root, state);
+readOnly = readOnlyToggle();
+assert.equal(readOnly.props['aria-pressed'], 'false',
+  'optimistic read-only off must show immediately even while config.readOnly is stale true');
+await settle();
+tree = renderRoot(root, state);
+assert.equal(serverReadOnly, false, 'the read_only action must have reached the fake server');
+assert.deepEqual(actionRequests.at(-1), { kind: 'read_only', readOnly: false });
+readOnly = readOnlyToggle();
+assert.equal(readOnly.props['aria-pressed'], 'false',
+  'a stale config.readOnly=true must not flip the switch back on after refresh');
+assert.equal(readOnly.props.title, '只读观察模式已关闭，点击开启只读');
+
+// The same detail-page component receives the host's lifecycle, not a guessed healthy status.
+assert(textOf(tree).includes('操控内核：存在冲突'));
+assert(textOf(tree).includes('测试提供者正在使用内核'));
+assert(!textOf(tree).includes('关闭官方 CUA 设置中的电脑操控'), 'foreign provider must not show unrelated official switch guidance');
+const writesBeforeReconnect = actionRequests.length;
+uiGeneration = 'b'.repeat(48);
+emitDocumentEvent('visibilitychange', {});
+await settle();
+tree = renderRoot(root, state);
+assert(textOf(tree).includes('御屏实例已更换'));
+assert(!textOf(tree).includes('测试提供者正在使用内核'), 'stale instance details are dropped');
+readOnlyToggle().props.onClick();
+await settle();
+assert.equal(actionRequests.length, writesBeforeReconnect, 'a stale page must not dispatch to the replacement');
 
 for (const inst of instances.values()) cleanupInstance(inst);
 for (const timer of timers) originalClearTimeout(timer);

@@ -6,7 +6,7 @@ $FW = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $csc = Join-Path $FW 'csc.exe'
 if (-not (Test-Path $csc)) { throw "csc.exe not found at $csc" }
 $out = Join-Path $here 'popup.exe'
-& $csc -nologo -optimize+ -target:exe "-out:$out" `
+& $csc -nologo -optimize+ -codepage:65001 -target:exe "-out:$out" `
   "-reference:$FW\System.Drawing.dll" `
   "-reference:$FW\System.Windows.Forms.dll" `
   (Join-Path $here 'popup.cs')

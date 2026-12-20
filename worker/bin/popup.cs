@@ -6,8 +6,8 @@
 // its rects align with computer_screen / screen-capture.ps1 output.
 //
 // Two entry points share the same primitives:
-//   popup.exe list <anchorHwnd> | capture <hwnd> [maxDim] | click <hwnd> <x> <y> [count] [--system]
-//   popup.exe --daemon        (line protocol: LIST|CAP|CLICK|QUIT, one JSON line per request)
+//   popup.exe list <anchorHwnd> | capture <hwnd> [maxDim] | move-bound <hwnd> <x> <y> <message|system> <snapshot-sha256> | click-bound <hwnd> <x> <y> <count> <message|system> <snapshot-sha256> [button [waitClose]] | scroll-bound <hwnd> <x> <y> <dx> <dy> <message|system> <snapshot-sha256>
+//   popup.exe --daemon        (line protocol: LIST|CAP|MOVE_BOUND|CLICK_BOUND|SCROLL_BOUND|QUIT, one JSON line per request)
 // The daemon exists purely for latency: a one-shot launch costs ~35 ms of process + CLR + GDI+
 // startup per call, which dominated list/click round trips. It keeps no state between requests
 // other than warm DPI/GDI state, so a stale window handle can never leak across calls.
@@ -17,6 +17,8 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Globalization;
+using System.Security.Cryptography;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -36,21 +38,27 @@ class PopupTool {
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr parent, POINT pt, uint flags);
   [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr h, out int pid);
   [DllImport("user32.dll")] static extern IntPtr SetProcessDpiAwarenessContext(IntPtr ctx);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
-  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int n);
+  [DllImport("kernel32.dll", EntryPoint = "SetLastError")] static extern void ClearLastError(uint error);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern int GetWindowText(IntPtr h, StringBuilder sb, int n);
   [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint cmd);
   [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
-  [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll", SetLastError = true)] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
-  [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT {
+    public int X, Y; public uint Data, Flags, Time; public UIntPtr Extra;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint Type; public MOUSEINPUT Mouse; }
+  [DllImport("user32.dll", SetLastError = true)]
+  static extern uint SendInput(uint count, INPUT[] inputs, int size);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
@@ -65,6 +73,16 @@ class PopupTool {
   const uint WM_MOUSEMOVE = 0x0200;
   const uint WM_LBUTTONDOWN = 0x0201;
   const uint WM_LBUTTONUP = 0x0202;
+  const uint WM_RBUTTONDOWN = 0x0204;
+  const uint WM_RBUTTONUP = 0x0205;
+  const uint WM_MBUTTONDOWN = 0x0207;
+  const uint WM_MBUTTONUP = 0x0208;
+  const uint WM_MOUSEWHEEL = 0x020A;
+  const uint WM_MOUSEHWHEEL = 0x020E;
+  const int WHEEL_DELTA = 120;
+  const uint CWP_SKIPINVISIBLE = 0x0001;
+  const uint CWP_SKIPDISABLED = 0x0002;
+  const uint CWP_SKIPTRANSPARENT = 0x0004;
   const uint PW_RENDERFULLCONTENT = 2;
 
   static string J(string s) {
@@ -108,6 +126,36 @@ class PopupTool {
     catch { try { SetProcessDPIAware(); } catch { } }
   }
 
+  // An empty title is legitimate; a failed/truncated title read cannot identify a write target.
+  static bool ReadLabels(IntPtr h, out string klass, out string title) {
+    klass = title = null;
+    var cn = new StringBuilder(257);
+    int nc = GetClassName(h, cn, cn.Capacity);
+    if (nc <= 0 || nc >= cn.Capacity - 1) return false;
+    var tx = new StringBuilder(8193);
+    ClearLastError(0);
+    int nt = GetWindowText(h, tx, tx.Capacity);
+    if ((nt == 0 && Marshal.GetLastWin32Error() != 0) || nt >= tx.Capacity - 1) return false;
+    klass = cn.ToString(); title = tx.ToString();
+    return true;
+  }
+
+  static string N(long n) { return n.ToString(CultureInfo.InvariantCulture); }
+
+  static bool BoundTarget(IntPtr h, int pid, string binding) {
+    RECT cr; POINT origin = new POINT();
+    string klass, title;
+    if (!IsWindow(h) || !IsWindowVisible(h) || GetAncestor(h, 2) != h || pid <= 0 || PidOf(h) != pid
+        || !GetClientRect(h, out cr) || !ClientToScreen(h, ref origin) || !ReadLabels(h, out klass, out title)) return false;
+    string state = string.Join(((char)0).ToString(), new string[] {
+      N(h.ToInt64()), N(pid), klass, title, N(origin.X), N(origin.Y), N(cr.Right - cr.Left), N(cr.Bottom - cr.Top)
+    });
+    using (var hash = SHA256.Create()) {
+      string actual = BitConverter.ToString(hash.ComputeHash(Utf8.GetBytes(state))).Replace("-", "").ToLowerInvariant();
+      return string.Equals(actual, binding, StringComparison.Ordinal) && PidOf(h) == pid;
+    }
+  }
+
   static string ListWindows(string rawAnchor) {
     IntPtr anchor = ParseHwnd(rawAnchor);
     if (anchor == IntPtr.Zero || !IsWindow(anchor)) return Err("invalid anchor window", "NO_WINDOW");
@@ -118,20 +166,15 @@ class PopupTool {
       if (PidOf(h) != pid || !IsWindowVisible(h)) return true;
       RECT wr, cr;
       if (!GetWindowRect(h, out wr)) return true;
-      GetClientRect(h, out cr);
-      POINT co = new POINT();
-      ClientToScreen(h, ref co);
-      var cn = new StringBuilder(256);
-      var tx = new StringBuilder(512);
-      GetClassName(h, cn, 256);
-      GetWindowText(h, tx, 512);
+      POINT co = new POINT(); string cn, tx;
+      if (!GetClientRect(h, out cr) || !ClientToScreen(h, ref co) || !ReadLabels(h, out cn, out tx) || PidOf(h) != pid) return true;
       uint dpi = 96;
       try { dpi = GetDpiForWindow(h); } catch { }
       if (dpi == 0) dpi = 96;
       items.Add(
         "{\"hwnd\":\"" + h.ToInt64() + "\"," +
-        "\"title\":\"" + J(tx.ToString()) + "\"," +
-        "\"class\":\"" + J(cn.ToString()) + "\"," +
+        "\"title\":\"" + J(tx) + "\"," +
+        "\"class\":\"" + J(cn) + "\"," +
         "\"rect\":{\"x\":" + wr.Left + ",\"y\":" + wr.Top + ",\"w\":" + (wr.Right - wr.Left) + ",\"h\":" + (wr.Bottom - wr.Top) + "}," +
         "\"client\":{\"x\":" + co.X + ",\"y\":" + co.Y + ",\"w\":" + (cr.Right - cr.Left) + ",\"h\":" + (cr.Bottom - cr.Top) + "}," +
         "\"dpi\":" + dpi + ",\"owner\":\"" + GetWindow(h, 4).ToInt64() + "\"}");
@@ -170,6 +213,7 @@ class PopupTool {
         // past the virtual desktop comes back partly blank. Report that instead of letting the model
         // trust clipped pixels as if they were the whole panel.
         bool clipped = ExtendsBeyondDesktop(o, w, ht);
+        bool uncovered = !covered && !IsCoveredOrOffscreen(h, o, w, ht);
         int tw = w, th = ht;
         double k = Math.Min(1.0, (double)maxDim / Math.Max(w, ht));
         byte[] png;
@@ -197,6 +241,7 @@ class PopupTool {
           ",\"origin\":{\"x\":" + o.X + ",\"y\":" + o.Y + "},\"dpi\":" + dpi +
           ",\"source\":\"" + source + "\"" +
           ",\"clipped\":" + (clipped ? "true" : "false") +
+          ",\"uncovered\":" + (uncovered ? "true" : "false") +
           ",\"pngBase64\":\"" + Convert.ToBase64String(png) + "\"}";
       }
     } catch (Exception e) {
@@ -281,25 +326,177 @@ class PopupTool {
     }
   }
 
-  static string Click(string rawHwnd, int x, int y, int count, bool system) {
-    // Windows' default 15.6 ms timer granularity would turn the short post-click poll into ~95 ms
-    // of dead time. Raise the resolution only for the duration of this click and always restore it:
-    // a resident helper that held 1 ms resolution while idle would waste power system-wide.
-    bool raised = false;
-    try { raised = timeBeginPeriod(1) == 0; } catch { }
-    try {
-      return ClickInner(rawHwnd, x, y, count, system);
-    } finally {
-      if (raised) { try { timeEndPeriod(1); } catch { } }
-    }
+  static IntPtr MakeLParam(int x, int y) {
+    return new IntPtr(((y & 0xFFFF) << 16) | (x & 0xFFFF));
   }
 
-  static string ClickInner(string rawHwnd, int x, int y, int count, bool system) {
+  static IntPtr MakeWheelWParam(int delta) {
+    return new IntPtr((long)(uint)((delta & 0xFFFF) << 16));
+  }
+
+  static IntPtr HitPopupChild(IntPtr top, int gx, int gy, out IntPtr clientLp) {
+    IntPtr cur = top;
+    POINT pt = new POINT { X = gx, Y = gy };
+    ScreenToClient(cur, ref pt);
+    for (int i = 0; i < 32; i++) {
+      IntPtr child = ChildWindowFromPointEx(cur, pt, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+      if (child == IntPtr.Zero || child == cur) break;
+      if (GetAncestor(child, 2) != top) break;
+      cur = child;
+      pt = new POINT { X = gx, Y = gy };
+      ScreenToClient(cur, ref pt);
+    }
+    clientLp = MakeLParam(pt.X, pt.Y);
+    return cur;
+  }
+
+  static string Move(string rawHwnd, int x, int y, bool system, string binding) {
     IntPtr h = ParseHwnd(rawHwnd);
     if (h == IntPtr.Zero || !IsWindow(h)) return Err("popup window is not valid (it may have closed)", "NO_WINDOW");
     if (!IsWindowVisible(h)) return Err("popup window is not visible (it may have closed)", "NOT_VISIBLE");
     RECT cr;
     if (!GetClientRect(h, out cr)) return Err("GetClientRect failed", "GEOMETRY");
+    int pid = PidOf(h);
+    if (pid <= 0) return Err("popup window has no process", "NO_WINDOW");
+    if (!BoundTarget(h, pid, binding)) return Err("Popup identity or geometry changed.", "TARGET_CHANGED");
+    int w = cr.Right - cr.Left, ht = cr.Bottom - cr.Top;
+    if (x < 0 || y < 0 || x >= w || y >= ht)
+      return Err("point (" + x + "," + y + ") is outside popup client " + w + "x" + ht, "OUT_OF_BOUNDS");
+    POINT o = new POINT();
+    if (!ClientToScreen(h, ref o)) return Err("ClientToScreen failed", "GEOMETRY");
+    int gx = o.X + x, gy = o.Y + y;
+    string mode = system ? "system" : "message";
+    if (system) {
+      if (!PopupForeground(h, IntPtr.Zero, pid))
+        return Err("Popup is not foreground. No input dispatched.", "NOT_FOREGROUND");
+      if (!StillForegroundPoint(h, IntPtr.Zero, pid, x, y, gx, gy, false, binding))
+        return Err("目标弹窗、位置或前台命中点已变化，已拒绝系统光标移动。", "TARGET_CHANGED");
+      if (!SetCursorPos(gx, gy)) return Err("系统光标未能移动到目标点。", "CURSOR_BLOCKED");
+    } else {
+      if (x > short.MaxValue || y > short.MaxValue)
+        return Err("popup coordinates cannot be represented by a window mouse message", "OUT_OF_BOUNDS");
+      if (!SamePopupPoint(h, pid, x, y, gx, gy, binding)) return Err("弹窗身份或位置已变化。", "TARGET_CHANGED");
+      IntPtr clientLp;
+      IntPtr target = HitPopupChild(h, gx, gy, out clientLp);
+      if (!PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, clientLp)) return Err("未能投递鼠标移动。", "POST_FAILED");
+    }
+    return "{\"ok\":true,\"hwnd\":\"" + h.ToInt64() + "\",\"x\":" + x + ",\"y\":" + y +
+      ",\"mode\":\"" + mode + "\",\"messages\":1,\"global\":{\"x\":" + gx + ",\"y\":" + gy + "}}";
+  }
+
+  static string Scroll(string rawHwnd, int x, int y, int dx, int dy, bool system, string binding) {
+    if (dx < -10 || dx > 10 || dy < -10 || dy > 10 || (dx == 0 && dy == 0))
+      return Err("deltaLinesX/deltaLinesY must be -10..10 with at least one non-zero", "ARGS");
+    IntPtr h = ParseHwnd(rawHwnd);
+    if (h == IntPtr.Zero || !IsWindow(h)) return Err("popup window is not valid (it may have closed)", "NO_WINDOW");
+    if (!IsWindowVisible(h)) return Err("popup window is not visible (it may have closed)", "NOT_VISIBLE");
+    RECT cr;
+    if (!GetClientRect(h, out cr)) return Err("GetClientRect failed", "GEOMETRY");
+    int pid = PidOf(h);
+    if (pid <= 0) return Err("popup window has no process", "NO_WINDOW");
+    if (!BoundTarget(h, pid, binding)) return Err("Popup identity or geometry changed.", "TARGET_CHANGED");
+    int w = cr.Right - cr.Left, ht = cr.Bottom - cr.Top;
+    if (x < 0 || y < 0 || x >= w || y >= ht)
+      return Err("point (" + x + "," + y + ") is outside popup client " + w + "x" + ht, "OUT_OF_BOUNDS");
+    POINT o = new POINT();
+    if (!ClientToScreen(h, ref o)) return Err("ClientToScreen failed", "GEOMETRY");
+    int gx = o.X + x, gy = o.Y + y;
+    string mode = system ? "system" : "message";
+    int messages = 0;
+    if (system) {
+      if (!PopupForeground(h, IntPtr.Zero, pid))
+        return Err("Popup is not foreground. No input dispatched.", "NOT_FOREGROUND");
+      if (!StillForegroundPoint(h, IntPtr.Zero, pid, x, y, gx, gy, false, binding))
+        return Err("目标弹窗、位置或前台命中点已变化，已拒绝系统滚轮输入。", "TARGET_CHANGED");
+      if (!SetCursorPos(gx, gy)) return Err("系统光标未能移动到目标点。", "CURSOR_BLOCKED");
+      Thread.Sleep(60);
+      if (!StillForegroundPoint(h, IntPtr.Zero, pid, x, y, gx, gy, true, binding))
+        return Err("目标弹窗、前台或光标已变化，已拒绝系统滚轮输入。", "TARGET_CHANGED");
+      var inputs = new List<INPUT>();
+      if (dy != 0) inputs.Add(new INPUT { Mouse = new MOUSEINPUT { Flags = 0x0800, Data = unchecked((uint)(dy * WHEEL_DELTA)) } });
+      if (dx != 0) inputs.Add(new INPUT { Mouse = new MOUSEINPUT { Flags = 0x1000, Data = unchecked((uint)(-dx * WHEEL_DELTA)) } });
+      uint sent = SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf(typeof(INPUT)));
+      if (sent != inputs.Count) return Err("系统未确认完整的滚轮输入。", "POST_FAILED");
+      messages = (int)sent;
+    } else {
+      if (x > short.MaxValue || y > short.MaxValue)
+        return Err("popup coordinates cannot be represented by a window mouse message", "OUT_OF_BOUNDS");
+      if (!SamePopupPoint(h, pid, x, y, gx, gy, binding)) return Err("弹窗身份或位置已变化。", "TARGET_CHANGED");
+      IntPtr clientLp;
+      IntPtr target = HitPopupChild(h, gx, gy, out clientLp);
+      IntPtr screenLp = MakeLParam(gx, gy);
+      if (!PostMessage(target, WM_MOUSEMOVE, IntPtr.Zero, clientLp)) return Err("未能投递鼠标移动。", "POST_FAILED");
+      messages++;
+      if (dy != 0) {
+        if (!PostMessage(target, WM_MOUSEWHEEL, MakeWheelWParam(dy * WHEEL_DELTA), screenLp))
+          return Err("未能投递垂直滚轮。", "POST_FAILED");
+        messages++;
+      }
+      if (dx != 0) {
+        if (!PostMessage(target, WM_MOUSEHWHEEL, MakeWheelWParam(-dx * WHEEL_DELTA), screenLp))
+          return Err("未能投递水平滚轮。", "POST_FAILED");
+        messages++;
+      }
+    }
+    return "{\"ok\":true,\"hwnd\":\"" + h.ToInt64() + "\",\"x\":" + x + ",\"y\":" + y +
+      ",\"deltaLinesX\":" + dx + ",\"deltaLinesY\":" + dy +
+      ",\"mode\":\"" + mode + "\",\"messages\":" + messages +
+      ",\"global\":{\"x\":" + gx + ",\"y\":" + gy + "}}";
+  }
+
+  static string Click(string rawHwnd, int x, int y, int count, bool system, string binding, IntPtr anchor, string button, bool waitClose) {
+    // Windows' default 15.6 ms timer granularity would turn the short post-click poll into ~95 ms
+    // of dead time. Only raise resolution when the bounded post-click close poll is enabled.
+    bool raised = false;
+    if (waitClose) { try { raised = timeBeginPeriod(1) == 0; } catch { } }
+    try {
+      return ClickInner(rawHwnd, x, y, count, system, binding, anchor, button, waitClose);
+    } finally {
+      if (raised) { try { timeEndPeriod(1); } catch { } }
+    }
+  }
+
+  static bool SamePopupPoint(IntPtr h, int pid, int x, int y, int gx, int gy, string binding) {
+    if (!BoundTarget(h, pid, binding)) return false;
+    RECT r; POINT origin = new POINT();
+    return GetClientRect(h, out r) && x >= 0 && y >= 0 && x < r.Right - r.Left && y < r.Bottom - r.Top
+      && ClientToScreen(h, ref origin) && origin.X + x == gx && origin.Y + y == gy;
+  }
+
+  static bool PopupForeground(IntPtr h, IntPtr anchor, int pid) {
+    IntPtr fg = GetForegroundWindow();
+    return fg == h || (anchor != IntPtr.Zero && anchor != h && fg == anchor &&
+      IsWindowVisible(anchor) && GetAncestor(anchor, 2) == anchor && PidOf(anchor) == pid);
+  }
+
+  static bool StillForegroundPoint(IntPtr h, IntPtr anchor, int pid, int x, int y, int gx, int gy, bool checkCursor, string binding) {
+    if (!PopupForeground(h, anchor, pid) || !SamePopupPoint(h, pid, x, y, gx, gy, binding)) return false;
+    POINT point = new POINT { X = gx, Y = gy };
+    IntPtr hit = WindowFromPoint(point);
+    if (hit != h && (hit == IntPtr.Zero || GetAncestor(hit, 2) != h)) return false;
+    POINT cursor;
+    if (checkCursor && (!GetCursorPos(out cursor) || cursor.X != gx || cursor.Y != gy)) return false;
+    return PopupForeground(h, anchor, pid);
+  }
+
+  static string ClickFailure(string message, string code, int completed, bool? release) {
+    string error = Err(message, code);
+    return error.Substring(0, error.Length - 1) + ",\"completedClicks\":" + completed
+      + (release.HasValue ? ",\"releasePosted\":" + (release.Value ? "true" : "false") : "") + "}";
+  }
+
+  static string ClickInner(string rawHwnd, int x, int y, int count, bool system, string binding, IntPtr anchor, string button, bool waitClose) {
+    if (string.IsNullOrEmpty(button)) button = "left";
+    if (button != "left" && button != "right" && button != "middle")
+      return Err("invalid popup mouse button", "ARGS");
+    IntPtr h = ParseHwnd(rawHwnd);
+    if (h == IntPtr.Zero || !IsWindow(h)) return Err("popup window is not valid (it may have closed)", "NO_WINDOW");
+    if (!IsWindowVisible(h)) return Err("popup window is not visible (it may have closed)", "NOT_VISIBLE");
+    RECT cr;
+    if (!GetClientRect(h, out cr)) return Err("GetClientRect failed", "GEOMETRY");
+    int pid = PidOf(h);
+    if (pid <= 0) return Err("popup window has no process", "NO_WINDOW");
+    if (!BoundTarget(h, pid, binding)) return ClickFailure("Popup identity or geometry changed.", "TARGET_CHANGED", 0, null);
     int w = cr.Right - cr.Left, ht = cr.Bottom - cr.Top;
     if (x < 0 || y < 0 || x >= w || y >= ht) {
       return Err("point (" + x + "," + y + ") is outside popup client " + w + "x" + ht, "OUT_OF_BOUNDS");
@@ -307,48 +504,68 @@ class PopupTool {
     if (count < 1) count = 1;
     if (count > 2) count = 2;
     POINT o = new POINT();
-    ClientToScreen(h, ref o);
+    if (!ClientToScreen(h, ref o)) return Err("ClientToScreen failed", "GEOMETRY");
     int gx = o.X + x, gy = o.Y + y;
-    bool activated = false;
-    string mode = "message";
+    if (anchor != IntPtr.Zero && (PidOf(anchor) != pid || anchor == h || count != 1 || button != "left"))
+      return Err("Invalid scoped popup anchor or click count.", "TARGET_CHANGED");
+    int completed = 0;
+    string mode = system ? "system" : "message";
+    IntPtr topPopup = h;
     if (system) {
-      mode = "system";
-      // Real input lands wherever the point currently is, so a click while another application is
-      // in front would silently hit the wrong window. Mirror official CUA foreground behavior:
-      // bring this process's window forward once, then refuse instead of guessing if it fails.
-      int pid = PidOf(h);
-      if (PidOf(GetForegroundWindow()) != pid) {
-        try { BringWindowToTop(h); SetForegroundWindow(h); } catch { }
-        activated = true;
-        for (int i = 0; i < 12 && PidOf(GetForegroundWindow()) != pid; i++) Thread.Sleep(20);
-        if (PidOf(GetForegroundWindow()) != pid) {
-          return Err("目标应用不在前台，真实鼠标点击会落到其他窗口上；已尝试置前但被系统拒绝。请先用官方 cua 的 app.activate() 把该应用切到前台再调用本工具", "NOT_FOREGROUND");
-        }
-      }
-      SetCursorPos(gx, gy);
-      POINT now = new POINT();
-      GetCursorPos(out now);
-      if (now.X != gx || now.Y != gy) {
-        return Err("系统光标没有移动到目标点（通常说明本助手进程完整性级别过低，被 UIPI 拦下）；请确认御屏把 popup.exe 部署到 %USERPROFILE%\\.dsh\\native-uia\\bin 后再试", "CURSOR_BLOCKED");
-      }
+      if (!PopupForeground(topPopup, anchor, pid))
+        return Err("Popup or its exact bound anchor is not foreground. No input dispatched.", "NOT_FOREGROUND");
+      if (!StillForegroundPoint(topPopup, anchor, pid, x, y, gx, gy, false, binding))
+        return Err("目标弹窗、位置或前台命中点已变化，已拒绝系统鼠标输入。", "TARGET_CHANGED");
+      if (!SetCursorPos(gx, gy)) return Err("系统光标未能移动到目标点。", "CURSOR_BLOCKED");
       Thread.Sleep(120);
+      uint downFlag = button == "right" ? 0x0008u : button == "middle" ? 0x0020u : 0x0002u;
+      uint upFlag = button == "right" ? 0x0010u : button == "middle" ? 0x0040u : 0x0004u;
+      var down = new INPUT { Mouse = new MOUSEINPUT { Flags = downFlag } };
+      var up = new INPUT { Mouse = new MOUSEINPUT { Flags = upFlag } };
+      int inputSize = Marshal.SizeOf(typeof(INPUT));
       for (int i = 0; i < count; i++) {
-        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-        Thread.Sleep(60);
-        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        if (!StillForegroundPoint(h, anchor, pid, x, y, gx, gy, true, binding))
+          return ClickFailure("目标弹窗、前台或光标已变化，已停止后续点击。", "TARGET_CHANGED", completed, null);
+        // Submit both transitions together so user input cannot interleave a held mouse button.
+        uint sent = SendInput(2, new INPUT[] { down, up }, inputSize);
+        if (sent != 2) {
+          bool? released = null;
+          if (sent == 1) released = SendInput(1, new INPUT[] { up }, inputSize) == 1;
+          return ClickFailure("系统未确认完整的鼠标按下和抬起。", "POST_FAILED", completed, released);
+        }
+        completed++;
         if (i + 1 < count) Thread.Sleep(90);
       }
     } else {
+      if (x > short.MaxValue || y > short.MaxValue)
+        return Err("popup coordinates cannot be represented by a window mouse message", "OUT_OF_BOUNDS");
       IntPtr lp = new IntPtr(((y & 0xFFFF) << 16) | (x & 0xFFFF));
-      // Posted, not sent: `SendMessage` is synchronous, so a target that is busy (or never pumps its
-      // message loop) would block this resident helper — and every queued request behind it — until
-      // the tool timeout killed the daemon mid-click. Posted messages keep their order in the target
-      // queue, which is all a click needs, and can never wedge the helper.
-      // Move first so hover-sensitive custom controls track the pointer, then press/release.
-      PostMessage(h, WM_MOUSEMOVE, IntPtr.Zero, lp);
+      if (!(anchor == IntPtr.Zero ? SamePopupPoint(topPopup, pid, x, y, gx, gy, binding) : StillForegroundPoint(topPopup, anchor, pid, x, y, gx, gy, false, binding))) return Err("弹窗身份或位置已变化。", "TARGET_CHANGED");
+      h = HitPopupChild(topPopup, gx, gy, out lp);
+      if (!PostMessage(h, WM_MOUSEMOVE, IntPtr.Zero, lp)) return Err("未能投递鼠标移动。", "POST_FAILED");
       for (int i = 0; i < count; i++) {
-        PostMessage(h, WM_LBUTTONDOWN, new IntPtr(1), lp);
-        PostMessage(h, WM_LBUTTONUP, IntPtr.Zero, lp);
+        if (!(anchor == IntPtr.Zero ? SamePopupPoint(topPopup, pid, x, y, gx, gy, binding) : StillForegroundPoint(topPopup, anchor, pid, x, y, gx, gy, false, binding)))
+          return ClickFailure("弹窗身份或位置已变化，已停止后续点击。", "TARGET_CHANGED", completed, null);
+        if (button == "left") {
+          if (!PostMessage(h, WM_LBUTTONDOWN, new IntPtr(1), lp))
+            return ClickFailure("未能投递鼠标按下。", "POST_FAILED", completed, null);
+          if (!PostMessage(h, WM_LBUTTONUP, IntPtr.Zero, lp)) {
+            // Best effort release only to the same still-existing target.
+            bool released = IsWindow(h) && PidOf(h) == pid && PostMessage(h, WM_LBUTTONUP, IntPtr.Zero, lp);
+            return ClickFailure("未能确认鼠标抬起。", "POST_FAILED", completed, released);
+          }
+        } else {
+          uint downMsg = button == "right" ? WM_RBUTTONDOWN : WM_MBUTTONDOWN;
+          uint upMsg = button == "right" ? WM_RBUTTONUP : WM_MBUTTONUP;
+          int mk = button == "right" ? 2 : 16;
+          if (!PostMessage(h, downMsg, new IntPtr(mk), lp))
+            return ClickFailure("未能投递鼠标按下。", "POST_FAILED", completed, null);
+          if (!PostMessage(h, upMsg, IntPtr.Zero, lp)) {
+            bool released = IsWindow(h) && PidOf(h) == pid && PostMessage(h, upMsg, IntPtr.Zero, lp);
+            return ClickFailure("未能确认鼠标抬起。", "POST_FAILED", completed, released);
+          }
+        }
+        completed++;
         if (i + 1 < count) Thread.Sleep(40);
       }
     }
@@ -357,15 +574,16 @@ class PopupTool {
     // 6 x 8 ms keeps the worst case at ~48 ms — small enough not to dominate a click, long enough
     // for a Qt panel to tear down after the message loop processes the press.
     bool closed = false;
-    for (int i = 0; i < 6; i++) {
-      if (!IsWindowVisible(h)) { closed = true; break; }
-      Thread.Sleep(8);
+    if (waitClose) {
+      for (int i = 0; i < 6; i++) {
+        if (!IsWindowVisible(topPopup)) { closed = true; break; }
+        Thread.Sleep(8);
+      }
     }
-    return "{\"ok\":true,\"hwnd\":\"" + h.ToInt64() + "\",\"x\":" + x + ",\"y\":" + y +
-      ",\"count\":" + count + ",\"mode\":\"" + mode + "\"" +
+    return "{\"ok\":true,\"hwnd\":\"" + topPopup.ToInt64() + "\",\"x\":" + x + ",\"y\":" + y +
+      ",\"count\":" + count + ",\"button\":\"" + button + "\",\"mode\":\"" + mode + "\"" +
       ",\"global\":{\"x\":" + gx + ",\"y\":" + gy + "}" +
-      ",\"activated\":" + (activated ? "true" : "false") +
-      ",\"closed\":" + (closed ? "true" : "false") + "}";
+      ",\"closed\":" + (!waitClose ? "null" : (closed ? "true" : "false")) + "}";
   }
 
   /** One JSON line per protocol line; unknown/bad lines answer with an ARGS error and keep going. */
@@ -378,14 +596,56 @@ class PopupTool {
       if (parts.Length >= 3) int.TryParse(parts[2].Trim(), out md);
       return Capture(parts[1].Trim(), md);
     }
-    if (cmd == "CLICK" && parts.Length >= 5) {
-      int x, y, count = 1;
-      if (!int.TryParse(parts[2].Trim(), out x) || !int.TryParse(parts[3].Trim(), out y)) return Err("x/y must be integers", "ARGS");
-      if (!int.TryParse(parts[4].Trim(), out count)) count = 1;
-      bool system = parts.Length >= 6 && parts[5].Trim().Equals("system", StringComparison.OrdinalIgnoreCase);
-      return Click(parts[1].Trim(), x, y, count, system);
+    if (cmd == "MOVE_BOUND" && parts.Length == 6) return ParseBoundMove(parts);
+    if (cmd == "CLICK_BOUND" && parts.Length >= 7 && parts.Length <= 9) return ParseBoundClick(parts, false);
+    if (cmd == "CLICK_SCOPED" && parts.Length == 8) return ParseBoundClick(parts, true);
+    if (cmd == "SCROLL_BOUND" && parts.Length == 8) return ParseBoundScroll(parts);
+    return Err("unsupported or malformed popup command", "ARGS");
+  }
+
+  static string ParseBoundMove(string[] a) {
+    int x, y;
+    if (a.Length != 6 || !int.TryParse(a[2], out x) || !int.TryParse(a[3], out y)
+        || (a[4] != "system" && a[4] != "message") || a[5].Length != 64)
+      return Err("invalid bound popup move request", "ARGS");
+    foreach (char c in a[5]) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return Err("invalid popup binding", "ARGS");
+    return Move(a[1], x, y, a[4] == "system", a[5]);
+  }
+
+  static string ParseBoundClick(string[] a, bool scoped) {
+    int x, y, count;
+    if ((scoped ? a.Length != 8 : (a.Length < 7 || a.Length > 9))
+        || !int.TryParse(a[2], out x) || !int.TryParse(a[3], out y)
+        || !int.TryParse(a[4], out count) || count < 1 || count > 2
+        || (a[5] != "system" && a[5] != "message") || a[6].Length != 64)
+      return Err("invalid bound popup request", "ARGS");
+    foreach (char c in a[6]) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return Err("invalid popup binding", "ARGS");
+    IntPtr anchor = IntPtr.Zero;
+    string button = "left";
+    bool waitClose = true;
+    if (scoped) {
+      anchor = ParseHwnd(a[7]);
+      if (anchor == IntPtr.Zero) return Err("invalid scoped popup anchor", "ARGS");
+    } else if (a.Length >= 8) {
+      button = a[7].Trim().ToLowerInvariant();
+      if (button != "left" && button != "right" && button != "middle") return Err("invalid popup button", "ARGS");
+      if (a.Length == 9) {
+        if (a[8] != "0" && a[8] != "1") return Err("invalid popup waitClose flag", "ARGS");
+        waitClose = a[8] == "1";
+      }
     }
-    return Err("bad protocol line: " + line.Substring(0, Math.Min(60, line.Length)), "ARGS");
+    return Click(a[1], x, y, count, a[5] == "system", a[6], anchor, button, waitClose);
+  }
+
+  static string ParseBoundScroll(string[] a) {
+    int x, y, dx, dy;
+    if (a.Length != 8 || !int.TryParse(a[2], out x) || !int.TryParse(a[3], out y)
+        || !int.TryParse(a[4], out dx) || !int.TryParse(a[5], out dy)
+        || dx < -10 || dx > 10 || dy < -10 || dy > 10 || (dx == 0 && dy == 0)
+        || (a[6] != "system" && a[6] != "message") || a[7].Length != 64)
+      return Err("invalid bound popup scroll request", "ARGS");
+    foreach (char c in a[7]) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return Err("invalid popup binding", "ARGS");
+    return Scroll(a[1], x, y, dx, dy, a[6] == "system", a[7]);
   }
 
   static int RunDaemon() {
@@ -413,7 +673,7 @@ class PopupTool {
     Console.OutputEncoding = Utf8;
     MakeDpiAware();
     if (args.Length == 0) {
-      Fail("usage: popup.exe list <anchorHwnd> | capture <hwnd> [maxDim] | click <hwnd> <x> <y> [count] [--system] | --daemon");
+      Fail("usage: popup.exe list <anchorHwnd> | capture <hwnd> [maxDim] | move-bound <hwnd> <x> <y> <message|system> <snapshot-sha256> | click-bound <hwnd> <x> <y> <count> <message|system> <snapshot-sha256> [button [waitClose]] | scroll-bound <hwnd> <x> <y> <dx> <dy> <message|system> <snapshot-sha256> | --daemon");
       return 1;
     }
     if (args[0] == "--daemon") return RunDaemon();
@@ -424,15 +684,14 @@ class PopupTool {
       int md = 1440;
       if (args.Length >= 3) int.TryParse(args[2], out md);
       res = Capture(args[1], md);
-    } else if (cmd == "click" && args.Length >= 4) {
-      int x = 0, y = 0, count = 1;
-      if (!int.TryParse(args[2], out x) || !int.TryParse(args[3], out y)) res = Err("x/y must be integers", "ARGS");
-      else {
-        if (args.Length >= 5) int.TryParse(args[4], out count);
-        bool system = false;
-        for (int i = 5; i < args.Length; i++) if (args[i] == "--system") system = true;
-        res = Click(args[1], x, y, count, system);
-      }
+    } else if (cmd == "move-bound" && args.Length == 6) {
+      res = ParseBoundMove(args);
+    } else if (cmd == "click-bound" && args.Length >= 7 && args.Length <= 9) {
+      res = ParseBoundClick(args, false);
+    } else if (cmd == "click-scoped" && args.Length == 8) {
+      res = ParseBoundClick(args, true);
+    } else if (cmd == "scroll-bound" && args.Length == 8) {
+      res = ParseBoundScroll(args);
     } else {
       res = Err("bad arguments", "ARGS");
     }
