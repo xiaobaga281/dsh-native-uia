@@ -35,6 +35,7 @@ export class PointerHostClient {
   #spawnImpl;
   #args;
   #onLost;
+  #primeNext = false;
   #scopedCancellation = false;
   #recovering = null;
 
@@ -87,7 +88,8 @@ export class PointerHostClient {
         // helper is a native .exe and takes the plain spawn(exePath) path below.
         child = nodeSpawn(process.execPath, [exePath, ...(this.#args ?? [])], options);
       } else {
-        child = nodeSpawn(exePath, this.#args ?? [], options);
+        const args = this.#args ?? [];
+        child = nodeSpawn(exePath, this.#primeNext ? [...args, '--prime-overlay'] : args, options);
       }
     } catch (error) {
       throw new PointerHostError(`无法启动 pointerhost：${error?.message ?? error}`, 'WORKER_DEAD');
@@ -165,10 +167,12 @@ export class PointerHostClient {
   #onExit(child, info = {}) {
     if (child !== this.#child) return;
     const wasStopping = this.#stopping;
+    const unexpectedReadyExit = !wasStopping && this.#ready !== null;
     const detail = info.error
       ? String(info.error?.message ?? info.error)
       : [info.code !== undefined && info.code !== null ? `code=${info.code}` : '', info.signal ? `signal=${info.signal}` : ''].filter(Boolean).join(' ');
     const tail = this.#stderrTail.trim();
+    this.#primeNext = unexpectedReadyExit;
     this.#alive = false;
     this.#child = null;
     this.#pid = null;
@@ -176,7 +180,7 @@ export class PointerHostClient {
     this.#stdoutBuf = '';
     this.#rejectAll(new PointerHostError(`pointerhost 已退出${detail ? `（${detail}）` : ''}`, 'WORKER_DEAD'));
     this.#scopedCancellation = false;
-    try { this.#onLost?.(); } catch { /* callback must not interrupt cleanup */ }
+    try { this.#onLost?.({ unexpectedReadyExit }); } catch { /* callback must not interrupt cleanup */ }
     try { this.#exitResolve?.(); } catch { /* waiter already gone */ }
     this.#exitResolve = null;
     this.#exitPromise = null;
@@ -275,12 +279,13 @@ export class PointerHostClient {
     });
   }
 
-  async #start() {
+  async #start(warmOverlay) {
     // Drop any half-dead previous instance before spawning a new one.
     const previous = this.#child;
     if (previous) this.#killChild(previous);
 
     const child = this.#spawnChild();
+    this.#primeNext = false;
     this.#child = child;
     this.#alive = true;
     this.#pid = Number(child.pid) || null;
@@ -297,7 +302,7 @@ export class PointerHostClient {
 
     const id = ++this.#nextId;
     try {
-      const response = await this.#send(id, 'hello', { protocol: 1 }, this.#timeoutMs);
+      const response = await this.#send(id, 'hello', { protocol: 1, ...(warmOverlay ? { warmOverlay: true } : {}) }, this.#timeoutMs);
       if (Number(response?.protocol) !== 1) {
         throw new PointerHostError(`pointerhost 协议版本不匹配（期望 1，收到 ${String(response?.protocol)}）`, 'PROTOCOL_MISMATCH');
       }
@@ -321,12 +326,12 @@ export class PointerHostClient {
    * Spawn the helper if needed and perform the `hello` handshake. Concurrent callers share one
    * start attempt; after a failure the next call tries again. Resolves with the helper pid.
    */
-  async ensureReady() {
+  async ensureReady({ warmOverlay = false } = {}) {
     if (this.#recovering) await this.#recovering;
     if (this.#stopping) throw new PointerHostError('pointerhost 正在关闭', 'WORKER_DEAD');
     if (this.#ready && this.#alive && this.#child) return this.#ready.pid;
     if (this.#starting) return this.#starting;
-    const start = this.#start();
+    const start = this.#start(warmOverlay);
     this.#starting = start;
     try {
       return await start;

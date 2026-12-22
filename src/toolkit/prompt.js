@@ -45,7 +45,7 @@ export function registerYupingPrompt(ctx, { store, toolVisibility }) {
       if (!base && !vision && !screen && !popup && !pointer && !memory) return hint;
       return [SAFETY, hint, base && VISION, vision && OCR, screen && SCREEN, popup && POPUP,
         store?.scenarioBatches !== false ? MULTI_STEP : SINGLE_STEP, pointer && POINTER,
-        pointer && store.parallelWindows && '跨窗文字用 computer_mouse({action:"parallelInput",inputs:[{appHandle,windowId,elementId,name,text},…]})，2–4 异应用可写控件；默认填空，replace:true 可改写或清空。可多行、逐窗核对，发送另确认勿整批重放。', memory && MEMORY,
+        pointer && store.parallelWindows && '跨窗文字用 computer_mouse({action:"parallelInput",inputs:[{appHandle,windowId,elementId,name,text},…]})，2–4 异应用可写控件；默认填空，replace:true 可改写或清空。可多行、逐窗核对；未确认会有限回读不重放，发送另确认勿整批重放。', memory && MEMORY,
         ptc && PTC].filter(Boolean).join('\n');
     },
   });

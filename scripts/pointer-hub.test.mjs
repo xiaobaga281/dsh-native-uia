@@ -856,7 +856,7 @@ await test('turn/end clears only that session cua overlay slots; computer_mouse 
   h.ctx.emit('session/event', { id: 'agent-1' }, { type: 'turn/end' });
   await tick(20);
   const clears = h.host.ops('overlay.clear');
-  assert.deepEqual(clears.map((c) => c.payload), [{ slot: 'cua:agent-1:1001' }]);
+  assert.deepEqual(clears.map((c) => c.payload), [{ slot: 'cua:agent-1:1001', graceful: true }]);
   assert.equal(h.host.ops('pointer.close').length, 0);
   assert.ok(h.hub.registry.get('agent-1', created.pointer.pointerId), 'turn/end must not remove computer_mouse pointers');
   assert.equal(h.hub.registry.listAll().length, 1);
@@ -882,7 +882,7 @@ await test('agent/disposed closes that agent pointers + clears its cua overlay s
   h.ctx.emit('agent/disposed', { agent: { id: 'agent-1' } });
   await tick(20);
   assert.deepEqual(h.host.ops('pointer.close').map((c) => c.payload), [{ pointerId: a.pointerId }]);
-  assert.deepEqual(h.host.ops('overlay.clear').map((c) => c.payload), [{ slot: 'cua:agent-1:1001' }]);
+  assert.deepEqual(h.host.ops('overlay.clear').map((c) => c.payload), [{ slot: 'cua:agent-1:1001', graceful:false }]);
   assert.equal(h.hub.registry.list('agent-1').length, 0);
   assert.equal(h.hub.registry.list('agent-2').length, 1);
   assert.equal(h.hub.registry.findById(a.pointerId), null);
@@ -903,7 +903,7 @@ await test('close removes the pointer, calls pointer.close and no-ops on host fa
   const closed = await h.hub.perform('close', { pointerId: pid }, exec());
   assert.equal(closed.ok, true);
   assert.equal(closed.pointer.pointerId, pid);
-  assert.deepEqual(h.host.ops('pointer.close').map((c) => c.payload), [{ pointerId: pid }]);
+  assert.deepEqual(h.host.ops('pointer.close').map((c) => c.payload), [{ pointerId: pid, graceful: true }]);
   assert.equal(h.hub.registry.get('agent-1', pid), null);
   assert.equal(h.audit.entries.at(-1).outcome, 'closed');
   assert.equal(h.audit.entries.at(-1).pointerId, pid);
@@ -1260,6 +1260,145 @@ await test('pointer guidance requires both an enabled feature and a scope that s
   names.delete('computer_mouse'); assert(!text().includes('computer_mouse'));
   names.add('computer_mouse');store.scenarioBatches=false;
   assert(text().includes('computer_mouse') && text().includes('执行偏好（保守单步）') && !text().includes('执行偏好（连续多步）'));
+});
+
+await test('application selection schedules one asynchronous, target-free warmup, without waiting for a click', async () => {
+  for (const enabled of [false, true]) {
+    const h = makeHub();
+    Object.assign(h.store, { multiPointer: enabled, parallelWindows: enabled });
+    h.hub.attach();
+    const starts = [];
+    const ready = h.host.ensureReady.bind(h.host);
+    h.host.ensureReady = options => { starts.push(options); return ready(); };
+    const submit = method => h.ctx.emit('cua/operation-submit', {sessionId:'warm', method, finished:Promise.resolve({})});
+    submit('getApp');
+    submit('listWindows');
+    assert.equal(starts.length, 0);
+    assert.ok(await waitFor(() => starts.length === 1));
+    assert.deepEqual(starts, [{warmOverlay:true}]);
+    const reservations = () => h.host.ops('overlay.reserve').map(c => c.payload.enabled);
+    assert.deepEqual(reservations(), [true]);
+    h.ctx.emit('cua/operation-submit', {sessionId:'second', method:'getApp', finished:Promise.resolve({})});
+    h.ctx.emit('session/event', 'warm', {type:'turn/end'});
+    await tick(5);
+    assert.deepEqual(reservations(), [true]);
+    h.ctx.emit('agent/disposed', {agent:{id:'second'}});
+    await tick(5);
+    assert.deepEqual(reservations(), [true, false]);
+    submit('getApp');
+    assert.ok(await waitFor(() => reservations().length === 3));
+    h.ctx.emit('session/event', 'warm', {type:'turn/end'});
+    await tick(5);
+    assert.deepEqual(reservations(), [true, false, true, false]);
+    assert.equal(h.host.ops('overlay.cue').length, 0);
+    await h.hub.dispose();
+  }
+});
+await test('later turns only reacquire a running renderer on targeted activity, once per turn', async () => {
+  for (const enabled of [false, true]) {
+    const h = makeHub();
+    Object.assign(h.store, { multiPointer: enabled, parallelWindows: enabled });
+    h.hub.attach();
+    const submit = (method, target) => h.ctx.emit('cua/operation-submit', {
+      sessionId: 'existing', method, target, finished: Promise.resolve({}),
+    });
+    const turn = type => h.ctx.emit('session/event', 'existing', { type });
+    const flags = () => h.host.ops('overlay.reserve').map(c => c.payload.enabled);
+    submit('getApp');
+    assert.ok(await waitFor(() => flags().length === 1));
+    turn('turn/end');
+    assert.ok(await waitFor(() => flags().length === 2));
+    turn('turn/start');
+    submit('getCapabilities');
+    submit('screenshot');
+    await tick(10);
+    assert.deepEqual(flags(), [true, false]);
+    turn('turn/end');
+    for (const method of ['getState', 'screenshot', 'click']) {
+      turn('turn/start');
+      const n = flags().length;
+      for (let i = 0; i < 3; i++) submit(method, { windowId: '55' });
+      assert.ok(await waitFor(() => flags().length === n + 1));
+      turn('turn/end');
+      assert.ok(await waitFor(() => flags().length === n + 2));
+      assert.deepEqual(flags().slice(n), [true, false]);
+    }
+    assert.equal(h.host.ops('overlay.cue').length, 0);
+    assert.equal(h.host.ops('pointer.click').length, 0);
+    await h.hub.dispose();
+  }
+});
+await test('turn end during a cold handshake drops the unused surface only after ready', async () => {
+  const h = makeHub();
+  const gate = Promise.withResolvers();
+  h.host.ensureReady = async () => { h.host.running = true; await gate.promise; };
+  h.hub.attach();
+  h.ctx.emit('cua/operation-submit', {sessionId:'short',method:'getApp',finished:Promise.resolve({})});
+  assert.ok(await waitFor(() => h.host.running));
+  h.ctx.emit('session/event', 'short', {type:'turn/end'});
+  assert.equal(h.host.calls.length, 0);
+  gate.resolve();
+  assert.ok(await waitFor(() => h.host.ops('overlay.reserve').length === 1));
+  assert.equal(h.host.ops('overlay.reserve')[0].payload.enabled, false);
+  await h.hub.dispose();
+});
+await test('read-only or revoked app selection never starts a renderer', async () => {
+  for (const readOnly of [false, true]) {
+    const h = makeHub({readOnly});
+    h.hub.attach();
+    h.ctx.emit('cua/operation-submit', { sessionId:'warm', method:'getApp', finished:Promise.resolve({}) });
+    if (!readOnly) h.hub.clearOfficialCues();
+    await tick(20);
+    assert.equal(h.host.readyCalls, 0);
+    await h.hub.dispose();
+  }
+});
+await test('ordinary CUA first click and burst are independent of multi-pointer settings', async () => {
+  for (const enabled of [false, true]) {
+    const h = makeHub();
+    Object.assign(h.store, { multiPointer: enabled, parallelWindows: enabled });
+    h.hub.attach();
+    for (let x = 1; x <= 21; x++) {
+      h.ctx.emit('cua/operation-prepare', {
+        sessionId: 'ordinary', windowId: '55',
+        input: { type: 'pointer', x, y: 12, gesture: { kind: 'click', count: 1, holdMs: 0 } },
+      });
+    }
+    h.ctx.emit('session/event', 'ordinary', { type: 'turn/end' });
+    assert.ok(await waitFor(() => h.host.ops('overlay.clear').length === 1));
+    const cues = h.host.ops('overlay.cue');
+    assert.deepEqual(cues.map(c => c.payload.x), Array.from({ length: 21 }, (_, i) => i + 1));
+    assert.ok(cues.every(c => c.payload.slot === 'cua:ordinary:55'));
+    assert.equal(h.host.ops('overlay.clear')[0].payload.graceful, true);
+    assert.equal(h.host.ops('pointer.click').length, 0);
+    await h.hub.dispose();
+  }
+});
+await test('fractional CUA positions are rounded for drawing only', async () => {
+  const h = makeHub();
+  h.hub.attach();
+  const input = {type:'pointer',x:10.6,y:8.2,gesture:{kind:'drag',toX:6.3,toY:5.8,durationMs:70.5}};
+  h.ctx.emit('cua/operation-prepare',{sessionId:'qa',windowId:'12',input});
+  await tick(15);
+  const {x,y,gesture} = h.host.ops('overlay.cue')[0].payload;
+  assert.deepEqual([x,y,gesture.toX,gesture.toY,gesture.durationMs],[11,8,6,6,71]);
+  assert.equal(input.gesture.toX,6.3);
+  await h.hub.dispose();
+});
+await test('popup and completed input share a slot without forwarding any text', async () => {
+  const h = makeHub();
+  await h.hub.attach();
+  h.hub.popupCue('qa', '55', 10, 15, 'click');
+  h.ctx.emit('cua/operation-submit', { sessionId:'qa', method:'setValue', target:{windowId:'55'},
+    finished:Promise.resolve({visualHint:{space:'target',child:'22',x:0,y:0,gesture:{kind:'move'},text:'private'}}) });
+  await tick(20);
+  const cues = h.host.ops('overlay.cue').map(c=>c.payload);
+  assert.deepEqual(cues.map(c=>c.space), ['client','target']);
+  assert.equal(cues[0].slot, cues[1].slot);
+  assert.equal(cues[1].child, '22');
+  assert.equal(h.hub.visualStatus().accepted, 2);
+  assert(!JSON.stringify(cues).includes('private'));
+  await h.hub.dispose();
 });
 
 // ---------------------------------------------------------------- 9. audit follow-ups
@@ -1763,6 +1902,49 @@ await test('WINDOW_GONE drops the stale native binding without cycling the live 
     assert.equal(await client.ensureReady(), pid);
     assert.equal((await client.request('pointer.click', { pointerId: 'B', holdMs: 5 })).posted, true);
   } finally { await client.stop(); }
+});
+
+await test('cold CUA discovery starts one renderer, a crash recovers visuals only and repeated exits are bounded', async () => {
+  const h = makeHub();
+  const hub = new PointerHub(h.ctx, {store:h.store, exePath:helperPath, logger:()=>{}});
+  const before = startCount();
+  const submit = method => h.ctx.emit('cua/operation-submit', {
+    sessionId:'agent-1', method, target:{windowId:'1001'}, finished:Promise.resolve({}),
+  });
+  const ops = [];
+  const request = hub.host.request.bind(hub.host);
+  hub.host.request = (name,...args) => { ops.push(name); return request(name,...args); };
+  hub.attach();
+  try {
+    h.ctx.emit('session/event','agent-1',{type:'turn/start'});
+    await tick(15);
+    assert.equal(hub.host.running,false);
+    submit('getCapabilities');
+    assert.ok(await waitFor(()=>hub.host.scopedCancellation,3000));
+    submit('getApp');
+    const pointer = await makePointer({hub},'1001');
+    assert.equal(startCount()-before,1);
+    const die = () => assert.rejects(hub.host.request('die'),e=>e.code==='WORKER_DEAD');
+    await die();
+    assert.ok(await waitFor(()=>hub.host.scopedCancellation,3000));
+    assert.equal(hub.visualStatus().restarts,1);
+    assert.equal(startCount()-before,2);
+    assert.equal(hub.registry.listAll().length,0);
+    assert.equal((await hub.perform('click',{pointerId:pointer.pointerId,x:1,y:1},exec())).code,'POINTER_NOT_FOUND');
+    assert.equal(ops.includes('pointer.click'),false);
+    assert.equal(ops.includes('overlay.cue'),false);
+    await die();
+    await tick(150);
+    assert.equal(hub.host.running,false);
+    assert.equal(startCount()-before,2);
+    submit('getState');
+    assert.ok(await waitFor(()=>hub.host.scopedCancellation,3000));
+    assert.equal(startCount()-before,3);
+    await hub.host.stop();
+    await tick(100);
+    assert.equal(hub.host.running,false);
+    assert.equal(startCount()-before,3);
+  } finally { await hub.dispose(); }
 });
 
 await test('helper exit invalidates all bindings in one step', async () => {

@@ -120,12 +120,19 @@ export async function authorizeVisionWindow(ctx, args, execution) {
     return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，再用 getState/listWindows/screenshot 观察此 windowId；授权撤销后也会失效。' };
   }
   const appName = String(identity.name ?? '');
+  // Some Windows selections expose the process image only as iconPath. Fresh capture
+  // revalidates this path against the actual window process inside wgc.exe; it is never
+  // accepted as proof of authorization on its own.
+  const executablePath = typeof identity.executablePath === 'string' && identity.executablePath.trim()
+    ? String(identity.executablePath)
+    : typeof identity.iconPath === 'string' && /\.exe$/i.test(identity.iconPath) && /^(?:[a-z]:[\\/]|\\\\)/i.test(identity.iconPath)
+      ? identity.iconPath : '';
   // Keep the authoritative application identity available to gain-layer actions (popup clicks
   // reuse the same confirm-on-risk rules as official CUA requests) and to the audit journal.
   const application = {
     id: String(identity.id ?? ''),
     name: appName,
-    ...(identity.executablePath ? { executablePath: String(identity.executablePath) } : {}),
+    ...(executablePath ? { executablePath } : {}),
   };
   return { ok: true, appHandle, windowId, appName, application };
 }

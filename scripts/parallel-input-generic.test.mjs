@@ -293,3 +293,178 @@ test('explicit clear accepts ARIA label fallback mirror only when pre-write valu
   assert.equal(negRes.next,'inspect_without_replay');
   assert.deepEqual(negRes.results.map(x=>x.status),['inspect_without_replay','verified_value']);
 });
+
+test('bounded readback confirms a delayed value without repeating the write',async()=>{
+  const items=[{...base(1),replace:true},{...base(2),replace:true}];
+  const values=new Map(items.map(item=>[item.elementId,'old']));
+  const pending=new Map();
+  let writes=0, reads=0;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const i=items.findIndex(item=>item.windowId===p.windowId);
+    if(method==='getState'){
+      if(i<0) throw new Error('unexpected window');
+      reads++;
+      if(pending.has(i)){
+        const remaining=pending.get(i)-1;
+        if(remaining<=0){values.set(items[i].elementId,items[i].text);pending.delete(i);}
+        else pending.set(i,remaining);
+      }
+      return {...p,snapshotId:'s'+i,truncated:false,appHandle:items[i].appHandle,
+        tree:row(items[i],values.get(items[i].elementId)),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');
+    writes++;
+    pending.set(i,2);
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};});
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.equal(writes,2,'one setValue per lane, no replay');
+  assert.deepEqual(result.results.map(x=>x.status),['verified_value','verified_value']);
+  assert.ok(reads>=6,'readback polled until both delayed values appeared');
+});
+
+test('readback timeout remains unconfirmed and never rewrites',async()=>{
+  const items=[{...base(1),replace:true},{...base(2),replace:true}];
+  let writes=0, reads=0;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    if(method==='getState'){
+      reads++;
+      const item=items.find(x=>x.windowId===p.windowId);
+      return {...p,snapshotId:'s'+item.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,'old'),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');writes++;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};});
+  const started=Date.now();
+  const result=await parallelInput(items,exec(),deps(tool));
+  const elapsed=Date.now()-started;
+  assert.equal(result.ok,false,JSON.stringify(result));
+  assert.equal(result.next,'inspect_without_replay');
+  assert.deepEqual(result.results.map(x=>x.status),['inspect_without_replay','inspect_without_replay']);
+  assert.equal(writes,2,'timeout does not repeat either write');
+  assert.ok(reads>=6,'both lanes performed more than one independent readback');
+  assert.ok(elapsed>=250 && elapsed<2500,'readback wait is bounded, got '+elapsed+'ms');
+});
+
+test('replace:true already matching text stays unconfirmed without observable change',async()=>{
+  const items=[{...base(1),replace:true},{...base(2),replace:true}];
+  let writes=0, reads=0;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const item=items.find(x=>x.windowId===p.windowId);
+    if(method==='getState'){
+      reads++;
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,item.text),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');writes++;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};});
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.equal(result.ok,false);
+  assert.deepEqual(result.results.map(x=>x.status),['inspect_without_replay','inspect_without_replay']);
+  assert.equal(writes,2);
+  assert.equal(reads,2,'already-matching text has no observable change to confirm, so no polling');
+});
+
+test('transient truncated readback tree is polled again and can confirm',async()=>{
+  const items=[base(1),base(2)];
+  const values=new Map(items.map(item=>[item.windowId,'']));
+  const truncatedOnce=new Set();
+  let writes=0, reads=0;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const item=items.find(x=>x.windowId===p.windowId);
+    if(method==='getState'){
+      reads++;
+      if(writes===2 && !truncatedOnce.has(p.windowId)){
+        truncatedOnce.add(p.windowId);
+        return {...p,snapshotId:'t'+p.windowId,truncated:true,hasUnreadableElements:true,
+          appHandle:item.appHandle,tree:'',scene:{status:'ready'}};
+      }
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,values.get(p.windowId)),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');writes++;values.set(p.windowId,p.value);
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};});
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.deepEqual(result.results.map(x=>x.status),['verified_value','verified_value']);
+  assert.equal(writes,2);assert.ok(reads>=6);
+});
+
+test('a hung verification read is aborted at the readback budget without replay',{timeout:3000},async()=>{
+  const items=[base(1),base(2)];
+  let writes=0, reads=0;
+  const tool=bindInputProvider({async execute({method,params:p},exec){
+    const item=items.find(x=>x.windowId===p.windowId);
+    if(method==='getState'){
+      reads++;
+      if(writes===2) return await new Promise((_resolve,reject)=>{
+        const stop=()=>reject(exec.signal.reason??new Error('aborted'));
+        if(exec.signal.aborted) return stop();
+        exec.signal.addEventListener('abort',stop,{once:true});
+      });
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,''),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');writes++;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};});
+  const started=Date.now();
+  const result=await parallelInput(items,exec(),deps(tool));
+  const elapsed=Date.now()-started;
+  assert.equal(result.ok,false);assert.equal(writes,2,'no write replay');
+  assert.deepEqual(result.results.map(x=>x.status),['inspect_without_replay','inspect_without_replay']);
+  assert.ok(reads>=4);assert.ok(elapsed>=300 && elapsed<1200,'hung read is bounded, got '+elapsed+'ms');
+});
+
+test('aborting an unconfirmed readback stops polling and closes both lanes without replay',async()=>{
+  const items=[{...base(1),replace:true},{...base(2),replace:true}];
+  const controller=new AbortController();
+  let writes=0, reads=0, closed=0;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    if(method==='getState'){
+      reads++;
+      const item=items.find(x=>x.windowId===p.windowId);
+      if(writes===2 && reads>=4) controller.abort();
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,'old'),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');writes++;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){closed++;}};});
+  const started=Date.now();
+  const result=await parallelInput(items,exec(),{store:{multiPointer:true,parallelWindows:true},
+    pointers:{inputSignal:controller.signal},resolve:()=>tool});
+  assert.ok(Date.now()-started<250,'abort interrupts the readback wait');
+  assert.equal(result.ok,false);assert.equal(writes,2,'abort does not replay writes');
+  assert.deepEqual(result.results.map(x=>x.status),['inspect_without_replay','inspect_without_replay']);
+  assert.deepEqual(result.results.map(x=>x.code),['CANCELLED','CANCELLED']);
+  assert.equal(closed,2);assert.ok(reads>=4);
+});
+
+test('switching readOnly during unconfirmed readback stops confirmation without replay',async()=>{
+  const items=[{...base(1),replace:true},{...base(2),replace:true}];
+  const store={multiPointer:true,parallelWindows:true};
+  const controller=new AbortController();
+  let writes=0, reads=0, closed=0;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    if(method==='getState'){
+      reads++;
+      const item=items.find(x=>x.windowId===p.windowId);
+      if(writes===2){store.readOnly=true;controller.abort();}
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,'old'),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');writes++;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){closed++;}};});
+  const result=await parallelInput(items,exec(),{store,pointers:{inputSignal:controller.signal},resolve:()=>tool});
+  assert.equal(store.readOnly,true);
+  assert.equal(result.ok,false);assert.equal(writes,2,'readOnly switch does not replay writes');
+  assert.deepEqual(result.results.map(x=>x.status),['inspect_without_replay','inspect_without_replay']);
+  assert.deepEqual(result.results.map(x=>x.code),['CANCELLED','CANCELLED']);
+  assert.equal(closed,2);assert.ok(reads>=3,'at least one verification read started before readOnly stopped the group');
+});

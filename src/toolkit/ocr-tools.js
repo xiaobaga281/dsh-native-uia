@@ -78,6 +78,7 @@ function waitError(res, hwnd) {
   if (pendingFrame(res)) return { done: false };
   return { done: true, value: res.code === 'FRESH_UNAVAILABLE' ? res.error : res.stage === 'capture'
     ? `后台采帧失败（windowId=${hwnd}）：${res.error}（窗口可能已最小化或关闭）`
+    : res.stage === 'hash' ? `区域画面核对失败（windowId=${hwnd}）：${res.error}`
     : `本地 WinRT OCR 失败：${res.error}` };
 }
 
@@ -180,6 +181,33 @@ async function captureFreshWaitFrame(vision, hwnd, { maxDim, mode, needPixels=fa
   state.signature = cap.hash;
   return { ok: true, cap, version, scope:context.authorization?.scope, binding: id, transitioned: priorHash !== null && cap.hash !== priorHash,
     priorHash, beforeSend };
+}
+
+async function captureRegionChange(vision, hwnd, region, { maxDim }, state, context) {
+  const sample=await captureFreshWaitFrame(vision,hwnd,{maxDim,mode:'image',needPixels:true},state,context);
+  if(!sample.ok) return sample;
+  if(typeof vision.hashWindowRegion!=='function'){
+    return {ok:false,stage:'hash',error:'当前视觉助手不支持区域变化核对，请重新加载御屏。'};
+  }
+  const timeoutMs=context.phaseTimeoutMs(8000);
+  if(timeoutMs<=0) return frameInvalid();
+  let area;
+  try{
+    sample.beforeSend();
+    area=await vision.hashWindowRegion(sample.cap,{region,expectedHash:typeof state.roiHash==='string'?state.roiHash:undefined,
+      timeoutMs,deadlineMs:context.deadlineMs,signal:context.signal,beforeSend:sample.beforeSend});
+    sample.beforeSend();
+  }catch(error){
+    if(error?.code==='FRAME_INVALIDATED' || !context.active()) return frameInvalid();
+    return {ok:false,stage:'hash',error:'区域画面哈希核对未完成，请重新观察窗口。'+(error?.message?' '+error.message:'')};
+  }
+  if(!area?.ok || !/^[0-9a-f]{16}$/.test(area.roiHash??'')){
+    return {ok:false,stage:'hash',code:area?.code,error:area?.error??'区域画面哈希不可用。'};
+  }
+  const prior=state.roiHash;
+  const changed=typeof prior==='string' && prior!==area.roiHash;
+  state.roiHash=area.roiHash;
+  return {...sample,roiHash:area.roiHash,roiChanged:changed,transitioned:changed};
 }
 
 async function captureOcrIfChanged(vision, hwnd, opts, state, context) {
@@ -685,7 +713,7 @@ export function registerOcrTools(ctx, {
   // 4. computer_wait (authorized text/window-change wait with incremental OCR)
   disposers.push(register(defineTool({
     name: 'computer_wait',
-    description: 'Wait for fresh authorized OCR text/presence or a whole-window pixel change; timeout or missing frames prove neither. No region for changed.',
+    description: 'Wait for fresh authorized OCR text/presence or a pixel change in the whole window or a region; timeout or missing frames prove neither.',
     parameters: {
       appHandle: { ...STR, required: true, description: 'Same-agent handle from cua getApp.' },
       windowId: { ...STR, required: true, description: 'Observed same-session window HWND.' },
@@ -693,7 +721,7 @@ export function registerOcrTools(ctx, {
       text: { ...STR, description: 'Required for text / text_gone.' },
       timeoutMs: { ...INT, description: 'Overall wait in ms (500..30000; default 8000).' },
       intervalMs: { ...INT, description: 'Polling ms (default 150; 100..5000).' },
-      region: { ...STR, description: 'Window x,y,w,h in px or rel:x,y,w,h (0..999).' },
+      region: { ...STR, description: 'Window x,y,w,h in px or rel:x,y,w,h (0..999); applies to changed too.' },
       lang: { ...STR, description: 'OCR language (default auto).' },
       detail: { type: 'string', enum: ['minimal', 'compact', 'full'] },
     },
@@ -712,7 +740,6 @@ export function registerOcrTools(ctx, {
       }
       const region = parseRegionSpec(args.region);
       if (region?.error) return region.error;
-      if (until === 'changed' && region) return '画面变化目前仅核验整窗；不能用整窗哈希确认指定区域确有变化。请重新观察该区域。';
       const timeoutMs = boundedInt(args.timeoutMs, 8000, 500, 30000);
       // 150ms keeps the poll loop cheap (identical frames skip OCR) while keeping the
       // "condition met -> tool returns" latency low.
@@ -729,13 +756,30 @@ export function registerOcrTools(ctx, {
         authorize: ({ signal }) => waitAuth(args,execution,signal),
         onClose: () => releaseWaitLease(vision, evidence),
         poll: context => until === 'changed'
-          ? captureFreshWaitFrame(vision, hwnd, { maxDim: windowOptions.maxDim, mode: 'hash' }, evidence, context)
+          ? (region
+            ? captureRegionChange(vision, hwnd, region, { maxDim: windowOptions.maxDim }, evidence, context)
+            : captureFreshWaitFrame(vision, hwnd, { maxDim: windowOptions.maxDim, mode: 'hash' }, evidence, context))
           : captureOcrIfChanged(vision, hwnd, { maxDim: windowOptions.maxDim, lang, upscale,region,
             query:targetText,absence:until==='text_gone',metrics }, evidence, context),
         onStep: (res) => {
           if (!res.ok) return waitError(res, hwnd);
           const { cap } = res;
           if (until === 'changed') {
+            if (region) {
+              if (!res.roiChanged) return { done: false, transition: res.transitioned };
+              return {
+                done: true,
+                commit: (context) => {
+                  if (!validateCommit(vision, hwnd, res, context)) return '窗口画面或读取授权已变化，未确认等待条件，请重新观察。';
+                  try { vision.invalidateCache?.(hwnd); } catch { /* 缓存旁路不可阻断重新观察 */ }
+                  protectWindow(execution,res.scope,hwnd,vision.frameVersion(hwnd));
+                  const elapsed = Math.round(context.elapsed);
+                  store.step({ label: '等待窗口指定区域画面变化', kind: 'ocr', status: 'passed', ms: elapsed });
+                  activity?.observe?.();
+                  return `窗口 ${hwnd} 的指定区域画面已发生变化（轮询 ${context.attempts} 次，耗时 ${elapsed}ms，尺寸 ${cap.width}x${cap.height}${regionLabel(region)}；仅比较该区域）。`;
+                },
+              };
+            }
             if (evidence.baseline === null) { evidence.baseline = cap.hash; return { done: false }; }
             if (cap.hash === evidence.baseline) return { done: false };
             return {
@@ -790,6 +834,9 @@ export function registerOcrTools(ctx, {
         },
         onTimeout: ({ elapsed, attempts }) => {
           store.step({ label: `等待条件 ${until} 超时`, kind: 'ocr', status: 'failed', ms: Math.round(elapsed) });
+          if (until === 'changed') {
+            return `等待超时（${Math.round(elapsed)}ms / ${attempts} 次）：未观察到窗口 ${hwnd}${regionLabel(region)} 相对首帧的画面变化（条件 changed）。`;
+          }
           return `等待超时（${Math.round(elapsed)}ms / ${attempts} 次）：未取得窗口 ${hwnd}${regionLabel(region)} 满足条件 ${until}${targetText ? ` "${targetText}"` : ''} 的新帧证据。`;
         },
       });

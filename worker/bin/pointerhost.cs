@@ -62,6 +62,45 @@ static class Native {
   }
   [StructLayout(LayoutKind.Sequential)]
   public struct POINT { public int X, Y; }
+  [StructLayout(LayoutKind.Sequential)]
+  public struct GUIINFO {
+    public int size, flags;
+    public IntPtr active, focus, capture, menu, move, caret;
+    public RECT rect;
+  }
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(int thread, ref GUIINFO info);
+  [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+
+  // Rendering only. Never query target UIA or send synchronous messages to the application.
+  public static bool LocateCue(IntPtr h, string space, long child, ref int x, ref int y) {
+    if (space != "client" && space != "target") return true;
+    RECT r;
+    if (!GetWindowRect(h, out r) || r.Width <= 0 || r.Height <= 0) return false;
+    POINT p = new POINT { X = x, Y = y };
+    if (space == "client") {
+      if (!ClientToScreen(h, ref p)) return false;
+      x = p.X - r.Left; y = p.Y - r.Top;
+      return true;
+    }
+    int pid, owner;
+    int thread = GetWindowThreadProcessId(h, out pid);
+    IntPtr c = new IntPtr(child);
+    RECT box;
+    GUIINFO info = new GUIINFO { size = Marshal.SizeOf(typeof(GUIINFO)) };
+    if (child > 0 && IsChild(h, c) && IsWindowVisible(c) &&
+        GetWindowThreadProcessId(c, out owner) != 0 && owner == pid && GetWindowRect(c, out box)) {
+      p.X = box.Left + box.Width / 2; p.Y = box.Top + box.Height / 2;
+    } else if (thread != 0 && GetGUIThreadInfo(thread, ref info) && info.caret != IntPtr.Zero &&
+               (info.caret == h || IsChild(h, info.caret))) {
+      p.X = info.rect.Left; p.Y = info.rect.Bottom;
+      if (!ClientToScreen(info.caret, ref p)) p.X = r.Right;
+    } else p.X = r.Right;
+    bool anchored = p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom;
+    x = anchored ? p.X - r.Left : Math.Min(32, r.Width / 2);
+    y = anchored ? p.Y - r.Top : Math.Max(0, r.Height - 42);
+    return true;
+  }
 
   [DllImport("user32.dll", SetLastError = true)] public static extern bool PostMessage(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
@@ -100,7 +139,11 @@ static class Native {
 static class Wire {
   static readonly object WriteLock = new object();
   static StreamWriter Writer;
-  static readonly JavaScriptSerializer Ser = new JavaScriptSerializer();
+  // Construct on the first wire operation, under SerLock, off the WPF thread.
+  static JavaScriptSerializer serializer;
+  static JavaScriptSerializer Ser {
+    get { return serializer ?? (serializer = new JavaScriptSerializer()); }
+  }
   static readonly object SerLock = new object();
 
   public static void Init(StreamWriter w) { Writer = w; }
@@ -220,6 +263,7 @@ class WorkItem {
   public bool Animate = true;
   public readonly CancellationTokenSource Cts = new CancellationTokenSource();
   public volatile bool CancelRequested;   // 在途：CTS 已取消 / 即将取消
+  public volatile bool FeedbackCancelled;
   public readonly TaskCompletionSource<object> Done = new TaskCompletionSource<object>();
   int responded;
   public bool TryBeginRespond() { return Interlocked.Exchange(ref responded, 1) == 0; }
@@ -253,6 +297,7 @@ class PendingAction {
 class RippleFx {
   public Ellipse Shape;
   public ScaleTransform Transform;
+  public Slot Owner;
   public double StartMs;
   public double MaxScale;
 }
@@ -260,6 +305,7 @@ class RippleFx {
 class Slot {
   public string Key;
   public bool IsPointer;
+  public long RequestId;
   public bool Animate = true;
   public int ColorIndex = -1;
   public ColorSet Colors;
@@ -282,7 +328,9 @@ class Slot {
   public double TetherX, TetherY;
 
   public double SettleAtMs = -1.0;   // cue slot：overlay.settle 时间；-1 表示未 settle
-  public double LastTouchMs;
+  public double LastTouchMs, VisibleUntilMs, NextPulseMs, PulseDueMs;
+  public bool ReleaseRequested, AwaitingFrame, PendingPulse;
+  public int PulseX, PulseY;
   public double AppearMs = 0.0;
 
   public readonly List<PendingAction> Schedule = new List<PendingAction>();
@@ -519,7 +567,26 @@ class OverlayManager {
     if (!Native.GetWindowRect(h, out r)) return null;
     if (r.Width <= 0 || r.Height <= 0) return null;
 
-    var p = new HwndSourceParameters("DSHPointerOverlay");
+    w = TakePrepared() ?? CreateSurface("DSHPointerOverlay", r);
+    if (w == null) return null;
+    w.Hwnd = hwnd; w.HwndPtr = h;
+    w.TargetPid = targetPid; w.TargetThread = targetThread; w.DpiScale = 1.0;
+
+    try { Native.SetWindowDisplayAffinity(w.OverlayHwnd, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
+    windows[hwnd] = w;
+    SyncTarget(w); // same placement/visibility rules on first show and every subsequent update
+    if (w.Disposed) return null;
+    // The one-pixel warmup has no usable layout width on the first frame.
+    try {
+      uint dpi = Native.GetDpiForWindow(w.OverlayHwnd);
+      if (dpi > 0) w.DpiScale = dpi / 96.0;
+    } catch (EntryPointNotFoundException) { }
+    if (!tracker.IsEnabled) tracker.Start();
+    return w;
+  }
+
+  OverlayWindow CreateSurface(string name, Native.RECT r) {
+    var p = new HwndSourceParameters(name);
     p.WindowStyle = Native.WS_POPUP;
     p.ExtendedWindowStyle = Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW | Native.WS_EX_NOACTIVATE;
     p.PositionX = r.Left; p.PositionY = r.Top;
@@ -532,6 +599,15 @@ class OverlayManager {
     try { src = new HwndSource(p); }
     catch { return null; }
 
+    var w = primed ?? CreateLayers();
+    primed = null;
+    w.Source = src;
+    src.RootVisual = w.Root;
+    w.OverlayHwnd = src.Handle;
+    return w;
+  }
+
+  static OverlayWindow CreateLayers() {
     var root = new Canvas();
     root.Background = Brushes.Transparent;
     root.IsHitTestVisible = false;
@@ -539,23 +615,105 @@ class OverlayManager {
     root.ClipToBounds = true;
     root.SnapsToDevicePixels = false;
 
-    w = new OverlayWindow();
-    w.Hwnd = hwnd; w.HwndPtr = h; w.Source = src; w.Root = root;
+    var w = new OverlayWindow();
+    w.Root = root;
     w.GlowLayer = MakeLayer(); w.TetherLayer = MakeLayer(); w.RippleLayer = MakeLayer(); w.ArrowLayer = MakeLayer();
     root.Children.Add(w.GlowLayer);
     root.Children.Add(w.TetherLayer);
     root.Children.Add(w.RippleLayer);
     root.Children.Add(w.ArrowLayer);
-    src.RootVisual = root;
-    w.OverlayHwnd = src.Handle;
-    w.TargetPid = targetPid; w.TargetThread = targetThread; w.DpiScale = 1.0;
-
-    try { Native.SetWindowDisplayAffinity(w.OverlayHwnd, Native.WDA_EXCLUDEFROMCAPTURE); } catch { }
-    windows[hwnd] = w;
-    SyncTarget(w); // same placement/visibility rules on first show and every subsequent update
-    if (w.Disposed) return null;
-    if (!tracker.IsEnabled) tracker.Start();
     return w;
+  }
+
+  // On recovery build the reusable visual tree while the reader is handling hello.
+  // No HWND, target or input is needed until the first real cue or reservation.
+  OverlayWindow primed;
+  public void Prime() {
+    try {
+      var w = CreateLayers();
+      var slot = CreateSlot(w, "warm", false);
+      slot.Opacity = 0;
+      ApplyColor(slot, 0);
+      ApplyVisual(w, slot, Now.Ms, 1.0);
+      primed = w;
+    } catch (Exception e) { Console.Error.WriteLine("overlay prime: " + e.Message); }
+  }
+
+  // One hidden pixel, no target, no tracking, no input. A real gesture always has priority.
+  bool turnReserved, hasPointers;
+  bool reserved { get { return turnReserved || hasPointers; } }
+  DispatcherOperation pendingWarm;
+  OverlayWindow prepared;
+  DispatcherTimer expiry;
+
+  OverlayWindow TakePrepared() {
+    OverlayWindow result = prepared;
+    prepared = null;
+    if (expiry != null) { expiry.Stop(); expiry = null; }
+    return result;
+  }
+
+  void DropPrepared() {
+    primed = null;
+    OverlayWindow w = TakePrepared();
+    if (w != null) { try { w.Source.Dispose(); } catch { } }
+  }
+
+  // All reservation state is owned by the UI dispatcher. A reservation never owns a live slot.
+  // A bound pointer can be clicked in a later turn without a preceding observation.
+  // Keep at most one unbound pixel for all bindings and all turns together.
+  public void SetBindings(bool enabled) {
+    hasPointers = enabled;
+    UpdateReservation();
+  }
+
+  public void Reserve(bool enabled) {
+    turnReserved = enabled;
+    UpdateReservation();
+  }
+
+  void UpdateReservation() {
+    if (!reserved) {
+      if (pendingWarm != null) { pendingWarm.Abort(); pendingWarm = null; }
+      DropPrepared();
+      return;
+    }
+    if (expiry != null) { expiry.Stop(); expiry = null; }
+    Warm();
+  }
+
+  public void Warm() { QueueWarm(false); }
+
+  void QueueWarm(bool replenish) {
+    if (prepared != null || pendingWarm != null || ui.HasShutdownStarted) return;
+    if (!replenish && windows.Count != 0) return;
+    pendingWarm = ui.BeginInvoke(DispatcherPriority.Background, new Action(delegate {
+      pendingWarm = null;
+      if (ui.HasShutdownStarted || (replenish ? !reserved : windows.Count != 0)) return;
+      OverlayWindow scratch = null;
+      try {
+        scratch = CreateSurface("DSHPointerOverlay", new Native.RECT { Right = 1, Bottom = 1 });
+        if (scratch == null) return;
+        Slot sample = CreateSlot(scratch, "warm", false);
+        sample.Opacity = 0;
+        ApplyColor(sample, 0);
+        ApplyVisual(scratch, sample, Now.Ms, 1.0);
+        scratch.Root.UpdateLayout();
+        // Legacy stand-alone hello has no turn lifecycle. Only that path uses the timeout.
+        if (!reserved) {
+          expiry = new DispatcherTimer(DispatcherPriority.Background, ui);
+          expiry.Interval = TimeSpan.FromSeconds(10);
+          expiry.Tick += delegate { DropPrepared(); };
+          expiry.Start();
+        }
+        prepared = scratch;
+        scratch = null;
+      } catch (Exception e) {
+        Console.Error.WriteLine("overlay warmup: " + e.Message);
+      } finally {
+        if (scratch != null) { try { scratch.Source.Dispose(); } catch { } }
+      }
+    }));
   }
 
   static Canvas MakeLayer() {
@@ -574,6 +732,9 @@ class OverlayManager {
     w.Ripples.Clear();
     try { w.Source.Dispose(); } catch { }
     if (windows.Count == 0) { try { tracker.Stop(); } catch { } try { anim.Stop(); } catch { } }
+    // A long model pause can outlive every visible slot. Keep only one target-free
+    // spare across all windows, without retaining the old surface or restarting timers.
+    if (reserved) QueueWarm(true);
   }
 
   // ---- slot visuals ------------------------------------------------------
@@ -593,7 +754,14 @@ class OverlayManager {
   }
 
   Slot CreateSlot(OverlayWindow w, string key, bool isPointer) {
-    var slot = new Slot();
+    Slot slot;
+    if (w.Slots.TryGetValue("warm", out slot)) {
+      w.Slots.Remove("warm");
+      slot.Key = key; slot.IsPointer = isPointer; slot.Opacity = 1.0;
+      w.Slots[key] = slot;
+      return slot;
+    }
+    slot = new Slot();
     slot.Key = key; slot.IsPointer = isPointer; slot.Scale = 1.0; slot.Opacity = 1.0;
 
     // ── aura（三层径向渐变，76 DIP 容器，opacity .415，呼吸 .965↔1.035 / 2.73s）
@@ -683,6 +851,13 @@ class OverlayManager {
     slot.Removed = true;
     Slot cur;
     if (w.Slots.TryGetValue(slot.Key, out cur) && ReferenceEquals(cur, slot)) w.Slots.Remove(slot.Key);
+    for (int i = w.Ripples.Count - 1; i >= 0; i--) {
+      RippleFx fx = w.Ripples[i];
+      if (ReferenceEquals(fx.Owner, slot)) {
+        w.RippleLayer.Children.Remove(fx.Shape);
+        w.Ripples.RemoveAt(i);
+      }
+    }
     if (slot.ArrowRoot != null) w.ArrowLayer.Children.Remove(slot.ArrowRoot);
     if (slot.AuraRoot != null) w.GlowLayer.Children.Remove(slot.AuraRoot);
     if (slot.TetherLine != null) w.TetherLayer.Children.Remove(slot.TetherLine);
@@ -740,21 +915,24 @@ class OverlayManager {
     if (slot.FillPath != null && slot.Colors != null) slot.FillPath.Fill = slot.Colors.FillPressed;
     slot.PressAnim = true; slot.PressStartMs = now; slot.PressDurMs = 75.0;
     slot.PressFrom = slot.Scale; slot.PressTo = 0.86;
-    slot.Schedule.Add(At(now + 75.0, delegate {
-      if (Live(w, slot) && slot.Pressed) SpawnRipple(w, slot, strong);
-    }));
+    if (strong) SpawnRipple(w, slot, true, slot.PulseX, slot.PulseY);
   }
 
   void DoRelease(OverlayWindow w, Slot slot) {
     if (!Live(w, slot)) return;
     double now = Now.Ms;
+    slot.VisibleUntilMs = Math.Max(slot.VisibleUntilMs, now + 200);
     slot.Pressed = false;
     if (slot.FillPath != null && slot.Colors != null) slot.FillPath.Fill = slot.Colors.Fill;
     slot.PressAnim = true; slot.PressStartMs = now; slot.PressDurMs = 170.0;
     slot.PressFrom = slot.Scale; slot.PressTo = 1.0;
   }
 
-  void SpawnRipple(OverlayWindow w, Slot slot, bool strong) {
+  void SpawnRipple(OverlayWindow w, Slot slot, bool strong, double x, double y) {
+    if (w.Ripples.Count >= 16) {
+      w.RippleLayer.Children.Remove(w.Ripples[0].Shape);
+      w.Ripples.RemoveAt(0);
+    }
     if (!Live(w, slot) || slot.Colors == null) return;
     double now = Now.Ms;
     double s = w.DpiScale; if (s < 0.2 || s > 8.0) s = 1.0;
@@ -768,17 +946,17 @@ class OverlayManager {
     ell.RenderTransformOrigin = new Point(0.5, 0.5);
     var st = new ScaleTransform(0.15, 0.15);
     ell.RenderTransform = st;
-    Canvas.SetLeft(ell, slot.X / s - 21.0);
-    Canvas.SetTop(ell, slot.Y / s - 21.0);
+    Canvas.SetLeft(ell, x / s - 21.0);
+    Canvas.SetTop(ell, y / s - 21.0);
     w.RippleLayer.Children.Add(ell);
     var fx = new RippleFx();
-    fx.Shape = ell; fx.Transform = st; fx.StartMs = now; fx.MaxScale = strong ? 1.25 : 1.0;
+    fx.Shape = ell; fx.Transform = st; fx.Owner = slot; fx.StartMs = now; fx.MaxScale = strong ? 1.25 : 1.0;
     w.Ripples.Add(fx);
   }
 
   /// <summary>播放一次手势：pointer.* 与 overlay.cue 共用（同动画、同色板）。</summary>
   public void Gesture(bool isPointer, string id, long hwnd, int colorIndex, int x, int y, string kind,
-                      int count, int holdMs, int toX, int toY, int durationMs, bool animate = true) {
+                      int count, int holdMs, int toX, int toY, int durationMs, bool animate = true, long requestId = 0) {
     if (string.IsNullOrEmpty(id)) return;
     if (colorIndex < 0 || colorIndex > 7) colorIndex = 0;
     OverlayWindow w = GetOrCreate(hwnd);
@@ -786,7 +964,8 @@ class OverlayManager {
     string key = (isPointer ? "p:" : "o:") + id;
     double now = Now.Ms;
     Slot slot;
-    if (!w.Slots.TryGetValue(key, out slot)) {
+    bool first = !w.Slots.TryGetValue(key, out slot);
+    if (first) {
       slot = CreateSlot(w, key, isPointer);
       slot.AppearMs = 0.0; slot.X = x; slot.Y = y;
     } else {
@@ -797,11 +976,16 @@ class OverlayManager {
       slot.SettleAtMs = -1.0;
       slot.Moving = false;
     }
+    slot.RequestId = requestId;
     if (slot.ColorIndex != colorIndex || slot.Colors == null) ApplyColor(slot, colorIndex);
     if (slot.FillPath != null) slot.FillPath.Fill = slot.Colors.Fill;
+    bool rapid = slot.AppearMs > 0 && (now - slot.LastTouchMs < 150 || slot.PendingPulse);
     slot.LastTouchMs = now;
+    slot.AwaitingFrame = true;
+    slot.ReleaseRequested = false;
     slot.Animate = animate;
     if (!animate) {
+      slot.PendingPulse = false;
       slot.AppearMs = now;
       slot.X = kind == "drag" ? toX : x;
       slot.Y = kind == "drag" ? toY : y;
@@ -819,10 +1003,17 @@ class OverlayManager {
       double distPx = Math.Sqrt(dx * dx + dy * dy);
       double s = w.DpiScale > 0.2 ? w.DpiScale : 1.0;
       travel = TravelMs(distPx / s);
+      if (rapid) travel = Math.Min(travel, 75);
       if (distPx < 0.5 || travel <= 0.0) { slot.X = x; slot.Y = y; slot.Moving = false; travel = 0.0; }
       else BeginMove(slot, x, y, travel, now);
     }
     double arrival = now + travel;
+    // Keep one independent click marker even when a later move replaces the travel schedule.
+    if (kind == "click" || kind == "drag") {
+      slot.PulseX = x; slot.PulseY = y;
+      slot.PulseDueMs = slot.PendingPulse ? Math.Min(slot.PulseDueMs, arrival) : arrival;
+      slot.PendingPulse = true;
+    } else if (slot.PendingPulse) slot.PulseDueMs = now;
 
     if (kind == "click") {
       slot.Schedule.Add(At(arrival, delegate { DoPress(w, slot, false); }));
@@ -848,6 +1039,23 @@ class OverlayManager {
       }));
     }
     slot.Schedule.Sort(delegate(PendingAction a, PendingAction b) { return a.DueMs.CompareTo(b.DueMs); });
+    // Position before WPF can render the newly attached arrow at the canvas origin.
+    if (first) {
+      RefreshScale(w);
+      ApplyVisual(w, slot, now, w.DpiScale > 0.2 ? w.DpiScale : 1.0);
+    }
+  }
+
+  // A failed/cancelled input must not keep playing a pre-scheduled gesture.
+  // A late cleanup from an older request must not remove the next gesture's slot.
+  public void CancelGesture(string pointerId, long requestId) {
+    string key = "p:" + pointerId;
+    var copy = new List<OverlayWindow>(windows.Values);
+    foreach (OverlayWindow w in copy) {
+      Slot slot;
+      if (!w.Disposed && w.Slots.TryGetValue(key, out slot) && slot.RequestId == requestId)
+        RemoveSlot(w, slot);
+    }
   }
 
   public void DisableMotion() {
@@ -856,7 +1064,7 @@ class OverlayManager {
       foreach (RippleFx fx in w.Ripples) w.RippleLayer.Children.Remove(fx.Shape);
       w.Ripples.Clear();
       foreach (Slot slot in w.Slots.Values) {
-        slot.Animate = false; slot.Schedule.Clear(); slot.Moving = false;
+        slot.Animate = false; slot.PendingPulse = false; slot.Schedule.Clear(); slot.Moving = false;
         slot.PressAnim = false; slot.Pressed = false; slot.TetherOn = false; slot.Scale = 1.0;
         if (slot.FillPath != null && slot.Colors != null) slot.FillPath.Fill = slot.Colors.Fill;
         ApplyVisual(w, slot, now, w.DpiScale > 0.2 ? w.DpiScale : 1.0);
@@ -874,7 +1082,7 @@ class OverlayManager {
     }
   }
 
-  public void ClearCue(string slotId) {
+  public void ClearCue(string slotId, bool? graceful) {
     if (string.IsNullOrEmpty(slotId)) return;
     string key = "o:" + slotId;
     var copy = new List<OverlayWindow>(windows.Values);
@@ -882,24 +1090,30 @@ class OverlayManager {
       if (w.Disposed) continue;
       Slot slot;
       if (w.Slots.TryGetValue(key, out slot)) {
-        if (slot.Animate) StartFade(slot, Now.Ms); else RemoveSlot(w, slot);
+        if (graceful == true) slot.ReleaseRequested = true;
+        else if (!graceful.HasValue && slot.Animate) StartFade(slot, Now.Ms); // protocol 1
+        else RemoveSlot(w, slot);
         return;
       }
     }
   }
 
-  public void RemovePointer(string pointerId) {
+  public void RemovePointer(string pointerId, bool graceful) {
     if (string.IsNullOrEmpty(pointerId)) return;
     string key = "p:" + pointerId;
     var copy = new List<OverlayWindow>(windows.Values);
     foreach (OverlayWindow w in copy) {
       if (w.Disposed) continue;
       Slot slot;
-      if (w.Slots.TryGetValue(key, out slot)) RemoveSlot(w, slot);
+      if (w.Slots.TryGetValue(key, out slot)) {
+        if (graceful) slot.ReleaseRequested = true; else RemoveSlot(w, slot);
+      }
     }
   }
 
   public void ClearAll() {
+    hasPointers = false;
+    Reserve(false);
     var copy = new List<OverlayWindow>(windows.Values);
     foreach (OverlayWindow w in copy) DisposeWindow(w);
     windows.Clear();
@@ -943,12 +1157,18 @@ class OverlayManager {
         else if (t > 0.0) slot.Scale = slot.PressFrom + (slot.PressTo - slot.PressFrom) * EaseOutCubic(t);
       }
 
+      if (slot.PendingPulse && now >= slot.PulseDueMs && now >= slot.NextPulseMs) {
+        slot.PendingPulse = false;
+        SpawnRipple(w, slot, false, slot.PulseX, slot.PulseY);
+        slot.NextPulseMs = now + 65;
+      }
       if (!slot.Fading) {
-        bool due = false;
+        bool due = slot.ReleaseRequested;
         if (slot.IsPointer) { if (now - slot.LastTouchMs >= DwellMs) due = true; }
         else if (slot.SettleAtMs >= 0.0 && now - slot.SettleAtMs >= DwellMs) due = true;
-        if (due) {
-          if (!slot.Animate) { RemoveSlot(w, slot); continue; }
+        if (due && (w.Hidden || (!slot.AwaitingFrame && now >= slot.VisibleUntilMs && !slot.Moving && !slot.PressAnim &&
+            !slot.PendingPulse && !slot.TetherOn && slot.Schedule.Count == 0))) {
+          if (w.Hidden || !slot.Animate) { RemoveSlot(w, slot); continue; }
           StartFade(slot, now);
         }
       }
@@ -962,6 +1182,11 @@ class OverlayManager {
       } else slot.Opacity = 1.0;
 
       ApplyVisual(w, slot, now, s);
+      if (slot.AwaitingFrame && !w.Hidden) {
+        slot.AwaitingFrame = false;
+        // Cold WPF creation and first ripple layout can consume part of the timer tick.
+        slot.VisibleUntilMs = Now.Ms + 350;
+      }
     }
     if (w.Disposed) return;
 
@@ -1028,6 +1253,7 @@ class PointerHost {
   }
 
   // ---- stdio -------------------------------------------------------------
+  public void PrimeOverlay() { overlay.Prime(); }
   public void StartReader(StreamReader reader) {
     var t = new Thread(delegate() {
       try {
@@ -1184,6 +1410,14 @@ class PointerHost {
       case "pointer.drag": HandleDrag(id, req); break;
       case "pointer.scroll": HandleScroll(id, req); break;
       case "pointer.close": HandleClose(id, req); break;
+      case "overlay.reserve": {
+        object flag;
+        if (!req.TryGetValue("enabled", out flag) || !(flag is bool)) {
+          SendError(id, "INVALID_ARGUMENT", "enabled must be boolean"); return;
+        }
+        overlay.Post(delegate { overlay.Reserve((bool)flag); });
+        SendOk(id); break;
+      }
       case "overlay.motion": HandleMotion(id, req); break;
       case "overlay.cue": HandleCue(id, req); break;
       case "overlay.settle": HandleSettle(id, req); break;
@@ -1200,6 +1434,8 @@ class PointerHost {
     }
     lock (gate) ready = true;
     SendOkWith(id, "protocol", 1, "pid", Process.GetCurrentProcess().Id, "scopedCancellation", true, "scroll", true, "modifiers", true);
+    object warm;
+    if (req.TryGetValue("warmOverlay", out warm) && object.Equals(warm, true)) overlay.Post(overlay.Warm);
   }
 
   PointerState FindPointer(string pid) {
@@ -1237,6 +1473,7 @@ class PointerHost {
       p.PointerId = pid; p.Hwnd = hwndLong; p.Pid = winPid; p.ThreadId = winThread; p.ClassAtom = winClass; p.ColorIndex = color; p.Queue = q;
       pointers[pid] = p;
     }
+    overlay.Post(delegate { overlay.SetBindings(true); });
     SendOkWith(id, "pid", winPid, "windowTitle", ReadTitle(h));
   }
 
@@ -1361,10 +1598,19 @@ class PointerHost {
     string pid = Str(req, "pointerId");
     if (string.IsNullOrEmpty(pid)) { SendError(id, "INVALID_ARGUMENT", "pointer.close 需要 pointerId"); return; }
     PointerState p = null;
-    lock (gate) { if (pointers.TryGetValue(pid, out p)) pointers.Remove(pid); }
+    bool last;
+    lock (gate) {
+      if (pointers.TryGetValue(pid, out p)) pointers.Remove(pid);
+      last = pointers.Count == 0;
+    }
     if (p == null) { SendOk(id); return; } // 幂等
     List<Task> waits = CancelQueue(p.Queue, p, "pointer.close");
-    Task uiRemove = UiAsync(delegate { overlay.RemovePointer(pid); });
+    object policy;
+    bool graceful = req.TryGetValue("graceful", out policy) && object.Equals(policy, true);
+    Task uiRemove = UiAsync(delegate {
+      if (last) overlay.SetBindings(false);
+      overlay.RemovePointer(pid, graceful);
+    });
     waits.Add(uiRemove);
     PruneQueue(p.Queue);
     Task.Run(async delegate {
@@ -1414,7 +1660,13 @@ class PointerHost {
     IntPtr h = new IntPtr(hwnd);
     if (!Native.IsWindow(h)) { SendError(id, "WINDOW_GONE", "窗口不存在或已关闭"); return; }
     bool animate = !(req.TryGetValue("animate", out v) && v is bool) || (bool)v;
-    overlay.Post(delegate { overlay.Gesture(false, slot, hwnd, color, x, y, kind, count, hold, toX, toY, dur, animate && overlayMotionEnabled); });
+    string space = Str(req, "space");
+    long child;
+    if (!ReqHwnd(req, "child", out child)) child = 0;
+    overlay.Post(delegate {
+      if (Native.LocateCue(h, space, child, ref x, ref y))
+        overlay.Gesture(false, slot, hwnd, color, x, y, kind, count, hold, toX, toY, dur, animate && overlayMotionEnabled);
+    });
     SendOk(id);
   }
 
@@ -1428,7 +1680,9 @@ class PointerHost {
   void HandleOverlayClear(long id, Dictionary<string, object> req) {
     string slot = Str(req, "slot");
     if (string.IsNullOrEmpty(slot)) { SendError(id, "INVALID_ARGUMENT", "overlay.clear 需要 slot"); return; }
-    overlay.Post(delegate { overlay.ClearCue(slot); });
+    object policy;
+    bool? graceful = req.TryGetValue("graceful", out policy) ? policy as bool? : null;
+    overlay.Post(delegate { overlay.ClearCue(slot, graceful); });
     SendOk(id);
   }
 
@@ -1486,6 +1740,8 @@ class PointerHost {
       Dictionary<string, object> res;
       try { res = await ExecuteItem(item).ConfigureAwait(false); }
       catch (Exception ex) { res = ErrorBody("INTERNAL_ERROR", ex.GetType().Name + ": " + ex.Message); }
+      object success;
+      if (item.CancelRequested || !res.TryGetValue("ok", out success) || !object.Equals(success, true)) CancelFeedback(item);
       lock (q.Lock) { if (ReferenceEquals(q.Current, item)) q.Current = null; }
       lock (gate) requests.Remove(item.Id);
       RespondItem(item, res);
@@ -1513,7 +1769,10 @@ class PointerHost {
         if (!cur.CancelRequested) { cur.CancelRequested = true; toCancel = cur; }
       }
     }
-    if (toCancel != null) { try { toCancel.Cts.Cancel(); } catch { } }
+    if (toCancel != null) {
+      CancelFeedback(toCancel);
+      try { toCancel.Cts.Cancel(); } catch { }
+    }
     foreach (WorkItem it in cancelledNow) {
       lock (gate) requests.Remove(it.Id);
       RespondItem(it, ErrorBody("CANCELLED", "操作在排队时被取消（" + reason + "）"));
@@ -1619,10 +1878,19 @@ class PointerHost {
     return body;
   }
 
+  // Enqueue feedback on the same helper's UI lane; never wait for a surface,
+  // a rendered frame or an animation before posting real window input.
+  void CancelFeedback(WorkItem item) {
+    if (item.FeedbackCancelled) return;
+    item.FeedbackCancelled = true;
+    overlay.Post(delegate { overlay.CancelGesture(item.Pointer.PointerId, item.Id); });
+  }
+
   void PostGesture(WorkItem item, string kind, int x, int y, int count, int holdMs, int toX, int toY, int durationMs) {
     PointerState pp = item.Pointer;
     overlay.Post(delegate {
-      if (!item.CancelRequested) overlay.Gesture(true, pp.PointerId, pp.Hwnd, pp.ColorIndex, x, y, kind, count, holdMs, toX, toY, durationMs, item.Animate && overlayMotionEnabled);
+      if (!item.CancelRequested && !item.FeedbackCancelled)
+        overlay.Gesture(true, pp.PointerId, pp.Hwnd, pp.ColorIndex, x, y, kind, count, holdMs, toX, toY, durationMs, item.Animate && overlayMotionEnabled, item.Id);
     });
   }
 
@@ -1913,6 +2181,7 @@ class PointerHost {
     if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, "start", messages);
     if (!TryDragPoint(state, it.X, it.Y, out lp0)) return DragError("WINDOW_CHANGED", "conversion", "start", messages);
     if (it.CancelRequested) return DragError("CANCELLED", "cancelled", "start", messages);
+    PostGesture(it, "drag", it.X, it.Y, 1, 0, it.ToX, it.ToY, it.DurationMs);
     if (!Native.PostMessage(state.Recipient, Native.WM_MOUSEMOVE, IntPtr.Zero, lp0)) return DragError("POST_FAILED", "post-failed", "start", messages);
     messages++;
     mismatch = DragContextChanged(state, true);
@@ -1925,7 +2194,6 @@ class PointerHost {
     IntPtr lastPoint = lp0;
     string stage = "move";
     try {
-      PostGesture(it, "drag", it.X, it.Y, 1, 0, it.ToX, it.ToY, it.DurationMs);
       int steps = (int)Math.Ceiling(it.DurationMs / 16.0);
       if (steps < 2) steps = 2; else if (steps > 120) steps = 120;
       Stopwatch sw = Stopwatch.StartNew();
@@ -2014,9 +2282,10 @@ static class Program {
     StreamReader reader = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false), false, 65536);
 
     Dispatcher ui = Dispatcher.CurrentDispatcher;
-    string borderExe = args.Length == 2 && args[0] == "--visual-border-exe" ? args[1] : null;
+    string borderExe = args.Length >= 2 && args[0] == "--visual-border-exe" ? args[1] : null;
     var host = new PointerHost(ui, borderExe);
     host.StartReader(reader);
+    if (Array.IndexOf(args, "--prime-overlay") >= 0) host.PrimeOverlay();
     try { Dispatcher.Run(); } catch { }
     if (raised) { try { Native.timeEndPeriod(1); } catch { } }
     Wire.Flush();

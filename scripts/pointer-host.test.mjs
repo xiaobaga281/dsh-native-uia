@@ -255,8 +255,8 @@ class Inspector {
 // pointerhost 客户端
 // ---------------------------------------------------------------------------
 class Host {
-  constructor(exePath, cwd) {
-    this.proc = spawn(exePath, [], { stdio: ['pipe', 'pipe', 'pipe'], cwd, windowsHide: true });
+  constructor(exePath, cwd, args = []) {
+    this.proc = spawn(exePath, args, { stdio: ['pipe', 'pipe', 'pipe'], cwd, windowsHide: true });
     this.nextId = 1; this.waiters = new Map(); this.early = new Map(); this.stderr = ''; this.badLines = [];
     this.buf = '';
     this.proc.stdout.setEncoding('utf8');
@@ -311,6 +311,7 @@ class Host {
 // ---------------------------------------------------------------------------
 let host = null, inspector = null;
 const windows = [];
+const gatedHosts = [];
 let exitCode = 0;
 
 try {
@@ -338,10 +339,115 @@ try {
   await sleep(300);
   const fgBaseline = (await inspector.query(0)).foreground;
 
-  host = new Host(exeCopy, TMP);
-  const hostPid = host.proc.pid;
   const A_btn = A.controlPoint('btnClick'), A_chk = A.controlPoint('chkState'), A_txt = A.controlPoint('txtInput');
   const B_btn = B.controlPoint('btnClick');
+
+  // Test the shipped input implementation with WPF deliberately unable to draw.
+  // The small shim loads the exact assembly; it adds no hook to the production protocol.
+  if (process.env.YUPING_QA_EXPECTED_DESKTOP?.startsWith('YuPingRelease_')) {
+    const t0 = performance.now(); stepStart('绘制线程未运行时，真实输入不等待；恢复绘制后仅一个指针槽');
+    const native = fs.readFileSync(path.join(ROOT, 'worker/bin/pointerhost.cs'), 'utf8');
+    for (const name of ['Move', 'Scroll', 'Click', 'Drag']) {
+      const start = native.indexOf('>> Exec' + name + '(');
+      const end = native.indexOf('\n  }', start);
+      const body = native.slice(start, end);
+      ok(start >= 0 && body.indexOf('PostGesture(') >= 0 && body.indexOf('PostGesture(') < body.indexOf('Native.PostMessage('),
+        name + ' 在首条真实消息前异步排队 cue');
+    }
+    ok(native.includes('slot.RequestId == requestId') && native.includes('overlay.CancelGesture(item.Pointer.PointerId, item.Id)'),
+      '取消/失败清理按请求 token 匹配，避免删除后续指针反馈');
+    const framework = path.join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319');
+    const gatedExe = path.join(TMP, 'pointer-dispatcher-gate-test.exe');
+    const compiler = spawn(path.join(framework, 'csc.exe'), ['-nologo', '-optimize+', '-platform:anycpu', '-target:exe',
+      '-out:' + gatedExe, '-reference:' + path.join(framework, 'WPF/WindowsBase.dll'),
+      path.join(ROOT, 'scripts/pointer-dispatcher-gate.test.cs')], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let diagnostics = '';
+    compiler.stdout.on('data', d => { diagnostics += d; });
+    compiler.stderr.on('data', d => { diagnostics += d; });
+    const compiled = await waitExit(compiler, 20000);
+    if (!compiled) { compiler.kill(); await waitExit(compiler, 2000); }
+    ok(compiled?.code === 0, '编译 test-only Dispatcher gate: ' + diagnostics);
+    const release = path.join(TMP, 'dispatcher.release');
+    const gated = new Host(gatedExe, TMP, [exeCopy, release]);
+    gatedHosts.push({ host: gated, release });
+    eq((await gated.ok('hello', { protocol: 1 })).pid, gated.proc.pid, '唯一测试宿主使用生产 hello/input 实现');
+    await gated.ok('pointer.create', { pointerId: 'async', hwnd: A.info.hwnd, colorIndex: 1 });
+    eq(overlays(await inspector.query(gated.proc.pid)).length, 0, 'gate 关闭：绘制尚未发生');
+    const timings = [];
+    for (const [op, payload, control, message] of [
+      ['click', { x: A_btn.x, y: A_btn.y, holdMs: 0 }, 'btnClick', WM.LDOWN],
+      ['move', { x: A_btn.x, y: A_btn.y }, 'btnClick', WM.MOVE],
+      ['scroll', { x: A_btn.x, y: A_btn.y, deltaLinesY: 1 }, 'btnClick', 0x020A],
+      ['drag', { fromX: A_txt.x - 30, fromY: A_txt.y, toX: A_txt.x + 30, toY: A_txt.y, durationMs: 60 }, 'txtInput', WM.LDOWN],
+    ]) {
+      const before = A.readLog().length, sent = Date.now(), begun = performance.now();
+      const reply = await gated.ok('pointer.' + op, { pointerId: 'async', ...payload }, 2500);
+      const ackMs = performance.now() - begun;
+      ok(reply.posted === true, op + ' 在绘制不可用时仍完成输入投递');
+      let received;
+      const until = Date.now() + 1500;
+      do {
+        received = A.readLog().slice(before).find(e => e.kind === 'msg' && e.control === control && e.msg === message);
+        if (!received) await sleep(5);
+      } while (!received && Date.now() < until);
+      ok(received, op + ' 被真实 WinForms 控件的 WndProc 收到，而非仅 posted=true');
+      ok(!fs.existsSync(release), op + ' 的输入与 ack 不等待 Dispatcher 恢复');
+      eq(overlays(await inspector.query(gated.proc.pid)).length, 0, op + ' 输入已处理、绘制仍不可用');
+      timings.push({ op, receivedMs: Math.round((received.t - sent) * 100) / 100, ackMs: Math.round(ackMs * 100) / 100 });
+    }
+    console.log('    WPF gate closed, real input timings (ms): ' + JSON.stringify(timings));
+    fs.writeFileSync(release, 'resume');
+    await waitForFile(release + '.observed.json', 10000);
+    const observed = JSON.parse(fs.readFileSync(release + '.observed.json', 'utf8'));
+    eq(observed.windows, 1, '恢复绘制后复用唯一目标 surface');
+    eq(JSON.stringify(observed.slots), JSON.stringify(['p:async']), '单个 pointer 槽，没有另发 overlay.cue 产生双指针');
+    eq(observed.spares, 0, '目标已有 surface，不额外构造隐藏 spare');
+    eq(observed.staleCleanupPreservesNewerSlot, true, '过期请求的清理不会删除新请求 cue');
+    eq(observed.matchingCleanupRemovesItsSlot, true, '匹配 request token 的清理会删除对应 cue');
+    const drawn = await inspector.query(gated.proc.pid);
+    eq(overlays(drawn).length, 1, '恢复 Dispatcher 后虚拟鼠标所在 overlay 可见（非像素首帧判定）');
+    eq(drawn.foreground, fgBaseline, '异步虚拟鼠标不抢占前台');
+
+    const holdRequestId = gated.nextId;
+    const holdLogStart = A.readLog().length;
+    const pendingHold = gated.req('pointer.click', { pointerId: 'async', x: A_btn.x, y: A_btn.y, holdMs: 5000 }, 7000);
+    const waitNewEvent = async (type, detail, timeoutMs = 1500) => {
+      const until = Date.now() + timeoutMs;
+      do {
+        if (A.readLog().slice(holdLogStart).some(e => e.kind === 'event' && e.type === type && e.detail === detail)) return true;
+        await sleep(10);
+      } while (Date.now() < until);
+      return false;
+    };
+    ok(await waitNewEvent('down', 'btnClick'), '长按测试真实按下后再取消');
+    await gated.ok('pointer.cancel', { requestId: holdRequestId }, 2500);
+    const cancelledHold = await pendingHold;
+    ok(cancelledHold.ok === false && cancelledHold.code === 'CANCELLED', '取消长按返回 CANCELLED');
+    ok(await waitNewEvent('up', 'btnClick'), '取消长按仍补发真实 UP');
+    let overlayCleared = false;
+    const clearDeadline = Date.now() + 2000;
+    do {
+      overlayCleared = overlays(await inspector.query(gated.proc.pid)).length === 0;
+      if (!overlayCleared) await sleep(20);
+    } while (!overlayCleared && Date.now() < clearDeadline);
+    ok(overlayCleared, '取消已开始的长按后，不再播放该请求的虚拟按压 cue');
+
+    await gated.ok('pointer.move', { pointerId: 'async', x: A_btn.x, y: A_btn.y });
+    let nextCueVisible = false;
+    const cueDeadline = Date.now() + 2000;
+    do {
+      nextCueVisible = overlays(await inspector.query(gated.proc.pid)).length === 1;
+      if (!nextCueVisible) await sleep(20);
+    } while (!nextCueVisible && Date.now() < cueDeadline);
+    ok(nextCueVisible, '取消清理完成后新请求的 cue 仍正常显示');
+    eq((await inspector.query(gated.proc.pid)).foreground, fgBaseline, '取消与后续 cue 均未改变前台');
+    await gated.ok('shutdown');
+    eq((await waitExit(gated.proc, 4000))?.code, 0, '测试宿主退出、无第二个常驻绘制进程');
+    stepDone('绘制线程未运行时，真实输入不等待；恢复绘制后仅一个指针槽', t0);
+  }
+
+  host = new Host(exeCopy, TMP);
+  const hostPid = host.proc.pid;
 
   // ---- T1: 握手 / 基础协议 / 错误码 --------------------------------------
   {
@@ -728,6 +834,15 @@ try {
   if (inspector) console.error('inspector stderr:\n' + inspector.stderr);
   for (const w of windows) console.error('window ' + w.tag + ' stderr:\n' + w.stderr);
 } finally {
+  for (const entry of gatedHosts) {
+    try {
+      fs.writeFileSync(entry.release, 'resume');
+      if (entry.host.proc.exitCode === null && !entry.host.proc.signalCode) {
+        await entry.host.req('shutdown', {}, 2500).catch(() => null);
+        if (!await waitExit(entry.host.proc, 4000)) { entry.host.kill(); await waitExit(entry.host.proc, 2000); }
+      }
+    } catch { entry.host.kill(); await waitExit(entry.host.proc, 2000); }
+  }
   try { if (host && host.proc.exitCode === null) { await host.req('shutdown', {}, 2000).catch(() => null); const ex = await waitExit(host.proc, 2500); if (!ex) host.kill(); } } catch { try { host && host.kill(); } catch { } }
   try { if (inspector) await inspector.close(); } catch { }
   for (const w of windows) { try { await w.close(); } catch { } }

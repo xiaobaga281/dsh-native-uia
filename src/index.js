@@ -955,6 +955,7 @@ export function apply(ctx, config = {}) {
         gpuCastAvailable: prefs.gpuCastAvailable(),
         winAnimAvailable: prefs.winAnimAvailable(),
         visionStatus: vision.status(),
+        pointerVisual: pointers.visualStatus(),
         ...(pointers.parallelTimings() ? { parallelTimings: pointers.parallelTimings() } : {}),
         auditTail: audit.tail(20),
         ...summaryLibraryExtra(wanted, notes, recipes),

@@ -98,7 +98,7 @@ namespace DshPointerTest {
   static class MsgLog {
     public static void Maybe(Control c, ref Message m) {
       int msg = m.Msg;
-      if (msg < 0x0200 || msg > 0x0209) return;
+      if ((msg < 0x0200 || msg > 0x0209) && msg != 0x020A && msg != 0x020E) return;
       long lp = m.LParam.ToInt64();
       short x = (short)(lp & 0xFFFF);
       short y = (short)((lp >> 16) & 0xFFFF);

@@ -301,6 +301,112 @@ export class PointerHub {
   #lanes = new Map();
   #revoking = new Map();
   #cueGeneration = 0;
+  #warming = false;
+  #warmSessions = new Set();
+  #lastAutoRestart = -Infinity;
+  #lostRenderer = false;
+  #visual = { warmups: 0, restarts: 0, requested: 0, accepted: 0, failed: 0, skipped: 0 };
+
+  visualStatus() { return { ...this.#visual, running: this.host?.running === true }; }
+
+  #canShow() {
+    return !this.#disposed && !this.#disposing && !this.#reset && this.canRenderOfficialCue() && !this.#halted();
+  }
+
+  // Share one target-free surface until the last interested turn ends. No heartbeat.
+  #prewarm(sessionId = '', retry = false) {
+    const sid = String(sessionId ?? '');
+    if (!this.#canShow() || (sid && this.store?.readOnly)) return;
+    if (sid) {
+      const shared = this.#warmSessions.size > 0;
+      this.#warmSessions.add(sid);
+      if (shared && !retry) return;
+    } else if (this.host?.running !== false) return;
+    if (this.#warming) return;
+    this.#warming = true;
+    const generation = this.#cueGeneration, epoch = this.#overlayEpoch;
+    const current = () => generation === this.#cueGeneration && epoch === this.#overlayEpoch && this.#canShow();
+    setImmediate(async () => {
+      try {
+        if (!current() || (sid && (!this.#warmSessions.size || this.store?.readOnly))) return;
+        const warmOverlay = this.#warmSessions.size > 0;
+        if (!warmOverlay && this.host.running) return;
+        this.#visual.warmups++;
+        const recovering = this.#lostRenderer;
+        // After a crash a real cue may already be queued behind hello. Give it
+        // priority over constructing a spare, without delaying any input or cue.
+        await this.host.ensureReady({ warmOverlay: warmOverlay && !recovering });
+        if (current()) this.#lostRenderer = false;
+        if (current() && this.#warmSessions.size && !this.store?.readOnly) {
+          const reserve = () => {
+            if (current() && this.#warmSessions.size && !this.store?.readOnly)
+              this.#fireHost('overlay.reserve', { enabled: true }, { onlyRunning: true });
+          };
+          if (recovering) setTimeout(reserve, 80).unref();
+          else reserve();
+        } else if (warmOverlay && !this.#warmSessions.size && epoch === this.#overlayEpoch) {
+          // The turn may have ended during the shared hello handshake.
+          this.#dropUnusedWarm();
+        }
+      } catch {
+        this.#visual.failed++;
+        if (current()) this.#warmSessions.clear();
+      } finally {
+        this.#warming = false;
+        if (!current() && this.#warmSessions.size && this.#canShow()) {
+          const [next] = this.#warmSessions;
+          this.#prewarm(next, true);
+        }
+      }
+    });
+  }
+
+  #releaseWarm(sid) {
+    if (!this.#warmSessions.size) return;
+    if (sid === undefined) this.#warmSessions.clear();
+    else this.#warmSessions.delete(sid);
+    if (!this.#warmSessions.size && !this.#warming) this.#dropUnusedWarm();
+  }
+
+  #dropUnusedWarm() {
+    const epoch = this.#overlayEpoch;
+    // A cue queued in this tick must get its surface before the unused reservation is dropped.
+    setImmediate(() => {
+      if (epoch === this.#overlayEpoch && !this.#warmSessions.size && this.#shouldUseHost())
+        this.#fireHost('overlay.reserve', { enabled: false }, { onlyRunning: true });
+    });
+  }
+
+  // Prepare is synchronous. Round only the drawing copy, never the native command.
+  #cue(sessionId, windowId, input) {
+    const wid = windowKey(windowId), sid = String(sessionId ?? '');
+    const x = coordOf(input.x), y = coordOf(input.y);
+    if (!sid || !wid || x === null || y === null || !this.#canShow()) {
+      this.#visual.skipped++;
+      return;
+    }
+    const slot = 'cua:' + sid + ':' + wid;
+    let slots = this.#overlaySlots.get(sid);
+    if (!slots) { slots = new Set(); this.#overlaySlots.set(sid, slots); }
+    slots.add(slot);
+    const g = input.gesture;
+    const gesture = g?.kind === 'drag'
+      ? { kind: 'drag', toX: coordOf(g.toX), toY: coordOf(g.toY), durationMs: coordOf(g.durationMs) ?? 300 }
+      : g?.kind === 'click' ? { kind: 'click', count: g.count ?? 1, holdMs: coordOf(g.holdMs) ?? 40 }
+      : { kind: 'move' };
+    // A new turn may reuse an app handle without selecting the application again.
+    if (!this.#warmSessions.has(sid) && this.host instanceof PointerHostClient) this.#prewarm(sid);
+    this.#visual.requested++;
+    this.#fireHost('overlay.cue', {
+      slot, hwnd: wid, colorIndex: this.#sessionColor(sid), x, y, gesture,
+      ...(input.space ? { space: input.space } : {}), ...(input.child ? { child: input.child } : {}),
+    });
+  }
+
+  popupCue(sessionId, hwnd, x, y, kind, count = 1) {
+    this.#cue(sessionId, hwnd, { x, y, space: 'client', gesture: kind === 'click' ? { kind, count, holdMs: 0 } : { kind: 'move' } });
+    this.#settleOverlay(sessionId, hwnd);
+  }
   #queueMs;
   #quarantinedWindows = new Set();
 
@@ -340,7 +446,7 @@ export class PointerHub {
     this.#queueMs = Number.isFinite(Number(windowQueueMs)) && Number(windowQueueMs) > 0 ? Number(windowQueueMs) : WINDOW_QUEUE_MS;
     this.registry = new PointerRegistry();
     this.host = host ?? new PointerHostClient({
-      exePath, logger: this.#guardLogger, onLost: () => this.#invalidateHost(),
+      exePath, logger: this.#guardLogger, onLost: info => this.#invalidateHost(info),
       args: borderAnimatorPath ? ['--visual-border-exe', borderAnimatorPath] : undefined,
     });
 
@@ -557,7 +663,7 @@ export class PointerHub {
     });
   }
 
-  #invalidateHost() {
+  #invalidateHost({ unexpectedReadyExit = false } = {}) {
     this.#hostStarted = false;
     const removed = new Set(this.registry.clear());
     this.#cancelOperations((op) => removed.has(op.pointer), 'WORKER_DEAD', '原指针助手已退出');
@@ -565,6 +671,16 @@ export class PointerHub {
     this.#overlayEpoch++;
     this.#sessionColors.clear();
     this.#quarantinedWindows.clear();
+    // Recover only the renderer. Native bindings and queued input died with the
+    // old process. Never replay a gesture, and never loop on handshake failures.
+    this.#lostRenderer = unexpectedReadyExit;
+    const now = performance.now();
+    if (unexpectedReadyExit && this.#attached && this.#warmSessions.size &&
+        now - this.#lastAutoRestart >= 15000 && !this.store?.readOnly && this.#canShow()) {
+      this.#lastAutoRestart = now;
+      this.#visual.restarts++;
+      this.#prewarm(this.#warmSessions.values().next().value, true);
+    } else this.#warmSessions.clear();
   }
 
   /** Fast visual preference update; never starts a helper just to change a setting. */
@@ -615,7 +731,7 @@ export class PointerHub {
       throw error;
     }
     if (onlyRunning && !this.#shouldUseHost()) throw this.#error('WORKER_DEAD', '原指针助手已退出');
-    if (!onlyRunning && typeof host.ensureReady === 'function') await host.ensureReady();
+    if (!onlyRunning && typeof host.ensureReady === 'function') await host.ensureReady({ warmOverlay: op === 'pointer.create' });
     if (this.#disposed) throw this.#error('WORKER_DEAD', '多路虚拟鼠标已关闭');
     beforeSend?.();
     this.#hostStarted = true;
@@ -626,19 +742,25 @@ export class PointerHub {
   #fireHost(op, payload, { timeoutMs = 4000, label = 'overlay', onlyRunning = false, cleanupOnly = false } = {}) {
     if (this.#disposed) return;
     const host = this.host;
-    const cueGeneration = this.#cueGeneration;
+    const cueGeneration = this.#cueGeneration, overlayEpoch = this.#overlayEpoch;
     const run = async () => {
       if (this.#disposed) return;
       if (!host || typeof host.request !== 'function' || (onlyRunning && !this.#shouldUseHost())) return;
       if (!onlyRunning && typeof host.ensureReady === 'function') await host.ensureReady();
-      if (this.#disposed || (op === 'overlay.cue' && (cueGeneration !== this.#cueGeneration || !this.canRenderOfficialCue()))) return undefined;
+      if (this.#disposed || (op.startsWith('overlay.') && overlayEpoch !== this.#overlayEpoch) ||
+          (op === 'overlay.cue' && (cueGeneration !== this.#cueGeneration || !this.#canShow()))) {
+        this.#visual.skipped++;
+        return;
+      }
       this.#hostStarted = true;
       const latest = op === 'overlay.cue' && this.store?.winAnimOn === false
         ? { ...payload, animate: false } : payload;
-      return host.request(op, latest, { timeoutMs, ...(cleanupOnly ? { cleanupOnly: true } : {}) });
+      await host.request(op, latest, { timeoutMs, ...(cleanupOnly ? { cleanupOnly: true } : {}) });
+      if (op === 'overlay.cue') this.#visual.accepted++;
     };
     try {
       run().catch((error) => {
+        this.#visual.failed++;
         this.#log(`${label} ${op} 失败：${error?.message ?? error}`, 'debug');
       });
     } catch (error) {
@@ -653,25 +775,26 @@ export class PointerHub {
     if (!key) return;
     const sid = String(sessionId ?? '');
     const slot = `cua:${sid}:${key}`;
-    // Only slots that were cued by cua/operation-prepare have an overlay. Observation-only or
-    // keyboard operations must never start pointerhost just to settle a pointer that was never drawn.
+    // A completion alone must never create a new slot or start a helper.
     if (!this.#overlaySlots.get(sid)?.has(slot)) return;
     this.#fireHost('overlay.settle', { slot });
   }
 
   clearOfficialCues() {
     this.#cueGeneration++;
+    this.#releaseWarm();
     for (const sid of [...this.#overlaySlots.keys()]) this.#clearOverlaySession(sid, 'embedded kernel stopped');
   }
 
   #clearOverlaySession(sessionId, reason = '') {
     const sid = String(sessionId ?? '');
     if (!sid) return;
+    this.#releaseWarm(sid);
     const slots = this.#overlaySlots.get(sid);
     if (!slots || slots.size === 0) return;
     this.#overlaySlots.delete(sid);
     this.#sessionColors.delete(sid);
-    for (const slot of slots) this.#fireHost('overlay.clear', { slot });
+    for (const slot of slots) this.#fireHost('overlay.clear', { slot, graceful: reason === 'turn/end' });
     this.#log(`overlay.clear ${slots.size} 个官方指针槽（session=${sid}${reason ? `，${reason}` : ''}）`, 'debug');
   }
 
@@ -752,6 +875,17 @@ export class PointerHub {
       try {
         const method = String(ev?.method ?? '');
         const isObserve = OBSERVE_METHODS.has(method);
+        // Overlap initial renderer startup with the first native capability/app
+        // query. No process on plugin load, ordinary chat or unrelated observations.
+        const discovery = this.host?.running === false &&
+          (method === 'getCapabilities' || method === 'listApps' || method === 'findApps');
+        const selecting = method === 'getApp' || method === 'launchApp' || method === 'listWindows';
+        const targeted = !!ev?.target?.windowId;
+        const reading = targeted && (method === 'getState' || method === 'screenshot');
+        const writing = targeted && !isObserve && method !== 'activate' && method !== 'show';
+        if (discovery || selecting || ((reading || writing) && (this.host?.running || this.#lostRenderer))) {
+          if (ev?.sessionId && !this.#warmSessions.has(ev.sessionId)) this.#prewarm(ev.sessionId);
+        } else if (writing) this.#prewarm();
         const key = this.#windowIdentity(ev?.target?.windowId);
         // Official writes without a windowId (typeText/paste/pressKey/toggleMouse/app-level
         // snapshot... when params omit windowId) still touch the application behind a target.
@@ -760,7 +894,7 @@ export class PointerHub {
         const globalCounted = !isObserve && key === '' && hasAppTarget;
         const counted = !isObserve && key !== '';
         const epoch = this.#officialEpoch;
-        const overlayEpoch = this.#overlayEpoch;
+        const overlayEpoch = this.#overlayEpoch, generation = this.#cueGeneration;
         if (counted) {
           this.#official.set(key, (this.#official.get(key) ?? 0) + 1);
           this.#notifyOfficial();
@@ -779,8 +913,10 @@ export class PointerHub {
           if (counted) this.#decrementOfficial(key, { epoch });
           else if (globalCounted) this.#decrementOfficial('', { global: true, epoch });
           const wid = ev?.target?.windowId ?? res?.windowId;
-          if (overlayEpoch === this.#overlayEpoch && epoch === this.#officialEpoch && windowKey(wid) !== '')
-            this.#settleOverlay(ev?.sessionId, wid);
+          if (generation === this.#cueGeneration && overlayEpoch === this.#overlayEpoch && epoch === this.#officialEpoch && windowKey(wid) !== '') {
+            if (!isObserve && res?.visualHint) this.#cue(ev.sessionId, wid, res.visualHint);
+            if (!isObserve) this.#settleOverlay(ev?.sessionId, wid);
+          }
         }, () => {
           if (counted) this.#decrementOfficial(key, { epoch });
           else if (globalCounted) this.#decrementOfficial('', { global: true, epoch });
@@ -795,24 +931,7 @@ export class PointerHub {
       try {
         const input = ev?.input;
         if (!input || input.type !== 'pointer') return; // never log key/text payloads
-        const wid = windowKey(ev?.windowId);
-        if (wid === '') return;
-        const sid = String(ev?.sessionId ?? '');
-        const slot = `cua:${sid}:${wid}`;
-        let slots = this.#overlaySlots.get(sid);
-        if (!slots) { slots = new Set(); this.#overlaySlots.set(sid, slots); }
-        slots.add(slot);
-        const colorIndex = this.#sessionColor(sid);
-        // Fire-and-forget: the official kernel awaits every prepare listener, so this handler
-        // must return synchronously and must never expose a promise to the event bus.
-        this.#fireHost('overlay.cue', {
-          slot,
-          hwnd: wid,
-          colorIndex,
-          x: input.x,
-          y: input.y,
-          gesture: input.gesture,
-        });
+        this.#cue(ev.sessionId, ev.windowId, input);
       } catch (error) {
         this.#log(`cua/operation-prepare overlay 失败（忽略）：${error?.message ?? error}`, 'debug');
       }
@@ -941,6 +1060,7 @@ export class PointerHub {
     pointer.state = 'binding';
     let bindingSent = false;
     try {
+      if (this.host instanceof PointerHostClient) this.#prewarm(agentId);
       const bound = await this.#hostRequest('pointer.create', {
         pointerId: pointer.pointerId,
         hwnd: String(pointer.windowId),
@@ -1015,7 +1135,7 @@ export class PointerHub {
     const pointer = closed.pointer;
     this.#cancelOperations((op) => op.pointer === pointer, 'CANCELLED', '虚拟鼠标已关闭');
     try {
-      if (this.#shouldUseHost()) await this.#hostRequest('pointer.close', { pointerId: pointer.pointerId }, { timeoutMs: 4000, onlyRunning: true });
+      if (this.#shouldUseHost()) await this.#hostRequest('pointer.close', { pointerId: pointer.pointerId, graceful:true }, { timeoutMs: 4000, onlyRunning: true });
     } catch (error) {
       // Registry removal already succeeded; worker-side cleanup failure is recorded, not fatal.
       const code = String(error?.code ?? 'INTERNAL_ERROR');
@@ -1356,6 +1476,7 @@ export class PointerHub {
     const removed = this.registry.clear();
     this.#pointerPending.clear();
     this.#overlaySlots.clear();
+    this.#warmSessions.clear();
     this.#sessionColors.clear();
     this.#overlayEpoch++;
     // The official kernel owns its writes. Virtual reset/clearAll cannot finish them.
@@ -1393,6 +1514,7 @@ export class PointerHub {
     }
     this.#hostStarted = false;
     this.#overlaySlots.clear();
+    this.#warmSessions.clear();
     this.#sessionColors.clear();
     this.#disposing = false;
   }

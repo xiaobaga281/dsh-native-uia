@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pointer tests always run on a new, never-activated desktop.
+"""Pointer and window-capture tests always run on a new, never-activated desktop.
 Only explicit scene-seat runs the focus fixture on the interactive Default desktop.
 Requires caller authorization to create an isolated desktop. No system mouse/keyboard steps run.
 """
@@ -19,7 +19,7 @@ if os.name != "nt":
 K = C.WinDLL("kernel32", use_last_error=True)
 U = C.WinDLL("user32", use_last_error=True)
 ROOT = Path(__file__).resolve().parent.parent
-TESTS = {"scene-seat": "scene-private-focus-rc4.test.mjs", "host": "pointer-host.test.mjs", "e2e": "pointer-e2e.test.mjs", "layer": "pointer-layer-private.py", "scene": "scene-private-focus-rc4.test.mjs"}
+TESTS = {"scene-seat": "scene-private-focus-rc4.test.mjs", "host": "pointer-host.test.mjs", "e2e": "pointer-e2e.test.mjs", "layer": "pointer-layer-private.py", "scene": "scene-private-focus-rc4.test.mjs", "wait-region": "wait-region-private.test.mjs"}
 
 
 def bind(lib, name, args, result):
@@ -223,7 +223,7 @@ def in_job(job):
 def main(node, which):
     node = str(Path(node).resolve(strict=True))
     if Path(node).name.casefold() not in {"node.exe", "deepseek harness.exe"} or which not in TESTS:
-        raise SystemExit("Usage: python scripts/run-pointer-isolated.py ABSOLUTE_NODE_EXE [host|e2e|layer|scene|scene-seat]")
+        raise SystemExit("Usage: python scripts/run-pointer-isolated.py ABSOLUTE_NODE_EXE [host|e2e|layer|scene|scene-seat|wait-region]")
     for k in ("DSH_UIA_QA_PRIVATE_DESKTOP", "POINTER_E2E_KEEP", "POINTERHOST_TEST_SLOW", "POINTERHOST_TEST_KEEP"):
         os.environ.pop(k, None)
     # This is an attestation for script logic, not an alternate way of granting desktop isolation.

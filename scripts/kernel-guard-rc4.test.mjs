@@ -76,7 +76,8 @@ if (!process.versions.electron) {
     assert(embedded.inject.includes('yupingGuard'), 'the real Windows provider must declare a strong guard dependency');
     const nativeCalls = [];
     let running = true, visibleWindows = [];
-    const app = { id:'a'.repeat(64), name:'Synthetic Fixture' };
+    const app = { id:'a'.repeat(64), name:'Synthetic Fixture',
+      attributes:{ 'windows.executablePath':['C:\\Windows\\System32\\notepad.exe'] } };
     NativeSinkFixture.prototype.request = async function(method, _params, _signal, _id, _observe, assertDispatch, wire) {
       nativeCalls.push(method);
       if (method === 'getApp') return {appHandle:'fixture',name:app.name,running,authorization:app};
@@ -189,7 +190,10 @@ if (!process.versions.electron) {
     await observe('getApp',{selector:'synthetic'});
     assert.equal((await authorize()).ok,false,'unobserved window must not be permitted');
     visibleWindows = [win]; await list();
-    assert.equal((await authorize()).application.id,app.id);
+    const authorizedWindow = await authorize();
+    assert.equal(authorizedWindow.application.id,app.id);
+    assert.equal(authorizedWindow.application.executablePath,'C:\\Windows\\System32\\notepad.exe',
+      'the native windows.executablePath attribute survives into the authorized identity');
     const parked = async start => {
       const pause = {reached:Promise.withResolvers(),resume:Promise.withResolvers()};
       parkNext = pause;

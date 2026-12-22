@@ -68,4 +68,21 @@ for(const [n,report] of [['empty',{}],['outside only',{lines:[line('Panel',600,3
 await run('revoking during ROI OCR suppresses old result and never seeds cache','computer_wait',
   {until:'text',text:'Ready'},q=>({ok:true,lines:[line('Ready',212-q.roi[0],115-q.roi[1])]}),
   ({result,seed})=>{assert(!result.includes('新帧已识别到文字'));assert.equal(seed,0);},{revokedOn:1});
+{
+  const calls=[];
+  const vision=new VisionDaemon({ocrWorkers:1,ocrWorkerFactory:()=>({
+    running:true,stop(){},dispose(){},async call(q){calls.push(q);return {ok:true,roi:q.roi,roiHash:q.expectedRoiHash==='1'.repeat(16)?q.expectedRoiHash:'2'.repeat(16)};}
+  })});
+  try {
+    const cap={width:800,height:400,imageWidth:800,imageHeight:400,pngBase64:'c3ludGhldGlj'};
+    const first=await vision.hashWindowRegion(cap,{region:{x:200,y:100,w:100,h:65,relative:false},timeoutMs:100});
+    assert.equal(first.ok,true);assert.equal(first.roiHash,'2'.repeat(16));
+    assert.equal(calls[0].roiHashMode,true);assert.equal(calls[0].expectedRoiHash,'0000000000000000');
+    assert.deepEqual(calls[0].roi,[200,100,100,65]);
+    const same=await vision.hashWindowRegion(cap,{region:{x:200,y:100,w:100,h:65,relative:false},expectedHash:first.roiHash,timeoutMs:100});
+    assert.equal(same.ok,true);assert.equal(same.roiHash,'2'.repeat(16));assert.equal(calls[1].expectedRoiHash,first.roiHash);
+    assert.equal(same.unchanged,true);
+    console.log('PASS region hash uses existing B64RH crop protocol without OCR rows');
+  } finally {vision.dispose();}
+}
 console.log(total+' strict ROI wait scenarios passed');

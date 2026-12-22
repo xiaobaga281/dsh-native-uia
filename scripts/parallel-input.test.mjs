@@ -20,6 +20,7 @@ function fixture(mode='ok', hooks={}){
     }
     assert.equal(method,'setValue');assert.equal(p.snapshotId,'v'+i);
     if(i===2 && mode==='deny') throw new Error('refused');
+    if(i===2 && mode==='guard-denied') throw Object.assign(new Error('高风险操作被拒绝'),{code:'USER_DENIED_HIGH_RISK'});
     if(i===2 && mode==='cancel') signals.abort();
     await gate(()=>{
       if(i===1 && mode==='stale') throw Object.assign(new Error('expired'),{code:'SCENE_REOBSERVE'});
@@ -45,11 +46,18 @@ test('two fresh scenes, group rendezvous and exact readback without echoing cont
   assert(r.ok);assert.equal(x.peak(),2);assert.equal(x.active.size,0);
   assert.equal(new Set(x.closed).size,2);assert.doesNotMatch(JSON.stringify(r),/sample/);
 });
-for(const mode of ['busy','deny','cancel','same','stale','truncated']) test(mode+' stops the entire pre-dispatch group',async()=>{
+for(const mode of ['busy','deny','guard-denied','cancel','same','stale','truncated']) test(mode+' stops the entire pre-dispatch group',async()=>{
   const x=fixture(mode);
   const result=await x.run();
   assert.equal(result.ok,false);assert.deepEqual(x.writes,[]);assert.equal(x.active.size,0);
   if(result.results) assert(result.results.every(lane=>lane.status==='not_dispatched'));
+});
+test('one guard rejection stops peers before either write',async()=>{
+  const x=fixture('guard-denied'),r=await x.run();
+  assert.equal(r.ok,false);assert.deepEqual(x.writes,[]);
+  assert.equal(r.results.find(l=>l.windowId==='2')?.code,'USER_DENIED_HIGH_RISK');
+  assert.equal(r.results.find(l=>l.windowId==='1')?.code,'INPUT_GROUP_STOPPED');
+  assert.equal(x.active.size,0);
 });
 for(const mode of ['mirrored','unverified_mirror']) test(mode+' empty Edit may mirror its label without a special scene adapter',async()=>{
   const x=fixture(mode);
@@ -70,6 +78,11 @@ test('partial result stays per window, never repeated',async()=>{
   assert.deepEqual(r.results.map(v=>v.status),['verified_value','unknown']);
   assert.equal(r.next,'inspect_without_replay');assert.equal(x.writes.length,2);
 });
+test('readOnly is rejected before opening any input lane',async()=>{
+  const x=fixture();x.deps.store.readOnly=true;
+  const r=await x.run();
+  assert.equal(r.code,'READ_ONLY_MODE');assert.deepEqual(x.writes,[]);assert.equal(x.active.size,0);
+});
 test('strict arguments, switches and provider binding',async()=>{
   const x=fixture();
   for(const bad of [[inputs[0],inputs[0]],
@@ -80,4 +93,26 @@ test('strict arguments, switches and provider binding',async()=>{
   x.deps.store.parallelWindows=true;
   x.deps.resolve=()=>null;
   assert.equal((await x.run()).code,'WINDOW_PROVIDER_UNSUPPORTED');
+});
+test('a preparation rejection releases sibling lanes waiting at the rendezvous',{timeout:2000},async()=>{
+  let dispatched=0;
+  const tool=bindInputProvider({
+    async execute(){dispatched++;throw new Error('must not dispatch');},
+  },{finishProgram(){}},async(exec,target,gate)=>{
+    if(target.windowId==='2') throw Object.assign(new Error('window gone'),{code:'WINDOW_CHANGED'});
+    await gate(()=>{});
+    return {application:target.appHandle,close(){}};
+  });
+  let timer;
+  const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('parallelInput hung after sibling prepare failed')),500);});
+  try{
+    const result=await Promise.race([
+      parallelInput(inputs,{agent:{},signal:new AbortController().signal,callId:'prepare-failure'},
+        {store:{multiPointer:true,parallelWindows:true},pointers:{inputSignal:new AbortController().signal},resolve:()=>tool}),
+      timeout,
+    ]);
+    assert.equal(result.code,'INPUT_NOT_READY');
+    assert.equal(result.unready.find(x=>x.windowId==='2')?.code,'WINDOW_CHANGED');
+    assert.equal(dispatched,0);
+  } finally { clearTimeout(timer); }
 });

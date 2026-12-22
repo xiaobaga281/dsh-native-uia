@@ -1,6 +1,6 @@
 {
   "name": "dsh-native-uia",
-  "version": "0.10.8",
+  "version": "0.10.9",
   "displayName": "御屏",
   "description": "Windows 通用电脑操控增强插件：以官方原生 CUA 为执行内核，扩展多路后台虚拟鼠标、跨应用并行填字、窗口与整屏截图、OCR 与标注、有界等待、独立弹窗，以及本地应用笔记与配方。保留官方 ui-cua 偏好服务；同一时间只启用一个操控提供者。",
   "type": "module",

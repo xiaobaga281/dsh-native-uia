@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { runVisionWait, clampRoundTimeoutMs, WAIT_CANCELLED_TEXT } from '../src/vision-wait.js';
 import { VisionDaemon } from '../src/vision-daemon.js';
+import { authorizeVisionWindow } from '../src/toolkit/shared.js';
 
 assert.equal(clampRoundTimeoutMs(50, 8000),50);
 assert.equal(clampRoundTimeoutMs(.9, 8000),0);
@@ -64,6 +65,19 @@ const hook = registerHooks({resolve(spec,ctx,next){return spec==='@deepseek-ai/d
   ? {url:define,shortCircuit:true} : next(spec,ctx);}});
 const { registerOcrTools } = await import('../src/toolkit/ocr-tools.js');
 hook.deregister();
+{
+  const identity={id:'a'.repeat(64),name:'Synthetic PowerShell',iconPath:'C:/Synthetic/powershell.exe'};
+  const access={async authorizeWindowRead(){return identity;}};
+  const auth=await authorizeVisionWindow({get:key=>key==='cuaAccess'?access:undefined},
+    {appHandle:'h',windowId:'100'},{agent:{id:'synthetic'},signal:new AbortController().signal});
+  assert.equal(auth.ok,true);
+  assert.equal(auth.application.executablePath,'C:/Synthetic/powershell.exe','Windows iconPath fallback feeds fresh capture lease');
+  const nonExe={...identity,iconPath:'C:/Synthetic/icon.png'};
+  const accessNoPath={async authorizeWindowRead(){return nonExe;}};
+  const noPath=await authorizeVisionWindow({get:key=>key==='cuaAccess'?accessNoPath:undefined},
+    {appHandle:'h',windowId:'100'},{agent:{id:'synthetic'},signal:new AbortController().signal});
+  assert.equal(noPath.ok,true);assert.equal(noPath.application.executablePath,undefined,'non-executable icon path stays unusable for WGC');
+}
 const original = {id:'a'.repeat(64),name:'Synthetic',executablePath:'C:/Synthetic/fixture.exe'};
 const generation = 'b'.repeat(32), hA = '0'.repeat(16), hB = '1'.repeat(16);
 function fixture({ replies, auth = ()=>original, ocrTexts = ['ready'], image, scoped=false, nextScope } = {}) {
@@ -115,9 +129,9 @@ function fixture({ replies, auth = ()=>original, ocrTexts = ['ready'], image, sc
       },
     },
   });
-  return {deltas,vision,execute(name,args){
+  return {deltas,vision,execute(name,args,signal=new AbortController().signal){
     return tools.get(name).execute({appHandle:'fixture',windowId:'100',...args},{
-      agent:{id:'synthetic'},signal:new AbortController().signal,callId:name,
+      agent:{id:'synthetic'},signal,callId:name,
     });
   }};
 }
@@ -129,6 +143,93 @@ function fixture({ replies, auth = ()=>original, ocrTexts = ['ready'], image, sc
     assert.equal(f.deltas.ocr,0);
     assert(f.deltas.cap.every(req=>req.mode==='hash'));
     assert.equal(f.deltas.drop,1);
+  } finally { f.vision.dispose(); }
+}
+{
+  const iconOnly={id:'a'.repeat(64),name:'Synthetic',iconPath:'C:/Synthetic/fixture.exe'};
+  const f=fixture({replies:[{hash:hA},{hash:hB}],auth:()=>iconOnly});
+  try {
+    const result=await f.execute('computer_wait',{until:'changed',timeoutMs:500,intervalMs:100});
+    assert.match(result,/新帧与基准帧不同/,'iconPath fallback reaches fresh capture binding');
+    assert.equal(f.deltas.cap.length,2);
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({replies:[{hash:hA},{hash:hB},{hash:hB}]});
+  const regionHashes=[hA,hA,hB];
+  let regionCalls=0;
+  f.vision.hashWindowRegion=async (cap,{region,expectedHash})=>{
+    assert.equal(cap.pngBase64,'c3ludGhldGlj');
+    assert.deepEqual(region,{x:10,y:20,w:30,h:40,relative:false});
+    assert.equal(expectedHash,regionCalls===0?undefined:hA);
+    return {ok:true,roiHash:regionHashes[regionCalls++]};
+  };
+  try {
+    const result=await f.execute('computer_wait',{until:'changed',region:'10,20,30,40',timeoutMs:500,intervalMs:100});
+    assert.match(result,/指定区域画面已发生变化/);
+    assert.match(result,/裁剪区域=\(10,20,30x40\)/);
+    assert.equal(regionCalls,3);
+    assert.equal(f.deltas.cap.length,3);
+    assert(f.deltas.cap.every(req=>req.mode==='image'));
+    assert.equal(f.deltas.ocr,0);
+    assert.equal(f.deltas.seed,0);
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({replies:Array.from({length:8},(_,i)=>({hash:i%2?hB:hA}))});
+  f.vision.hashWindowRegion=async ()=>({ok:true,roiHash:hA});
+  try {
+    const result=await f.execute('computer_wait',{until:'changed',region:'10,20,30,40',timeoutMs:300,intervalMs:100});
+    assert.match(result,/等待超时/);
+    assert.ok(f.deltas.cap.length>=2);
+    assert(f.deltas.cap.every(req=>req.mode==='image'));
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({replies:[{hash:hA}]});
+  f.vision.hashWindowRegion=async ()=>({ok:false,code:'REGION_HASH_UNAVAILABLE',error:'synthetic unavailable'});
+  try {
+    const result=await f.execute('computer_wait',{until:'changed',region:'10,20,30,40',timeoutMs:500,intervalMs:100});
+    assert.match(result,/区域画面核对失败.*synthetic unavailable/);
+  } finally { f.vision.dispose(); }
+}
+{
+  let allowed=true;
+  const f=fixture({replies:[{hash:hA},{hash:hB}],auth:()=>allowed?original:undefined});
+  let hashCalls=0;
+  f.vision.hashWindowRegion=async ()=>{
+    hashCalls++;
+    if(hashCalls===2){allowed=false;return {ok:true,roiHash:hB};}
+    return {ok:true,roiHash:hA};
+  };
+  try {
+    const result=await f.execute('computer_wait',{until:'changed',region:'10,20,30,40',timeoutMs:1500,intervalMs:100});
+    assert.equal(hashCalls,2);
+    assert.doesNotMatch(result,/指定区域画面已发生变化/);
+    assert.match(result,/未获准读取/);
+    assert.equal(f.deltas.seed,0);
+  } finally { f.vision.dispose(); }
+}
+{
+  const controller=new AbortController();
+  const f=fixture({replies:[{hash:hA},{hash:hB}]});
+  let hashCalls=0;
+  f.vision.hashWindowRegion=async (_cap,{signal})=>{
+    hashCalls++;
+    if(hashCalls===1)return {ok:true,roiHash:hA};
+    return await new Promise((_resolve,reject)=>{
+      const stop=()=>reject(signal.reason??new Error('aborted'));
+      if(signal.aborted)return stop();
+      signal.addEventListener('abort',stop,{once:true});
+      setTimeout(()=>controller.abort(),10);
+    });
+  };
+  try {
+    const result=await f.execute('computer_wait',{until:'changed',region:'10,20,30,40',timeoutMs:1200,intervalMs:100},controller.signal);
+    assert.equal(hashCalls,2);
+    assert.equal(result,WAIT_CANCELLED_TEXT);
+    assert.doesNotMatch(result,/指定区域画面已发生变化/);
+    assert.equal(f.deltas.seed,0);
   } finally { f.vision.dispose(); }
 }
 {
@@ -146,7 +247,7 @@ function fixture({ replies, auth = ()=>original, ocrTexts = ['ready'], image, sc
   });
   try {
     const msg=await f.execute('computer_wait',{until:'changed',timeoutMs:500,intervalMs:100});
-    assert.match(msg,/未取得.*新帧证据/);
+    assert.match(msg,/未观察到.*相对首帧的画面变化/);
     assert.equal(f.deltas.ocr,0);
     assert.equal(f.deltas.seed,0);
   } finally { f.vision.dispose(); }

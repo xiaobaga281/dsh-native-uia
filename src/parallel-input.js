@@ -60,6 +60,21 @@ const rowPattern=/- \[(-?\d+(?:\/-?\d+){1,20})\] ([A-Za-z][A-Za-z0-9]*) ((?:(?:f
 // direct value setter (Value on Edit/Document, RangeValue/Value on numeric
 // controls). Buttons stay outside this fill operation even if valueWritable.
 const writableTypes=new Set(['Edit','Document','Spinner','Slider']);
+// A posted write may become observable slightly later. Poll only independent
+// reads for a bounded period; never repeat the write. Each read is cancelled
+// when its remaining budget expires, so a hung observation cannot extend it.
+const READBACK_SETTLE_MS=400;
+const READBACK_INTERVAL_MS=40;
+function waitForReadback(ms,signal){
+  return new Promise(resolve=>{
+    if(signal.aborted) return resolve();
+    let timer;
+    const done=()=>{clearTimeout(timer);signal.removeEventListener('abort',done);resolve();};
+    timer=setTimeout(done,ms);
+    signal.addEventListener('abort',done,{once:true});
+  });
+}
+const cancelledInput=()=>Object.assign(new Error('并行输入已取消或当前能力已关闭。'),{code:'CANCELLED'});
 function field(view,id,name,signal){
   if(signal.aborted || typeof view?.tree!=='string' || view.truncated!==false ||
      view.hasUnreadableElements || view.scene?.status==='uncertain') unconfirmed();
@@ -141,9 +156,9 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
       measurePhase(state,phase,last);
       last=now;
     };
-    const call=(method,params)=>{
-      if(!current()) throw new Error('revoked');
-      const call={...exec,callId:exec.callId+'-'+(++sequence)};
+    const call=(method,params,callSignal=signal)=>{
+      if(!current()) throw cancelledInput();
+      const call={...exec,signal:callSignal,callId:exec.callId+'-'+(++sequence)};
       return tool.execute({method,params},call);
     };
     const read=phase=>{
@@ -151,6 +166,49 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
       return call('getState',{...target,maxDepth:75,maxElements:3500}).finally(()=>mark(phase));
     };
     let snapshotId, initialValue;
+    const matchesObserved=value=>value!==null &&
+      (sameText(value,text) || (text==='' && initialValue!==name && value===name));
+    async function confirmReadback(){
+      const started=state?clock():0;
+      const deadline=performance.now()+READBACK_SETTLE_MS;
+      const deadlineController=new AbortController();
+      const deadlineTimer=setTimeout(()=>deadlineController.abort(new Error('Readback deadline')),READBACK_SETTLE_MS);
+      const deadlineSignal=deadlineController.signal;
+      try{
+        for(;;){
+          const remaining=deadline-performance.now();
+          if(remaining<=0) return false;
+          const readSignal=AbortSignal.any([signal,deadlineSignal]);
+          let view;
+          try{
+            const pending=call('getState',{...target,maxDepth:75,maxElements:3500},readSignal);
+            view=await new Promise((resolve,reject)=>{
+              if(readSignal.aborted) return reject(readSignal.reason??new Error('aborted'));
+              const onAbort=()=>{cleanup();reject(readSignal.reason??new Error('aborted'));};
+              const cleanup=()=>readSignal.removeEventListener('abort',onAbort);
+              readSignal.addEventListener('abort',onAbort,{once:true});
+              Promise.resolve(pending).then(value=>{cleanup();resolve(value);},error=>{cleanup();reject(error);});
+            });
+          }catch(error){
+            if(signal.aborted || !current()) throw cancelledInput();
+            if(readSignal.aborted || performance.now()>=deadline) return false;
+            throw error;
+          }
+          let observed=null;
+          try{
+            if(view.windowId===windowId && view.appHandle===appHandle) observed=field(view,elementId,name,signal);
+          }catch{ /* A redraw or unreadable tree is not evidence of failure; poll again. */ }
+          if(observed!==null && matchesObserved(observed)) return true;
+          if(signal.aborted || !current()) throw cancelledInput();
+          const left=deadline-performance.now();
+          if(left<=0) return false;
+          await waitForReadback(Math.min(READBACK_INTERVAL_MS,left),signal);
+        }
+      }finally{
+        clearTimeout(deadlineTimer);
+        if(state) measurePhase(state,'verifyReadMs',started);
+      }
+    }
     return {
       async close(){
         if(state) last=clock();
@@ -185,13 +243,9 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
           status='unknown';
           if(r.dispatched!==true) return {windowId,status:r.effectStatus==='not_dispatched'?'not_dispatched':'unknown'};
           status='inspect_without_replay';
+          const changed=!(sameText(initialValue,text) || (text==='' && initialValue===name));
           if(r.effectStatus==='verified_effect') status='verified_value';
-          else if(r.effectStatus==='dispatched_unverified'){
-            const view=await read('verifyReadMs');
-            const observed=view.windowId===windowId && view.appHandle===appHandle ? field(view,elementId,name,signal) : null;
-            if(observed!==null && (sameText(observed,text) || (text==='' && initialValue!==name && observed===name)))
-              status='verified_value';
-          }
+          else if(r.effectStatus==='dispatched_unverified' && changed && await confirmReadback()) status='verified_value';
           return {windowId,status};
         } catch(error){
           if(!released)stop();
@@ -205,7 +259,7 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
   for(const x of items) windows.add(x.windowId);
   let outcome;
   try {
-    const prepared=await Promise.allSettled(lanes.map(l=>l.prepare()));
+    const prepared=await Promise.allSettled(lanes.map(l=>l.prepare().catch(error=>{stop();throw error;})));
     if(!current() || prepared.some(r=>r.status!=='fulfilled'))
       outcome={...reject('INPUT_NOT_READY'),unready:prepared.flatMap((r,i)=>r.status==='rejected'?[{windowId:items[i].windowId,code:/^[A-Z_]{1,60}$/.test(r.reason?.code)?r.reason.code:'TARGET_MISMATCH'}]:[])};
     else {

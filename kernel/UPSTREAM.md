@@ -12,7 +12,7 @@
 
 Six files intentionally differ from their upstream copies:
 
-- `kernel/cua/lib/index.js` — 保留内嵌模块引用，增加增益层可选的 `beforeDispatch` / `afterDispatch` 扩展点、额外观察授权、紧急停止和本地化输入权限文案；使用轻量 `sceneLedger` 仅做同窗/跨窗并发写通道协调，并移除已退役的旧场景栅栏与表单探针分支；并行填字按精确窗口绑定复用有界、空闲回收的私有原生输入通道（`parkedInputChannels`），撤销、失败或释放时关闭。
+- `kernel/cua/lib/index.js` — 保留内嵌模块引用，增加增益层可选的 `beforeDispatch` / `afterDispatch` 扩展点、额外观察授权、紧急停止和本地化输入权限文案；使用轻量 `sceneLedger` 仅做同窗/跨窗并发写通道协调，并移除已退役的旧场景栅栏与表单探针分支；并行填字按精确窗口绑定复用有界、空闲回收的私有原生输入通道（`parkedInputChannels`），撤销、失败或释放时关闭；会话授权 identity 保留原生 `windows.executablePath` 属性作为 WGC 新鲜帧的进程映像校验输入（仍由原生助手复核，不改变授权决定）。
 - `kernel/cua/lib/guidance.js` — 对齐 `0.3.0-rc.4` 原生提示基线，清理已退役的旧场景字段（`withScene` / `scene.next` / `verifiedAction`）并保持御屏 `click(id)`、`runningOnly`、`waitForTree` 与回执语义一致。
 - `kernel/cua/lib/bridge.js` — 指向内嵌 `zod`，保留程序桥对象投影、轻量 `effectStatus`/`next` 扩展字段与 `waitForTree`/`waitForWindows`；移除已退役的 `scene`/`withScene` 返回。
 - `kernel/cua/lib/native-client.js` — 把底层失败文本保留在错误消息中，便于定位原生连接问题；不改变协议、授权或回执判定。

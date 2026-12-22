@@ -1692,7 +1692,11 @@ var ApplicationAccess = class {
 			};
 			const grantSession = async (transaction, app, remember) => {
 				const revision = (app.sessions[sessionId]?.revision ?? 0) + 1;
-				const { attributes: _attributes, ...grant } = identity;
+				const { attributes, ...grant } = identity;
+				const nativeExecutable = Array.isArray(attributes?.["windows.executablePath"])
+					? attributes["windows.executablePath"].find((value) => typeof value === "string" && value.length > 0)
+					: void 0;
+				if (!grant.executablePath && nativeExecutable) grant.executablePath = nativeExecutable;
 				await this.save(transaction, identity.id, {
 					...app,
 					...remember ? { always: grant } : {},
@@ -1835,6 +1839,10 @@ var ApplicationAccess = class {
 				this.clients.set(client, state);
 			}
 			const { attributes: _attributes, ...grant } = identity;
+			const nativeExecutable = Array.isArray(identity.attributes?.["windows.executablePath"])
+				? identity.attributes["windows.executablePath"].find((value) => typeof value === "string" && value.length > 0)
+				: void 0;
+			if (!grant.executablePath && nativeExecutable) grant.executablePath = nativeExecutable;
 			let replaced = false;
 			for (const [previous, previousState] of this.clients) if (previousState.agent === agent && previous !== client) {
 				for (const selected of previousState.handles.values()) selected.lifetime.abort();
@@ -4125,7 +4133,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			let disposition, code, nativeCalled = false;
 			const windowId = "windowId" in params ? params.windowId : void 0;
 			const finished = Promise.withResolvers();
-			let reported = {};
+			let reported = {}, pointerPrepared = false;
 			const submitted = {
 				sessionId,
 				method,
@@ -4143,6 +4151,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				ctx.logger.warn("cua/operation-submit listener failed: %s", error);
 			}
 			const observePrepare = async ({ pointer }) => {
+				if (pointer) pointerPrepared = true;
 				const input = pointer ? {
 					type: "pointer",
 					...pointer
@@ -4195,6 +4204,18 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				if (disposition?.phase === "unknown") throw new NativeError("NATIVE_OUTCOME_UNKNOWN",
 					"无法确认原生输入是否完成。"+describeDesktopNext({status:"uncertain"}));
 				const evidenceResult = reportCuaEffect(method, result, disposition, false);
+				if (!pointerPrepared && params.windowId && evidenceResult?.effectStatus === "dispatched_unverified" &&
+					/^(setValue|typeText|paste|pressKey|sendKeyEvent|selectText|performAction|invoke|click|scroll|mouseMove|toggleMouse|drag)$/.test(method) &&
+					params.direction !== "up") {
+					// Optional visual-only completion hint. Never forward text, keys or the accessible tree.
+					const child = /^42\/([1-9]\d{0,9})$/.exec(params.elementId)?.[1];
+					const { x, y, fromX, fromY, toX, toY, durationMs, clickCount, holdMs } = nativeParams;
+					if (method === "drag" && [fromX, fromY, toX, toY].every(Number.isFinite))
+						reported.visualHint = { x: fromX, y: fromY, gesture: { kind: "drag", toX, toY, durationMs } };
+					else if (Number.isFinite(x) && Number.isFinite(y))
+						reported.visualHint = { x, y, gesture: method === "click" ? { kind: "click", count: clickCount, holdMs } : { kind: "move" } };
+					else reported.visualHint = { space: "target", x: 0, y: 0, gesture: { kind: "move" }, ...child && { child } };
+				}
 				if (method !== "activate" && method !== "show") return evidenceResult;
 				const reply = ReportedWindow.safeParse(evidenceResult);
 				if (!reply.success) return evidenceResult;

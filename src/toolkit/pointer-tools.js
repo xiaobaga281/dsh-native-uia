@@ -100,7 +100,7 @@ export function formatMouseResult(action, result, grouped = false) {
   return lines.join('\n');
 }
 
-const MOUSE_DESCRIPTION = 'parallelInput: 2-4 distinct authorized applications, exact writable value control IDs and labels, no pointerId or send. By default the field must be empty; replace:true rewrites or clears (text:"") non-empty text. Text may be multiline; exact readback. Inspect each result, never replay. For mouse gestures (move/click/drag/scroll) first create a pointer for an authorized window. PostMessage uses window-local physical pixels (including title bar); does NOT move the system cursor or steal foreground focus. MULTI_POINTER_DISABLED when off. Verify delivery.';
+const MOUSE_DESCRIPTION = 'parallelInput: 2-4 distinct authorized applications, exact writable value control IDs and labels, no pointerId or send. By default the field must be empty; replace:true rewrites or clears (text:"") non-empty text. Text may be multiline; exact readback; unconfirmed values are briefly re-read, never rewritten. Inspect each result, never replay. For mouse gestures (move/click/drag/scroll) first create a pointer for an authorized window. PostMessage uses window-local physical pixels (including title bar); does NOT move the system cursor or steal foreground focus. MULTI_POINTER_DISABLED when off. Verify delivery.';
 
 /**
  * Register `computer_mouse` on `ctx`; returns its disposers. Returns `[]` when no pointer hub

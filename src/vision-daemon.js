@@ -41,6 +41,24 @@ export function computeOcrCrop(cap, region) {
   return [left, top, right - left, bottom - top];
 }
 
+/** Exact requested region on the encoded pixel grid; unlike OCR crop there is no text padding. */
+function computeRegionHashCrop(cap, region) {
+  const { width, height, imageWidth, imageHeight } = cap ?? {};
+  if (![width, height, imageWidth, imageHeight].every(n => Number.isInteger(n) && n > 0)) return null;
+  const bounds = resolveRegionBounds(region, cap);
+  if (!bounds) return null;
+  const inside = { x1: Math.max(0, bounds.x1), y1: Math.max(0, bounds.y1),
+    x2: Math.min(width, bounds.x2), y2: Math.min(height, bounds.y2) };
+  if (inside.x2 <= inside.x1 || inside.y2 <= inside.y1) return null;
+  const sx = imageWidth / width, sy = imageHeight / height;
+  const left = Math.max(0, Math.floor(inside.x1 * sx));
+  const top = Math.max(0, Math.floor(inside.y1 * sy));
+  const right = Math.min(imageWidth, Math.ceil(inside.x2 * sx));
+  const bottom = Math.min(imageHeight, Math.ceil(inside.y2 * sy));
+  if (right <= left || bottom <= top) return null;
+  return [left, top, right - left, bottom - top];
+}
+
 function resolveCacheTtlMs(explicitMs) {
   // 3s default: the frame a successful wait publishes is only useful if the model's next tool
   // call (an LLM turn usually takes 1-3s) still finds it. Still short, and every real action
@@ -958,6 +976,43 @@ export class VisionDaemon {
     const t0 = Date.now();
     const res = await this.#queueOcr({ base64: String(pngBase64), lang, upscale }, { timeoutMs, signal, deadlineMs, beforeSend });
     return { ...parseOcrLines(res), ms: Date.now() - t0 };
+  }
+
+  /**
+   * Hash one client-side region of an already captured window frame. This uses the OCR
+   * helper's existing B64RH crop protocol without returning or parsing OCR rows: the native
+   * helper computes the same cropped structural hash and can short-circuit unchanged polls
+   * before running recognition. A zero sentinel gets the first hash; it is never trusted as
+   * the equality baseline.
+   */
+  async hashWindowRegion(cap, { region, expectedHash, timeoutMs = 8000, signal, deadlineMs, beforeSend } = {}) {
+    const regionCrop = computeRegionHashCrop(cap, region);
+    if (!regionCrop || typeof cap?.pngBase64 !== 'string' || !cap.pngBase64) {
+      return { ok: false, code: 'REGION_HASH_UNAVAILABLE', error: '区域画面不可用，请重新观察窗口。' };
+    }
+    const started = performance.now();
+    const deadline = Math.min(Number.isFinite(deadlineMs) ? deadlineMs : Infinity, started + timeoutMs);
+    const previous = typeof expectedHash === 'string' && /^[0-9a-f]{16}$/.test(expectedHash)
+      ? expectedHash : undefined;
+    let result;
+    try {
+      result = await this.#queueOcr({
+        base64: String(cap.pngBase64), lang: 'auto', upscale: 1,
+        roi: regionCrop, roiHashMode: true, expectedRoiHash: previous ?? '0000000000000000',
+      }, { timeoutMs, deadlineMs: deadline, signal, beforeSend });
+    } catch (error) {
+      return { ok: false, code: error?.code ?? 'REGION_HASH_FAILED', error: error?.message ?? '区域画面哈希核对未完成。' };
+    }
+    const applied = Array.isArray(result?.roi) && result.roi.length === 4
+      && result.roi.every((n, i) => n === regionCrop[i]);
+    const hash = typeof result?.roiHash === 'string' && /^[0-9a-f]{16}$/.test(result.roiHash)
+      ? result.roiHash : undefined;
+    if (result?.ok === true && applied && hash) {
+      return { ok: true, roiHash: hash, roi: regionCrop,
+        ...(previous !== undefined && hash === previous ? { unchanged: true } : {}) };
+    }
+    return { ok: false, code: typeof result?.code === 'string' ? result.code : 'REGION_HASH_UNAVAILABLE',
+      error: typeof result?.error === 'string' ? result.error : 'OCR 助手未返回有效的区域哈希。' };
   }
 
   /** Window-only OCR with optional local ROI; never publishes cropped observations as whole frames. */

@@ -123,7 +123,7 @@ def run(root, assert_private, start_helper):
         seq = 0
         def call(op, **args):
             nonlocal seq
-            assert op in {'hello', 'overlay.cue', 'overlay.clear', 'shutdown'}
+            assert op in {'hello', 'overlay.cue', 'overlay.clear', 'overlay.settle', 'overlay.reserve', 'pointer.create', 'pointer.close', 'shutdown'}
             seq += 1
             child.stdin.write(json.dumps(dict(id=seq, op=op, **args)) + '\n')
             child.stdin.flush()
@@ -139,7 +139,7 @@ def run(root, assert_private, start_helper):
                 return reply
             raise AssertionError("No visual helper reply for "+op+"; status="+str(child.poll()))
 
-        assert call("hello", protocol=1)["pid"] == child.pid
+        assert call("hello", protocol=1, warmOverlay=True)["pid"] == child.pid
         def layers():
             found = []
             for hwnd in order():
@@ -156,9 +156,51 @@ def run(root, assert_private, start_helper):
             call("overlay.cue", slot="ui-layer-qa", hwnd=str(target), colorIndex=2,
                  x=35, y=35, gesture={"kind":"move"})
         until("setup: covering window above target", lambda: relation(cover,target))
+        until("warmup creates only a hidden surface", lambda: len(layers()) == 1 and not visible(layers()[0]))
+        call("overlay.reserve", enabled=True)
+        call("overlay.reserve", enabled=False)
+        until("unused reservation released at turn end", lambda: not layers())
+        call("overlay.reserve", enabled=True)
+        until("later turn can prepare again", lambda: len(layers()) == 1 and not visible(layers()[0]))
+        prepared = layers()[0]
+        end = time.monotonic() + 10.5
+        while time.monotonic() < end:
+            pump()
+            assert layers() == [prepared] and not visible(prepared)
+            time.sleep(.05)
+        assert active()==cover and focus()==cover
         cue()
         until("one native cue window on isolated desktop", lambda: len(layers()) == 1)
         layer = layers()[0]
+        assert layer == prepared, 'first cue must reuse the hidden surface'
+        until("first cue visible before the long pause", lambda: visible(layer))
+        call("overlay.settle", slot="ui-layer-qa")
+        start = time.monotonic()
+        while time.monotonic() - start < 31.5:
+            pump()
+            if time.monotonic() - start < 29:
+                assert visible(layer), "premature disappearance"
+            time.sleep(.05)
+        until("dwell and fade replace the old surface with one hidden spare",
+              lambda: len(layers()) == 1 and layer not in layers() and not visible(layers()[0]))
+        spare = layers()[0]
+        left, top, right, bottom = bounds(spare)
+        assert right - left == bottom - top == 1
+        def cpu_ms():
+            fields = [C.c_uint64() for _ in range(4)]
+            assert C.windll.kernel32.GetProcessTimes(W.HANDLE(child.info.process), *[C.byref(v) for v in fields])
+            return (fields[2].value + fields[3].value) / 10000
+        cpu = cpu_ms()
+        end = time.monotonic() + 4
+        while time.monotonic() < end:
+            pump()
+            assert layers() == [spare] and not visible(spare)
+            time.sleep(.05)
+        print("Idle after fade, process CPU over 4 s (ms):", cpu_ms() - cpu, flush=True)
+        cue()
+        until("second cue reuses the spare after 35 s", lambda: layers() == [spare] and visible(spare))
+        layer = spare
+        call("overlay.reserve", enabled=False)
         ex = getstyle(layer,-20)
         assert ex & 0x80000 and ex & 0x08000000 and ex & 0x20, "layered, non-activating, mouse-transparent"
         until("covered target: cover > visible overlay > target", lambda: visible(layer) and relation(cover,layer,target))
@@ -215,8 +257,41 @@ def run(root, assert_private, start_helper):
             until("visible official border and pointer remain stably below the cover",stable_order)
             assert active()==cover and focus()==cover, "official border disturbed cover focus"
 
-        call("overlay.clear",slot="ui-layer-qa")
+        call("overlay.clear",slot="ui-layer-qa",graceful=False)
         until("cleared cue HWND removed", lambda: not layers())
+        for animated in (False, True):
+            def click_end(i):
+                call("overlay.cue", slot="burst", hwnd=str(target), colorIndex=2,
+                     x=40+i*2, y=50, animate=animated, gesture={"kind":"click","holdMs":0})
+                call("overlay.clear",slot="burst",graceful=True)
+            click_end(0)
+            until("first click survives immediate turn end", lambda: len(layers())==1 and visible(layers()[0]))
+            layer = layers()[0]
+            for i in range(1, 21):
+                pump()
+                assert layers()==[layer] and visible(layer), "overlay replaced during burst"
+                click_end(i)
+                time.sleep(.012)
+            call("overlay.cue", slot="burst", hwnd=str(target), colorIndex=2,
+                 x=41, y=52, space="client", animate=animated, gesture={"kind":"move"})
+            call("overlay.clear",slot="burst",graceful=True)
+            end=time.monotonic()+.30
+            while time.monotonic()<end:
+                pump()
+                assert layers()==[layer] and visible(layer), "last click ended too early"
+                time.sleep(.008)
+            until("graceful end releases overlay", lambda: not layers())
+            print("PASS stable native HWND, first click + 20 rapid clicks, motion", animated)
+        # Bound pointers outlive turns. They share a single hidden spare, never one per binding.
+        for pointer, hwnd in (("a", target), ("b", cover)):
+            call("pointer.create", pointerId=pointer, hwnd=str(hwnd), colorIndex=1)
+        call("overlay.reserve", enabled=False)
+        until("two live bindings share one hidden spare", lambda: len(layers()) == 1 and not visible(layers()[0]))
+        bound_spare = layers()[0]
+        call("pointer.close", pointerId="a")
+        assert layers() == [bound_spare] and not visible(bound_spare)
+        call("pointer.close", pointerId="b")
+        until("last binding releases its unused spare", lambda: not layers())
         call("shutdown")
         assert child.wait(timeout=5)==0
         assert active()==cover and focus()==cover and foreground()!=layer

@@ -272,6 +272,7 @@ export function popupOcrRows(lines, cap, { limit = 200, textMax = 100, query = '
 
 /** Register `computer_popup` on `ctx`; returns its disposers. */
 export function registerPopupTools(ctx, {
+  pointers,
   vision,
   store,
   activity,
@@ -638,7 +639,10 @@ export function registerPopupTools(ctx, {
       }
       const { decision, outcome } = disposition;
       if (step) Object.assign(step, { status: outcome, ms: Math.max(0, Date.now() - (step.at ?? Date.now())) });
-      if (outcome === 'dispatched') store?.actionDone?.(1);
+      if (outcome === 'dispatched') {
+        store?.actionDone?.(1);
+        try { pointers?.popupCue?.(agentId,popupHwnd,x,y,action,clickCount); } catch { /* visual only */ }
+      }
       audit?.record?.({
         ...auditBase, operationId, windowId: popupHwnd, decision, outcome,
         code: result?.code,
