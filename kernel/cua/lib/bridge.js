@@ -2,6 +2,7 @@ import { Buffer } from "node:buffer";
 import { z } from "../../zod/index.js";
 import { CUA_EFFECT_STATUSES } from "../../../src/cua-action-outcome.js";
 import { CUA_NEXT_VALUES } from "../../../src/dispatch-classification.js";
+import { revealListItem } from "../../../src/virtual-list.js";
 //#region lib/types/protocol.js
 /** JSON validation shared by model tool admission and the native object facade. */
 const windowId = z.string().min(1);
@@ -335,6 +336,8 @@ const CapabilitiesResult = z.object({
 	keyboard: z.array(z.enum(["app", "window"])),
 	sessionLocked: z.boolean().nullable(),
 	methods: z.array(z.string()),
+	/** JavaScript object API names. `methods` stays the provider's low-level operation list. */
+	apiMethods: z.array(z.string()).optional(),
 	coordinateSpace: z.literal("screenshot-pixels"),
 	browser: z.literal(false)
 });
@@ -343,7 +346,8 @@ const ActionResult = z.object({
 	dispatched: z.boolean(),
 	foregroundChanged: z.boolean().nullable().optional(),
 	effectStatus: z.enum(CUA_EFFECT_STATUSES).optional(),
-	next: z.enum(CUA_NEXT_VALUES).optional()
+	next: z.enum(CUA_NEXT_VALUES).optional(),
+	note: z.string().optional()
 });
 /** Hover reports whether the selected route moved the user's system pointer. */
 const HoverResult = ActionResult.extend({
@@ -388,6 +392,18 @@ function validatedCall(dispatch) {
 		return dispatch(request.data);
 	};
 }
+/** JavaScript methods available in cua_run_code. These are object APIs, not wire `methods`. */
+const CUA_API_METHODS = Object.freeze([
+	"cua.getCapabilities", "cua.listApps", "cua.findApps", "cua.getState", "cua.getApp",
+	"app.show", "app.getAccessibilityTree", "app.waitForTree", "app.listActions", "app.getActionSchema",
+	"app.performAction", "app.invoke", "app.setValue", "app.selectText", "app.typeText", "app.paste",
+	"app.pressKey", "app.sendKeyEvent", "app.launch", "app.activate", "app.getWindows",
+	"app.waitForWindows", "app.getWindow",
+	"window.show", "window.getAccessibilityTree", "window.waitForTree", "window.listActions", "window.getActionSchema",
+	"window.performAction", "window.invoke", "window.setValue", "window.selectText", "window.typeText", "window.paste",
+	"window.pressKey", "window.sendKeyEvent", "window.getScreenshot", "window.mouseMove", "window.toggleMouse",
+	"window.click", "window.revealListItem", "window.scroll", "window.drag"
+]);
 /**
 * Create app/window objects using the caller's authorized program dispatcher.
 * @param dispatch - Current tool authority; screenshots resolve to program Images and rejections propagate without retries.
@@ -398,7 +414,10 @@ function createCuaApi(dispatch) {
 	const objects = createCuaObjects(call);
 	const api = {
 		async getCapabilities() {
-			return CapabilitiesResult.parse(await call("getCapabilities", {}));
+			return {
+				...CapabilitiesResult.parse(await call("getCapabilities", {})),
+				apiMethods: [...CUA_API_METHODS]
+			};
 		},
 		async listApps() {
 			return NativeAppsResult.parse(await call("listApps", {})).map(({ id, name, bundleId, ...state }) => {
@@ -480,28 +499,29 @@ function createCuaObjects(call) {
 			return { useSystemInput };
 		}
 		const elementParams = () => ({ snapshotId: currentSnapshot(target) });
+		async function readTree(options) {
+			requireAccessibility();
+			const token = {};
+			remember(target, token);
+			const state = StateResult.parse(await scopedCall("getState", {
+				...options?.maxElements === void 0 ? {} : { maxElements: options.maxElements },
+				...options?.maxDepth === void 0 ? {} : { maxDepth: options.maxDepth },
+				...options?.includeMenus === void 0 ? {} : { includeMenus: options.includeMenus },
+				...options?.details === void 0 ? {} : { details: options.details },
+				...options?.showDiff === void 0 ? {} : { showDiff: options.showDiff }
+			}));
+			if (state.appHandle !== target.appHandle || state.windowId !== (target.windowId ?? null)) throw new Error("Native observation belongs to another application or window");
+			if (observation(target) === token) {
+				token.snapshotId = state.snapshotId;
+			}
+			return observation(target) === token ? state : { ...state, superseded: true };
+		}
 		return {
 			surface: {
 				async show() {
 					return ShowResult.parse(await scopedCall("show", {}));
 				},
-				async getAccessibilityTree(options) {
-					requireAccessibility();
-					const token = {};
-					remember(target, token);
-					const state = StateResult.parse(await scopedCall("getState", {
-						...options?.maxElements === void 0 ? {} : { maxElements: options.maxElements },
-						...options?.maxDepth === void 0 ? {} : { maxDepth: options.maxDepth },
-						...options?.includeMenus === void 0 ? {} : { includeMenus: options.includeMenus },
-						...options?.details === void 0 ? {} : { details: options.details },
-						...options?.showDiff === void 0 ? {} : { showDiff: options.showDiff }
-					}));
-					if (state.appHandle !== target.appHandle || state.windowId !== (target.windowId ?? null)) throw new Error("Native observation belongs to another application or window");
-					if (observation(target) === token) {
-						token.snapshotId = state.snapshotId;
-					}
-					return state.tree;
-				},
+				async getAccessibilityTree(options) { return (await readTree(options)).tree; },
 				async waitForTree(matches, {timeoutMs=1500,...options}={}) {
 					return waitForObservation(async ()=>({tree:await this.getAccessibilityTree(options)}),matches,timeoutMs);
 				},
@@ -576,6 +596,7 @@ function createCuaObjects(call) {
 					}, systemInputOptions("sendKeyEvent", options?.useSystemInput));
 				}
 			},
+			readTree,
 			call: scopedCall,
 			action,
 			elementParams,
@@ -593,6 +614,17 @@ function createCuaObjects(call) {
 		}), () => void 0, () => {
 			if (!capabilities.keyboard.includes("window")) throw new Error("Window-scoped keyboard input is not supported on current platform.");
 		});
+		async function scroll(options) {
+			if (options.deltaLinesX === 0 && options.deltaLinesY === 0) throw new Error("At least one scroll delta must be nonzero");
+			return base.action("scroll", {
+				...coordinateParams(appHandle, windowId),
+				x: options.x,
+				y: options.y,
+				deltaLinesX: options.deltaLinesX,
+				deltaLinesY: options.deltaLinesY,
+				...options.relative === void 0 ? {} : { relative: options.relative }
+			});
+		}
 		return {
 			...base.surface,
 			windowId,
@@ -654,17 +686,10 @@ function createCuaObjects(call) {
 					...relative
 				}, base.systemInputOptions("click", options?.useSystemInput));
 			},
-			async scroll(options) {
-				if (options.deltaLinesX === 0 && options.deltaLinesY === 0) throw new Error("At least one scroll delta must be nonzero");
-				return base.action("scroll", {
-					...coordinateParams(appHandle, windowId),
-					x: options.x,
-					y: options.y,
-					deltaLinesX: options.deltaLinesX,
-					deltaLinesY: options.deltaLinesY,
-					...options.relative === void 0 ? {} : { relative: options.relative }
-				});
+			async revealListItem(options) {
+				return revealListItem({ scroll }, options, base.readTree, waitForObservation);
 			},
+			scroll,
 			async drag(from, to, options) {
 				return ActionResult.parse(await base.call("drag", {
 					...coordinateParams(appHandle, windowId),

@@ -73,7 +73,7 @@ export class PointerHostClient {
 
   get scopedCancellation() { return this.#scopedCancellation; }
 
-  #spawnChild() {
+  #spawnChild(warmOverlay) {
     const exePath = this.#exePath;
     if (typeof exePath !== 'string' || exePath.trim() === '') {
       throw new PointerHostError('未配置 pointerhost 可执行文件路径（exePath）', 'WORKER_DEAD');
@@ -89,7 +89,7 @@ export class PointerHostClient {
         child = nodeSpawn(process.execPath, [exePath, ...(this.#args ?? [])], options);
       } else {
         const args = this.#args ?? [];
-        child = nodeSpawn(exePath, this.#primeNext ? [...args, '--prime-overlay'] : args, options);
+        child = nodeSpawn(exePath, this.#primeNext || warmOverlay ? [...args, '--prime-overlay'] : args, options);
       }
     } catch (error) {
       throw new PointerHostError(`无法启动 pointerhost：${error?.message ?? error}`, 'WORKER_DEAD');
@@ -284,7 +284,7 @@ export class PointerHostClient {
     const previous = this.#child;
     if (previous) this.#killChild(previous);
 
-    const child = this.#spawnChild();
+    const child = this.#spawnChild(warmOverlay);
     this.#primeNext = false;
     this.#child = child;
     this.#alive = true;

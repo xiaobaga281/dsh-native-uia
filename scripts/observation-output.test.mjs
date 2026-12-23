@@ -5,6 +5,7 @@ import { deflateSync,inflateSync,crc32 } from 'node:zlib';
 import { mkdtempSync,writeFileSync,readdirSync,rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseOcrLines } from '../src/vision-format.js';
 import { enrichSparseState } from '../src/vision-enrich.js';
 import { createObservationResults, REF_MISS } from '../src/observation-results.js';
 import { windowImage } from '../src/window-image.js';
@@ -30,7 +31,8 @@ const ctx={get:(k)=>k==='cuaAccess'?p:undefined,tools:{register:d=>{defs[d.name]
 const cap={method:'wgc',width:8,height:4,imageWidth:4,imageHeight:2,pngBase64:makePng(),ms:1};
 const vision={frameVersion:()=>nowVersion,captureAndOcr:async()=>{ncap++;return {ok:true,cap,ocr:{ok:true,lines,ms:2}};}};
 const scratch=mkdtempSync(join(tmpdir(),'yuping-observation-synthetic-'));
-const off=registerOcrTools(ctx,{vision,captureDir:scratch,store:{step(){}},images:{project(){},attachBase64:async(_e,b,o)=>()=>{sent.push({png:Buffer.from(b,'base64'),opt:o});return true;}}});
+const stateCache=new Map();
+const off=registerOcrTools(ctx,{vision,stateCache,captureDir:scratch,store:{step(){}},images:{project(){},attachBase64:async(_e,b,o)=>()=>{sent.push({png:Buffer.from(b,'base64'),opt:o});return true;}}});
 const agent={id:'user-A'},exec={agent,callId:'C'},common={windowId:'31',appHandle:'H'};
 const doParse=(args={},ex=exec)=>defs.computer_parse.execute({...common,...args},ex);
 const ref=text=>text.match(/obs_[0-9a-f-]{36}/)?.[0];
@@ -92,6 +94,29 @@ await test('revoking while current OCR or SoM is pending never publishes old tex
   vision.annotateBase64=async(_b,path)=>{writeFileSync(path,Buffer.from(cap.pngBase64,'base64'));token=Symbol();return {ok:true,annotated:true,lines};};
   assert.doesNotMatch(await defs.computer_annotate.execute(common,exec),/row 0|Set-of-Mark|\.png/);
   assert.deepEqual(readdirSync(scratch),[]);
+});
+await test('find: only one exact current rendered row can guide an official click; rankings are not locators',async()=>{
+  const orig=vision.captureAndOcr,find=(args={})=>defs.computer_find.execute({...common,query:'Target',fresh:true,...args},exec);
+  let rows,extra={},last,wasSent=0;
+  vision.captureAndOcr=async(_h,o)=>{last=o;o.beforeSend();wasSent++;return {ok:true,cap,ocr:{ok:true,lines:rows,...extra}};};
+  const item=(text,cx=1,cy=1)=>({text,cx,cy});
+  try {
+    rows=[item('Target')];assert.match(await find(),/win\.click\(\[250,500\]/);assert.equal(wasSent,1);assert.equal(last.scope,null);
+    assert.doesNotMatch(await find({fresh:false}),/win\.click/);assert.ok(last.scope?.current());
+    stateCache.set(agent.id,new Map([[common.windowId,{ts:Date.now(),binding:last.scope,tree:'Old UIA Target control'}]]));
+    assert.match(await find({fresh:false}),/Old UIA Target control/);
+    const current=await find();assert.doesNotMatch(current,/Old UIA Target control/);assert.match(current,/win\.click/);
+    assert.doesNotMatch(await find({detail:'minimal'}),/win\.click/);
+    rows.push(item('Target',3));assert.match(await find({maxResults:1}),/仅候选/);assert.doesNotMatch(await find({maxResults:1}),/win\.click/);
+    assert.match(await find({region:'0,0,3,4'}),/win\.click\(\[250,500\]/);
+    for(const denied of [[item('Target extra')],[item('Target'),item('Target extra')],[item('Target',Infinity)],[item('Other')]]){rows=denied;assert.doesNotMatch(await find(),/win\.click/);}
+    rows=[item('Target')];extra={partial:true};assert.doesNotMatch(await find(),/win\.click/);
+    for(const box of [{},{x:null,y:0,w:1,h:1},{x:0,y:0,w:0,h:1},{x:0,y:NaN,w:1,h:1}]){
+      extra=parseOcrLines({ok:true,lines:[{text:'Target',...box}]});rows=extra.lines;const out=await find();
+      assert.match(out,/Target.*无可用坐标/);assert.doesNotMatch(out,/win\.click|px=|rel=/);
+    }
+    extra=parseOcrLines({ok:true,lines:[{text:'Target',x:0,y:0,w:2,h:2}]});rows=extra.lines;assert.match(await find(),/win\.click/);
+  } finally {vision.captureAndOcr=orig;stateCache.clear();}
 });
 await test('sparse OCR and delayed image projections recheck the exact live grant at publication',async()=>{
   const raw={tree:'Pane',windowId:'31'};let valid=true;

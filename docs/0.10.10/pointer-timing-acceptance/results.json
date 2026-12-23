@@ -1,0 +1,3082 @@
+{
+  "format": "private-synthetic-pointer-benchmark-v1",
+  "date": "2026-12-23",
+  "environment": {
+    "system": "Windows; headless child on never-activated private input-isolated desktop; real WinForms HWND and child WndProc observers; own kill-on-close Job, no daily DSH, system mouse or physical screen recording",
+    "clock": "Node uv_hrtime and .NET Stopwatch.GetTimestamp on the same Windows QPC timebase, milliseconds, measured message timestamps. Render probe installed only in trace runs.",
+    "scope": "Single Windows machine and graphics stack, synthetic message delivery; no physical scanout observations. Spaced-long uses 225ms of idle before each request; normal-distance runs are consecutive, not independent cold starts.",
+    "safety": "Confirmed separate inactive Win32 desktop before and after each fixture; launcher exited 0 and verified owned job handle closure. No system input or foreground takeover."
+  },
+  "source": {
+    "oldExe": "34fbb7a8acf7fe79995b4229af3e76c964a3fe9bf9194c6cee7a634377205768",
+    "newExe": "c788982a2fafbab0b8461cba2044d8b717a311a55c8fe02dac4e14ea5b2953a7",
+    "oldCs": "35862e734506cf287da5fd6b443cf2ad7a7a0c33ab5a24197f4b746837b7fc19",
+    "newCs": "5b09ee4f911376d4c3b0a979909807ebb32af74f3e0ef4d6c09c362b1f0d91ea",
+    "lockedOriginalHub": "1f31ba9d42357f4d9d2822f2f1452c7d370f98b0754fc07590391e41c5a2cc43",
+    "lockedOriginalHostClient": "f1e6f7e7e79d4a5a342b7d95427e2b09608b3ec742b47da019f61767bb3dcf67"
+  },
+  "definition": "The unmodified executable runs and the passive instrumented builds are different cohorts, with identical stimuli. For each build/mode: 113 measured native requests plus the separate contiguous eight-click queue. Plain runs use unmodified delivered exe. Instrumented runs use copies compiled from the corresponding same C# source with test-only monotonic samples. A matching CompositionTarget.Rendering callback sees the target coordinates within 0.55 px, no motion, and the actual pressed Fill brush for clicks/drags. This is a WPF-level ready-to-render observation, not a physical display or OS compositor present timestamp. Times refer to target synthetic WinForms WndProc receipt, not a business outcome. Signed gap is WndProc minus rendering; a negative gap means native receipt was earlier. Missing render/release samples are not silently counted as zero. Median and P95 use nearest rank; N=1 cold is a single observation.",
+  "cohorts": {
+    "baselinePlain": {
+      "helperSha256": "34fbb7a8acf7fe79995b4229af3e76c964a3fe9bf9194c6cee7a634377205768",
+      "operationReceipts": 113,
+      "accepted": 113,
+      "expectedNativeReceipts": 113,
+      "totalVisualBudgetFallbacks": 0,
+      "parallelNativeHoldOverlapMs": {
+        "n": 4,
+        "p50": -22.81,
+        "p95": -14.05,
+        "min": -35.39,
+        "max": -14.05
+      },
+      "fifo8": {
+        "ms": 3478.66,
+        "down": 8,
+        "up": 8
+      },
+      "categories": {
+        "cold-click": {
+          "episodes": 1,
+          "accepted": 1,
+          "confirmedPairsOrWheel": 1,
+          "commandToWndProcMs": {
+            "n": 1,
+            "p50": 143.38,
+            "p95": 143.38,
+            "min": 143.38,
+            "max": 143.38
+          },
+          "commandToReplyMs": {
+            "n": 1,
+            "p50": 192.16,
+            "p95": 192.16,
+            "min": 192.16,
+            "max": 192.16
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "long": {
+          "episodes": 24,
+          "accepted": 24,
+          "confirmedPairsOrWheel": 24,
+          "commandToWndProcMs": {
+            "n": 24,
+            "p50": 403.96,
+            "p95": 438.71,
+            "min": 198.13,
+            "max": 440.39
+          },
+          "commandToReplyMs": {
+            "n": 24,
+            "p50": 454.42,
+            "p95": 480.36,
+            "min": 238.79,
+            "max": 480.57
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "stationary": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 0.47,
+            "p95": 0.79,
+            "min": 0.32,
+            "max": 0.79
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 41.51,
+            "p95": 51.04,
+            "min": 40.68,
+            "max": 51.04
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "short": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 102.38,
+            "p95": 105.46,
+            "min": 96.98,
+            "max": 105.46
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 152.29,
+            "p95": 159.1,
+            "min": 140.37,
+            "max": 159.1
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "medium": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 315.71,
+            "p95": 328.07,
+            "min": 315.08,
+            "max": 328.07
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 365.31,
+            "p95": 378.79,
+            "min": 356,
+            "max": 378.79
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "off-long": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.48,
+            "p95": 0.51,
+            "min": 0.41,
+            "max": 0.51
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.48,
+            "p95": 0.91,
+            "min": 0.38,
+            "max": 0.91
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "burst": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.49,
+            "p95": 101.24,
+            "min": 0.38,
+            "max": 101.24
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.48,
+            "p95": 102.09,
+            "min": 0.38,
+            "max": 102.09
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "wheel": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.54,
+            "p95": 4.18,
+            "min": 0.45,
+            "max": 4.18
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.52,
+            "p95": 4.28,
+            "min": 0.44,
+            "max": 4.28
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "drag": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 0.54,
+            "p95": 8.49,
+            "min": 0.48,
+            "max": 8.49
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 91.35,
+            "p95": 113.25,
+            "min": 91.32,
+            "max": 113.25
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-B": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 0.43,
+            "p95": 4.63,
+            "min": 0.31,
+            "max": 4.63
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 77.04,
+            "p95": 79.72,
+            "min": 66.38,
+            "max": 79.72
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-A": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 92.47,
+            "p95": 102.35,
+            "min": 91.81,
+            "max": 102.35
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 157.86,
+            "p95": 176.85,
+            "min": 157.33,
+            "max": 176.85
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "spaced-long": {
+          "episodes": 16,
+          "accepted": 16,
+          "confirmedPairsOrWheel": 16,
+          "commandToWndProcMs": {
+            "n": 16,
+            "p50": 428.92,
+            "p95": 439.74,
+            "min": 427.16,
+            "max": 439.74
+          },
+          "commandToReplyMs": {
+            "n": 16,
+            "p50": 479.2,
+            "p95": 480.62,
+            "min": 468.41,
+            "max": 480.62
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        }
+      }
+    },
+    "finalPlain": {
+      "helperSha256": "c788982a2fafbab0b8461cba2044d8b717a311a55c8fe02dac4e14ea5b2953a7",
+      "operationReceipts": 113,
+      "accepted": 113,
+      "expectedNativeReceipts": 113,
+      "totalVisualBudgetFallbacks": 0,
+      "parallelNativeHoldOverlapMs": {
+        "n": 4,
+        "p50": 62.19,
+        "p95": 77.42,
+        "min": 31.35,
+        "max": 77.42
+      },
+      "fifo8": {
+        "ms": 312.89,
+        "down": 8,
+        "up": 8
+      },
+      "categories": {
+        "cold-click": {
+          "episodes": 1,
+          "accepted": 1,
+          "confirmedPairsOrWheel": 1,
+          "commandToWndProcMs": {
+            "n": 1,
+            "p50": 156.09,
+            "p95": 156.09,
+            "min": 156.09,
+            "max": 156.09
+          },
+          "commandToReplyMs": {
+            "n": 1,
+            "p50": 196.31,
+            "p95": 196.31,
+            "min": 196.31,
+            "max": 196.31
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "long": {
+          "episodes": 24,
+          "accepted": 24,
+          "confirmedPairsOrWheel": 24,
+          "commandToWndProcMs": {
+            "n": 24,
+            "p50": 24.72,
+            "p95": 27.21,
+            "min": 22.9,
+            "max": 118.82
+          },
+          "commandToReplyMs": {
+            "n": 24,
+            "p50": 74.88,
+            "p95": 77.41,
+            "min": 65.95,
+            "max": 163.69
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "stationary": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 10.04,
+            "p95": 11.42,
+            "min": 0.66,
+            "max": 11.42
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 59.59,
+            "p95": 62.01,
+            "min": 41.03,
+            "max": 62.01
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "short": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 24.71,
+            "p95": 43.96,
+            "min": 23.21,
+            "max": 43.96
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 74.99,
+            "p95": 93.58,
+            "min": 66.74,
+            "max": 93.58
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "medium": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 25.22,
+            "p95": 26.34,
+            "min": 23.17,
+            "max": 26.34
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 74.89,
+            "p95": 76.85,
+            "min": 67.22,
+            "max": 76.85
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "off-long": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.51,
+            "p95": 0.78,
+            "min": 0.35,
+            "max": 0.78
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.38,
+            "p95": 0.91,
+            "min": 0.35,
+            "max": 0.91
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "burst": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 1.67,
+            "p95": 27,
+            "min": 0.94,
+            "max": 27
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 1.49,
+            "p95": 27.04,
+            "min": 0.94,
+            "max": 27.04
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "wheel": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 1.01,
+            "p95": 4.95,
+            "min": 0.84,
+            "max": 4.95
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.97,
+            "p95": 4.96,
+            "min": 0.84,
+            "max": 4.96
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "drag": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 6.3,
+            "p95": 20.46,
+            "min": 1.63,
+            "max": 20.46
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 96.9,
+            "p95": 110.99,
+            "min": 92.47,
+            "max": 110.99
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-B": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 11.13,
+            "p95": 26.13,
+            "min": 6.32,
+            "max": 26.13
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 88.12,
+            "p95": 103.87,
+            "min": 73.13,
+            "max": 103.87
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-A": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 25.85,
+            "p95": 41.72,
+            "min": 25.06,
+            "max": 41.72
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 103.87,
+            "p95": 120.37,
+            "min": 91.02,
+            "max": 120.37
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "spaced-long": {
+          "episodes": 16,
+          "accepted": 16,
+          "confirmedPairsOrWheel": 16,
+          "commandToWndProcMs": {
+            "n": 16,
+            "p50": 62.3,
+            "p95": 63.97,
+            "min": 59.78,
+            "max": 63.97
+          },
+          "commandToReplyMs": {
+            "n": 16,
+            "p50": 103.47,
+            "p95": 113.09,
+            "min": 100.08,
+            "max": 113.09
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        }
+      }
+    },
+    "baselineTrace": {
+      "helperSha256": "ee60c77d617c55ac37771bb2a04b16b7b50070a66ecf52df957bf4d81568b2cc",
+      "operationReceipts": 113,
+      "accepted": 113,
+      "expectedNativeReceipts": 113,
+      "totalVisualBudgetFallbacks": 0,
+      "parallelNativeHoldOverlapMs": {
+        "n": 4,
+        "p50": -15.16,
+        "p95": -13.2,
+        "min": -23.6,
+        "max": -13.2
+      },
+      "fifo8": {
+        "ms": 3476.95,
+        "down": 8,
+        "up": 8
+      },
+      "categories": {
+        "cold-click": {
+          "episodes": 1,
+          "accepted": 1,
+          "confirmedPairsOrWheel": 1,
+          "commandToWndProcMs": {
+            "n": 1,
+            "p50": 138.65,
+            "p95": 138.65,
+            "min": 138.65,
+            "max": 138.65
+          },
+          "commandToReplyMs": {
+            "n": 1,
+            "p50": 186.5,
+            "p95": 186.5,
+            "min": 186.5,
+            "max": 186.5
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 1,
+            "p50": -49.87,
+            "p95": -49.87,
+            "min": -49.87,
+            "max": -49.87
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 1,
+            "p50": 49.87,
+            "p95": 49.87,
+            "min": 49.87,
+            "max": 49.87
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 1,
+            "p50": 1.53,
+            "p95": 1.53,
+            "min": 1.53,
+            "max": 1.53
+          },
+          "budgetFallbacks": 0
+        },
+        "long": {
+          "episodes": 24,
+          "accepted": 24,
+          "confirmedPairsOrWheel": 24,
+          "commandToWndProcMs": {
+            "n": 24,
+            "p50": 411.66,
+            "p95": 440.97,
+            "min": 92.74,
+            "max": 441.62
+          },
+          "commandToReplyMs": {
+            "n": 24,
+            "p50": 455.06,
+            "p95": 482.09,
+            "min": 133.17,
+            "max": 482.11
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 24,
+            "p50": 9.81,
+            "p95": 25.98,
+            "min": -2.66,
+            "max": 27.86
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 24,
+            "p50": 9.81,
+            "p95": 25.98,
+            "min": 0.22,
+            "max": 27.86
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 24,
+            "p50": 0.11,
+            "p95": 0.26,
+            "min": 0.02,
+            "max": 0.86
+          },
+          "budgetFallbacks": 0
+        },
+        "stationary": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 0.47,
+            "p95": 0.9,
+            "min": 0.41,
+            "max": 0.9
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 41.41,
+            "p95": 51.8,
+            "min": 40.69,
+            "max": 51.8
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 12,
+            "p50": -6.81,
+            "p95": -0.15,
+            "min": -24.13,
+            "max": -0.15
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 12,
+            "p50": 6.81,
+            "p95": 24.13,
+            "min": 0.15,
+            "max": 24.13
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 12,
+            "p50": 0.13,
+            "p95": 0.51,
+            "min": 0.1,
+            "max": 0.51
+          },
+          "budgetFallbacks": 0
+        },
+        "short": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 101.01,
+            "p95": 106.4,
+            "min": 98.52,
+            "max": 106.4
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 152.29,
+            "p95": 156.53,
+            "min": 140.32,
+            "max": 156.53
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 12,
+            "p50": 15.91,
+            "p95": 27.86,
+            "min": 10.7,
+            "max": 27.86
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 12,
+            "p50": 15.91,
+            "p95": 27.86,
+            "min": 10.7,
+            "max": 27.86
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 12,
+            "p50": 0.16,
+            "p95": 1.48,
+            "min": 0.1,
+            "max": 1.48
+          },
+          "budgetFallbacks": 0
+        },
+        "medium": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 319.25,
+            "p95": 326.02,
+            "min": 315.1,
+            "max": 326.02
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 368.07,
+            "p95": 376.06,
+            "min": 365.51,
+            "max": 376.06
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 12,
+            "p50": 14.83,
+            "p95": 22.14,
+            "min": 7.49,
+            "max": 22.14
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 12,
+            "p50": 14.83,
+            "p95": 22.14,
+            "min": 7.49,
+            "max": 22.14
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 12,
+            "p50": 0.13,
+            "p95": 0.2,
+            "min": 0.1,
+            "max": 0.2
+          },
+          "budgetFallbacks": 0
+        },
+        "off-long": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.5,
+            "p95": 0.69,
+            "min": 0.47,
+            "max": 0.69
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.55,
+            "p95": 0.67,
+            "min": 0.48,
+            "max": 0.67
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 8,
+            "p50": 0.13,
+            "p95": 0.3,
+            "min": 0.08,
+            "max": 0.3
+          },
+          "budgetFallbacks": 0
+        },
+        "burst": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 1.04,
+            "p95": 105.62,
+            "min": 0.38,
+            "max": 105.62
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.77,
+            "p95": 105.72,
+            "min": 0.4,
+            "max": 105.72
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 8,
+            "p50": -0.06,
+            "p95": 23.88,
+            "min": -25.23,
+            "max": 23.88
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 8,
+            "p50": 0.17,
+            "p95": 25.23,
+            "min": 0.06,
+            "max": 25.23
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 8,
+            "p50": 0.17,
+            "p95": 0.64,
+            "min": 0.09,
+            "max": 0.64
+          },
+          "budgetFallbacks": 0
+        },
+        "wheel": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.55,
+            "p95": 4.21,
+            "min": 0.4,
+            "max": 4.21
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.54,
+            "p95": 4.2,
+            "min": 0.44,
+            "max": 4.2
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 8,
+            "p50": 0.06,
+            "p95": 0.57,
+            "min": -0.04,
+            "max": 0.57
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 8,
+            "p50": 0.06,
+            "p95": 0.57,
+            "min": 0.01,
+            "max": 0.57
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "drag": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 0.64,
+            "p95": 8.37,
+            "min": 0.39,
+            "max": 8.37
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 91.48,
+            "p95": 106.11,
+            "min": 90.74,
+            "max": 106.11
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 4,
+            "p50": -0.22,
+            "p95": 0.08,
+            "min": -10.63,
+            "max": 0.08
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 4,
+            "p50": 0.08,
+            "p95": 10.63,
+            "min": 0.05,
+            "max": 10.63
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-B": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 1.1,
+            "p95": 5.36,
+            "min": 0.7,
+            "max": 5.36
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 77.69,
+            "p95": 79.82,
+            "min": 76.42,
+            "max": 79.82
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 4,
+            "p50": -7.33,
+            "p95": 0.51,
+            "min": -22.21,
+            "max": 0.51
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 4,
+            "p50": 0.51,
+            "p95": 22.21,
+            "min": 0.17,
+            "max": 22.21
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": -67.56,
+            "p95": -64.53,
+            "min": -86.29,
+            "max": -64.53
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": 65.4,
+            "p95": 86.29,
+            "min": 64.53,
+            "max": 86.29
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 4,
+            "p50": 0.71,
+            "p95": 1.35,
+            "min": 0.11,
+            "max": 1.35
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-A": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 91.46,
+            "p95": 103.38,
+            "min": 90.8,
+            "max": 103.38
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 157.12,
+            "p95": 182.74,
+            "min": 156.96,
+            "max": 182.74
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 4,
+            "p50": 6.27,
+            "p95": 15.2,
+            "min": 3.83,
+            "max": 15.2
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 4,
+            "p50": 6.27,
+            "p95": 15.2,
+            "min": 3.83,
+            "max": 15.2
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 1,
+            "p50": -46.44,
+            "p95": -46.44,
+            "min": -46.44,
+            "max": -46.44
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 1,
+            "p50": 46.44,
+            "p95": 46.44,
+            "min": 46.44,
+            "max": 46.44
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 4,
+            "p50": 0.07,
+            "p95": 0.15,
+            "min": 0.04,
+            "max": 0.15
+          },
+          "budgetFallbacks": 0
+        },
+        "spaced-long": {
+          "episodes": 16,
+          "accepted": 16,
+          "confirmedPairsOrWheel": 16,
+          "commandToWndProcMs": {
+            "n": 16,
+            "p50": 429.12,
+            "p95": 440.96,
+            "min": 427.32,
+            "max": 440.96
+          },
+          "commandToReplyMs": {
+            "n": 16,
+            "p50": 477.86,
+            "p95": 482.29,
+            "min": 468.76,
+            "max": 482.29
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 16,
+            "p50": 7.19,
+            "p95": 22.87,
+            "min": -7.08,
+            "max": 22.87
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 16,
+            "p50": 7.19,
+            "p95": 22.87,
+            "min": 3.34,
+            "max": 22.87
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 15,
+            "p50": -59.4,
+            "p95": -49.56,
+            "min": -77.28,
+            "max": -49.56
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 15,
+            "p50": 59.4,
+            "p95": 77.28,
+            "min": 49.56,
+            "max": 77.28
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 16,
+            "p50": 0.11,
+            "p95": 0.18,
+            "min": 0.02,
+            "max": 0.18
+          },
+          "budgetFallbacks": 0
+        }
+      }
+    },
+    "finalTrace": {
+      "helperSha256": "11d13d931397b641b1dbf45962f8bcbe6977354ecda62bfdab6d1355774a1ab9",
+      "operationReceipts": 113,
+      "accepted": 113,
+      "expectedNativeReceipts": 113,
+      "totalVisualBudgetFallbacks": 1,
+      "parallelNativeHoldOverlapMs": {
+        "n": 4,
+        "p50": 50.26,
+        "p95": 77.65,
+        "min": 48.84,
+        "max": 77.65
+      },
+      "fifo8": {
+        "ms": 282.32,
+        "down": 8,
+        "up": 8
+      },
+      "categories": {
+        "cold-click": {
+          "episodes": 1,
+          "accepted": 1,
+          "confirmedPairsOrWheel": 1,
+          "commandToWndProcMs": {
+            "n": 1,
+            "p50": 141.24,
+            "p95": 141.24,
+            "min": 141.24,
+            "max": 141.24
+          },
+          "commandToReplyMs": {
+            "n": 1,
+            "p50": 190.8,
+            "p95": 190.8,
+            "min": 190.8,
+            "max": 190.8
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 1,
+            "p50": 1.06,
+            "p95": 1.06,
+            "min": 1.06,
+            "max": 1.06
+          },
+          "budgetFallbacks": 1
+        },
+        "long": {
+          "episodes": 24,
+          "accepted": 24,
+          "confirmedPairsOrWheel": 24,
+          "commandToWndProcMs": {
+            "n": 24,
+            "p50": 26.13,
+            "p95": 42.1,
+            "min": 21.88,
+            "max": 42.59
+          },
+          "commandToReplyMs": {
+            "n": 24,
+            "p50": 76.18,
+            "p95": 92.96,
+            "min": 62.47,
+            "max": 93.54
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 24,
+            "p50": 0.18,
+            "p95": 0.32,
+            "min": 0.12,
+            "max": 0.68
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 24,
+            "p50": 0.18,
+            "p95": 0.32,
+            "min": 0.12,
+            "max": 0.68
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 24,
+            "p50": -0.13,
+            "p95": -0.05,
+            "min": -1.26,
+            "max": -0.05
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 24,
+            "p50": 0.13,
+            "p95": 0.48,
+            "min": 0.05,
+            "max": 1.26
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 24,
+            "p50": 0.08,
+            "p95": 0.12,
+            "min": 0.04,
+            "max": 0.65
+          },
+          "postToWndProcMs": {
+            "n": 24,
+            "p50": 0.09,
+            "p95": 0.2,
+            "min": 0.02,
+            "max": 0.21
+          },
+          "budgetFallbacks": 0
+        },
+        "stationary": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 8.96,
+            "p95": 24.93,
+            "min": 0.58,
+            "max": 24.93
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 58.44,
+            "p95": 65.59,
+            "min": 51.44,
+            "max": 65.59
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 12,
+            "p50": 0.16,
+            "p95": 0.42,
+            "min": 0.12,
+            "max": 0.42
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 12,
+            "p50": 0.16,
+            "p95": 0.42,
+            "min": 0.12,
+            "max": 0.42
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 12,
+            "p50": -0.18,
+            "p95": -0.04,
+            "min": -1.57,
+            "max": -0.04
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 12,
+            "p50": 0.14,
+            "p95": 1.57,
+            "min": 0.04,
+            "max": 1.57
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 12,
+            "p50": 0.08,
+            "p95": 0.16,
+            "min": 0.02,
+            "max": 0.16
+          },
+          "postToWndProcMs": {
+            "n": 12,
+            "p50": 0.09,
+            "p95": 0.28,
+            "min": 0.06,
+            "max": 0.28
+          },
+          "budgetFallbacks": 0
+        },
+        "short": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 27.31,
+            "p95": 42.52,
+            "min": 23.95,
+            "max": 42.52
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 77.47,
+            "p95": 89.66,
+            "min": 73.82,
+            "max": 89.66
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 12,
+            "p50": 0.2,
+            "p95": 0.47,
+            "min": 0.13,
+            "max": 0.47
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 12,
+            "p50": 0.2,
+            "p95": 0.47,
+            "min": 0.13,
+            "max": 0.47
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 12,
+            "p50": -0.2,
+            "p95": -0.04,
+            "min": -1.12,
+            "max": -0.04
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 12,
+            "p50": 0.19,
+            "p95": 1.12,
+            "min": 0.04,
+            "max": 1.12
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 12,
+            "p50": 0.07,
+            "p95": 0.32,
+            "min": 0.04,
+            "max": 0.32
+          },
+          "postToWndProcMs": {
+            "n": 12,
+            "p50": 0.11,
+            "p95": 0.29,
+            "min": 0.09,
+            "max": 0.29
+          },
+          "budgetFallbacks": 0
+        },
+        "medium": {
+          "episodes": 12,
+          "accepted": 12,
+          "confirmedPairsOrWheel": 12,
+          "commandToWndProcMs": {
+            "n": 12,
+            "p50": 25.11,
+            "p95": 43.12,
+            "min": 23.21,
+            "max": 43.12
+          },
+          "commandToReplyMs": {
+            "n": 12,
+            "p50": 74.96,
+            "p95": 92.57,
+            "min": 64.67,
+            "max": 92.57
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 12,
+            "p50": 0.18,
+            "p95": 0.76,
+            "min": 0.12,
+            "max": 0.76
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 12,
+            "p50": 0.18,
+            "p95": 0.76,
+            "min": 0.12,
+            "max": 0.76
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 12,
+            "p50": -0.16,
+            "p95": 0.01,
+            "min": -0.73,
+            "max": 0.01
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 12,
+            "p50": 0.15,
+            "p95": 0.73,
+            "min": 0.01,
+            "max": 0.73
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 12,
+            "p50": 0.07,
+            "p95": 0.67,
+            "min": 0.04,
+            "max": 0.67
+          },
+          "postToWndProcMs": {
+            "n": 12,
+            "p50": 0.09,
+            "p95": 0.14,
+            "min": 0.08,
+            "max": 0.14
+          },
+          "budgetFallbacks": 0
+        },
+        "off-long": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 0.46,
+            "p95": 0.7,
+            "min": 0.37,
+            "max": 0.7
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 0.49,
+            "p95": 0.77,
+            "min": 0.42,
+            "max": 0.77
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 8,
+            "p50": 0.16,
+            "p95": 0.4,
+            "min": 0.12,
+            "max": 0.4
+          },
+          "budgetFallbacks": 0
+        },
+        "burst": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 9.24,
+            "p95": 25.76,
+            "min": 0.87,
+            "max": 25.76
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 9.36,
+            "p95": 25.95,
+            "min": 0.98,
+            "max": 25.95
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 8,
+            "p50": 0.23,
+            "p95": 0.3,
+            "min": 0.14,
+            "max": 0.3
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 8,
+            "p50": 0.23,
+            "p95": 0.3,
+            "min": 0.14,
+            "max": 0.3
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 8,
+            "p50": 0.09,
+            "p95": 1.01,
+            "min": -0.61,
+            "max": 1.01
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 8,
+            "p50": 0.1,
+            "p95": 1.01,
+            "min": 0,
+            "max": 1.01
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 8,
+            "p50": 0.1,
+            "p95": 0.11,
+            "min": 0.04,
+            "max": 0.11
+          },
+          "postToWndProcMs": {
+            "n": 8,
+            "p50": 0.13,
+            "p95": 0.18,
+            "min": 0.1,
+            "max": 0.18
+          },
+          "budgetFallbacks": 0
+        },
+        "wheel": {
+          "episodes": 8,
+          "accepted": 8,
+          "confirmedPairsOrWheel": 8,
+          "commandToWndProcMs": {
+            "n": 8,
+            "p50": 7.72,
+            "p95": 10.53,
+            "min": 3.49,
+            "max": 10.53
+          },
+          "commandToReplyMs": {
+            "n": 8,
+            "p50": 7.87,
+            "p95": 10.72,
+            "min": 3.52,
+            "max": 10.72
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 8,
+            "p50": 7.41,
+            "p95": 10.2,
+            "min": 0.14,
+            "max": 10.2
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 8,
+            "p50": 7.41,
+            "p95": 10.2,
+            "min": 0.14,
+            "max": 10.2
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "drag": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 2.59,
+            "p95": 24.66,
+            "min": 0.6,
+            "max": 24.66
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 106.8,
+            "p95": 115.06,
+            "min": 91.19,
+            "max": 115.06
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 4,
+            "p50": 0.23,
+            "p95": 0.34,
+            "min": 0.15,
+            "max": 0.34
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 4,
+            "p50": 0.23,
+            "p95": 0.34,
+            "min": 0.15,
+            "max": 0.34
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": -2.98,
+            "p95": -0.13,
+            "min": -19.01,
+            "max": -0.13
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": 0.18,
+            "p95": 19.01,
+            "min": 0.13,
+            "max": 19.01
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "postToWndProcMs": {
+            "n": 0,
+            "p50": null,
+            "p95": null,
+            "min": null,
+            "max": null
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-B": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 10.98,
+            "p95": 24.26,
+            "min": 10.78,
+            "max": 24.26
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 88.18,
+            "p95": 102.08,
+            "min": 85.92,
+            "max": 102.08
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 4,
+            "p50": 0.22,
+            "p95": 1.42,
+            "min": 0.21,
+            "max": 1.42
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 4,
+            "p50": 0.22,
+            "p95": 1.42,
+            "min": 0.21,
+            "max": 1.42
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": -0.44,
+            "p95": -0.34,
+            "min": -0.87,
+            "max": -0.34
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": 0.36,
+            "p95": 0.87,
+            "min": 0.34,
+            "max": 0.87
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 4,
+            "p50": 0.05,
+            "p95": 0.1,
+            "min": 0.04,
+            "max": 0.1
+          },
+          "postToWndProcMs": {
+            "n": 4,
+            "p50": 0.17,
+            "p95": 1.38,
+            "min": 0.13,
+            "max": 1.38
+          },
+          "budgetFallbacks": 0
+        },
+        "parallel-A": {
+          "episodes": 4,
+          "accepted": 4,
+          "confirmedPairsOrWheel": 4,
+          "commandToWndProcMs": {
+            "n": 4,
+            "p50": 31.17,
+            "p95": 40.5,
+            "min": 24.26,
+            "max": 40.5
+          },
+          "commandToReplyMs": {
+            "n": 4,
+            "p50": 105.86,
+            "p95": 124.07,
+            "min": 102.27,
+            "max": 124.07
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 4,
+            "p50": 0.22,
+            "p95": 0.3,
+            "min": 0.17,
+            "max": 0.3
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 4,
+            "p50": 0.22,
+            "p95": 0.3,
+            "min": 0.17,
+            "max": 0.3
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": -0.64,
+            "p95": -0.1,
+            "min": -0.86,
+            "max": -0.1
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 4,
+            "p50": 0.17,
+            "p95": 0.86,
+            "min": 0.1,
+            "max": 0.86
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 4,
+            "p50": 0.05,
+            "p95": 0.14,
+            "min": 0.05,
+            "max": 0.14
+          },
+          "postToWndProcMs": {
+            "n": 4,
+            "p50": 0.12,
+            "p95": 0.23,
+            "min": 0.11,
+            "max": 0.23
+          },
+          "budgetFallbacks": 0
+        },
+        "spaced-long": {
+          "episodes": 16,
+          "accepted": 16,
+          "confirmedPairsOrWheel": 16,
+          "commandToWndProcMs": {
+            "n": 16,
+            "p50": 61.3,
+            "p95": 69,
+            "min": 54.07,
+            "max": 69
+          },
+          "commandToReplyMs": {
+            "n": 16,
+            "p50": 103.85,
+            "p95": 114.55,
+            "min": 94.72,
+            "max": 114.55
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcSignedMs": {
+            "n": 16,
+            "p50": 0.16,
+            "p95": 0.34,
+            "min": 0.1,
+            "max": 0.34
+          },
+          "visiblePressedOrWheelTargetRenderToWndProcAbsoluteMs": {
+            "n": 16,
+            "p50": 0.16,
+            "p95": 0.34,
+            "min": 0.1,
+            "max": 0.34
+          },
+          "signedReleaseRenderToUpMs": {
+            "n": 16,
+            "p50": -0.32,
+            "p95": -0.05,
+            "min": -2.07,
+            "max": -0.05
+          },
+          "absoluteReleaseRenderToUpMs": {
+            "n": 16,
+            "p50": 0.27,
+            "p95": 2.07,
+            "min": 0.05,
+            "max": 2.07
+          },
+          "frameReadyToNativeDownPostMs": {
+            "n": 16,
+            "p50": 0.05,
+            "p95": 0.11,
+            "min": 0.04,
+            "max": 0.11
+          },
+          "postToWndProcMs": {
+            "n": 16,
+            "p50": 0.1,
+            "p95": 0.29,
+            "min": 0.07,
+            "max": 0.29
+          },
+          "budgetFallbacks": 0
+        }
+      }
+    }
+  },
+  "rawSha256": "6a30c59ef2d11e1eabf93b91c1eb1581304f5300d2979971f4331c4891d81358"
+}

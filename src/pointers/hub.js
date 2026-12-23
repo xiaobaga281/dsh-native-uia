@@ -65,17 +65,6 @@ function emitLog(logger, level, message) {
   } catch { /* logging must never break desktop control */ }
 }
 
-/** Hash a session id to a stable palette base slot (FNV-1a, 32-bit). */
-function hashSession(sessionId) {
-  const text = String(sessionId ?? '');
-  let h = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 0x01000193) >>> 0;
-  }
-  return h >>> 0;
-}
-
 function windowKey(value) {
   if (value === undefined || value === null) return '';
   return String(value).trim();
@@ -285,9 +274,7 @@ export class PointerHub {
   /** Only disposal ends the official event subscription. Virtual resets leave counts intact. */
   #officialEpoch = 0;
   #overlayEpoch = 0;
-  /** Stable per-session colour for official cua pointer overlays (sessionId -> slot). */
-  #sessionColors = new Map();
-  /** sessionId -> Set<slot> of official-cua overlay slots we have cued */
+  /** sessionId -> Map<windowId, colour slot> of current official overlay bindings. */
   #overlaySlots = new Map();
   #officialWaiters = new Set();
   /** pointerId -> queued/in-flight writes (advisory, surfaced by `list`) */
@@ -308,6 +295,14 @@ export class PointerHub {
   #visual = { warmups: 0, restarts: 0, requested: 0, accepted: 0, failed: 0, skipped: 0 };
 
   visualStatus() { return { ...this.#visual, running: this.host?.running === true }; }
+
+  // Explicit pointer discovery can precede the first window query. Reuse the
+  // turn reservation, never create a binding or await renderer startup here.
+  preparePointerTurn(sessionId) {
+    if (!this.#attached || !sessionId || this.store?.multiPointer !== true ||
+        this.store?.winAnimOn === false || this.store?.readOnly) return;
+    this.#prewarm(sessionId);
+  }
 
   #canShow() {
     return !this.#disposed && !this.#disposing && !this.#reset && this.canRenderOfficialCue() && !this.#halted();
@@ -387,8 +382,12 @@ export class PointerHub {
     }
     const slot = 'cua:' + sid + ':' + wid;
     let slots = this.#overlaySlots.get(sid);
-    if (!slots) { slots = new Set(); this.#overlaySlots.set(sid, slots); }
-    slots.add(slot);
+    if (!slots) { slots = new Map(); this.#overlaySlots.set(sid, slots); }
+    if (!slots.has(wid)) {
+      const color = this.registry.availableColor(this.#overlayColors());
+      // Official paint is best-effort when the eight slots are all bound.
+      slots.set(wid, color < 0 ? 0 : color);
+    }
     const g = input.gesture;
     const gesture = g?.kind === 'drag'
       ? { kind: 'drag', toX: coordOf(g.toX), toY: coordOf(g.toY), durationMs: coordOf(g.durationMs) ?? 300 }
@@ -398,7 +397,7 @@ export class PointerHub {
     if (!this.#warmSessions.has(sid) && this.host instanceof PointerHostClient) this.#prewarm(sid);
     this.#visual.requested++;
     this.#fireHost('overlay.cue', {
-      slot, hwnd: wid, colorIndex: this.#sessionColor(sid), x, y, gesture,
+      slot, hwnd: wid, colorIndex: slots.get(wid), x, y, gesture,
       ...(input.space ? { space: input.space } : {}), ...(input.child ? { child: input.child } : {}),
     });
   }
@@ -471,38 +470,15 @@ export class PointerHub {
     return (this.#official.get(key) ?? 0) + this.#officialGlobal;
   }
 
-  /**
-   * Assign (once) and return the stable colour of an official-cua session overlay. The assignment
-   * is remembered until that session is cleared/aborted, so later cues of the same session never
-   * change colour when a computer_mouse pointer closes or is created.
-   */
-  #sessionColor(sessionId) {
-    const sid = String(sessionId ?? '');
-    if (this.#sessionColors.has(sid)) return this.#sessionColors.get(sid);
-    const slot = this.colorOfSession(sid);
-    this.#sessionColors.set(sid, slot);
-    return slot;
-  }
-
-  /** Slots already owned by active official-cua sessions (used when allocating pointer colours). */
-  #sessionColorSet() {
-    return new Set(this.#sessionColors.values());
-  }
-
-  /**
-   * Stable per-session colour slot; when the hash slot is currently held by a live
-   * `computer_mouse` pointer, probe the following slots so the two do not look identical.
-   */
-  colorOfSession(sessionId) {
-    const base = hashSession(sessionId) % POINTER_COLOR_COUNT;
+  #overlayColors() {
     const used = new Set();
-    for (const pointer of this.registry.listAll()) used.add(pointer.colorIndex);
-    if (!used.has(base)) return base;
-    for (let offset = 1; offset < POINTER_COLOR_COUNT; offset += 1) {
-      const candidate = (base + offset) % POINTER_COLOR_COUNT;
-      if (!used.has(candidate)) return candidate;
+    for (const windows of this.#overlaySlots.values()) {
+      for (const color of windows.values()) {
+        used.add(color);
+        if (used.size === POINTER_COLOR_COUNT) return used;
+      }
     }
-    return base;
+    return used;
   }
 
   // ------------------------------------------------------------------ logging / audit
@@ -669,7 +645,6 @@ export class PointerHub {
     this.#cancelOperations((op) => removed.has(op.pointer), 'WORKER_DEAD', '原指针助手已退出');
     this.#overlaySlots.clear();
     this.#overlayEpoch++;
-    this.#sessionColors.clear();
     this.#quarantinedWindows.clear();
     // Recover only the renderer. Native bindings and queued input died with the
     // old process. Never replay a gesture, and never loop on handshake failures.
@@ -776,7 +751,7 @@ export class PointerHub {
     const sid = String(sessionId ?? '');
     const slot = `cua:${sid}:${key}`;
     // A completion alone must never create a new slot or start a helper.
-    if (!this.#overlaySlots.get(sid)?.has(slot)) return;
+    if (!this.#overlaySlots.get(sid)?.has(key)) return;
     this.#fireHost('overlay.settle', { slot });
   }
 
@@ -793,8 +768,7 @@ export class PointerHub {
     const slots = this.#overlaySlots.get(sid);
     if (!slots || slots.size === 0) return;
     this.#overlaySlots.delete(sid);
-    this.#sessionColors.delete(sid);
-    for (const slot of slots) this.#fireHost('overlay.clear', { slot, graceful: reason === 'turn/end' });
+    for (const wid of slots.keys()) this.#fireHost('overlay.clear', { slot: 'cua:' + sid + ':' + wid, graceful: reason === 'turn/end' });
     this.#log(`overlay.clear ${slots.size} 个官方指针槽（session=${sid}${reason ? `，${reason}` : ''}）`, 'debug');
   }
 
@@ -1045,9 +1019,7 @@ export class PointerHub {
       hwnd: windowId,
       application: authorization.application ?? null,
     };
-    // Reserve the palette slots held by active official-cua session overlays so a new pointer
-    // never starts out in the same colour as a visible cua pointer.
-    const created = this.registry.create(agentId, target, { reservedColors: this.#sessionColorSet() });
+    const created = this.registry.create(agentId, target, { reservedColors: this.#overlayColors() });
     if (!created.ok) {
       const error = created.code === 'POINTER_LIMIT'
         ? `虚拟鼠标数量已达上限（每会话最多 ${this.registry.maxPerAgent} 个、总共最多 ${this.registry.maxTotal} 个）；请先 action:"close" 不用的 pointerId。`
@@ -1477,7 +1449,6 @@ export class PointerHub {
     this.#pointerPending.clear();
     this.#overlaySlots.clear();
     this.#warmSessions.clear();
-    this.#sessionColors.clear();
     this.#overlayEpoch++;
     // The official kernel owns its writes. Virtual reset/clearAll cannot finish them.
     const clear = Promise.resolve().then(async () => {
@@ -1515,7 +1486,6 @@ export class PointerHub {
     this.#hostStarted = false;
     this.#overlaySlots.clear();
     this.#warmSessions.clear();
-    this.#sessionColors.clear();
     this.#disposing = false;
   }
 }

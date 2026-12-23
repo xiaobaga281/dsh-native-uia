@@ -25,16 +25,18 @@ function render(names, store) {
   return section.text({ scope });
 }
 
-// Fixed prompt ceilings from the 2026-12-19 pre-reduction baseline. To prevent a
-// regression while leaving room for future assertion-safe reductions, the ceiling
-// is the next hundred UTF-16 units and next 256 UTF-8 bytes above that baseline.
-// Byte/character counts are reproducible context proxies, not a provider tokenizer.
+// Fixed prompt ceilings. UTF-8 byte ceilings remain the 2026-12-19 pre-reduction
+// baseline values. On 2026-12-22 all model-facing prompt text was translated from
+// Chinese to English: English needs more UTF-16 code units (rebaselined to the next
+// hundred above the measured English prompt) while UTF-8 bytes stay within the
+// original ceilings. Byte/character counts are reproducible context proxies, not a
+// provider tokenizer.
 const BASELINE = {
-  full: { utf16: 1100, utf8: 2400 },
-  parallel: { utf16: 1200, utf8: 2700 },
-  noBatches: { utf16: 900, utf8: 2000 },
-  noPointer: { utf16: 900, utf8: 2100 },
-  findOnly: { utf16: 500, utf8: 1300 },
+  full: { utf16: 2100, utf8: 2400 },
+  parallel: { utf16: 2500, utf8: 2700 },
+  noBatches: { utf16: 2000, utf8: 2000 },
+  noPointer: { utf16: 1800, utf8: 2100 },
+  findOnly: { utf16: 900, utf8: 1300 },
 };
 
 const cases = {
@@ -54,11 +56,17 @@ for (const [name, text] of Object.entries(cases)) {
   }
 }
 
+for (const [name, text] of Object.entries(cases)) {
+  assert.doesNotMatch(text, /[\u3000-\u9fff\uff00-\uffef]/, `${name} injected prompt must be English-only`);
+}
+assert.doesNotMatch(readFileSync(new URL('kernel/cua/assets/computer-use.md', ROOT), 'utf8'),
+  /[\u3000-\u9fff\uff00-\uffef]/, 'model-facing computer-use skill must be English-only');
+
 assert.equal(cases.full.split('\n').length, 8, 'full prompt section count changed');
-assert.match(cases.full, /执行偏好（连续多步）/);
+assert.match(cases.full, /Execution preference \(multi-step\)/);
 assert.doesNotMatch(cases.full, /withScene|scene\.next|verifiedAction/);
-assert.match(cases.noBatches, /执行偏好（保守单步）/);
-assert.doesNotMatch(cases.noBatches, /执行偏好（连续多步）/);
+assert.match(cases.noBatches, /Execution preference \(conservative single-step\)/);
+assert.doesNotMatch(cases.noBatches, /Execution preference \(multi-step\)/);
 assert.ok(readFileSync(new URL('src/toolkit/prompt.js', ROOT), 'utf8').includes('computer_popup('));
 
 // Informational only: skill/tool sizes are reported, not budgeted, because other

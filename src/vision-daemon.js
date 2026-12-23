@@ -642,7 +642,9 @@ export class VisionDaemon {
       const code = error?.code === 'LINE_TIMEOUT' ? (error.notSent ? 'transport_timeout' : 'worker_unresponsive')
         : ['FRAME_INVALIDATED','transport_timeout','window_changed','worker_unresponsive'].includes(error?.code)
           ? error.code : 'no_fresh_frame';
-      return fail(code, '采帧未完成或有效性已经改变。');
+      const failed = fail(code, '采帧未完成或有效性已经改变。');
+      if (error?.notSent === true) failed.notSent = true;
+      return failed;
     } finally {
       ended = true;
       clearTimeout(cutoffTimer);

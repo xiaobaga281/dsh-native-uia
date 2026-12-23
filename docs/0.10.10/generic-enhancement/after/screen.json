@@ -1,0 +1,91 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "screen",
+  "scene": "整屏截图（computer_screen）",
+  "phase": "after",
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.10",
+  "command": "node docs/0.10.10/generic-enhancement/benchmark-runner.mjs --root <tree> --phase after --scenes screen --out <dir> --n 10 --windowId 2426618",
+  "startedAt": "2026-12-22T13:17:50.171Z",
+  "finishedAt": "2026-12-22T13:17:50.172Z",
+  "protocol": {
+    "n": 10,
+    "warmup": "vision.captureWindow(hwnd, maxDim=800, timeoutMs=5000) once before counting; all samples in one warmed VisionDaemon",
+    "timeoutMs": 5000
+  },
+  "window": {
+    "hwnd": "2426618",
+    "appName": "Microsoft Edge",
+    "authorizedVia": "cua.getApp(MSEdge) in the same session; appHandle passed only in-process not recorded"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 775.4,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945468170.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 774ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 2,
+      "durationMs": 137.5,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945468945.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 137ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 3,
+      "durationMs": 138,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469082.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 137ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 4,
+      "durationMs": 139.2,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469220.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 138ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 5,
+      "durationMs": 135.5,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469360.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 134ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 6,
+      "durationMs": 142.7,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469495.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 142ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 7,
+      "durationMs": 131.8,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469638.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 131ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 8,
+      "durationMs": 134.3,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469770.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 133ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 9,
+      "durationMs": 131.8,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945469904.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 131ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    },
+    {
+      "i": 10,
+      "durationMs": 134.3,
+      "ok": true,
+      "detail": "整屏截图（monitor=all）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\screen-1797945470036.png\n抓取尺寸 2560x1600，输出图像 1280x800，虚拟屏幕原点 (0,0)，耗时 133ms。\n显示器（1 个，序号从 1 开始）：\n  - #1 p"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 136.5,
+    "p95Ms": 775.4
+  }
+}

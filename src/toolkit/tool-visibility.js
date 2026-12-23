@@ -23,7 +23,7 @@ const staleGain = '[CAPABILITY_BUSY] An earlier desktop call of this kind is sti
 
 // rc.4 reads the inclusion before Native/SDK projection. Never install agent-owned
 // tools here: those could bypass restrictions applying to inherited preset bindings.
-export function publishScopedTools(ctx, defs, { store, minimalModePolicy = 'off', windowGainProvider,
+export function publishScopedTools(ctx, defs, { store, pointers, minimalModePolicy = 'off', windowGainProvider,
   now = () => performance.now() }) {
   let alive = true, pointerEpoch = 0, windowEpoch = 0;
   const scopes = new WeakMap(), turns = new WeakMap(), sessionPolicies = new WeakMap();
@@ -175,6 +175,9 @@ export function publishScopedTools(ctx, defs, { store, minimalModePolicy = 'off'
       if (mode !== 'release') renew(scopeState); // Includes an explicit same-group selection.
       scopes.set(agent, scopeState);
       if (added || removed.length) changed();
+      if (group === 'pointer' && mode !== 'release' && !old.has('pointer')) {
+        pointers?.preparePointerTurn?.(agent.session?.header?.id ?? agent.session?.id ?? agent.id);
+      }
       return mode === 'release' ? 'Released '+group+' for the next step.'
         : 'Requested '+group+' for the next step. Host restrictions and consent still apply.' +
           (group === 'pointer' && store?.parallelWindows ? ' computer_mouse parallelInput fills writable value controls, including multiline text, without sending (replace:true overwrites); parallel is for gestures.' : '') +

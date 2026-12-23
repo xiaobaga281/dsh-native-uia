@@ -1,0 +1,25 @@
+御屏 computer_mouse 工具层端到端（真实 pointerhost.exe → 真实 WinForms 窗口）
+参数编译：此前兼容的替身，仅验证原生投递
+临时目录: C:\Users\25616\AppData\Local\Temp\dsh-pointer-e2e-WCDTC8
+pointerhost 原样副本: phe2e_4e2d.exe sha256=34fbb7a8acf7fe79995b4229af3e76c964a3fe9bf9194c6cee7a634377205768 (83968 bytes)
+WinForms 窗口就绪: hwnd=1311672 pid=12580 title="E2E 指针测试" rect={"x":140,"y":140,"w":640,"h":440}
+  ✅ [a] multiPointer=false：computer_mouse 返回 [MULTI_POINTER_DISABLED]，pointerhost 未启动、未授权/未审计/无指针（381 ms）
+  ✅ [b] 两窗冷启动同时 create → 点击生效，记录消息已投递（2101 ms）
+  ✅ [c] readOnly=true：click 返回 [READ_ONLY_MODE]，无新窗口按钮事件/消息，审计 blocked 且带 pointerId/color/outcome（196 ms）
+  ✅ [d1] customApps 命中 powershell → userQuestions.ask 收到确认卡；拒绝 [USER_DENIED_HIGH_RISK] 无事件；允许本次后真实点击生效（250 ms）
+  ✅ [d2] customKeywords 命中应用名「指针测试窗口」→ 确认卡文案为自定义关键词；允许本次后真实点击生效（66 ms）
+  ✅ [d3] 仅窗口标题命中的 customKeywords：真实窗口标题进入守卫并触发确认卡（58 ms）
+  ✅ [d3b] 已绑定窗口改名后，按新标题拦截，无需重建指针（94 ms）
+    直接工具调用，实际按住重叠 298.8 ms
+  ✅ [d4a] 一次并行调用：不同窗口期间实际重叠，预检失败不派发（471 ms）
+  ✅ [d4] 隔离组合：单窗排队超时、单项取消、匹配抬起及独立窗口继续（4894 ms）
+  ✅ [d5] 撤权并恢复授权不能复活旧等待项（62 ms）
+  ✅ [d5b] 关闭再开启虚拟鼠标，不清空官方同窗在途写入（266 ms）
+  ✅ [d6] 原生弹窗：身份变化零投递；有效绑定仍可后台点击（728 ms）
+  ✅ [e] 关闭多路并 abortAll：在途 3s click 立即 [CANCELLED] 且补 WM_LBUTTONUP；禁用后拒绝；dispose 停 host 无进程残留（365 ms）
+
+主流程完成：通过 13 步，失败 0 步，用时 11 秒
+清理确认：pointerhost 无残留进程，窗口已关闭。
+清理确认：临时目录已删除。
+
+总计：通过 13 步，失败 0 步，耗时 11.7 秒。

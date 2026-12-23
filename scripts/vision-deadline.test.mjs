@@ -286,4 +286,114 @@ for (const bad of ['generation','sequence']) {
     assert.equal(f.deltas.seed,0);assert(attempts>=2);assert.equal(f.deltas.ocr,0);
   } finally { f.vision.dispose(); }
 }
-console.log('PASS monotonic visual wait: strict shared deadline, late commit and revoked attachment refused, real CAPV2 decoder exercises hash-only change and OCR reuse; old/no fresh frame never proves a hit.');
+// A WGC lease can be idle-recycled between a long interval (up to 5000ms). The frame from the
+// next lease is still a fresh observation of the same window: compare it with the original
+// first-frame anchor instead of silently making it the new baseline.
+{
+  const f=fixture({replies:[{hash:hA},{ok:false,code:'window_changed'},{hash:hB}]});
+  try {
+    const msg=await f.execute('computer_wait',{until:'changed',timeoutMs:500,intervalMs:100});
+    assert.match(msg,/新帧与基准帧不同/,'a post-recycle frame still reports the real change');
+    assert.equal(f.deltas.cap.length,3);
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({replies:[{hash:hA},{ok:false,code:'window_changed'},{hash:hB}]});
+  let calls=0;
+  f.vision.hashWindowRegion=async()=>({ok:true,roiHash:calls++===0?hA:hB});
+  try {
+    const msg=await f.execute('computer_wait',{until:'changed',region:'10,20,30,40',timeoutMs:500,intervalMs:100});
+    assert.match(msg,/指定区域画面已发生变化/,'region baseline also survives a lease recycle');
+    assert.equal(f.deltas.cap.length,3);
+  } finally { f.vision.dispose(); }
+}
+// A queued request that timed out before being sent is not evidence about the window. Keep the
+// wait's outer deadline alive and try again instead of returning an early capture failure.
+{
+  const f=fixture({replies:[{hash:hA},{hash:hB}]});
+  const realWgcCall=f.vision.wgc.call;
+  let first=true;
+  f.vision.wgc.call=async (...args)=>{
+    if(first){first=false;throw Object.assign(new Error('wgc timeout after 1000ms'),{code:'LINE_TIMEOUT',notSent:true});}
+    return realWgcCall(...args);
+  };
+  try {
+    const msg=await f.execute('computer_wait',{until:'changed',timeoutMs:800,intervalMs:100});
+    assert.match(msg,/新帧与基准帧不同/,'a not-dispatched queue timeout is retried within the same wait');
+    assert.equal(f.deltas.cap.length,2);
+  } finally { f.vision.dispose(); }
+}
+// A poll's short read slice can expire while a passive WGC request is still in flight
+// (transport_timeout without notSent), leaving that lease draining (capture_in_progress).
+// Neither is evidence about the window: the wait must keep polling inside its outer deadline.
+{
+  const f=fixture({replies:[{hash:hA},{hash:hB}]});
+  const realFresh=f.vision.captureWindowFresh.bind(f.vision);
+  let n=0;
+  f.vision.captureWindowFresh=async (...args)=>{
+    n++;
+    if(n===2) return {ok:false,code:'transport_timeout',fresh:false,error:'采帧未完成或有效性已经改变。'};
+    if(n===3) return {ok:false,code:'capture_in_progress',fresh:false,error:'该采帧租约已有请求在途。'};
+    return realFresh(...args);
+  };
+  try {
+    const msg=await f.execute('computer_wait',{until:'changed',timeoutMs:800,intervalMs:100});
+    assert.match(msg,/新帧与基准帧不同/,'a slice timeout with the lease draining is retried, not terminal');
+    assert.equal(f.deltas.cap.length,2);
+  } finally { f.vision.dispose(); }
+}
+// until:"stable": same fresh pixel hash for a continuous span, at least two frames.
+{
+  const f=fixture({});
+  let calls=0;
+  f.vision.captureWindow=async()=>({ok:true,hash:hA,width:800,height:400,imageWidth:800,imageHeight:400,pngBase64:'x',ms:1});
+  const origCapture=f.vision.captureWindow;
+  f.vision.captureWindow=async(...a)=>{calls++;return origCapture(...a);};
+  try {
+    const msg=await f.execute('computer_wait',{until:'stable',timeoutMs:900,intervalMs:100,stableMs:300});
+    assert.match(msg,/画面已连续稳定/);
+    assert.ok(Number(msg.match(/连续稳定 (\d+)ms/)?.[1])>=300);
+    assert.ok(calls>=4,'stable needs a continuous span, not one frame');
+    assert.equal(f.deltas.ocr,0);
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({});
+  const seq=[hA,hA,hB,hB,hB,hB,hB,hB];
+  let calls=0;
+  f.vision.captureWindow=async()=>({ok:true,hash:seq[Math.min(calls++,seq.length-1)],width:800,height:400,imageWidth:800,imageHeight:400,pngBase64:'x',ms:1});
+  try {
+    const msg=await f.execute('computer_wait',{until:'stable',timeoutMs:1500,intervalMs:100,stableMs:300});
+    assert.match(msg,/画面已连续稳定/);
+    assert.ok(calls>=5,'a transient change resets the stable span');
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({});
+  let calls=0;
+  f.vision.captureWindow=async()=>({ok:true,hash:calls++%2?hB:hA,width:800,height:400,imageWidth:800,imageHeight:400,pngBase64:'x',ms:1});
+  try {
+    const msg=await f.execute('computer_wait',{until:'stable',timeoutMs:500,intervalMs:100,stableMs:200});
+    assert.match(msg,/等待超时.*条件 stable/,'continuous changes cannot prove stable');
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({});
+  f.vision.captureWindow=async()=>({ok:true,hash:hA,width:800,height:400,imageWidth:800,imageHeight:400,pngBase64:'x',ms:1});
+  f.vision.hashWindowRegion=async()=>({ok:true,roiHash:hA});
+  try {
+    const msg=await f.execute('computer_wait',{until:'stable',region:'10,20,30,40',timeoutMs:900,intervalMs:100,stableMs:200});
+    assert.match(msg,/指定区域画面已连续稳定/);
+    assert.match(msg,/仅比较该区域/);
+    assert.equal(f.deltas.ocr,0);
+  } finally { f.vision.dispose(); }
+}
+{
+  const f=fixture({replies:[]});
+  try {
+    const msg=await f.execute('computer_wait',{until:'stable',timeoutMs:500,stableMs:500});
+    assert.match(msg,/stableMs=500 必须小于 timeoutMs=500/);
+    assert.equal(f.deltas.cap.length,0);
+  } finally { f.vision.dispose(); }
+}
+console.log('PASS monotonic visual wait: strict shared deadline, late commit and revoked attachment refused, real CAPV2 decoder exercises hash-only change and OCR reuse; old/no fresh frame never proves a hit; stable wait, lease-recycled baseline and queued-timeout retry covered.');

@@ -1,0 +1,88 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "window_screenshot",
+  "scene": "官方窗口截图（cua window.getScreenshot）",
+  "phase": "after",
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "commit": "current worktree",
+  "version": "0.10.10",
+  "command": "cua_run_code: reWin.getScreenshot() ×10",
+  "startedAt": "2026-12-22T13:17:16.573Z",
+  "finishedAt": "2026-12-22T13:17:16.573Z",
+  "protocol": {
+    "n": 10
+  },
+  "window": {
+    "hwnd": "2426618",
+    "appName": "Microsoft Edge"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 939.9,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 2,
+      "durationMs": 609.7,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 3,
+      "durationMs": 631.5,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 4,
+      "durationMs": 446,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 5,
+      "durationMs": 581.4,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 6,
+      "durationMs": 589.1,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 7,
+      "durationMs": 450.1,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 8,
+      "durationMs": 578.4,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 9,
+      "durationMs": 587.1,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    },
+    {
+      "i": 10,
+      "durationMs": 456,
+      "ok": true,
+      "detail": "screenshot width=2560"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 584.3,
+    "p95Ms": 939.9
+  }
+}

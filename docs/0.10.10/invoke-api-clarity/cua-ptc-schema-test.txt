@@ -1,0 +1,3 @@
+  input: 7095 chars
+  systemInput: 8998 chars
+PASS cua PTC schema: actual rc.4 projectToolSchema/renderToolsSdk keeps the discriminated method union

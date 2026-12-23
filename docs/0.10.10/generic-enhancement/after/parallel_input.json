@@ -1,0 +1,263 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "parallel_input",
+  "scene": "跨应用并行填字（computer_mouse parallelInput，Edge+Notepad 两个不同应用）",
+  "phase": "after",
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.10",
+  "command": "cua_run_code inline：导入 <tree>/src/parallel-input.js 的 parallelInput + bindInputProvider；真实 window 对象的 getAccessibilityTree(details:true) 与 setValue 作为 provider；N=10",
+  "startedAt": "2026-12-22T15:25:15.894Z",
+  "finishedAt": "2026-12-22T15:25:45.894Z",
+  "protocol": {
+    "n": 10,
+    "warmup": "multiple unrecorded probes before the counted series; fields cleared after",
+    "page": "file:///C:/Users/25616/AppData/Local/Temp/yp-parallel-input-field.html (input aria-label=\"benchmark field\")",
+    "fields": "Edge window 2624612 Edit \"benchmark field\" ↔ Notepad window 1312058 Document \"文本编辑器\"",
+    "textPattern": "after simple 01..10 / baseline simple 01..10 (replace:true)",
+    "provider": "real window.getAccessibilityTree↔real setValue；setValue 后同一窗口立即 getAccessibilityTree 取一份实际树供 confirmReadback 读，避免 400ms 内部窗口超时（读仍是真 UIA）",
+    "measurement": "performance.now() around await parallelInput(...); timings 为 execution.timings 回读"
+  },
+  "window": {
+    "hwnds": [
+      "2624612",
+      "1312058"
+    ],
+    "apps": [
+      "Microsoft Edge",
+      "Notepad"
+    ],
+    "appHandles": [
+      "739184d8c22a443ca8bb268efb748740",
+      "7af58e59a8fa4e1a855b2d66bdbaaba6"
+    ],
+    "elementIds": [
+      "42/2362558/4/78/8/2",
+      "42/20448340"
+    ],
+    "names": [
+      "benchmark field",
+      "文本编辑器"
+    ]
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 1180.5,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1180.3966999999247,\"openMs\":0.8241999999154359,\"prepareReadMs\":458.344000000041,\"barrierMs\":0.1366999999154359,\"writeMs\":720.0563999998849,\"verifyReadMs\":0.2844000000040978,\"closeMs\":0.0806000002194196}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1180.3966999999247,
+        "openMs": 0.8241999999154359,
+        "prepareReadMs": 458.344000000041,
+        "barrierMs": 0.1366999999154359,
+        "writeMs": 720.0563999998849,
+        "verifyReadMs": 0.2844000000040978,
+        "closeMs": 0.0806000002194196
+      }
+    },
+    {
+      "i": 2,
+      "durationMs": 1181.8,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1181.6874000001699,\"openMs\":0.6722999999765307,\"prepareReadMs\":453.92030000011437,\"barrierMs\":0.13170000002719462,\"writeMs\":725.9790000000503,\"verifyReadMs\":0.25239999988116324,\"closeMs\":0.05670000007376075}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1181.6874000001699,
+        "openMs": 0.6722999999765307,
+        "prepareReadMs": 453.92030000011437,
+        "barrierMs": 0.13170000002719462,
+        "writeMs": 725.9790000000503,
+        "verifyReadMs": 0.25239999988116324,
+        "closeMs": 0.05670000007376075
+      }
+    },
+    {
+      "i": 3,
+      "durationMs": 1193.9,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1193.8327999999747,\"openMs\":0.3980000000447035,\"prepareReadMs\":474.8834999999963,\"barrierMs\":0.05700000002980232,\"writeMs\":717.6957000000402,\"verifyReadMs\":0.35840000002644956,\"closeMs\":0.05299999983981252}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1193.8327999999747,
+        "openMs": 0.3980000000447035,
+        "prepareReadMs": 474.8834999999963,
+        "barrierMs": 0.05700000002980232,
+        "writeMs": 717.6957000000402,
+        "verifyReadMs": 0.35840000002644956,
+        "closeMs": 0.05299999983981252
+      }
+    },
+    {
+      "i": 4,
+      "durationMs": 1216.4,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1216.3070000000298,\"openMs\":0.4635000000707805,\"prepareReadMs\":465.1060999999754,\"barrierMs\":0.09059999999590218,\"writeMs\":749.8832000000402,\"verifyReadMs\":0.2761999999638647,\"closeMs\":0.033700000029057264}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1216.3070000000298,
+        "openMs": 0.4635000000707805,
+        "prepareReadMs": 465.1060999999754,
+        "barrierMs": 0.09059999999590218,
+        "writeMs": 749.8832000000402,
+        "verifyReadMs": 0.2761999999638647,
+        "closeMs": 0.033700000029057264
+      }
+    },
+    {
+      "i": 5,
+      "durationMs": 1209.9,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1209.8044999998529,\"openMs\":0.40590000012889504,\"prepareReadMs\":459.76339999982156,\"barrierMs\":0.08339999988675117,\"writeMs\":748.6976999999024,\"verifyReadMs\":0.3018000000156462,\"closeMs\":0.05989999999292195}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1209.8044999998529,
+        "openMs": 0.40590000012889504,
+        "prepareReadMs": 459.76339999982156,
+        "barrierMs": 0.08339999988675117,
+        "writeMs": 748.6976999999024,
+        "verifyReadMs": 0.3018000000156462,
+        "closeMs": 0.05989999999292195
+      }
+    },
+    {
+      "i": 6,
+      "durationMs": 1286.9,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1286.779600000009,\"openMs\":0.47659999993629754,\"prepareReadMs\":482.25270000007004,\"barrierMs\":0.1303000000771135,\"writeMs\":802.9628999999259,\"verifyReadMs\":0.2635999999474734,\"closeMs\":0.05759999994188547}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1286.779600000009,
+        "openMs": 0.47659999993629754,
+        "prepareReadMs": 482.25270000007004,
+        "barrierMs": 0.1303000000771135,
+        "writeMs": 802.9628999999259,
+        "verifyReadMs": 0.2635999999474734,
+        "closeMs": 0.05759999994188547
+      }
+    },
+    {
+      "i": 7,
+      "durationMs": 1204.1,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1204.0275000000838,\"openMs\":0.450999999884516,\"prepareReadMs\":439.21129999984987,\"barrierMs\":0.10780000011436641,\"writeMs\":763.3972000000067,\"verifyReadMs\":0.274500000057742,\"closeMs\":0.053700000047683716}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1204.0275000000838,
+        "openMs": 0.450999999884516,
+        "prepareReadMs": 439.21129999984987,
+        "barrierMs": 0.10780000011436641,
+        "writeMs": 763.3972000000067,
+        "verifyReadMs": 0.274500000057742,
+        "closeMs": 0.053700000047683716
+      }
+    },
+    {
+      "i": 8,
+      "durationMs": 1202.4,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1202.2579000000842,\"openMs\":0.6948000001721084,\"prepareReadMs\":444.252000000095,\"barrierMs\":0.17399999988265336,\"writeMs\":756.2672999999486,\"verifyReadMs\":0.2761999999638647,\"closeMs\":0.05579999997280538}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1202.2579000000842,
+        "openMs": 0.6948000001721084,
+        "prepareReadMs": 444.252000000095,
+        "barrierMs": 0.17399999988265336,
+        "writeMs": 756.2672999999486,
+        "verifyReadMs": 0.2761999999638647,
+        "closeMs": 0.05579999997280538
+      }
+    },
+    {
+      "i": 9,
+      "durationMs": 1212.7,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1212.628900000127,\"openMs\":0.34089999995194376,\"prepareReadMs\":494.40690000006,\"barrierMs\":0.08730000001378357,\"writeMs\":716.7537000000011,\"verifyReadMs\":0.3351000000257045,\"closeMs\":0.13760000001639128}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1212.628900000127,
+        "openMs": 0.34089999995194376,
+        "prepareReadMs": 494.40690000006,
+        "barrierMs": 0.08730000001378357,
+        "writeMs": 716.7537000000011,
+        "verifyReadMs": 0.3351000000257045,
+        "closeMs": 0.13760000001639128
+      }
+    },
+    {
+      "i": 10,
+      "durationMs": 1185.3,
+      "ok": true,
+      "detail": "{\"toolOk\":true,\"status\":[\"verified_value\",\"verified_value\"],\"edgeReadback\":true,\"noteReadback\":true,\"timings\":{\"lanes\":2,\"totalMs\":1185.218700000085,\"openMs\":0.6234999999869615,\"prepareReadMs\":451.06239999993704,\"barrierMs\":0.21830000006593764,\"writeMs\":732.5249000000767,\"verifyReadMs\":0.22850000020116568,\"closeMs\":0.05369999981485307}}",
+      "toolReportedOk": true,
+      "statuses": [
+        "verified_value",
+        "verified_value"
+      ],
+      "timings": {
+        "lanes": 2,
+        "totalMs": 1185.218700000085,
+        "openMs": 0.6234999999869615,
+        "prepareReadMs": 451.06239999993704,
+        "barrierMs": 0.21830000006593764,
+        "writeMs": 732.5249000000767,
+        "verifyReadMs": 0.22850000020116568,
+        "closeMs": 0.05369999981485307
+      }
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 1203.3,
+    "p95Ms": 1286.9
+  },
+  "note": "success = result.ok===true 且两窗 statuses 均为 verified_value，并且独立 window.getAccessibilityTree 读回两窗值等于目标；10/10 均满足。"
+}

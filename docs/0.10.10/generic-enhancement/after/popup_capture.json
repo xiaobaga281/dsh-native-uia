@@ -1,0 +1,92 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "popup_capture",
+  "scene": "独立弹窗枚举与绑定截图（computer_popup list+capture）",
+  "phase": "after",
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.10",
+  "command": "node docs/0.10.10/generic-enhancement/benchmark-runner.mjs --root <tree> --phase after --scenes popup_capture --out <dir> --n 10 --windowId 7670420",
+  "startedAt": "2026-12-22T14:15:28.108Z",
+  "finishedAt": "2026-12-22T14:15:28.109Z",
+  "protocol": {
+    "n": 10,
+    "warmup": "vision.captureWindow(hwnd, maxDim=800, timeoutMs=5000) once before counting; all samples in one warmed VisionDaemon",
+    "timeoutMs": 5000
+  },
+  "window": {
+    "hwnd": "7670420",
+    "appName": "Microsoft Edge",
+    "authorizedVia": "cua.getApp(MSEdge) in the same session; appHandle passed only in-process not recorded"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 159,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927770-d45667ae-d48a-4e89-b0b8-301a2f21a69f.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 2,
+      "durationMs": 37,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927808-39c50509-a83a-4428-890e-a1a87b785fac.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 3,
+      "durationMs": 37,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927845-eb8da52b-f118-4bb7-9a49-ac67783a7c96.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 4,
+      "durationMs": 36,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927881-9c9985ff-e9fc-4e8f-ae1b-c0acc45be335.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 5,
+      "durationMs": 36,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927918-02507750-ad8c-4118-81a7-d01eb5bf6350.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 6,
+      "durationMs": 37,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927955-2b6caa51-013b-49a9-b0fc-e3f01d48803a.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 7,
+      "durationMs": 38,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948927992-1fc2d8bb-bbbc-47a6-b1aa-d9d83006be6b.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 8,
+      "durationMs": 37,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948928028-d9c65837-1adb-46f8-a12c-5db1b020bdc0.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 9,
+      "durationMs": 42,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948928071-47606ccf-6545-4a34-bec4-3886bd6bc3a8.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    },
+    {
+      "i": 10,
+      "durationMs": 34,
+      "ok": true,
+      "detail": "弹窗截图（hwnd=11141478，class=\"Chrome_WidgetWin_1\"，title=\"\"）：D:\\5\\新建文件夹\\plugins\\dsh-native-uia\\docs\\0.10.10-generic-enhancement\\after\\_tmp\\popup-11141478-1797948928105-62f0ae8e-4550-464d-b78e-c79cbfe909ef.png\n客户区 626x1146（物理像素），输出图像 273x500，弹窗原点 (1953,114)，DPI 144。"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 37,
+    "p95Ms": 159
+  },
+  "trigger": "cua_run_code: real Edge 设置菜单已打开，保持打开；runner 只做只读 list+capture"
+}

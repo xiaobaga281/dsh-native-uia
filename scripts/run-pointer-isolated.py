@@ -255,6 +255,9 @@ def main(node, which):
              tempfile.TemporaryFile(mode="w+b") as log, open(os.devnull, "rb") as nil:
             for k in ("HOME", "USERPROFILE", "DSH_HOME", "TMP", "TEMP"):
                 os.environ[k] = tmp
+            # Windows PowerShell may resolve its per-user cache relative to the
+            # plugin directory when the fixture has a synthetic user profile.
+            os.environ["PSModuleAnalysisCachePath"] = str(Path(tmp) / "ModuleAnalysisCache")
             marker = str(Path(tmp) / "verified.txt")
             job = require(job_new(None, None), "Cannot create dedicated job")
             cfg = Extended()

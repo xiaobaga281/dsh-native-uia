@@ -8,6 +8,7 @@ const actions = new Set([
   'show', 'activate', 'mouseMove', 'toggleMouse', 'click', 'drag', 'scroll',
   'pressKey', 'sendKeyEvent', 'invoke', 'performAction', 'setValue', 'selectText', 'typeText', 'paste',
 ]);
+export const INVOKE_UNVERIFIED_NOTE = 'invoke returned because the UI Automation pattern call returned; it did not verify that the control acted. A provider can advertise InvokePattern and still do nothing. Read fresh window state and screenshot. If they are unchanged, do not repeat invoke: for an ordinary button, click(elementId) on the same fresh element uses a different pointer route. Do not automatically replay if the outcome is uncertain.';
 export function reportCuaEffect(method, result, receipt, verified=false) {
   if (!actions.has(method) || !result || typeof result!=='object' || Array.isArray(result)) return result;
   const posted=result.dispatched, partial=result.partial===true || receipt?.partial===true;
@@ -20,5 +21,7 @@ export function reportCuaEffect(method, result, receipt, verified=false) {
   });
   const effectStatus=effectStatusForDispatch(disposition.outcome, verified && receipt?.phase==='terminal' && receipt.posted===true);
   // A provider-supplied effectStatus or next is never authoritative.
-  return {...result,effectStatus,...outputDesktopNext({effectStatus})};
+  const projected={...result,effectStatus,...outputDesktopNext({effectStatus})};
+  if (method==='invoke' && effectStatus==='dispatched_unverified') projected.note=INVOKE_UNVERIFIED_NOTE;
+  return projected;
 }

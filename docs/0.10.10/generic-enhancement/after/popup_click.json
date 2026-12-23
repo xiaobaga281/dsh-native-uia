@@ -1,0 +1,98 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "popup_click",
+  "scene": "独立弹窗点击（computer_popup click 新建标签页项）",
+  "phase": "after",
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.10",
+  "command": "node docs/0.10.10/generic-enhancement/benchmark-runner.mjs --root <after> --phase after --scenes popup_click --n 1 --out <dir> --windowId 8260758 --appHandle <session> (10次汇总;每轮 cua 打开真菜单)",
+  "startedAt": "2026-12-23T02:58:15.580Z",
+  "finishedAt": "2026-12-23T02:59:15.580Z",
+  "protocol": {
+    "n": 10,
+    "warmup": "1 unrecorded probe cycle of the same flow after the new Edge window started; then 10 counted cycles (same menu open→click->waitClose->Ctrl+W close new tab)",
+    "timeoutMs": 5000
+  },
+  "window": {
+    "hwnd": "8260758",
+    "appName": "Microsoft Edge",
+    "authorizedVia": "cua.getApp(MSEdge) in the same session; appHandle passed only in-process not recorded"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 40,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=2360532 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 2,
+      "durationMs": 33,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=4195696 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 3,
+      "durationMs": 34,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=3672946 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 4,
+      "durationMs": 36,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=4392304 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 5,
+      "durationMs": 31,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=3869554 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 6,
+      "durationMs": 34,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=9373418 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 7,
+      "durationMs": 35,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=9701160 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 8,
+      "durationMs": 34,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=9570026 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 9,
+      "durationMs": 39,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=9897768 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    },
+    {
+      "i": 10,
+      "durationMs": 38,
+      "ok": true,
+      "detail": "已向弹窗 hwnd=9766634 的客户区像素 (133,37) 发送单击（当前 pointerMode=background，仅窗口消息，不移动系统光标、不抢焦点）。弹窗已在点击后关闭；这不证明写入或发送。 Next: verify_expected_effect. 复核同一目标的预期效果。不重复输入。"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 34.5,
+    "p95Ms": 40
+  },
+  "trigger": "每一轮 cua_run_code 重新打开 Edge 设置菜单并保持；runner list 得 popupWindowId 后 click (133,37)「新建标签页」，waitClose 确认菜单关闭为 1 个顶层窗口，之后 cua 关闭新标签页",
+  "coords": {
+    "x": 133,
+    "y": 37,
+    "target": "新建标签页"
+  },
+  "note": "2026-12-23 复测：隔夜后重新授权的新窗口 8260758，与 baseline 同窗口同流程；1 次未计预热后 10 次；均真实 Edge 菜单 click 新建标签页→waitClose→Ctrl+W。"
+}

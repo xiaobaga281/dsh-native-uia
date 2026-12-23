@@ -522,6 +522,27 @@ try {
     assert.equal(listHostProcesses().length, 0, '关闭时不应启动 pointerhost 进程');
   });
 
+  await step('[预热] 按需激活后复用同一助手，无绑定、无输入，退出后释放', async () => {
+    const warmStore = new Store();
+    warmStore.setMultiPointer(true);
+    warmStore.setReadOnly(false);
+    const warmHub = new PointerHub(ctx, {store:warmStore, exePath:HOST_EXE_COPY, logger});
+    const before = window.readLog().length;
+    try {
+      warmHub.attach();
+      warmHub.preparePointerTurn(AGENT_ID);
+      warmHub.preparePointerTurn(AGENT_ID);
+      assert.equal(warmHub.host.running, false);
+      assert.ok(await waitUntil(()=>warmHub.host.running,3000));
+      const pid = await warmHub.host.ensureReady();
+      assert.deepEqual(listHostProcesses(),[pid]);
+      assert.equal(warmHub.visualStatus().warmups,1);
+      assert.equal(warmHub.registry.listAll().length,0);
+      assert.equal(window.readLog().length,before);
+    } finally { await warmHub.dispose(); }
+    assert.ok(await waitUntil(()=>listHostProcesses().length===0,2500));
+  });
+
   // ---- [b] 开启 → create → click 真实按钮 ----
   await step('[b] 两窗冷启动同时 create → 点击生效，记录消息已投递', async () => {
     assert.equal(store.setMultiPointer(true), true, 'Store.setMultiPointer(true) 应成功');

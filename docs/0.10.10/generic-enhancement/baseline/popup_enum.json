@@ -1,0 +1,88 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "popup_enum",
+  "scene": "独立弹窗枚举（computer_popup 的底层 popup.exe list）",
+  "phase": "baseline",
+  "root": "C:\\Users\\25616\\AppData\\Local\\Temp\\dsh-native-uia-baseline-58c47b7",
+  "version": "0.10.9",
+  "command": "popup.exe list 2426618 x10 (C:\\Users\\25616\\AppData\\Local\\Temp\\dsh-native-uia-baseline-58c47b7\\worker\\bin\\popup.exe)",
+  "startedAt": "2026-12-22T13:18:51.9694500Z",
+  "finishedAt": "2026-12-22T13:18:51.9695204Z",
+  "protocol": {
+    "n": 10,
+    "window": 2426618
+  },
+  "window": {
+    "hwnd": "2426618",
+    "appName": "Microsoft Edge"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 341.2,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 2,
+      "durationMs": 39.6,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 3,
+      "durationMs": 35.5,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 4,
+      "durationMs": 37.9,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 5,
+      "durationMs": 37.6,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 6,
+      "durationMs": 40.5,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 7,
+      "durationMs": 40.9,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 8,
+      "durationMs": 40.6,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 9,
+      "durationMs": 39.7,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    },
+    {
+      "i": 10,
+      "durationMs": 36.1,
+      "ok": true,
+      "detail": "windows=1 pid=15100"
+    }
+  ],
+  "summary": {
+    "p95Ms": 341.2,
+    "medianMs": 39.650000000000006,
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100
+  }
+}

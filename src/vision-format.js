@@ -32,13 +32,19 @@ export function parseOcrLines(res) {
   const raw = Array.isArray(res.lines) && res.lines.length > 0
     ? res.lines
     : (Array.isArray(res.words) ? res.words : []);
+  let incomplete = false;
   const lines = raw.map((l) => {
+    const text = String(l?.text ?? l?.t ?? '').trim();
+    if (![l?.x, l?.y, l?.w, l?.h].every(Number.isFinite) || l.x < 0 || l.y < 0 || l.w <= 0 || l.h <= 0) {
+      if (text) incomplete = true;
+      return { text }; // Keep readable text without inventing a pixel at (0,0).
+    }
     const x = Math.round(Number(l.x ?? 0));
     const y = Math.round(Number(l.y ?? 0));
     const w = Math.max(1, Math.round(Number(l.w ?? 0)));
     const h = Math.max(1, Math.round(Number(l.h ?? 0)));
     return {
-      text: String(l.text ?? l.t ?? '').trim(),
+      text,
       x, y, w, h,
       cx: Math.round(x + w / 2),
       cy: Math.round(y + h / 2),
@@ -48,7 +54,7 @@ export function parseOcrLines(res) {
     ok: true,
     lang: String(res.lang ?? ''),
     annotated: res.annotated === true,
-    ...(res.partial === true || res.truncated === true || res.complete === false ? {partial:true} : {}),
+    ...(incomplete || res.partial === true || res.truncated === true || res.complete === false ? {partial:true} : {}),
     lines,
   };
 }
@@ -128,13 +134,19 @@ export function formatOcrRows(lines, cap, {
     : inRegion.map((line) => ({ line, score: 0 }));
   if (q) ranked.sort((a, b) => b.score - a.score);
   const matched = ranked;
+  let exactPoint = null;
   const rows = matched.slice(offset, offset + limit).map(({ line: l, score }, idx) => {
     const cx = Math.round(l.cx * scaleX);
     const cy = Math.round(l.cy * scaleY);
     const rx = cap.width > 0 ? clamp(Math.round((cx / cap.width) * 1000), 0, 999) : 0;
     const ry = cap.height > 0 ? clamp(Math.round((cy / cap.height) * 1000), 0, 999) : 0;
+    // An OCR ranking is not a locator. Only expose a point for one entire exact row,
+    // counting every match before pagination and validating its native image geometry.
+    const located = [cap.width, cap.height, cap.imageWidth, cap.imageHeight].every(n => Number.isFinite(n) && n > 0)
+      && Number.isFinite(l.cx) && Number.isFinite(l.cy) && cx >= 0 && cx < cap.width && cy >= 0 && cy < cap.height;
+    if (matched.length === 1 && score === 1 && located) exactPoint = [rx, ry];
     const scoreInfo = includeScore && q ? `  score=${score.toFixed(2)}` : '';
-    return `#${offset + idx + 1} "${l.text.replace(/\s+/g, ' ').slice(0, textMax)}"  px=(${cx},${cy})  rel=(${rx},${ry})${scoreInfo}`;
+    return `#${offset + idx + 1} "${l.text.replace(/\s+/g, ' ').slice(0, textMax)}"${located ? `  px=(${cx},${cy})  rel=(${rx},${ry})` : '  无可用坐标'}${scoreInfo}`;
   });
-  return { matchedCount: matched.length, regionCount: inRegion.length, rows };
+  return { matchedCount: matched.length, regionCount: inRegion.length, rows, exactPoint };
 }

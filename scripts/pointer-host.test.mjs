@@ -345,7 +345,7 @@ try {
   // Test the shipped input implementation with WPF deliberately unable to draw.
   // The small shim loads the exact assembly; it adds no hook to the production protocol.
   if (process.env.YUPING_QA_EXPECTED_DESKTOP?.startsWith('YuPingRelease_')) {
-    const t0 = performance.now(); stepStart('绘制线程未运行时，真实输入不等待；恢复绘制后仅一个指针槽');
+    const t0 = performance.now(); stepStart('绘制线程不可用时真实输入有界回退、不等待其恢复；恢复后仅一个指针槽');
     const native = fs.readFileSync(path.join(ROOT, 'worker/bin/pointerhost.cs'), 'utf8');
     for (const name of ['Move', 'Scroll', 'Click', 'Drag']) {
       const start = native.indexOf('>> Exec' + name + '(');
@@ -395,6 +395,25 @@ try {
       eq(overlays(await inspector.query(gated.proc.pid)).length, 0, op + ' 输入已处理、绘制仍不可用');
       timings.push({ op, receivedMs: Math.round((received.t - sent) * 100) / 100, ackMs: Math.round(ackMs * 100) / 100 });
     }
+    // Animation disabled is a different path from animation timing out. Both actually
+    // deliver input, but only one may consume the visual wait budget. The gate stays shut.
+    const offGateMs = [];
+    for (let i = 0; i < 7; i++) {
+      const bookmark = A.readLog().length, entered = performance.now();
+      const r = await gated.ok('pointer.click', { pointerId: 'async', x: A_btn.x, y: A_btn.y, holdMs: 0, animate: false }, 2000);
+      offGateMs.push(performance.now()-entered);
+      let seen = [];
+      const limit = performance.now()+750;
+      do {
+        seen = msgs(A.readLog(), bookmark).filter(e => e.control === 'btnClick' && [WM.LDOWN,WM.LUP].includes(e.msg));
+        if (seen.length < 2) await sleep(5);
+      } while (seen.length < 2 && performance.now() < limit);
+      ok(r.posted && seen.length===2 && seen[0].msg===WM.LDOWN && seen[1].msg===WM.LUP, '禁动画且WPF阻塞仍严格收到一次down/up');
+    }
+    const offSorted=[...offGateMs].sort((a,b)=>a-b);
+    ok(offSorted[3]<80 && !fs.existsSync(release), '关动画后不支付120ms视觉等待预算，且不依赖恢复绘制');
+    console.log('    WPF gate closed, animation off actual paired receipts=7; ms P50/P95: ' + offSorted[3].toFixed(1)+'/'+offSorted[6].toFixed(1));
+
     console.log('    WPF gate closed, real input timings (ms): ' + JSON.stringify(timings));
     fs.writeFileSync(release, 'resume');
     await waitForFile(release + '.observed.json', 10000);
@@ -443,7 +462,7 @@ try {
     eq((await inspector.query(gated.proc.pid)).foreground, fgBaseline, '取消与后续 cue 均未改变前台');
     await gated.ok('shutdown');
     eq((await waitExit(gated.proc, 4000))?.code, 0, '测试宿主退出、无第二个常驻绘制进程');
-    stepDone('绘制线程未运行时，真实输入不等待；恢复绘制后仅一个指针槽', t0);
+    stepDone('绘制线程不可用时真实输入有界回退、不等待其恢复；恢复后仅一个指针槽', t0);
   }
 
   host = new Host(exeCopy, TMP);
@@ -547,6 +566,34 @@ try {
     stepDone('pointer.move / click（左中右、双击、holdMs、越界）', t0);
   }
 
+  // T2b: a warm far move/click reaches the expected native receiver once, without requiring
+  // the historical 150ms minimum. Actual Rendering/press vs WM_DOWN alignment is measured
+  // separately on an inactive private desktop; elapsed time alone is not a frame receipt.
+  {
+    const t0 = performance.now(); stepStart('热长距移动/点击及时到达真实窗口，不用固定延时冒充视觉同步');
+    const far = { x: A.info.rect.w - 16, y: A.info.rect.h - 16 };
+    const capture = async (target, predicate) => {
+      const deadline = performance.now() + 900;
+      do { const m = msgs(A.readLog(), target); if (predicate(m)) return m; await sleep(8); } while (performance.now() < deadline);
+      return msgs(A.readLog(), target);
+    };
+    let offset = A.readLog().length, start = Date.now();
+    const m = await host.ok('pointer.move', { pointerId: 'pA', ...far }, 5000);
+    const moved = await capture(offset, rows => rows.some(e => e.msg === WM.MOVE && !e.wparam));
+    const move = moved.find(e => e.msg === WM.MOVE && !e.wparam);
+    ok(m.posted === true && move, '长距 move 必须由真实窗口 WndProc 收到');
+    ok(move.t - start < 300, '热长距 move 不能再被旧版整段慢行程扣留 (' + (move.t - start).toFixed(1) + 'ms)');
+    offset = A.readLog().length; start = Date.now();
+    const click = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 0 }, 5000);
+    const received = await capture(offset, rows => rows.some(e => e.msg === WM.LUP && e.control === 'btnClick'));
+    const down = received.filter(e => e.msg === WM.LDOWN && e.control === 'btnClick');
+    const up = received.filter(e => e.msg === WM.LUP && e.control === 'btnClick');
+    ok(click.posted === true && down.length === 1 && up.length === 1 && down[0].t <= up[0].t, '目标按钮恰好收到一对有序真实 down/up');
+    ok(down[0].t - start < 300, '热长距真实 WM_LBUTTONDOWN 不必等待旧版慢行程 (' + (down[0].t - start).toFixed(1) + 'ms)');
+    stepDone('热长距 move / click 原生收件', t0);
+  }
+
+
   // ---- T3: 两窗口并发（各自 holdMs=300，时间差 <100ms） ------------------
   {
     const t0 = performance.now(); stepStart('两窗口并发 click（holdMs=300，响应差 <100ms）');
@@ -636,8 +683,9 @@ try {
     const t0 = performance.now(); stepStart('pointer.close 取消在途 click 并补 up（不卡死栈）');
     const before = A.readLog().length;
     const pend = host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 3000 });
-    await sleep(280);
+    const downDeadline = Date.now() + 2000;
     let mm = msgs(A.readLog(), before);
+    while (!interact(mm).some((x) => x.msg === WM.LDOWN) && Date.now() < downDeadline) { await sleep(20); mm = msgs(A.readLog(), before); }
     ok(interact(mm).some((x) => x.msg === WM.LDOWN), '已发出 down（在途）');
     ok(!interact(mm).some((x) => x.msg === WM.LUP), '尚未发 up');
     const tClose = performance.now();
@@ -663,7 +711,9 @@ try {
     const t0 = performance.now(); stepStart('clearAll 取消在途+排队、补 up、移除 overlay、清空指针、可重新 create');
     const before = A.readLog().length;
     const pend1 = host.req('pointer.click', { pointerId: 'pC', x: A_btn.x, y: A_btn.y, holdMs: 3000 });
-    await sleep(250);
+    const downDeadline7 = Date.now() + 2000;
+    let mm7 = msgs(A.readLog(), before);
+    while (!interact(mm7).some((x) => x.msg === WM.LDOWN) && Date.now() < downDeadline7) { await sleep(20); mm7 = msgs(A.readLog(), before); }
     const pend2 = host.req('pointer.click', { pointerId: 'pC', x: A_chk.x, y: A_chk.y, holdMs: 100 });
     await sleep(60);
     let mm = msgs(A.readLog(), before);

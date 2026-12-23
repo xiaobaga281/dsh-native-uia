@@ -101,7 +101,15 @@ export function popupTargetBinding(popup, pid) {
 export function popupPayload(args) {
   const cmd = String(args?.[0] ?? '').toLowerCase();
   if (cmd === 'list') return { cmd: 'list', hwnd: String(args[1] ?? '') };
-  if (cmd === 'capture') return { cmd: 'cap', hwnd: String(args[1] ?? ''), maxDim: Number(args[2]) || 1440 };
+  if (cmd === 'capture-bound') {
+    const pid = Number(args?.[3]);
+    const binding = String(args?.[4] ?? '');
+    if (args?.length !== 5 || !/^[1-9]\d{0,9}$/.test(String(args[3] ?? ''))
+        || !Number.isSafeInteger(pid) || pid > 0x7fffffff || !/^[0-9a-f]{64}$/.test(binding)) {
+      throw Object.assign(new Error('Missing or invalid popup capture target binding'), { code: 'ARGS' });
+    }
+    return { cmd: 'cap', hwnd: String(args[1] ?? ''), maxDim: Number(args[2]) || 1440, pid, binding };
+  }
   if (cmd === 'move-bound') {
     if (args?.length !== 6 || !['message', 'system'].includes(args[4]) || !/^[0-9a-f]{64}$/.test(args[5])) {
       throw Object.assign(new Error('Missing or invalid popup target binding'), { code: 'ARGS' });
@@ -410,7 +418,10 @@ export function registerPopupTools(ctx, {
         const target = choosePanelPopup(listing?.windows, args.popupWindowId, anchorId);
         if (!target.ok) return target.error;
         const popupHwnd = String(target.popup.hwnd);
-        const cap = await run(['capture', popupHwnd, String(maxDim)],io.beforeSend);
+        let binding;
+        try { binding = popupTargetBinding(target.popup, listing.pid); }
+        catch (error) { return popupFailure('弹窗截图失败', { code: error.code, error: error.message }); }
+        const cap = await run(['capture-bound', popupHwnd, String(maxDim), String(listing.pid), binding],io.beforeSend);
         if (!cap?.ok) return popupFailure(`弹窗截图失败（hwnd=${popupHwnd}）`, cap);
         if(readScope && !sameScope(readScope,await observationScope(ctx,vision,execution,args)))return rejectRead;
         const b64 = String(cap.pngBase64 ?? '');

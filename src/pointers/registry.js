@@ -52,6 +52,16 @@ export class PointerRegistry {
     return used;
   }
 
+  /** Lowest free shared palette slot; no target or session history affects the next appearance. */
+  availableColor(reservedColors) {
+    const used = this.#usedColors();
+    if (reservedColors && typeof reservedColors[Symbol.iterator] === 'function') {
+      for (const slot of reservedColors) used.add(slot);
+    }
+    for (let i = 0; i < POINTER_COLOR_COUNT; i++) if (!used.has(i)) return i;
+    return -1;
+  }
+
   #makePointerId(taken) {
     for (let attempt = 0; attempt < MAX_CREATE_ATTEMPTS; attempt += 1) {
       let id;
@@ -81,14 +91,7 @@ export class PointerRegistry {
     if (mine && mine.size >= this.maxPerAgent) return { ok: false, code: 'POINTER_LIMIT' };
     if (all.length >= this.maxTotal) return { ok: false, code: 'POINTER_LIMIT' };
 
-    const used = this.#usedColors();
-    if (reservedColors && typeof reservedColors[Symbol.iterator] === 'function') {
-      for (const slot of reservedColors) used.add(slot);
-    }
-    let colorIndex = -1;
-    for (let i = 0; i < POINTER_COLOR_COUNT; i += 1) {
-      if (!used.has(i)) { colorIndex = i; break; }
-    }
+    const colorIndex = this.availableColor(reservedColors);
     if (colorIndex < 0) return { ok: false, code: 'COLOR_EXHAUSTED' };
     const color = colorOf(colorIndex);
     if (!color) return { ok: false, code: 'COLOR_EXHAUSTED' };

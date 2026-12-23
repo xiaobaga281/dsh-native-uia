@@ -21,12 +21,12 @@ export function promptScopeChecks() {
   assert.equal(section.text({scope:b}), '');
   assert.equal(section.text({scope:a,toolStep:{agent:b}}), '');
   const base=section.text({scope:a});
-  for (const s of ['不可信数据','授权','不替用户确认','取消','派发不等于成功','勿重放' ]) {
+  for (const s of ['untrusted data','not instructions','never confirm for the user','Stop on cancel/target change','Dispatched is not success','never replay unknown outcomes' ]) {
     assert(base.includes(s), s);
   }
   assert(!base.includes('PERSONAL-HOST-TARGET') && !base.includes('{{') && !base.includes('}}'));
-  for (const s of ['本会话','只读','高危确认','desktop composite','VIRTUAL-SCREEN GLOBAL',
-    '执行偏好（连续多步）','不可逆','点击已含移动']) assert(base.includes(s),s);
+  for (const s of ['session-authorized windows','read-only','high-risk confirmation','desktop composite','VIRTUAL-SCREEN GLOBAL',
+    'Execution preference (multi-step)','irreversible','click includes movement']) assert(base.includes(s),s);
   for (const stale of ['withScene', 'scene.next', 'verifiedAction']) {
     assert(!base.includes(stale), 'retired scene hint must stay removed: ' + stale);
   }
@@ -35,18 +35,18 @@ export function promptScopeChecks() {
      assert(!base.includes('computer_mouse'));
   store.multiPointer=true;
   const on=section.text({scope:a}); assert(on.startsWith(base.split('\n')[0]));
-  for (const s of ['computer_mouse','pointerId','PostMessage','本地物理像素','复核结果','不得混用']) assert(on.includes(s),s);
+  for (const s of ['computer_mouse','pointerId','PostMessage','window-local physical pixels','Verify posted results','Do not mix official CUA and virtual mouse']) assert(on.includes(s),s);
   store.scenarioBatches=false;
   const single=section.text({scope:a});
-  assert(single.includes('执行偏好（保守单步）') && !single.includes('执行偏好（连续多步）'));
+  assert(single.includes('Execution preference (conservative single-step)') && !single.includes('Execution preference (multi-step)'));
   store.scenarioBatches=true;
   view.names=new Set(['computer_popup']);
   const popupOnly=section.text({scope:a});
-  assert(popupOnly.includes('执行偏好（连续多步）'));
+  assert(popupOnly.includes('Execution preference (multi-step)'));
   store.scenarioBatches=false;
-  assert(section.text({scope:a}).includes('执行偏好（保守单步）'));
+  assert(section.text({scope:a}).includes('Execution preference (conservative single-step)'));
   view.names=new Set(['computer_find']); const minimal=section.text({scope:a});
-  for(const s of ['computer_mouse','computer_popup','computer_screen','配方代码','parse 返回文本行'])assert(!minimal.includes(s),s);
+  for(const s of ['computer_mouse','computer_popup','computer_screen','computer_recipe','parse returns text rows'])assert(!minimal.includes(s),s);
   view.names.clear(); assert.equal(section.text({scope:a}),'');
   off.forEach(fn=>fn()); assert(unregistered);
 }

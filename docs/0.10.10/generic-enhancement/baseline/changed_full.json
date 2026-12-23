@@ -1,0 +1,92 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "changed_full",
+  "scene": "全窗像素变化等待（computer_wait until=changed）",
+  "phase": "baseline",
+  "root": "C:\\Users\\25616\\AppData\\Local\\Temp\\dsh-native-uia-baseline-58c47b7",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.9",
+  "command": "node docs/0.10.10/generic-enhancement/benchmark-runner.mjs --root <tree> --phase baseline --scenes changed_full --out <dir> --n 1 --windowId 2426618",
+  "startedAt": "2026-12-22T13:14:40.124Z",
+  "finishedAt": "2026-12-22T13:16:53.579Z",
+  "protocol": {
+    "n": 1,
+    "warmup": "vision.captureWindow(hwnd, maxDim=800, timeoutMs=5000) once before counting; all samples in one warmed VisionDaemon",
+    "timeoutMs": 5000
+  },
+  "window": {
+    "hwnd": "2426618",
+    "appName": "Microsoft Edge",
+    "authorizedVia": "cua.getApp(MSEdge) in the same session; appHandle passed only in-process not recorded"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 818.6,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 816ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 2,
+      "durationMs": 828.7,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 827ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 3,
+      "durationMs": 742.2,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 740ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 4,
+      "durationMs": 806.4,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 805ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 5,
+      "durationMs": 770.4,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 769ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 6,
+      "durationMs": 788.5,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 787ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 7,
+      "durationMs": 814,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 812ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 8,
+      "durationMs": 725.2,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 724ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 9,
+      "durationMs": 766.3,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 765ms，尺寸 2560x1528）。"
+    },
+    {
+      "i": 10,
+      "durationMs": 767.5,
+      "ok": true,
+      "detail": "窗口 2426618 的新帧与基准帧不同（轮询 3 次，耗时 766ms，尺寸 2560x1528）。"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 779.45,
+    "p95Ms": 828.7
+  },
+  "trigger": "cua_run_code 编排：预热后等 1200ms 调 reWin.click(设置及其他元素) 打开真实菜单，测量结束后 reWin.pressKey(Escape) 关闭"
+}

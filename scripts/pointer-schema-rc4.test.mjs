@@ -232,7 +232,11 @@ async function check(archive) {
     store.setParallelWindows(true);
     assert.match(gainSection.text({scope:second,toolStep:step0}),/group:"pointer"/);
     assert.doesNotMatch(zero,/parallelInput|computer_mouse/);
+    const earlyTurns=[];
+    hub.preparePointerTurn=sid=>earlyTurns.push(sid);
     await portal.execute({group:'pointer',mode:'replace'},programExec);
+    assert.deepEqual(earlyTurns,[second.session.id]);
+    delete hub.preparePointerTurn;
     const mouseStep={agent:second};
     assert.match(sdk(mouseStep),/parallelInput/);
     assert.doesNotMatch(sdk(mouseStep),/computer_parse|computer_find/);

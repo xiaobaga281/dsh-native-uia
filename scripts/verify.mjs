@@ -283,15 +283,17 @@ await check('内置 kernel/ 保留四份上游 MIT LICENSE 与核心资源', () 
 
 await check('UPSTREAM.md 记录当前内嵌来源与本地改动', () => {
   const doc = readFileSync(join(ROOT, 'kernel/UPSTREAM.md'), 'utf8');
-  for (const file of ['kernel/cua/lib/index.js','kernel/cua/lib/bridge.js','kernel/cua/lib/guidance.js','kernel/cua/lib/native-client.js','kernel/cua-windows/lib/index.js','kernel/cua/assets/computer-use.md'])
+  for (const file of ['kernel/cua/lib/index.js','kernel/cua/lib/bridge.js','kernel/cua/lib/guidance.js','kernel/cua/lib/ptc-schema.js','kernel/cua/lib/native-client.js','kernel/cua-windows/lib/index.js','kernel/cua/assets/computer-use.md'])
     assert(doc.includes(file), `UPSTREAM.md missing ${file}`);
-  assert(doc.includes('Six files intentionally differ'), 'UPSTREAM.md count drifted');
-  assert(doc.includes('保持上游字节一致'), 'UPSTREAM.md must state native binaries are unchanged');
+  const entries = [...doc.matchAll(/^- `(kernel\/[^`]+)` — /gm)].map(match => match[1]);
+  assert.equal(new Set(entries).size, 7, 'UPSTREAM.md source list count drifted');
+  assert.equal(entries.length, 7, 'UPSTREAM.md source entries must be unique');
+  assert(doc.includes('cua-helper.json') && doc.includes('SHA-256'), 'UPSTREAM.md must identify the native distribution baseline');
 });
 
 await check('技能文本符合御屏通用扩展标准', () => {
   const skill = readFileSync(join(ROOT, 'kernel/cua/assets/computer-use.md'), 'utf8');
-  for (const text of ['# YuPing (御屏)','extends only generic capabilities','adds no app-specific branches and no extra scene-safety layer','computer_use_capability','cua_run_code','computer_parse','computer_annotate','computer_find','computer_wait','computer_screen','computer_popup','computer_note','computer_recipe','parallelInput','parallel'])
+  for (const text of ['# YuPing — Acting on the user’s computer','extends only generic capabilities','adds no app-specific branches and no extra scene-safety layer','computer_use_capability','cua_run_code','computer_parse','computer_annotate','computer_find','computer_wait','computer_screen','computer_popup','computer_note','computer_recipe','parallelInput','parallel'])
     assert(skill.includes(text), `skill missing current guideline: ${text}`);
   for (const stale of ['场景栅栏模式','微信','Weixin','scene.next'])
     assert(!skill.includes(stale), `skill still contains retired guideline: ${stale}`);
@@ -426,9 +428,15 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE 一�
   assert(!inserted.includes("'@deepseek-ai/dsh-cua-animations'"), 'the bundle must not duplicate the official animator module');
   const market = JSON.parse(readFileSync(join(ROOT, 'market/index.json'), 'utf8'));
   assert(Array.isArray(market.plugins) && market.plugins.length > 0, 'invalid market/index.json');
-  assert.equal(market.plugins[0].versions?.[0]?.version, pkg.version, `market latest version != package.json version (${pkg.version})`);
+  const marketLatest = market.plugins[0].versions?.[0]?.version;
+  assert(typeof marketLatest === 'string' && /^\d+\.\d+\.\d+$/.test(marketLatest), 'market latest published version is invalid');
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
-  assert(readme.includes(`当前版本 **${pkg.version}**`), `README current version != package.json version (${pkg.version})`);
+  if (marketLatest === pkg.version) {
+    assert(readme.includes(`当前版本 **${pkg.version}**`), `README current version != package.json version (${pkg.version})`);
+  } else {
+    assert(readme.includes(`当前本地候选 **${pkg.version}（未发布）**`), `README candidate version != package.json version (${pkg.version})`);
+    assert(readme.includes(`市场清单继续以已发布的 ${marketLatest} 为最新版本`), 'README must not present an unpublished candidate as the market latest');
+  }
   assert(!market.plugins[0].screenshots && !market.plugins[0].listScreenshot,
     'market metadata must not reference removed promo artifacts');
   assert(!readme.includes('promo/'), 'README must not reference removed promo artifacts');
@@ -448,6 +456,8 @@ await check('增益层独立弹窗工具结构：computer_popup 注册、官方 
     "pointerMode === 'foreground'",
     "'click-bound'",
     "systemClick ? 'system' : 'message', target.binding",
+    "'capture-bound'",
+    'popupTargetBinding(target.popup, listing.pid)',
   ]) assert(toolsSrc.includes(needle), `missing computer_popup capability: ${needle}`);
   const prompt = readFileSync(join(ROOT, 'src/toolkit/prompt.js'), 'utf8');
   assert(prompt.includes('computer_popup('), 'system prompt must advertise computer_popup');
@@ -464,9 +474,13 @@ await check('增益层独立弹窗工具结构：computer_popup 注册、官方 
   assert(toolsSrc.includes('popupFailure') && toolsSrc.includes('clickEffect'),
     'computer_popup must report actionable failures and the observed click effect');
   const helperSrc = readFileSync(join(ROOT, 'worker/bin/popup.cs'), 'utf8');
-  for (const needle of ['EnumWindows', 'GetClientRect', 'CopyFromScreen', 'PostMessage', 'WM_MOUSEMOVE', 'SetCursorPos', 'StillForegroundPoint', 'SendInput', 'CLICK_BOUND', 'RunDaemon', 'IsCoveredOrOffscreen']) {
+  for (const needle of ['EnumWindows', 'GetClientRect', 'CopyFromScreen', 'PostMessage', 'WM_MOUSEMOVE', 'SetCursorPos', 'StillForegroundPoint', 'SendInput', 'CLICK_BOUND', 'CAP_BOUND', 'CaptureBound', 'RunDaemon', 'IsCoveredOrOffscreen']) {
     assert(helperSrc.includes(needle), `popup.cs missing primitive: ${needle}`);
   }
+  const boundCapture = helperSrc.slice(helperSrc.indexOf('internal static string CaptureBound('), helperSrc.indexOf('static bool TryPrintWindow('));
+  assert(boundCapture.indexOf('validate(h, pid, binding)') >= 0
+    && boundCapture.lastIndexOf('validate(h, pid, binding)') > boundCapture.indexOf('capture(rawHwnd, maxDim)'),
+    'popup capture must validate target before and after the native read');
   const clickImpl = helperSrc.slice(helperSrc.indexOf('static string ClickInner('), helperSrc.indexOf('static string Handle('));
   const messageImpl = clickImpl.slice(clickImpl.indexOf('IntPtr lp = new IntPtr'));
   const pointCheck=clickImpl.indexOf('StillForegroundPoint(h, anchor, pid, x, y, gx, gy, true, binding)');
@@ -2263,6 +2277,23 @@ await check('桥接保持同窗快照严格绑定并清理已退役的 scene / w
   assert(!src.includes('click by x,y'),'no advice that treats coordinates or OCR as unguarded fallbacks');
 });
 
+await check('共享 PTC run_code 的 cua 初始化与 Promise 返回说明', () => {
+  const indexSrc=readFileSync(join(ROOT,'kernel/cua/lib/index.js'),'utf8');
+  assert(indexSrc.includes('sharedRuntime.registerEnvironmentInitializer'),'shared ptcRuntime must receive the cua bridge initializer');
+  assert(indexSrc.includes('sharedPtcCuaInitializerArmed'),'initializer state must feed the prompt text');
+  assert(indexSrc.includes('This shared PTC session exposes only \\`run_code\\`, not \\`cua_run_code\\`'),'raw prompt must name the actual run_code entry');
+  assert(indexSrc.includes('not the session working directory'),'initialization prompt must say bridge.js is outside the working directory');
+  assert(indexSrc.includes('Prefer the cua object in a cua_run_code session, or the shared PTC run_code entry'),'tool description must cover both code entries');
+  const skill=readFileSync(join(ROOT,'kernel/cua/assets/computer-use.md'),'utf8');
+  assert(skill.includes('shared PTC session exposes only `run_code`'),'skill must explain the run_code path');
+  assert(skill.includes('Promise<Window>'),'skill must mark getWindow Promise<Window>');
+  assert(skill.includes('All methods are async: always await them'),'skill must say every method returns a Promise');
+  assert(!skill.includes('`cua_run_code` exposes the `cua` object'),'skill must not claim cua_run_code exists in every session');
+  assert(skill.includes('tools.computer_use_capability'),'skill must explain gain tools are SDK bindings');
+  const prompt=readFileSync(join(ROOT,'src/toolkit/prompt.js'),'utf8');
+  assert(prompt.includes('cua_run_code, or run_code when present'),'yuping prompt must not assume only cua_run_code exists');
+});
+
 
 
 await check('多模态图片回传：projectContent 仅在模型支持图片时追加 image block，失败/超限/纯文本模型逐字回退', async () => {
@@ -2778,6 +2809,12 @@ if (process.env.DSH_UIA_QA_ASAR) {
     const result = runInstalledSchemaRegression(process.env.DSH_UIA_QA_ASAR);
     assert.match(result, /^PASS DSH 0\.3\.0-rc\.4:/);
   });
+  await check('原版 DSH 0.3.0-rc.4：cua 的参数 schema 在 PTC SDK 中不再退化为 unknown', () => {
+    const result = execFileSync(process.execPath, [join(ROOT, 'scripts/cua-ptc-schema-rc4.test.mjs'), process.env.DSH_UIA_QA_ASAR], {
+      cwd: ROOT, encoding: 'utf8', timeout: 90_000,
+    });
+    assert.match(result, /^PASS cua PTC schema:/m);
+  });
   await check('原版 DSH 0.3.0-rc.4：安装、停用及卸载配置合成', async () => {
     const { runHostCompositionRegression } = await import('./host-config-rc4.test.mjs');
     const result = runHostCompositionRegression(process.env.DSH_UIA_QA_ASAR);
@@ -2803,11 +2840,23 @@ if (process.env.DSH_UIA_QA_ASAR) {
   console.log('  ⏭ 未配置 DSH_UIA_QA_ASAR：未运行真实 DSH 编译/注册、配置合成、生命周期和设置连接门禁。');
 }
 
+await check('弹窗截图：目标绑定、原生前后复核、协议兼容和无图失败回归', () => {
+  const result = execFileSync(process.execPath, [join(ROOT, 'scripts/popup.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  assert.match(result, /passed, 0 failed/);
+});
+
 await check('御屏插件详情页保护范围：实际所有权、事件通知和断线', () => {
   const result = execFileSync(process.execPath, [join(ROOT, 'scripts/protection-scope.test.mjs')], {
     cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 20000,
   });
   assert.match(result, /PASS protection scope:/);
+});
+
+await check('Virtual list reveal and rich-edit result semantics (PTC bridge regressions)', () => {
+  execFileSync(process.execPath, ['--test', ...['virtual-list.test.mjs', 'rich-edit.test.mjs']
+    .map(file => join(ROOT, 'scripts', file))], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
 });
 
 if (process.platform === 'win32') await check('紧凑视觉返回：分页、裁剪坐标与历史观察授权', () => {

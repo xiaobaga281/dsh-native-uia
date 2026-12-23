@@ -1,0 +1,93 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "changed_region",
+  "scene": "区域像素变化等待（computer_wait until=changed + region）",
+  "phase": "after",
+  "root": "D:\\5\\新建文件夹\\plugins\\dsh-native-uia",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.10",
+  "command": "node docs/0.10.10/generic-enhancement/benchmark-runner.mjs --root <tree> --phase after --scenes changed_region --out <dir> --n 1 --windowId 7670420",
+  "startedAt": "2026-12-22T14:05:34.263Z",
+  "finishedAt": "2026-12-22T14:07:50.014Z",
+  "protocol": {
+    "n": 1,
+    "warmup": "vision.captureWindow(hwnd, maxDim=800, timeoutMs=5000) once before counting; all samples in one warmed VisionDaemon",
+    "timeoutMs": 5000
+  },
+  "window": {
+    "hwnd": "7670420",
+    "appName": "Microsoft Edge",
+    "authorizedVia": "cua.getApp(MSEdge) in the same session; appHandle passed only in-process not recorded"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 1346.8,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 4 次，耗时 1345ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 2,
+      "durationMs": 859.9,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 858ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 3,
+      "durationMs": 1093.9,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 1092ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 4,
+      "durationMs": 1022.5,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 1021ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 5,
+      "durationMs": 963.4,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 962ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 6,
+      "durationMs": 956.3,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 955ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 7,
+      "durationMs": 944.1,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 942ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 8,
+      "durationMs": 995.6,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 994ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 9,
+      "durationMs": 947.3,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 945ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    },
+    {
+      "i": 10,
+      "durationMs": 1076.4,
+      "ok": true,
+      "detail": "窗口 7670420 的指定区域画面已发生变化（轮询 3 次，耗时 1074ms，尺寸 2560x1528，裁剪区域=(1900,0,660x1400)；仅比较该区域）。"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 979.5,
+    "p95Ms": 1346.8
+  },
+  "region": "1900,0,660,1400",
+  "orchestration": "cua_run_code loop after fix: runner warms then waits; after 1200ms real window-level reWin.click(settings button) opens actual Edge menu; after child exit reWin.pressKey(Escape)."
+}

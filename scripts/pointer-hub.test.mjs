@@ -809,7 +809,7 @@ await test('attach is idempotent; prepare is synchronous, pointer-only, and only
   assert.deepEqual(cues[0].payload, {
     slot: 'cua:sess-A:2002',
     hwnd: '2002',
-    colorIndex: h.hub.colorOfSession('sess-A'),
+    colorIndex: 0,
     x: 10,
     y: 20,
     gesture,
@@ -923,33 +923,80 @@ await test('close removes the pointer, calls pointer.close and no-ops on host fa
   assert.equal(entry.decision, 'failed');
   assert.equal(entry.outcome, 'failed');
 });
-await test('colorOfSession is stable per session and avoids live computer_mouse colour slots when possible', async () => {
-  function fnv(text) {
-    let h = 0x811c9dc5;
-    for (let i = 0; i < text.length; i += 1) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-    return h >>> 0;
-  }
-  let sid = '';
-  for (let i = 0; i < 1000; i += 1) { const s = `session-${i}`; if (fnv(s) % 8 === 0) { sid = s; break; } }
-  assert.notEqual(sid, '');
-  const h = makeHub();
-  const a = h.hub.colorOfSession(sid);
-  const b = h.hub.colorOfSession(sid);
-  assert.equal(a, b);
-  assert.ok(a >= 0 && a < 8);
-  const created = await h.hub.perform('create', createArgs, exec());
-  assert.equal(created.pointer.colorIndex, 0);
-  const shifted = h.hub.colorOfSession(sid);
-  assert.notEqual(shifted, 0, 'must try to avoid a live pointer colour');
-  assert.ok(shifted >= 1 && shifted < 8);
-  assert.equal(h.hub.colorOfSession(sid), shifted, 'still stable while occupied');
-  await h.hub.perform('close', { pointerId: created.pointer.pointerId }, exec());
-  assert.equal(h.hub.colorOfSession(sid), 0, 'returns to the hash slot after the pointer is closed');
-  // all 8 slots busy -> conflict is tolerated (best effort)
-  for (let i = 0; i < 4; i += 1) await h.hub.perform('create', createArgs, exec('a-one'));
-  for (let i = 0; i < 4; i += 1) await h.hub.perform('create', createArgs, exec('a-two'));
-  const full = h.hub.colorOfSession(sid);
-  assert.ok(full >= 0 && full < 8);
+async function paletteHarness() {
+  const h = makeHub(); await h.hub.attach();
+  const paint = async (sid, wid) => {
+    h.ctx.emit('cua/operation-prepare', { sessionId: sid, windowId: wid,
+      input: { type: 'pointer', x: 5, y: 6, gesture:{kind:'move'} } });
+    await tick();
+    return h.host.ops('overlay.cue').at(-1).payload.colorIndex;
+  };
+  const end = sid => h.ctx.emit('session/event', sid, {type:'turn/end'});
+  return {h,paint,end};
+}
+await test('first official target always starts cobalt across independent turns regardless of session or handle', async () => {
+  const {h,paint,end}=await paletteHarness();
+  assert.equal(await paint('session-0','201'),0);
+  end('session-0');
+  assert.equal(await paint('session-8','988'),0);
+  await h.hub.dispose();
+});
+await test('every complete round follows the same fixed sequence even when target and session order are reversed', async () => {
+  const {h,paint,end}=await paletteHarness(), targets=['201','202','203','204','205','206','207','208'];
+  const first=[],second=[];
+  for (const id of targets) first.push(await paint('round-a',id));
+  end('round-a');
+  for (const id of [...targets].reverse()) second.push(await paint('round-b',id));
+  assert.deepEqual(first,[0,1,2,3,4,5,6,7]); assert.deepEqual(second,first);
+  await h.hub.dispose();
+});
+await test('explicit pointer lifetimes use the same deterministic sequence; a close and recreate is a new appearance', () => {
+  const r=new PointerRegistry(); const create=id=>r.create('a',{windowId:id}).pointer;
+  const close=p=>r.close('a',p.pointerId);
+  const a=create('A'),b=create('B'),c=create('C'); assert.deepEqual([a,b,c].map(p=>p.colorIndex),[0,1,2]);
+  [a,b,c].forEach(close);
+  const cc=create('C'),bb=create('B'),aa=create('A'); assert.deepEqual([cc,bb,aa].map(p=>p.colorIndex),[0,1,2]);
+  close(cc); assert.equal(r.get('a',bb.pointerId).colorIndex,1,'a still-live teal pointer never changes');
+  assert.equal(create('new').colorIndex,0,'reuse the first free colour, not an old target preference');
+});
+await test('same-turn overlay settle/hide then show retains colour when other pointers disappear', async () => {
+  const {h,paint,end}=await paletteHarness();
+  assert.equal(await paint('s1','101'),0); assert.equal(await paint('s2','202'),1);
+  h.ctx.emit('cua/operation-submit',{method:'click',sessionId:'s2',target:{windowId:'202'},finished:Promise.resolve({windowId:'202'})});
+  await tick(); assert.ok(h.host.ops('overlay.settle').length);
+  end('s1'); assert.equal(await paint('s2','202'),1);
+  assert.equal(await paint('s3','303'),0,'earlier object finished and freed cobalt');
+  await h.hub.dispose();
+});
+await test('official and explicit pointers share first-free order and do not take colours from earlier active objects', async () => {
+  const {h,paint,end}=await paletteHarness();
+  const fixed=await h.hub.perform('create',createArgs,exec()); assert.equal(fixed.pointer.colorIndex,0);
+  assert.equal(await paint('a','202'),1); end('a');
+  assert.equal(await paint('b','303'),1,'a previous active explicit pointer still owns cobalt across turns');
+  await h.hub.perform('close',{pointerId:fixed.pointer.pointerId},exec());
+  assert.equal(await paint('b','303'),1); assert.equal(await paint('b','404'),0);
+  end('b'); const fresh=await h.hub.perform('create',{...createArgs,windowId:'303'},exec());
+  assert.equal(fresh.pointer.colorIndex,0); await h.hub.dispose();
+});
+await test('renderer reset releases all official overlay bindings and keeps explicit pointer ownership intact', async () => {
+  const {h,paint}=await paletteHarness();
+  assert.equal(await paint('s','901'),0); assert.equal(await paint('s','902'),1);
+  h.hub.clearOfficialCues(); assert.equal(await paint('other','902'),0);
+  const p=await h.hub.perform('create',createArgs,exec()); assert.equal(p.pointer.colorIndex,1);
+  h.hub.clearOfficialCues(); assert.equal(h.hub.registry.get('agent-1',p.pointer.pointerId).colorIndex,1);
+  await h.hub.dispose();
+});
+await test('eight occupied colours keep the original COLOR_EXHAUSTED result and no native pointer.create is sent until a slot is released', async () => {
+  const {h,paint}=await paletteHarness(); const colors=[];
+  for(let i=0;i<8;i++)colors.push(await paint('s',String(200+i)));
+  assert.deepEqual(colors,[0,1,2,3,4,5,6,7]);
+  assert.equal(await paint('overflow','999'),0);
+  const blocked=await h.hub.perform('create',createArgs,exec());
+  assert.equal(blocked.code,'COLOR_EXHAUSTED'); assert.equal(h.host.ops('pointer.create').length,0);
+  h.ctx.emit('session/event','s',{type:'turn/end'});
+  const real=await h.hub.perform('create',createArgs,exec()); assert.equal(real.ok,true);
+  assert.equal(real.pointer.colorIndex,1,'the only remaining live official colour is cobalt');
+  await h.hub.dispose();
 });
 await test('abortAll clears virtual registry and overlay slots, not official counters; clearAll only when host was started', async () => {
   const fresh = makeHub();
@@ -1253,15 +1300,41 @@ await test('pointer guidance requires both an enabled feature and a scope that s
   registerYupingPrompt(ctx,{store,toolVisibility:s=>({mode:s===agent?'expert':'chat',names:visible(s)})});
   const text=(scope=agent)=>section.text({scope});
   assert(!text().includes('computer_mouse'));
-  assert.match(text(), /执行偏好（连续多步）/);
+  assert.match(text(), /Execution preference \(multi-step\)/);
   assert.doesNotMatch(text(), /withScene|scene\.next|verifiedAction/);
   store.multiPointer=true; assert(text().includes('computer_mouse') && text().includes('PostMessage'));
   assert.equal(text(other), '');
   names.delete('computer_mouse'); assert(!text().includes('computer_mouse'));
   names.add('computer_mouse');store.scenarioBatches=false;
-  assert(text().includes('computer_mouse') && text().includes('执行偏好（保守单步）') && !text().includes('执行偏好（连续多步）'));
+  assert(text().includes('computer_mouse') && text().includes('Execution preference (conservative single-step)') && !text().includes('Execution preference (multi-step)'));
 });
 
+await test('pointer discovery shares a turn reservation with window selection and never generates input', async () => {
+  const h = makeHub();
+  h.hub.attach();
+  const starts = [];
+  const ready = h.host.ensureReady.bind(h.host);
+  h.host.ensureReady = options => { starts.push(options); return ready(); };
+  for (const flags of [{multiPointer:false},{multiPointer:true,winAnimOn:false},{winAnimOn:true,readOnly:true}]) {
+    Object.assign(h.store, flags);
+    h.hub.preparePointerTurn('skip');
+    await tick(5);
+    assert.equal(starts.length,0);
+  }
+  h.store.readOnly = false;
+  h.hub.preparePointerTurn('warm');
+  h.hub.preparePointerTurn('warm');
+  assert.equal(starts.length,0);
+  h.ctx.emit('cua/operation-submit', {sessionId:'warm',method:'getApp',finished:Promise.resolve({})});
+  assert.ok(await waitFor(()=>h.host.ops('overlay.reserve').length===1));
+  assert.deepEqual(starts,[{warmOverlay:true}]);
+  h.ctx.emit('session/event','warm',{type:'turn/end'});
+  assert.ok(await waitFor(()=>h.host.ops('overlay.reserve').length===2));
+  assert.deepEqual(h.host.ops('overlay.reserve').map(c=>c.payload.enabled),[true,false]);
+  assert.equal(h.host.ops('pointer.create').length,0);
+  assert.equal(h.host.ops('overlay.cue').length,0);
+  await h.hub.dispose();
+});
 await test('application selection schedules one asynchronous, target-free warmup, without waiting for a click', async () => {
   for (const enabled of [false, true]) {
     const h = makeHub();

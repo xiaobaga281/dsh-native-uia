@@ -1,0 +1,91 @@
+{
+  "schema": "yuping.real-bench.v1",
+  "sceneId": "notes_recipes",
+  "scene": "应用笔记/配方检索与读取（computer_note / computer_recipe 的本地存储路径）",
+  "phase": "baseline",
+  "root": "C:\\Users\\25616\\AppData\\Local\\Temp\\dsh-native-uia-baseline-58c47b7",
+  "commit": "58c47b734eab32ceedbbb0d07c8e48f89487d05f",
+  "version": "0.10.9",
+  "command": "node docs/0.10.10/generic-enhancement/benchmark-memory.mjs --root <tree> --phase baseline --n 10 --out <dir>",
+  "startedAt": "2026-12-22T14:14:24.537Z",
+  "finishedAt": "2026-12-22T14:14:24.539Z",
+  "protocol": {
+    "n": 10,
+    "setup": "1 seeded note + 1 seeded recipe in a fresh per-run temp directory (not counted)",
+    "timed": "notes.search(MSEdge, 设置菜单) + recipes.get(benchmark-settings-menu,{key:Escape}) per cycle"
+  },
+  "window": {
+    "hwnd": null,
+    "appName": "Microsoft Edge (appName label only; local file storage, no GUI read/write)"
+  },
+  "runs": [
+    {
+      "i": 1,
+      "durationMs": 4.1,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 2,
+      "durationMs": 1,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 3,
+      "durationMs": 1.2,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 4,
+      "durationMs": 1.4,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 5,
+      "durationMs": 1.3,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 6,
+      "durationMs": 1,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 7,
+      "durationMs": 0.9,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 8,
+      "durationMs": 0.9,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 9,
+      "durationMs": 1,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    },
+    {
+      "i": 10,
+      "durationMs": 0.8,
+      "ok": true,
+      "detail": "notesHits=1; recipeOk=true; renderedCodeOk=true"
+    }
+  ],
+  "summary": {
+    "n": 10,
+    "successes": 10,
+    "successRatePct": 100,
+    "medianMs": 1,
+    "p95Ms": 4.1
+  },
+  "note": "This is a local persistence helper path, not a desktop window action. Same script executed separately against baseline worktree and current tree."
+}

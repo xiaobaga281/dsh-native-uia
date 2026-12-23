@@ -435,7 +435,7 @@ export class ScreenDaemon extends LineDaemon {
  * keeps no per-window state between requests, so a stale handle simply fails its own request.
  * Protocol (one line per request, one JSON line per answer):
  *   LIST|<anchorHwnd>
- *   CAP|<hwnd>|<maxDim>
+ *   CAP_BOUND|<hwnd>|<maxDim>|<pid>|<snapshot-sha256>
  *   MOVE_BOUND|<hwnd>|<x>|<y>|<message|system>|<snapshot-sha256>
  *   CLICK_BOUND|<hwnd>|<x>|<y>|<count>|<message|system>|<snapshot-sha256>[|<button>[|<0|1>]]
  *   SCROLL_BOUND|<hwnd>|<x>|<y>|<dx>|<dy>|<message|system>|<snapshot-sha256>
@@ -469,7 +469,11 @@ export class PopupDaemon extends LineDaemon {
           if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
           return ['SCROLL_BOUND', p.hwnd, p.x, p.y, p.deltaLinesX ?? 0, p.deltaLinesY ?? 0, p.system ? 'system' : 'message', p.binding].join('|');
         }
-        if (cmd === 'CAP') return `CAP|${p.hwnd}|${p.maxDim ?? 1440}`;
+        if (cmd === 'CAP') {
+          if (!Number.isSafeInteger(p.pid) || p.pid <= 0 || p.pid > 0x7fffffff || !/^[0-9a-f]{64}$/.test(p.binding))
+            throw new Error('Missing popup capture target binding');
+          return `CAP_BOUND|${p.hwnd}|${p.maxDim ?? 1440}|${p.pid}|${p.binding}`;
+        }
         return `LIST|${p?.hwnd ?? ''}`;
       },
       { idleTimeoutMs: resolveVisionIdleMs(idleTimeoutMs), spawnImpl },

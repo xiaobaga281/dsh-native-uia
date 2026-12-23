@@ -1,0 +1,81 @@
+=== 御屏 · dsh-native-uia 验收闸门 ===
+
+  ✅ 目录洁净：无旧版 PowerShell UIA worker 与废弃模块残留
+  ✅ JS/MJS 语法全量校验（216 个文件）
+  ✅ 内置 kernel/ 零外部 @deepseek-ai/dsh-cua* / zod 寄生依赖，且所有宿主包已声明在 peerDependencies
+  ✅ 内置 kernel/ 保留四份上游 MIT LICENSE 与核心资源
+  ✅ UPSTREAM.md 记录当前内嵌来源与本地改动
+  ✅ 技能文本符合御屏通用扩展标准
+  ✅ 预编译原生二进制齐全（dsh-cua-windows.exe / wgc.exe / ocr.exe / popup.exe / pointerhost.exe）
+  ✅ 内嵌引导语清理（无 withScene / scene.next）且官方接管时静默让位
+  ✅ 高危守卫（beforeDispatch/yupingGuard）与稀疏树自动OCR（afterDispatch/yupingEnrich）已接入内核
+  ✅ worker/*.ps1 编码安全（纯 ASCII 或带 UTF-8 BOM）且 PowerShell AST 无语法错误
+  ✅ indicator-server.ps1 已彻底移除外部 WPF 小屏与旧光标描边，并保留多屏物理贴边/独立开关/薄云/截屏排除
+  ✅ client/client.js 仅 require("react")，主面板与组件行面板职责分离（无重复小屏实现）
+  ✅ package.json / cordis.patch.yml / market/index.json / LICENSE 一致性
+  ✅ 增益层独立弹窗工具结构：computer_popup 注册、官方 cuaAccess 授权、前景/后台分支与只读守卫
+  ✅ Dashboard 回环服务：/api/summary、Origin/令牌校验、外源拦截与状态写入
+  ✅ /api/summary 按需返回：include 白名单、默认轻量且 notesCount/recipesCount 常驻
+  ✅ summary 轻量计数与长配方完整返回：默认不读配方/笔记正文，include 才 list，20000 字配方编辑/导出不截断
+  ✅ /api/action 请求体上限：合法的大批量导入（>64 KiB）通过，超过 2 MiB 仍返回 JSON 413
+  ✅ Dashboard 端口短暂占用后自动重试（DSH 快速重启场景）
+  ✅ engines.dsh 放开到 >=0.3.0-rc.2 <0.4.0，peerDependencies 不使用通配符
+  ✅ 工具面与治理契约：computer_find / computer_wait / 配方回滚 / 自检入口
+  ✅ computer_find 缓存口径：fresh 参数、1440 对齐与命中年龄提示（含无 ageMs 兼容）
+  ✅ 等待链路辅助函数：可中止 sleep 清理监听、剩余预算钳制与 pollMs 边界
+  ✅ 工具行为：等待可中止、轮询超时钳制、成功/命中后失效缓存与 pollMs 轮询
+  ✅ 等待引擎收敛：两工具共用单一 runVisionWait 循环，每轮授权复查、超时钳制与中止行为不变
+  ✅ 已保存的应用权限读取：官方 cuaAccess 决策、图标缓存与空状态
+  ✅ 应用权限读取失败与临时拒绝区分：图标失败不缓存、状态错误可见、session deny 不显示为始终拒绝
+  ✅ Esc 是“取消本轮操控”：只有短闩锁，没有持久恢复浮层
+  ✅ 模型提示：按能力投影，固定安全前缀，不将可变记忆注入系统层
+  ✅ 同窗连续多步执行开关：默认开启、布尔严格、settings 读写、action 切换与详情页 PillSwitch
+  ✅ 官方偏好双向同步：启动读官方、外部变更回填 store 且自触发不环路
+  ✅ slug 去重：notes/recipes 共用 src/slug.js，去 .exe、64/72 截断与空输入拒绝逐项保持旧语义
+  ✅ 设置面板使用当前宿主的认证 RPC，不使用固定端口、令牌发现或跨实例重试
+  ✅ 详情页两个面板按需取数：ConfigPanel 轻量、RecipeNotesPanel 请求 notes/recipes
+  ✅ 详情页两面板共用请求反馈脚手架：usePanelFeedback / PanelFeedback 各定义一次，两个面板都使用且不再各写横幅
+  ✅ 保留官方 ui-cua 偏好服务；仅切换操控运行时
+  ✅ 开发验证固定到 rc.4；宿主共享依赖仍通过 peerDependencies 提供
+  ✅ CUA 截图目标可异步解析：内核必须 await target(attachment) 再交给附件存储
+  ✅ 整屏截图工具结构：computer_screen 注册、screen-capture.ps1 全屏原语与 screen-*.png 独立保留 12 张
+  ✅ computer_screen 行为：全局像素/相对坐标换算、query 与 region 过滤、ocr:false、环境变量禁用与保留策略
+  ✅ 整屏截图常驻助手结构：ps1 增加 -Daemon 行协议，vision-daemon 有常驻 client 与一次性回退
+  ✅ 整屏截图常驻助手行为：一次冷启动、请求串行、崩溃后重启、超时停止与 dispose 无残留
+  ✅ VisionDaemon.screenCapture：优先常驻（构造不启动进程、返回契约不变），常驻失败回退一次性抓取
+  ✅ 桥接保持同窗快照严格绑定并清理已退役的 scene / withScene 包装
+  ✅ 共享 PTC run_code 的 cua 初始化与 Promise 返回说明
+  ✅ 多模态图片回传：projectContent 仅在模型支持图片时追加 image block，失败/超限/纯文本模型逐字回退
+  ✅ 写入后按需预取：官方写入成功派发即预约同授权私有读，去抖、只写作用域缓存、授权撤销/版本变化丢弃、释放清理
+  ✅ 多路虚拟鼠标开关：默认关闭、布尔严格、settings 读写、multi_pointer action、接线与详情页 PillSwitch
+  ✅ 多路鼠标守卫与审计：classifyPointerRequest / confirmPointerRisk 复用确认卡与错误码，audit 可选 pointerId/color/outcome 仅在提供时写入
+  ✅ 本地记忆检索：精确应用、相关性、预算、无代码或跨应用泄漏
+  ✅ computer_mouse 工具注册：deps.pointers 存在时注册并转发 perform / 格式化回执，缺失时跳过且旧工具照常注册
+  ✅ 边框增益只发 settle/clear/configure，不绘制第二支官方指针
+  ✅ 五种 DSH rc.4 预设：区分原始 CUA 提示注册和最终可见上下文
+  ✅ 原版 DSH 0.3.0-rc.4：真实参数编译与 9 个增益工具注册
+  ✅ 原版 DSH 0.3.0-rc.4：cua 的参数 schema 在 PTC SDK 中不再退化为 unknown
+  ✅ 原版 DSH 0.3.0-rc.4：安装、停用及卸载配置合成
+  ✅ 原版 RC.4 Loader：官方与御屏内核往返、接管和停用
+  ✅ 原版 RC.4：内嵌窗口授权重验及内嵌守卫失效拒绝派发
+  ✅ 原版 RC.4：瘦身内嵌派发、并行通道复用与原生线缆取消回执
+  ✅ 原版 RC.4：同一宿主重挂不解除隔离状态，独立实例隔离
+  ✅ 原版 RC.4 RPC：认证、实例隔离及同端口重启
+  ✅ 弹窗截图：目标绑定、原生前后复核、协议兼容和无图失败回归
+  ✅ 御屏插件详情页保护范围：实际所有权、事件通知和断线
+  ✅ Virtual list reveal and rich-edit result semantics (PTC bridge regressions)
+  ✅ 紧凑视觉返回：分页、裁剪坐标与历史观察授权
+  ✅ WGC 非阻塞采帧：窗口让出队列、保留授权并隔离助手卡死
+  ✅ 严格区域等待：只接受新鲜且获授权的局部命中，不把局部遗漏当作消失
+  ✅ WGC 有界采集池：原生租约隔离、回收与兼容性（不抓帧）
+  ✅ WGC 新鲜帧 ABI：无效令牌拒绝与旧命令兼容（不抓帧）
+  ✅ 视觉等待：绝对截止时间、可验证新帧及撤权后不发布
+  ✅ 性能诊断默认关闭、匿名有界，审计仍同步顺序写入
+  ✅ 多路虚拟鼠标：同窗隔离、跨窗预检、逐窗原生投递回执
+  ✅ 跨窗文字输入：整组预检、窗口独立复核、撤销与逐窗结果
+  ✅ 并行通用能力：可写值控件、多行与显式改写均复用现有工具
+  ✅ 独立窗口并发：生产关闭场景层时不退化为全局串行
+  ✅ 上下文预算：运行时提示与工具描述不无界增长
+  ✅ 内嵌原生工件的固定发布清单：逐文件 SHA-256
+
+结果：77 项通过，0 项失败

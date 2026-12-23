@@ -16,6 +16,7 @@ dist/
 # Harness scratch space
 .test-output/
 smoke-capture-*.png
+_tmp/
 
 # Editor / OS noise
 .DS_Store

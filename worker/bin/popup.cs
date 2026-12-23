@@ -6,11 +6,11 @@
 // its rects align with computer_screen / screen-capture.ps1 output.
 //
 // Two entry points share the same primitives:
-//   popup.exe list <anchorHwnd> | capture <hwnd> [maxDim] | move-bound <hwnd> <x> <y> <message|system> <snapshot-sha256> | click-bound <hwnd> <x> <y> <count> <message|system> <snapshot-sha256> [button [waitClose]] | scroll-bound <hwnd> <x> <y> <dx> <dy> <message|system> <snapshot-sha256>
-//   popup.exe --daemon        (line protocol: LIST|CAP|MOVE_BOUND|CLICK_BOUND|SCROLL_BOUND|QUIT, one JSON line per request)
+//   popup.exe list <anchorHwnd> | capture-bound <hwnd> <maxDim> <pid> <snapshot-sha256> | move-bound <hwnd> <x> <y> <message|system> <snapshot-sha256> | click-bound <hwnd> <x> <y> <count> <message|system> <snapshot-sha256> [button [waitClose]] | scroll-bound <hwnd> <x> <y> <dx> <dy> <message|system> <snapshot-sha256>
+//   popup.exe --daemon        (line protocol: LIST|CAP_BOUND|MOVE_BOUND|CLICK_BOUND|SCROLL_BOUND|QUIT, one JSON line per request)
 // The daemon exists purely for latency: a one-shot launch costs ~35 ms of process + CLR + GDI+
 // startup per call, which dominated list/click round trips. It keeps no state between requests
-// other than warm DPI/GDI state, so a stale window handle can never leak across calls.
+// other than warm DPI/GDI state. Bound capture checks the current target before/after reading.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -247,6 +247,23 @@ class PopupTool {
     } catch (Exception e) {
       return Err(e.GetType().Name + ": " + e.Message, "CAPTURE");
     }
+  }
+
+  // Use the existing write-target binding for reads too; do not publish a frame when the listed
+  // target no longer matches. The overload lets headless regressions inject a mid-capture change.
+  static string CaptureBound(string rawHwnd, int maxDim, int pid, string binding) {
+    return CaptureBound(rawHwnd, maxDim, pid, binding, BoundTarget, Capture);
+  }
+
+  internal static string CaptureBound(string rawHwnd, int maxDim, int pid, string binding,
+      Func<IntPtr, int, string, bool> validate, Func<string, int, string> capture) {
+    IntPtr h = ParseHwnd(rawHwnd);
+    if (h == IntPtr.Zero || !validate(h, pid, binding))
+      return Err("popup identity changed before capture", "TARGET_CHANGED");
+    string result = capture(rawHwnd, maxDim);
+    if (!validate(h, pid, binding))
+      return Err("popup identity changed during capture", "TARGET_CHANGED");
+    return result;
   }
 
   static bool TryPrintWindow(IntPtr h, Bitmap bmp, int w, int ht) {
@@ -591,16 +608,23 @@ class PopupTool {
     string[] parts = line.Split('|');
     string cmd = parts[0].Trim().ToUpperInvariant();
     if (cmd == "LIST" && parts.Length >= 2) return ListWindows(parts[1].Trim());
-    if (cmd == "CAP" && parts.Length >= 2) {
-      int md = 1440;
-      if (parts.Length >= 3) int.TryParse(parts[2].Trim(), out md);
-      return Capture(parts[1].Trim(), md);
-    }
+    if (cmd == "CAP_BOUND") return ParseBoundCapture(parts);
     if (cmd == "MOVE_BOUND" && parts.Length == 6) return ParseBoundMove(parts);
     if (cmd == "CLICK_BOUND" && parts.Length >= 7 && parts.Length <= 9) return ParseBoundClick(parts, false);
     if (cmd == "CLICK_SCOPED" && parts.Length == 8) return ParseBoundClick(parts, true);
     if (cmd == "SCROLL_BOUND" && parts.Length == 8) return ParseBoundScroll(parts);
     return Err("unsupported or malformed popup command", "ARGS");
+  }
+
+  static string ParseBoundCapture(string[] a) {
+    int md, pid;
+    if (a.Length != 5 || !int.TryParse(a[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out md)
+        || !int.TryParse(a[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out pid) || pid <= 0
+        || a[4].Length != 64)
+      return Err("invalid bound popup capture request", "ARGS");
+    foreach (char c in a[4]) if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f'))
+      return Err("invalid popup binding", "ARGS");
+    return CaptureBound(a[1], md, pid, a[4]);
   }
 
   static string ParseBoundMove(string[] a) {
@@ -673,17 +697,15 @@ class PopupTool {
     Console.OutputEncoding = Utf8;
     MakeDpiAware();
     if (args.Length == 0) {
-      Fail("usage: popup.exe list <anchorHwnd> | capture <hwnd> [maxDim] | move-bound <hwnd> <x> <y> <message|system> <snapshot-sha256> | click-bound <hwnd> <x> <y> <count> <message|system> <snapshot-sha256> [button [waitClose]] | scroll-bound <hwnd> <x> <y> <dx> <dy> <message|system> <snapshot-sha256> | --daemon");
+      Fail("usage: popup.exe list <anchorHwnd> | capture-bound <hwnd> <maxDim> <pid> <snapshot-sha256> | move-bound <hwnd> <x> <y> <message|system> <snapshot-sha256> | click-bound <hwnd> <x> <y> <count> <message|system> <snapshot-sha256> [button [waitClose]] | scroll-bound <hwnd> <x> <y> <dx> <dy> <message|system> <snapshot-sha256> | --daemon");
       return 1;
     }
     if (args[0] == "--daemon") return RunDaemon();
     string cmd = args[0].ToLowerInvariant();
     string res;
     if (cmd == "list" && args.Length >= 2) res = ListWindows(args[1]);
-    else if (cmd == "capture" && args.Length >= 2) {
-      int md = 1440;
-      if (args.Length >= 3) int.TryParse(args[2], out md);
-      res = Capture(args[1], md);
+    else if (cmd == "capture-bound") {
+      res = ParseBoundCapture(args);
     } else if (cmd == "move-bound" && args.Length == 6) {
       res = ParseBoundMove(args);
     } else if (cmd == "click-bound" && args.Length >= 7 && args.Length <= 9) {

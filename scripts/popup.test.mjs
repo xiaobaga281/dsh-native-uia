@@ -4,14 +4,14 @@
  *
  * Run: node scripts/popup.test.mjs
  *
- * The tests use a mocked helper runner so no real WeChat window is needed. The helper binary
- * contract itself is covered by the structural checks (and by manual live verification).
+ * Mocked windows plus headless native protocol/binding fixtures; no desktop capture or input.
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { PopupDaemon } from '../src/line-daemon.js';
-import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { VisionDaemon } from '../src/vision-daemon.js';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,7 +75,7 @@ function makeEnv(overrides = {}) {
   const runner = overrides.runner ?? (async (args) => {
     calls.runner.push(args);
     if (args[0] === 'list') return LISTING;
-    if (args[0] === 'capture') return { ok: true, width: 771, height: 771, imageWidth: 771, imageHeight: 771, scale: 1, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
+    if (args[0] === 'capture-bound') return { ok: true, width: 771, height: 771, imageWidth: 771, imageHeight: 771, scale: 1, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
     if (args[0] === 'move-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), messages: 1 };
     if (args[0] === 'click-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: Number(args[4]), button: args[7] || 'left' };
     if (args[0] === 'scroll-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), deltaLinesX: Number(args[4]), deltaLinesY: Number(args[5]), messages: 2 };
@@ -301,7 +301,10 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
     const captureRunner = async (args) => {
       env2.calls.runner.push(args);
       if (args[0] === 'list') return LISTING;
-      if (args[0] === 'capture') return { ok: true, width: 771, height: 771, imageWidth: 500, imageHeight: 500, scale: 500 / 771, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
+      if (args[0] === 'capture-bound') {
+        assert.deepEqual(args, ['capture-bound', '5310158', '500', '22308', BINDING]);
+        return { ok: true, width: 771, height: 771, imageWidth: 500, imageHeight: 500, scale: 500 / 771, origin: { x: 729, y: 467 }, dpi: 144, pngBase64: PNG_B64 };
+      }
       return { ok: true };
     };
     env.dispose();
@@ -429,8 +432,12 @@ await test('环境变量 DSH_NATIVE_UIA_POPUP=0 禁用工具；capture 支持 oc
 
 await test('纯函数：popupPayload 把 argv 请求翻译成常驻行协议，两种路径语义一致', async () => {
   assert.deepEqual(popupPayload(['list', '854186']), { cmd: 'list', hwnd: '854186' });
-  assert.deepEqual(popupPayload(['capture', '5310158', '1440']), { cmd: 'cap', hwnd: '5310158', maxDim: 1440 });
-  assert.deepEqual(popupPayload(['capture', '5310158']), { cmd: 'cap', hwnd: '5310158', maxDim: 1440 });
+  const capArgs = ['capture-bound', '5310158', '1440', '22308', BINDING];
+  const capPayload = { cmd: 'cap', hwnd: '5310158', maxDim: 1440, pid: 22308, binding: BINDING };
+  assert.deepEqual(popupPayload(capArgs), capPayload);
+  for (const bad of [capArgs.slice(0, -1), ['capture', '5310158', '1440'],
+    [...capArgs.slice(0, 3), '0', BINDING], [...capArgs.slice(0, 3), '2147483648', BINDING],
+    [...capArgs.slice(0, -1), 'invalid'], [...capArgs, 'extra']]) assert.throws(() => popupPayload(bad), /binding/);
   const cli = ['click-bound', '5310158', '86', '148', '1', 'message', BINDING];
   const payload = popupPayload(cli);
   assert.deepEqual(payload, { cmd: 'click', hwnd: '5310158', x: 86, y: 148, count: 1, system: false, binding: BINDING });
@@ -438,6 +445,9 @@ await test('纯函数：popupPayload 把 argv 请求翻译成常驻行协议，�
   assert.throws(() => popupPayload(['click', ...cli.slice(1)]), /binding/);
   const daemon = new PopupDaemon();
   try {
+    assert.equal(daemon.encode(capPayload), `CAP_BOUND|5310158|1440|22308|${BINDING}`);
+    for (const bad of [{...capPayload, binding:''}, {...capPayload, pid:undefined}, {...capPayload, pid:0}])
+      assert.throws(() => daemon.encode(bad), /binding/);
     assert.equal(daemon.encode(payload), ['CLICK_BOUND', ...cli.slice(1)].join('|'));
     assert.equal(daemon.encode({ ...payload, system: true }), ['CLICK_BOUND', ...cli.slice(1, 5), 'system', BINDING].join('|'));
     assert.throws(() => daemon.encode({ ...payload, binding: '' }), /binding/);
@@ -466,14 +476,96 @@ await test('真实助手的 CLI 与常驻协议在缺失绑定/旧指令时均�
   const options = { encoding: 'utf8', windowsHide: true, timeout: 5000 };
   // Use only an invalid handle. No enumerating, capturing, activating or sending to any window.
   for (const args of [['click', '0', '0', '0', '1'], ['click-bound', '0', '0', '0', '1', 'message'],
-        ['click-bound', '0', '0', '0', '1', 'system', 'z'.repeat(64)]]) {
+         ['click-bound', '0', '0', '0', '1', 'system', 'z'.repeat(64)],
+         ['capture','0','1440'], ['capture-bound','0','1440','22308'],
+         ['capture-bound','0','1440','0',BINDING], ['capture-bound','0','1440','22308','z'.repeat(64)]]) {
     assert.equal(JSON.parse(execFileSync(exe, args, options)).code, 'ARGS');
   }
   const lines = execFileSync(exe, ['--daemon'], { ...options, input: [
-    'CLICK|0|0|0|1|message', 'CLICK_BOUND|0|0|0|1|system', 'CLICK_BOUND|0|0|0|1|message|' + BINDING, 'QUIT', ''
+    'CLICK|0|0|0|1|message', 'CLICK_BOUND|0|0|0|1|system', 'CLICK_BOUND|0|0|0|1|message|' + BINDING,
+    'CAP|0|1440', 'CAP_BOUND|0|1440|22308', `CAP_BOUND|0|1440|22308|${BINDING}`,
+    `CAP_BOUND|0|1440|22308|${BINDING}|extra`, 'QUIT', ''
   ].join('\n') }).trim().split(/\r?\n/).map((line) => JSON.parse(line));
   assert.equal(lines[0].ready, true);
-  assert.deepEqual(lines.slice(1).map((line) => line.code), ['ARGS', 'ARGS', 'NO_WINDOW']);
+  assert.deepEqual(lines.slice(1).map((line) => line.code), ['ARGS', 'ARGS', 'NO_WINDOW', 'ARGS', 'ARGS', 'TARGET_CHANGED', 'ARGS']);
+  assert(lines.slice(1).every(line=>line.ok===false && !Object.hasOwn(line,'pngBase64')));
+   const invalid = JSON.parse(execFileSync(exe, ['capture-bound','0','1440','22308',BINDING], options));
+  assert.equal(invalid.code, 'TARGET_CHANGED');
+  assert.equal(Object.hasOwn(invalid, 'pngBase64'), false);
+});
+
+await test('原生绑定：捕获前拒绝错目标、捕获中身份变化丢弃图片、正常结果保持（无桌面访问）', async () => {
+  if (process.platform !== 'win32') return;
+  const fw = join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319');
+  const dir = mkdtempSync(join(tmpdir(), 'yuping-popup-bound-'));
+  const exe = join(dir, 'fixture.exe');
+  try {
+    execFileSync(join(fw, 'csc.exe'), ['/nologo','/optimize+','/target:exe','/main:PopupCaptureBindingEntry','/out:'+exe,
+      '/reference:'+join(fw,'System.Drawing.dll'), '/reference:'+join(fw,'System.Windows.Forms.dll'),
+      join(ROOT,'worker/bin/popup.cs'), join(ROOT,'scripts/popup-capture-binding.test.cs')],
+      {encoding:'utf8',windowsHide:true,timeout:15000});
+    const out = execFileSync(exe, [], {encoding:'utf8',windowsHide:true,timeout:5000});
+    assert.match(out, /PASS popup bound capture: 7 headless scenarios/);
+  } finally {
+    if (existsSync(exe)) rmSync(exe);
+    rmdirSync(dir);
+  }
+});
+
+await test('截图绑定：缺少目标元数据或原生 TARGET_CHANGED 时不保存、不 OCR、不附图', async () => {
+  for (const changed of ['pid','title','client','native']) {
+    const requests=[];
+    const env=makeEnv({runner:async args=>{
+      requests.push(args);
+      if(args[0]==='list') {
+        if(changed==='native') return LISTING;
+        const listing=structuredClone(LISTING);
+        if(changed==='pid') listing.pid=0;
+        else if(changed==='title') listing.windows[0].title=null;
+        else delete listing.windows[0].client;
+        return listing;
+      }
+      assert.deepEqual(args,['capture-bound','5310158','1440','22308',BINDING]);
+      return {ok:false,code:'TARGET_CHANGED',error:'popup identity changed during capture'};
+    }});
+    try {
+      const out=await env.tool.execute({action:'capture',appHandle:'h',windowId:'854186',popupWindowId:'5310158',includeImage:true},env.execution);
+      assert.match(out,/TARGET_CHANGED/);
+      assert.equal(requests.length,changed==='native'?2:1,changed+' fails without retry');
+      assert.equal(existsSync(join(env.dataDir,'captures')),false);
+      assert.equal(env.calls.ocrFile,undefined);
+      assert.equal(env.calls.attach,0);
+      assert.equal(env.calls.audits.length,0);
+    } finally {env.dispose();rmSync(env.dataDir,{recursive:true,force:true});}
+  }
+});
+
+await test('常驻绑定：旧助手拒绝不降级；启动失败的只读回退仍携带完整绑定', async () => {
+  if(process.platform!=='win32') return;
+  for(const mode of ['old-helper','startup-failure']) {
+    const vision=new VisionDaemon();
+    const sent=[];
+    vision.popup={available:true,stats:{readyFailures:0},stop(){},async call(payload){
+      sent.push(payload);
+      if(payload.cmd==='list') return LISTING;
+      assert.deepEqual(payload,{cmd:'cap',hwnd:'5310158',maxDim:1440,pid:22308,binding:BINDING});
+      if(mode==='old-helper') return {ok:false,code:'ARGS',error:'unsupported opcode'};
+      throw Object.assign(new Error('could not start'),{notSent:true,startupFailure:true});
+    }};
+    const env=makeEnv({useDaemon:true,vision});
+    try {
+      const out=await env.tool.execute({action:'capture',appHandle:'h',windowId:'854186',popupWindowId:'5310158',ocr:false},env.execution);
+      assert.equal(sent.length,2);
+      if(mode==='old-helper') {
+        assert.match(out,/ARGS/);
+        assert.deepEqual(env.calls.runner,[],'no unbound or one-shot downgrade on rejected opcode');
+        assert.equal(existsSync(join(env.dataDir,'captures')),false);
+      } else {
+        assert.match(out,/弹窗截图/);
+        assert.deepEqual(env.calls.runner,[['capture-bound','5310158','1440','22308',BINDING]]);
+      }
+    } finally {env.dispose();vision.dispose();rmSync(env.dataDir,{recursive:true,force:true});}
+  }
 });
 
 await test('错误码：读操作说明原因；未知写操作只投影宿主下一步，不诱导重开', async () => {
@@ -526,6 +618,8 @@ await test('常驻优先：有 vision.popupCall 时走常驻，不启动一次�
     // set (a popup that closed mid-turn must fail instead of clicking a recycled handle).
     assert.deepEqual(seen.map((s) => s.payload.cmd), ['list', 'list', 'cap', 'list', 'list', 'click']);
     assert.equal(seen.filter((s) => s.payload.cmd === 'click').length, 1, 'exactly one click request');
+    assert.deepEqual(seen.find(s=>s.payload.cmd==='cap').payload,
+      {cmd:'cap',hwnd:'5310158',maxDim:1440,pid:LISTING.pid,binding:BINDING});
     assert(seen.every((s) => s.hasOneShot), 'resident calls must carry the one-shot fallback');
     assert.equal(env.calls.runner.length, 0, 'the injected runner must not be used when the daemon answers');
   } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }

@@ -12,6 +12,7 @@ import { CUA_EFFECT_STATUSES, reportCuaEffect } from "../../../src/cua-action-ou
 import { describeCuaDiscovery } from "../../../src/cua-discovery.js";
 import { CUA_NEXT_VALUES, describeDesktopNext, outputDesktopNext } from "../../../src/dispatch-classification.js";
 import { CUA_PROMPT_SECTION_NAME, withHeldInputGuidance, withSystemInputGuidance } from "./guidance.js";
+import { toPtcParameterSchema } from "./ptc-schema.js";
 import assert from "node:assert/strict";
 import { HarnessError } from "@deepseek-ai/dsh-error";
 import { UserQuestionError } from "@deepseek-ai/dsh-user-questions";
@@ -2564,7 +2565,8 @@ const ActionResult = z.object({
 	dispatched: z.boolean(),
 	foregroundChanged: z.boolean().nullable().optional(),
 	effectStatus: z.enum(CUA_EFFECT_STATUSES).optional(),
-	next: z.enum(CUA_NEXT_VALUES).optional()
+	next: z.enum(CUA_NEXT_VALUES).optional(),
+	note: z.string().optional()
 });
 ActionResult.extend({
 	hoverRoute: z.enum([
@@ -3423,6 +3425,27 @@ function usableScreenshotTarget(target, image) {
 function installCuaTools(ctx, config, tool, guidance, programGuidance, releaseInputs) {
 	const ptcBridgeUrl = JSON.stringify(new URL("../lib/bridge.js", import.meta.url).href);
 	const programBridgeUrl = JSON.stringify(new URL(`./bridge${extname(new URL(import.meta.url).pathname)}`, import.meta.url).href);
+	// The built-in shared PTC preset exposes only its `run_code` entry and reads
+	// tools as SDK bindings. Its runtime has no `cua` global by default, so arm
+	// the same bridge initializer used by the private cua_run_code runtime.
+	let sharedPtcCuaInitializerArmed = false;
+	let sharedPtcCuaInitializerTried = false;
+	const armSharedPtcCuaInitializer = () => {
+		if (sharedPtcCuaInitializerTried) return;
+		const sharedRuntime = ctx.get("ptcRuntime");
+		if (sharedRuntime === void 0) return;
+		sharedPtcCuaInitializerTried = true;
+		try {
+			if (typeof sharedRuntime.registerEnvironmentInitializer === "function") {
+				const removeInitializer = sharedRuntime.registerEnvironmentInitializer(
+					`globalThis.cua = (await import(${ptcBridgeUrl})).connectCua(() => tools.cua);`
+				);
+				sharedPtcCuaInitializerArmed = true;
+				ctx.effect(() => removeInitializer, "cua.shared-ptc-initializer");
+			}
+		} catch { /* another runtime owner may have claimed the initializer; the prompt below still carries manual setup */ }
+	};
+	armSharedPtcCuaInitializer();
 	const prompt = {
 		retirement: "The CUA instructions no longer apply.",
 		name: CUA_PROMPT_SECTION_NAME,
@@ -3431,11 +3454,13 @@ function installCuaTools(ctx, config, tool, guidance, programGuidance, releaseIn
 	const rawPrompt = {
 		...prompt,
 		text: () => {
+			armSharedPtcCuaInitializer();
 			const runtime = ctx.get("ptcRuntime");
 			if (runtime === void 0) return guidance;
 			return `${guidance}
 
-${runtime.retainsState ? "In persistent PTC, use the host-provided bridge initialization once and retain the returned objects; cua comes from that bridge and is not a preinstalled global." : "If using per-call PTC, include the bridge initialization at the start of every program before using cua; variables and objects do not persist between calls."}
+This shared PTC session exposes only \`run_code\`, not \`cua_run_code\`. ${sharedPtcCuaInitializerArmed ? "The plugin has installed its one-time bridge initializer, so the \`cua\` object is ready before the first program: call \`cua.getCapabilities()\` directly. If an existing environment does not have it, run the initialization below once." : runtime.retainsState ? "cua is not a preinstalled global in this entry: use the bridge initialization below once and retain the returned objects." : "cua is not a preinstalled global in this entry: include the bridge initialization below at the start of every program; variables and objects do not persist between calls."}
+The bridge file belongs to the YuPing installation, not the session working directory. Import this absolute URL directly; do not search the workspace for bridge.js.
 
 ${runtime.retainsState ? "Persistent" : "Per-call"} PTC initialization:
 
@@ -4397,11 +4422,8 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 		};
 		yield installCuaTools(ctx, config, bindInputProvider({
 			name: "cua",
-			description: "Inspect desktop access, select an application and window, read accessibility state, capture screenshots or dispatch input. Use appHandle from getApp; verify actions by reading fresh state.",
-			parameters: {
-				...z.record(z.string(), z.json()).parse(z.toJSONSchema(requestSchema)),
-				type: "object"
-			},
+			description: "Inspect desktop access, select an application and window, read accessibility state, capture screenshots or dispatch input. Use appHandle from getApp; verify actions by reading fresh state. This is also the low-level protocol binding exposed as tools.cua. It takes ONE argument {method, params}; params is required (use {} when the method has no arguments). Prefer the cua object in a cua_run_code session, or the shared PTC run_code entry after its bridge initialization, and its documented object methods.",
+			parameters: z.record(z.string(), z.json()).parse(toPtcParameterSchema(z.toJSONSchema(requestSchema))),
 			output: {
 				schema: {},
 				render: renderResult
