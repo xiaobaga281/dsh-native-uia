@@ -68,161 +68,198 @@
           "version": "0.10.10",
           "publishTimestamp": 1798032236,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "d7f8278b92a4f9dfa95dc8fecf6c5444c564cff8"
           }
         },
         {
           "version": "0.10.9",
           "publishTimestamp": 1797933120,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "86b3e2c3c86bf71e959fdc9fe44a8ca0d2b8d806"
           }
         },
         {
           "version": "0.10.8",
           "publishTimestamp": 1797781411,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "72df707a7a82691e2cf9e0a20cb316d25fe0259a"
           }
         },
         {
           "version": "0.10.7",
           "publishTimestamp": 1797492538,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "547f2b918c929eaa4a32dfab9a3305ee9d344100"
           }
         },
         {
           "version": "0.10.6",
           "publishTimestamp": 1797439790,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "0e0caf2eae9fc2b91152e9e1d2bf617a3fe00256"
           }
         },
         {
           "version": "0.10.5",
           "publishTimestamp": 1797433627,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "54e66028ae56d04fd237bc1913d688eb9d38a152"
           }
         },
         {
           "version": "0.10.4",
           "publishTimestamp": 1797416813,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "6461dbae45dbb9fff4801faabab4277942346dc1"
           }
         },
         {
           "version": "0.10.3",
           "publishTimestamp": 1797355565,
           "source": {
-            "type": "npm"
-          }
-        },
-        {
-          "version": "0.10.2",
-          "publishTimestamp": 1797353518,
-          "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "74bb310cfe93d3e10e9adeba40c12b33e037076c"
           }
         },
         {
           "version": "0.8.2",
           "publishTimestamp": 1796637131,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "df8788658a566f62ec20c1c083f32f04a2f0483a"
           }
         },
         {
           "version": "0.8.1",
           "publishTimestamp": 1796631600,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "9d3e55c84224c5cb5bbbe7ac802d0e10d1225a09"
           }
         },
         {
           "version": "0.8.0",
           "publishTimestamp": 1796549454,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "8346fd6961076de06c386e557bfa9034cd6b02c5"
           }
         },
         {
           "version": "0.7.4",
           "publishTimestamp": 1796186676,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "546571c7de25dd386f5ba018da2142592e870b80"
           }
         },
         {
           "version": "0.6.9",
           "publishTimestamp": 1796166696,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "01d04aa1fae3ba59e9f17748691fc911a7f1565a"
           }
         },
         {
           "version": "0.6.8",
           "publishTimestamp": 1796166158,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "a51e2ddf75df98f62e1964a0aa0b5d93b756c1c2"
           }
         },
         {
           "version": "0.6.7",
           "publishTimestamp": 1796165124,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "a83bf55ad2549b47a418143a3249f0fa75c69440"
           }
         },
         {
           "version": "0.6.6",
           "publishTimestamp": 1796164709,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "e62c7dbdb6a0987545d5a62f44df97d501d3d9f8"
           }
         },
         {
           "version": "0.6.5",
           "publishTimestamp": 1796163154,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "2c3e7d271f751b27e422b37f113dbae9483a53c8"
           }
         },
         {
           "version": "0.6.4",
           "publishTimestamp": 1796123972,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "60fddfd1b6c4a2ee9569498f824e0aa4d916fe01"
           }
         },
         {
           "version": "0.6.3",
           "publishTimestamp": 1796123673,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "9385076acfef23dcd1e166dbd9adedcb794e8b41"
           }
         },
         {
           "version": "0.6.2",
           "publishTimestamp": 1796122317,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "4276f9da38c534ac95e0f7e36c378b8eee0c6400"
           }
         },
         {
           "version": "0.6.1",
           "publishTimestamp": 1796121933,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "0d4575a3f4bdd2706efdb9e397691e6d3a8bc824"
           }
         },
         {
           "version": "0.6.0",
           "publishTimestamp": 1796105762,
           "source": {
-            "type": "npm"
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "00e0e3ea454248ece1d164d94f8e1db5c585398f"
           }
         }
       ]

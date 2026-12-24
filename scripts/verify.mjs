@@ -428,6 +428,11 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE 一�
   assert(!inserted.includes("'@deepseek-ai/dsh-cua-animations'"), 'the bundle must not duplicate the official animator module');
   const market = JSON.parse(readFileSync(join(ROOT, 'market/index.json'), 'utf8'));
   assert(Array.isArray(market.plugins) && market.plugins.length > 0, 'invalid market/index.json');
+  for (const entry of market.plugins[0].versions ?? []) {
+    assert.equal(entry.source?.type, 'git', 'market versions must install and update from GitHub commits, not npm');
+    assert.equal(entry.source.url, 'https://github.com/xiaobaga281/dsh-native-uia');
+    assert.match(entry.source.commit, /^[0-9a-f]{40}$/, 'market git source must pin a 40-char commit');
+  }
   const marketLatest = market.plugins[0].versions?.[0]?.version;
   assert(typeof marketLatest === 'string' && /^\d+\.\d+\.\d+$/.test(marketLatest), 'market latest published version is invalid');
   const readme = readFileSync(join(ROOT, 'README.md'), 'utf8');
@@ -437,6 +442,8 @@ await check('package.json / cordis.patch.yml / market/index.json / LICENSE 一�
     assert(readme.includes(`当前本地候选 **${pkg.version}（未发布）**`), `README candidate version != package.json version (${pkg.version})`);
     assert(readme.includes(`市场清单继续以已发布的 ${marketLatest} 为最新版本`), 'README must not present an unpublished candidate as the market latest');
   }
+  assert(readme.includes('DSH 插件市场索引 [`market/index.json`](./market/index.json) 已改用 GitHub 固定提交作为安装与更新来源'),
+    'README must explain the GitHub update source');
   assert(!market.plugins[0].screenshots && !market.plugins[0].listScreenshot,
     'market metadata must not reference removed promo artifacts');
   assert(!readme.includes('promo/'), 'README must not reference removed promo artifacts');
