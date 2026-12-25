@@ -24,6 +24,8 @@ import { classifyKeys, classifyLaunch, classifyCuaRequest, confirmHighRisk, clea
 import { AppNotes } from '../src/notes.js';
 import { RecipeLibrary, extractParams, substitute } from '../src/recipes.js';
 import { VisionDaemon, LineDaemon, formatOcrRows, textMatchScore } from '../src/vision-daemon.js';
+import { enrichSparseState } from '../src/vision-enrich.js';
+import { observationScope } from '../src/observation-results.js';
 import { CuaWorker, WorkerCommandError, WorkerDeadError } from '../src/worker-client.js';
 import { AuditLog } from '../src/audit.js';
 import { containsSensitiveText, redactSensitiveText } from '../src/redaction.js';
@@ -1118,7 +1120,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
     // Both views must agree on every session-level field (they now share one builder).
     for (const key of [
       'running', 'busy', 'killed', 'readOnly', 'customKeywords', 'customApps', 'indicatorScreens',
-      'pointerMode', 'theme', 'style', 'ring', 'pill', 'mist', 'captureExclude', 'livePreview', 'winAnim', 'target',
+      'pointerMode', 'theme', 'style', 'ring', 'pill', 'mist', 'showBrandSignature', 'captureExclude', 'livePreview', 'winAnim', 'target',
     ]) {
       assert.deepEqual(snap.session[key], sum[key], `summary() and snapshot().session drifted on "${key}"`);
     }
@@ -1488,7 +1490,8 @@ function visionToolContext(defs) {
     };
     const defs = {};
     const dataDir = mkdtempSync(join(tmpdir(), 'yuping-guard-speed-'));
-    const dispose = registerYupingTools(visionToolContext(defs), { vision, store: { step: () => { } }, dataDir });
+    const ctx = visionToolContext(defs);
+    const dispose = registerYupingTools(ctx, { vision, store: { step: () => { } }, dataDir });
     try {
       const execution = { agent: { id: 's1' } };
       assert(
@@ -1507,7 +1510,17 @@ function visionToolContext(defs) {
       assert(waited.includes('命中帧已写入短缓存'), `a successful wait must publish its winning frame: ${waited}`);
       assert.equal(captures, 1, 'a wait that hits on its first poll must capture once');
       assert.equal(ocrs, 1);
-      assert.equal(vision.sparseCache.has(42), true, 'the winning frame must be in the short-TTL cache');
+      const scope = await observationScope(ctx, vision, execution, { appHandle: 'h', windowId: '42' });
+      assert(vision.scopedFrame(scope, 42), 'winning frame must be in the live grant cache');
+      assert.equal(vision.sparseCache.size, 0, 'no parallel HWND copy of grant-owned frame');
+      const enriched = await enrichSparseState(vision, { method: 'getState', params: { windowId:'42' } },
+        { tree:'Pane', windowId:'42' }, { current:scope.current, scope });
+      assert(enriched.tree.includes('Done') && enriched.tree.includes('缓存命中'));
+      assert.equal(captures, 1); assert.equal(ocrs, 1, 'wait + sparse read: one capture and one OCR in total');
+      const afterWait = await defs.computer_parse.execute({ appHandle:'h', windowId:'42' }, execution);
+      assert(afterWait.includes('Done') && afterWait.includes('缓存命中'));
+      assert.equal(captures, 1); assert.equal(ocrs, 1, 'wait + ordinary parse uses only the winning observation');
+
 
       const found = await defs.computer_find.execute({ appHandle: 'h', windowId: '42', query: 'Done' }, execution);
       assert(found.includes('Done'), `find must still return the OCR matches: ${found}`);
@@ -1533,14 +1546,17 @@ function visionToolContext(defs) {
       assert(!fresh.includes('缓存命中'), `fresh find must not claim a cache hit: ${fresh}`);
 
       // The waitText variant of computer_parse seeds the same slot.
-      const seedState = vision.sparseCache.get(42);
+      const seedState = vision.scopedFrames.get(scope.binding);
       vision.invalidateCache(42);
-      assert.equal(vision.sparseCache.has(42), false);
+      assert.equal(vision.scopedFrames.has(scope.binding), false);
       const parsed = await defs.computer_parse.execute({
         appHandle: 'h', windowId: '42', waitText: 'Done', waitTimeoutMs: 3000,
       }, execution);
       assert(parsed.includes('命中帧已写入短缓存'), `computer_parse(waitText) must seed the frame cache: ${parsed}`);
-      assert.equal(vision.sparseCache.has(42), true, 'computer_parse(waitText) must leave a reusable frame');
+      const again = await observationScope(ctx, vision, execution, {appHandle:'h', windowId:'42'});
+      assert(vision.scopedFrame(again, 42), 'parse(waitText) must publish a live, reusable frame');
+      assert.equal(vision.scopedFrame(scope,42), null, 'old scope is never rearmed');
+      assert.equal(vision.sparseCache.size, 0);
       assert.equal(seedState.maxDim, FIND_MAX_DIM);
     } finally {
       dispose();

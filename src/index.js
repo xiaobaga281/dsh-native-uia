@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ComputerUseRegistry from '../kernel/computer-use/lib/index.js';
 import * as cuaWindows from '../kernel/cua-windows/lib/index.js';
-import { THEMES, STYLES, DEFAULT_THEME, DEFAULT_STYLE, themeOf, styleOf, paletteOf } from './themes.js';
+import { THEMES, STYLES, TAKEOVER_MOTIONS, DEFAULT_THEME, DEFAULT_STYLE, DEFAULT_TAKEOVER_MOTION, themeOf, styleOf, takeoverMotionOf, paletteOf } from './themes.js';
 import { Store } from './state.js';
 import { SessionRegistry } from './session-registry.js';
 import { OBSERVE_METHODS, POLICY, assertCurrentGuard, confirmHighRisk, clearSessionApprovals } from './guard.js';
@@ -33,12 +33,14 @@ import { createEscWatchdog } from './esc-watchdog.js';
 import { UserQuestionError as HostUserQuestionError } from '@deepseek-ai/dsh-user-questions';
 import { installHostCompat, RC3_HOST, RC4_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
 import { PointerHub } from './pointers/hub.js';
-import { BorderRelay, resolveAnimatorExe } from './pointers/border-relay.js';
+import { BorderRelay, resolveBorderAnimator } from './pointers/border-relay.js';
 import { resolveRuntimeExe } from './line-daemon.js';
 import { createPostWritePrefetch } from './vision-prefetch.js';
 
 export const name = 'dsh-native-uia';
 export const Config = z.object({
+  simulateUserInput: z.boolean().default(false)
+    .description('官方 CUA 测试选项：将本提供者所有会话的输入视作模拟用户输入，供两个独立 Harness 进程测试输入干扰；日常使用关闭，不改变系统输入授权。'),
   ocrConcurrency: z.union([z.const('auto'), z.const(1), z.const(2)]).default('auto')
     .description('OCR 并发：auto 在资源充足且确有并发任务时开启第二路；1 固定单路；2 允许双路。'),
   minimalModePolicy: z.union([z.const('off'), z.const('discovery')]).default('off')
@@ -115,6 +117,8 @@ export function apply(ctx, config = {}) {
         ring: store.ringOn === true,
         pill: store.pillOn === true,
         mist: store.mistOn === true,
+        showBrandSignature: store.showBrandSignature === true,
+        takeoverMotion: store.takeoverMotion,
         captureExclude: store.captureExclude === true,
         livePreview: store.livePreview === true,
         winAnim: store.winAnimOn === true,
@@ -134,17 +138,18 @@ export function apply(ctx, config = {}) {
       store.setPointerMode(saved.pointerMode);
     }
     if (saved && THEMES.some((t) => t.id === saved.theme)) store.themeId = saved.theme;
-    if (saved && STYLES.some((s) => s.id === saved.style)) store.styleId = saved.style;
+    if (saved) store.setStyle(saved.style);
     if (saved && typeof saved.ring === 'boolean') store.ringOn = saved.ring;
     if (saved && typeof saved.pill === 'boolean') store.pillOn = saved.pill;
     if (saved && typeof saved.mist === 'boolean') store.mistOn = saved.mist;
+    if (saved && typeof saved.showBrandSignature === 'boolean') store.setBrandSignature(saved.showBrandSignature);
+    if (saved) store.setTakeoverMotion(saved.takeoverMotion);
     if (saved && typeof saved.captureExclude === 'boolean') store.captureExclude = saved.captureExclude;
     if (saved && typeof saved.livePreview === 'boolean') store.livePreview = saved.livePreview;
     if (saved && typeof saved.winAnim === 'boolean') store.winAnimOn = saved.winAnim;
     if (saved && typeof saved.scenarioBatches === 'boolean') store.setScenarioBatches(saved.scenarioBatches);
     if (saved && typeof saved.multiPointer === 'boolean') {
-      store.setMultiPointer(saved.multiPointer);
-      store.setParallelWindows(saved.multiPointer);
+      store.setPointerCapability(saved.multiPointer);
     }
     if (saved && typeof saved.readOnly === 'boolean') store.setReadOnly(saved.readOnly);
     if (saved && (Array.isArray(saved.customKeywords) || Array.isArray(saved.customApps))) {
@@ -171,6 +176,7 @@ export function apply(ctx, config = {}) {
   } catch (error) {
     logger(`宿主兼容补偿安装失败（不影响其它功能）：${error?.message ?? error}`, 'warn');
   }
+  let borderRelay = null;
   // ---- Desktop whale capsule + ambient glow overlay (indicator-server.ps1) ----
   const perfMetrics = createPerfMetrics();
   const indicator = new CuaWorker({
@@ -178,8 +184,9 @@ export function apply(ctx, config = {}) {
     logger,
     onEvent: (kind, payload) => {
       if (kind === 'worker' && payload?.started === false) {
+        activity.indicatorExited(payload.epoch);
         logger(`指示层进程已退出（第 ${payload.epoch} 代）：${payload.reason ?? ''}；下一次命令自动派生`, 'warn');
-      }
+      } else if(kind==='silk') activity.onSilkEvent(payload,payload.workerEpoch);
     },
   });
 
@@ -196,9 +203,15 @@ export function apply(ctx, config = {}) {
     resolveRing: () => store.ringOn !== false,
     resolvePill: () => store.pillOn !== false,
     resolveMist: () => store.mistOn !== false,
+    resolveBrandSignature: () => store.showBrandSignature === true,
+    resolveTakeoverMotion: () => store.takeoverMotion,
     resolveCaptureExclude: () => store.captureExclude === true,
+    resolveReducedMotion: () => store.winAnimOn !== true,
+    onSilkLanded: event => borderRelay?.showHint(event),
+    onSilkReturnStarted: event => borderRelay?.hideReturn(event),
+    resolveBeginWindow: owner => borderRelay?.beginVisual(owner),
     leaseMs,
-    canEnd: () => store.busy !== true,
+    canEnd: () => store.busy !== true && !activity.hasNativeHolds,
     onState: (running) => {
       store.running = running;
       if (running === false) store.setTarget(null);
@@ -277,6 +290,7 @@ export function apply(ctx, config = {}) {
   };
 
   const triggerHalt = () => {
+    borderRelay?.reset();
     haltGeneration += 1;
     haltUntil = Date.now() + HALT_LATCH_MS;
     store.setKilled(true);
@@ -396,8 +410,10 @@ export function apply(ctx, config = {}) {
           invalidateVisualState(auditBase.windowId);
           submitOfficial(request, auditBase, exec?.signal);
         } else if (method === 'getState') {
-          const binding = auditBase.windowId ? await observationScope(ctx, vision, exec, request.params) : null;
-          observedVersions.set(request, { binding,
+          const binding = auditBase.windowId && request.params?.showDiff !== true && hasVisionTools(exec?.agent)
+            ? await observationScope(ctx, vision, exec, request.params) : null;
+          observedVersions.set(request, {
+            binding,
             frame: auditBase.windowId ? vision.frameVersion(auditBase.windowId) : undefined,
             mutation: vision.mutationVersion,
           });
@@ -425,15 +441,16 @@ export function apply(ctx, config = {}) {
         && request?.params?.showDiff !== true
         && result?.truncated !== true
         && exec?.agent?.id) {
-        const bound = observation?.binding && await observationScope(ctx, vision, exec, request.params);
-        if (sameScope(observation?.binding,bound) && !exec.signal?.aborted
-            && String(result?.windowId ?? request.params?.windowId) === bound.window) {
-          registry.rememberState(exec.agent.id, request, result, bound);
-          if (!hasVisionTools(exec.agent)) return result;
-          const valid = () => !exec.signal?.aborted && sameScope(observation.binding,bound);
-          return enrichSparseState(vision, request, result, { logger, current:valid, scope: bound,
-            confirm:async()=>valid() && sameScope(bound, await observationScope(ctx, vision, exec, request.params)) });
-        }
+        if (!hasVisionTools(exec.agent)) return result;
+        if (!observation?.binding || !windowId || exec.signal?.aborted) return result;
+        // The binding was issued before the native read. A replacement selection inside that
+        // window must invalidate this result even when the frame version itself did not move.
+        const bound = observation.binding;
+        if (!bound.current() || bound.version !== observation.frame || String(result?.windowId ?? windowId) !== bound.window) return result;
+        registry.rememberState(exec.agent.id, request, result, bound);
+        const valid = () => !exec.signal?.aborted && bound.current() && bound.version === observation.frame;
+        return enrichSparseState(vision, request, result, { logger, current: valid, scope: bound,
+          confirm: async () => valid() && sameScope(bound, await observationScope(ctx, vision, exec, request.params)) });
       }
       return result; // Preserve the raw official result when the window binding is not provable.
     });
@@ -442,7 +459,7 @@ export function apply(ctx, config = {}) {
   // The official ui-cua settings row remains mounted; the supervisor follows its runtime switch.
   let gainToolsReady = false;
   const helper = createHelperPreparation({
-    dataDir, helperPath: config.helperPath, allowUnverifiedHelper: config.allowUnverifiedHelper,
+    dataDir,
     notify: () => protection.notify(),
   });
   const currentProtection = () => {
@@ -472,7 +489,17 @@ export function apply(ctx, config = {}) {
     registryPlugin: ComputerUseRegistry, kernelPlugin: cuaWindows, logger,
     config: async ({ signal } = {}) => {
       const helperPath = await helper.prepare({ signal });
+      // 0.4 changed the official blockSystemInput default to false. Align it to the saved 御屏
+      // mode before the kernel reads preference.blocked, only when 御屏 is taking ownership.
+      const cuaEntry = optional('cuaInputPreference')?.entry;
+      const officialEnabled = cuaEntry?.fiber?.effectiveConfig?.enabled?.get?.();
+      if (cuaEntry === undefined || officialEnabled === false) {
+        const alignment = await prefs.reconcileInput();
+        if (alignment === 'mirrored') logger('官方系统键鼠偏好不可写，已按当前官方开关对齐御屏鼠标模式', 'warn');
+      }
+      signal?.throwIfAborted();
       return { agentPreset: config.agentPreset ?? 'ptc', offerSkill: config.offerSkill ?? true,
+        simulateUserInput: config.simulateUserInput === true,
         ...(helperPath ? { helperPath } : {}) };
     },
   });
@@ -488,7 +515,7 @@ export function apply(ctx, config = {}) {
     const ms = envMs('DSH_NATIVE_UIA_IDLE_MS', 120000, 1000);
     idleTimer = setTimeout(() => {
       idleTimer = null;
-      if (store.busy === true) { touchIdle(); return; }
+      if (store.busy === true || activity.hasNativeHolds) { touchIdle(); return; }
       void activity.end({ reason: '静默超时自动收尾' });
     }, ms);
     idleTimer.unref?.();
@@ -496,8 +523,8 @@ export function apply(ctx, config = {}) {
 
   // ---- Unified multi-pointer layer (computer_mouse) & official border relay (A′) ----
   // Pointer writes share the official in-flight/idle/activity bookkeeping so the capsule and
-  // settle timer never go dark mid-write. BorderRelay only drives the official animator's border
-  // (settle/clear/configure, never `point`): all pointers are drawn by the hub's pointer-host.
+  // settle timer never go dark mid-write. BorderRelay drives real per-window border/hint
+  // presence (never point/watch); all pointers are still drawn by the hub's pointer-host.
   let inflightOps = 0;
   let settleAfterInflight = false;
   const settleIfIdle = (fromTurnBoundary = false) => {
@@ -509,7 +536,9 @@ export function apply(ctx, config = {}) {
     disarmIdle();
     void activity.settle({ reason: '本轮对话结束', holdMs: envMs('DSH_NATIVE_UIA_SETTLE_MS', DEFAULT_SETTLE_MS, 0) });
   };
-  const borderAnimatorPath = resolveAnimatorExe();
+  const animatorRuntime = resolveBorderAnimator({ dataDir });
+  const borderAnimatorPath = animatorRuntime.exePath;
+  const visualWrites = new WeakMap();
   const pointers = new PointerHub(ctx, {
     borderAnimatorPath,
     store,
@@ -525,16 +554,25 @@ export function apply(ctx, config = {}) {
       store.busy = true;
       activity.claim();
       touchIdle();
-      return store.step({
+      const step = store.step({
         label: `多路鼠标 ${String(action ?? '')}`.trim(),
         kind: 'cua',
         status: 'running',
         detail: pointer?.appName ?? '',
       });
+      try{
+        if(step && pointer?.agentId && borderRelay)visualWrites.set(step,borderRelay.begin(pointer.agentId,{
+          windowId:pointer.windowId,appId:pointer.application?.id
+        }));
+      }catch{/* visual only */}
+      return step;
     },
     onWriteEnd: ({ pointer, outcome = 'unknown', writeToken } = {}) => {
       invalidateVisualState(pointer?.windowId ?? pointer?.hwnd);
       if (writeToken) {
+        const complete=visualWrites.get(writeToken);
+        visualWrites.delete(writeToken);
+        try{complete?.({},outcome==='dispatched');}catch{/* visual only */}
         Object.assign(writeToken, { status: outcome, ms: Math.max(0, Date.now() - writeToken.at) });
         if (outcome === 'dispatched') store.actionDone(1);
       }
@@ -556,18 +594,21 @@ export function apply(ctx, config = {}) {
   });
   const stopWindowProviderRefresh = windowGainProvider.subscribe(() => {
     invalidateVisualState();
+    borderRelay?.reset();
     protection.notify();
     void pointers.abortAll('provider_changed').catch(error =>
       logger(`窗口授权提供者切换后中止虚拟鼠标失败：${error?.message ?? error}`, 'warn'));
   });
-  let borderRelay = null;
   ctx.inject?.(['yupingEmbeddedProvider'], (scope) => {
     const ctx = scope;
-    const relay = new BorderRelay({ ctx, store, logger, exePath: borderAnimatorPath });
+    const relay = new BorderRelay({ ctx, store, logger, ...animatorRuntime,
+      onPresence:snapshot=>{if(borderRelay===relay)activity.receivePresence(snapshot);},
+      canFly:()=>activity.canFly(),
+    });
     borderRelay = relay;
     relay.attach();
     scope.effect(() => async () => {
-      if (borderRelay === relay) borderRelay = null;
+      if (borderRelay === relay) {activity.receivePresence({windows:[],reset:true});borderRelay = null;}
       pointers.clearOfficialCues();
       await relay.dispose();
     }, 'dsh-native-uia.embedded-border');
@@ -640,24 +681,24 @@ export function apply(ctx, config = {}) {
         if (!THEMES.some((t) => t.id === id)) return { ok: false, error: `未知配色 "${id}"` };
         store.setTheme(id);
         saveSettings();
-        if (!await activity.refresh()) void activity.preview();
+        await activity.refresh();
         logger(`指示层配色已切换为 ${themeOf(id).name}`);
         return { ok: true, theme: id };
       }
       if (kind === 'style') {
         const id = String(body?.style ?? '');
-        if (!STYLES.some((s) => s.id === id)) return { ok: false, error: `未知胶囊样式 "${id}"` };
-        store.setStyle(id);
+        if (!store.setStyle(id)) return { ok: false, error: `未知胶囊样式 "${id}"` };
         saveSettings();
-        if (!await activity.refresh()) void activity.preview();
-        logger(`胶囊样式已切换为 ${styleOf(id).name}`);
-        return { ok: true, style: id };
+        if(borderRelay?.privateProtocol)borderRelay.configure();
+        await activity.refresh();
+        logger(`胶囊样式已切换为 ${styleOf(store.styleId).name}`);
+        return { ok: true, style: store.styleId };
       }
       if (kind === 'ring') {
         if (typeof body?.ring !== 'boolean') return { ok: false, error: 'ring 需要一个布尔值' };
         store.setRing(body.ring);
         saveSettings();
-        if (!await activity.refresh()) void activity.preview();
+        await activity.refresh();
         logger(`屏幕氛围光${store.ringOn ? '已开启' : '已关闭'}`);
         return { ok: true, ring: store.ringOn };
       }
@@ -665,7 +706,7 @@ export function apply(ctx, config = {}) {
         if (typeof body?.pill !== 'boolean') return { ok: false, error: 'pill 需要一个布尔值' };
         store.setPill(body.pill);
         saveSettings();
-        if (!await activity.refresh()) void activity.preview();
+        await activity.refresh();
         logger(`顶部控制胶囊${store.pillOn ? '已开启' : '已关闭'}`);
         return { ok: true, pill: store.pillOn };
       }
@@ -673,9 +714,25 @@ export function apply(ctx, config = {}) {
         if (typeof body?.mist !== 'boolean') return { ok: false, error: 'mist 需要一个布尔值' };
         store.setMist(body.mist);
         saveSettings();
-        if (!await activity.refresh()) void activity.preview();
+        await activity.refresh();
         logger(`薄云${store.mistOn ? '已开启' : '已关闭'}`);
         return { ok: true, mist: store.mistOn };
+      }
+      if (kind === 'brandSignature') {
+        if (typeof body?.showBrandSignature !== 'boolean') return { ok: false, error: 'showBrandSignature 需要一个布尔值' };
+        store.setBrandSignature(body.showBrandSignature);
+        saveSettings();
+        await activity.refresh();
+        logger(`鲸鱼品牌署名${store.showBrandSignature ? '已开启' : '已关闭'}`);
+        return { ok: true, showBrandSignature: store.showBrandSignature };
+      }
+      if (kind === 'takeoverMotion') {
+        const id = String(body?.takeoverMotion ?? '');
+        if (!store.setTakeoverMotion(id)) return { ok: false, error: `未知接管动效 "${id}"` };
+        saveSettings();
+        await activity.refresh();
+        logger(`接管动效已切换为 ${takeoverMotionOf(store.takeoverMotion).name}`);
+        return { ok: true, takeoverMotion: store.takeoverMotion };
       }
       if (kind === 'capture') {
         if (typeof body?.captureExclude !== 'boolean') return { ok: false, error: 'captureExclude 需要一个布尔值' };
@@ -724,8 +781,7 @@ export function apply(ctx, config = {}) {
       }
       if (kind === 'multi_pointer') {
         if (typeof body?.multiPointer !== 'boolean') return { ok: false, error: 'multiPointer 需要一个布尔值' };
-        store.setMultiPointer(body.multiPointer);
-        store.setParallelWindows(body.multiPointer);
+        store.setPointerCapability(body.multiPointer);
         protection.notify();
         saveSettings();
         if (store.multiPointer === false) {
@@ -942,8 +998,10 @@ export function apply(ctx, config = {}) {
       winAnimAvailable: prefs.winAnimAvailable(),
       themes: THEMES,
       styles: STYLES,
+      takeoverMotions: TAKEOVER_MOTIONS,
       defaultTheme: DEFAULT_THEME,
       defaultStyle: DEFAULT_STYLE,
+      defaultTakeoverMotion: DEFAULT_TAKEOVER_MOTION,
     }),
     summaryExtra: async (include = new Set()) => {
       const wanted = include instanceof Set ? include : new Set();
@@ -1017,10 +1075,12 @@ export function apply(ctx, config = {}) {
       logger(`本机状态接口启动异常（操控照常）：${error?.message ?? error}`, 'error');
     });
 
-    // Do not rewrite official profile preferences on install, restart or conflict.
+    // Do not rewrite official profile preferences on install or conflict. Startup keeps 御屏's
+    // saved pointer mode; prefs.reconcileInput() aligns only the official input switch, only
+    // right before this supervisor mounts the embedded kernel (never on yield/restart loops).
 
-    // A′ unified mode: the hub draws all pointers and BorderRelay runs the official animator for
-    // borders only. Both own their event subscriptions and cancel them in dispose().
+    // One pointer host and one border/hint animator share their chosen runtime identity.
+    // Both own their event subscriptions and cancel them in dispose().
     pointers.attach();
 
     // Bridge embedded CUA kernel lifecycle events ->御屏 desktop overlay.
@@ -1118,18 +1178,39 @@ export function apply(ctx, config = {}) {
       clearHalt();
       escWatchdog.stop();
       disarmIdle();
+      // 桌面端 shutdown(0) 有 5 秒强杀看门狗；每个收尾步骤单独限时、异常只记日志不向外抛，
+      // 避免单个子进程不退出把整机交接卡死。
+      const settleWithin = (label, budgetMs, run) => {
+        let timer = null;
+        const work = Promise.resolve()
+          .then(run)
+          .catch((error) => { logger(`${label}关闭异常：${error?.message ?? error}`, 'warn'); });
+        const deadline = new Promise((resolve) => {
+          timer = setTimeout(() => {
+            logger(`关闭${label}超过 ${budgetMs}ms，不再等待，继续退出`, 'warn');
+            resolve();
+          }, budgetMs);
+        });
+        return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
+      };
       // Stop all gain-layer pointer writes and release their subscriptions/child processes before
       // the tool surface is unregistered; BorderRelay disposes its animator child next.
-      try { await pointers.dispose(); } catch (error) { logger(`关闭多路虚拟鼠标失败：${error?.message ?? error}`, 'warn'); }
-      await kernelLifecycle.dispose();
+      await settleWithin('多路虚拟鼠标', 1200, async () => {
+        await pointers.dispose();
+      });
+      await settleWithin('内核生命周期', 800, async () => {
+        await kernelLifecycle.dispose();
+      });
       for (const off of offEvents) { try { off(); } catch { /* 单个注销抛错不应阻断其余注销 */ } }
       unregisterTools();
       postWritePrefetch.dispose();
       vision.dispose();
-      await Promise.allSettled([
-        activity.dispose(),
-        indicator.shutdown(),
-        dashboard.close(),
+      // 并行收尾硬上限：1200ms（指针）+ 800ms（内核）+ 1800ms（并行批）= 3.8s，远离宿主 5s 强杀线。
+      // activity.dispose() 与 indicator.shutdown() 的 shutdown 请求已在 CuaWorker 内合并为一次。
+      await Promise.all([
+        settleWithin('悬浮胶囊', 1800, () => activity.dispose()),
+        settleWithin('指示层进程', 1800, () => indicator.shutdown()),
+        settleWithin('管理面板', 1800, () => dashboard.close()),
       ]);
     };
   }, 'dsh-native-uia.lifecycle');

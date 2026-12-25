@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { CUA_NEXT, decideDesktopNext as next, classifyDispatch } from '../src/dispatch-classification.js';
 import { INVOKE_UNVERIFIED_NOTE, reportCuaEffect as action } from '../src/cua-action-outcome.js';
 import { describeCuaDiscovery as catalog } from '../src/cua-discovery.js';
@@ -68,6 +69,24 @@ assert.match(COMMON_GUIDANCE,/\{method, params\}/);
 assert.match(COMMON_GUIDANCE,/every call returns a Promise, so await it even when a signature below looks synchronous/);
 assert.match(COMMON_GUIDANCE,/app\.getWindow\(windowId: string\) -> Promise<Window>/);
 assert.match(COMMON_GUIDANCE,/shared PTC preset exposes only run_code/);
+assert.match(COMMON_GUIDANCE,/initialized cua global when present, otherwise follow its provider prompt/);
+assert.match(COMMON_GUIDANCE,/window\.revealListItem\(\{container,role,name,x,y,normalized\?,pointerId\?,deltaLinesY\?,maxSteps\?\}\)/);
+const revealLine = COMMON_GUIDANCE.match(/^[-] window\.revealListItem\([^\r\n]+$/m)?.[0] ?? '';
+const revealPointerClause = revealLine.match(/shared PTC existing same-window pointerId,([^.]*)\./)?.[1] ?? '';
+assert.match(revealPointerClause,/\bphysical pixels\b/);
+assert.match(revealPointerClause,/\bnormalized:false\b/);
+assert.match(revealPointerClause,/\bno system fallback\b/);
+assert.doesNotMatch(revealPointerClause,/\bnormalized:true\b|\b(?:use|allow|permit) system fallback\b/);
+assert.match(COMMON_GUIDANCE,/'autoDown'\/'autoUp'/);
+assert.match(COMMON_GUIDANCE,/official scroll uses the system pointer; no useSystemInput argument/);
+const indexSource=readFileSync(new URL('../kernel/cua/lib/index.js',import.meta.url),'utf8');
+const skill=readFileSync(new URL('../kernel/cua/assets/computer-use.md',import.meta.url),'utf8');
+assert.match(indexSource,/registerEnvironmentInitializer\([\s\S]*?connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
+assert.match(indexSource,/var cua = connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
+assert.match(indexSource,/owner\.ptcRuntime\.registerEnvironmentInitializer\([^\r\n]*connectCua\(\(\) => tools\.cua\)/);
+assert.match(skill,/connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
+assert.match(skill,/Dedicated `cua_run_code` has no gain resolver/);
+assert.doesNotMatch(skill,/has no preinstalled `cua` global|connectCua\(\(\) => tools\.cua\)/);
 const enabled=withSystemInputGuidance(COMMON_GUIDANCE);
 assert.match(enabled,/You can request system input/);
 assert.doesNotMatch(enabled,/System input is disabled/);
@@ -87,4 +106,48 @@ for(const name of ['window.getAccessibilityTree','window.getScreenshot','app.get
   assert(capabilities.apiMethods.includes(name),`object API name missing from apiMethods: ${name}`);
   assert(!capabilities.methods.includes(name),'object API name must not be mixed into low-level methods');
 }
-console.log('PASS shared desktop next, native receipt/effect separation, and conservative discovery');
+// Reproduce the native-thread discovery failure at the exact object bridge, with no actual app.
+const discoveryRequests=[];
+const notFound=Object.assign(new Error('Use an exact application id from listApps or an existing absolute .exe file path'),{code:'APP_NOT_FOUND'});
+const accessDenied=Object.assign(new Error('access denied'),{code:'APP_ACCESS_DENIED'});
+const candidate={id:'opaque-fixture-id',identity:'instance/fixture',displayName:'Dpi Fixture',isRunning:true};
+const discovery=connectCua(()=>async request=>{
+  discoveryRequests.push(request);
+  if(request.method==='findApps')return [candidate];
+  if(request.method==='listApps')return [{...candidate,name:candidate.displayName}];
+  if(request.method==='getCapabilities')return capabilities;
+  if(request.method==='getApp'){
+    if(request.params.selector===candidate.id)return {appHandle:'fixture-handle',name:candidate.displayName,running:true};
+    if(request.params.selector==='denied-id')throw accessDenied;
+    throw notFound;
+  }
+  throw new Error('unsupported fixture operation');
+});
+for(const query of ['Dpi Fixture','',null]) {
+  const rows=await discovery.findApps(query);
+  assert.equal(rows[0].id,candidate.id);
+  assert.deepEqual(discoveryRequests.at(-1),{method:'findApps',params:{query}});
+}
+for(const form of [{query:'Dpi Fixture'},Object.assign(Object.create(null),{query:'  exact spacing  '})]){
+  assert.equal((await discovery.findApps(form))[0].id,candidate.id);
+  assert.deepEqual(discoveryRequests.at(-1),{method:'findApps',params:{query:form.query}});
+}
+const getter={get query(){throw new Error('must not invoke input getter');}};
+const extraSymbol={query:'Fixture',[Symbol('extra')]:true};
+const falseShapes=[{}, {query:''},{query:' \t'},{query:null},{query:42},{query:'Fixture',selector:'different'},[{'query':'Fixture'}], getter,extraSymbol,new Date()];
+const beforeBad=discoveryRequests.length;
+for(const q of falseShapes) await assert.rejects(discovery.findApps(q),/findApps expects a string or null/);
+assert.equal(discoveryRequests.length,beforeBad,'invalid local read-only shapes dispatch zero native queries');
+const liveRow=(await discovery.listApps())[0];
+assert.equal(liveRow.id,candidate.id);
+assert.equal((await discovery.getApp(liveRow.id,{runningOnly:true})).appHandle,'fixture-handle');
+assert.deepEqual(discoveryRequests.at(-1),{method:'getApp',params:{selector:candidate.id,runningOnly:true}});
+for(const [selector,error] of [[candidate.displayName,notFound],['denied-id',accessDenied]]) {
+  const old=discoveryRequests.length;
+  await assert.rejects(discovery.getApp(selector,{runningOnly:true}),actual=>actual===error);
+  assert.deepEqual(discoveryRequests.slice(old).map(r=>r.method),['getCapabilities','getApp'],'no retry, fallback, launch, or guessed selector');
+  assert.equal(discoveryRequests.at(-1).params.selector,selector);
+}
+assert.match(COMMON_GUIDANCE,/APP_NOT_FOUND: refresh discovery/);
+assert.match(skill,/APP_NOT_FOUND means refresh discovery, not guess/);
+console.log('PASS shared desktop next, native receipt/effect separation, conservative discovery and strict read-only query compatibility');

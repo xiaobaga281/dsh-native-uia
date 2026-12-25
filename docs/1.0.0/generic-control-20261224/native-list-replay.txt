@@ -1,0 +1,55 @@
+NATIVE_LIST_REPLAY=PASS actual tool execute with real native read-only fixture result; no authorization claim or live click
+oldCompact
+已授权应用「Native controlled topology」进程 PID 26276：可见顶层窗口 12 个（锚点 windowId=526574）。
+- hwnd=2033716（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 7" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=985300（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 6" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=592096（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 5" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1771748（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 4" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=657688（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 3" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1312618（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 2" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1836932（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 1" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1705394（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 0" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+展示 8/12；完整清单 detail:full。
+主弹窗建议（面积最大、非瞬态提示）：popupWindowId=1050882。带 owner 且面积小于 40000 的是悬停提示/子浮层（点击它只会关闭提示）；面积仅供参考；capture/click 严格使用明确传入的句柄，不会换成别的弹窗。
+oldFull
+已授权应用「Native controlled topology」进程 PID 26276：可见顶层窗口 12 个（锚点 windowId=526574）。
+- hwnd=2033716（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 7" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=985300（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 6" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=592096（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 5" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1771748（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 4" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=657688（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 3" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1312618（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 2" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1836932（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 1" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1705394（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent 0" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1050882（独立弹窗，可作 popupWindowId） class="Static" title="Fixture independent document" 窗口=(30,30,2400x1500) 客户区=(30,30,2400x1500) dpi=96
+- hwnd=2426566（悬停提示/子浮层，勿作点击目标） class="Static" title="Fixture submenu" 窗口=(30,30,120x96) 客户区=(30,30,120x96) dpi=96 owner=5179408
+- hwnd=5179408（悬停提示/子浮层，勿作点击目标） class="Static" title="Fixture menu" 窗口=(30,30,150x108) 客户区=(30,30,150x108) dpi=96 owner=526574
+- hwnd=526574（锚点主窗口） class="Static" title="Fixture anchor" 窗口=(30,30,750x600) 客户区=(30,30,750x600) dpi=96
+主弹窗建议（面积最大、非瞬态提示）：popupWindowId=1050882。带 owner 且面积小于 40000 的是悬停提示/子浮层（点击它只会关闭提示）；面积仅供参考；capture/click 严格使用明确传入的句柄，不会换成别的弹窗。
+说明：以上是本工具通过 Win32 EnumWindows 得到的同进程可见顶层窗口，不是官方 cua listWindows 的结果。带「独立弹窗」标记的窗口可作 popupWindowId；坐标为物理像素（已按 Per-Monitor DPI 换算）。下一步：action:"capture" 查看弹窗并取 OCR 坐标，或 action:"click" 按客户区像素点击。
+newCompact
+已授权应用「Native controlled topology」进程 PID 26276：可见顶层窗口 12 个（锚点 windowId=526574）。
+- hwnd=526574（锚点主窗口） class="Static" title="Fixture anchor" 窗口=(30,30,750x600) 客户区=(30,30,750x600) dpi=96
+- hwnd=2426566（锚点关联弹窗，可作 popupWindowId） class="Static" title="Fixture submenu" 窗口=(30,30,120x96) 客户区=(30,30,120x96) dpi=96 owner=5179408
+- hwnd=5179408（锚点关联弹窗，可作 popupWindowId） class="Static" title="Fixture menu" 窗口=(30,30,150x108) 客户区=(30,30,150x108) dpi=96 owner=526574
+- hwnd=2033716（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 7" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=985300（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 6" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=592096（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 5" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1771748（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 4" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=657688（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 3" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+展示 8/12；完整清单 detail:full。
+newFull
+已授权应用「Native controlled topology」进程 PID 26276：可见顶层窗口 12 个（锚点 windowId=526574）。
+- hwnd=2033716（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 7" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=985300（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 6" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=592096（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 5" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1771748（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 4" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=657688（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 3" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1312618（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 2" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1836932（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 1" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1705394（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent 0" 窗口=(30,30,600x450) 客户区=(30,30,600x450) dpi=96
+- hwnd=1050882（同进程窗口，可作 popupWindowId） class="Static" title="Fixture independent document" 窗口=(30,30,2400x1500) 客户区=(30,30,2400x1500) dpi=96
+- hwnd=2426566（锚点关联弹窗，可作 popupWindowId） class="Static" title="Fixture submenu" 窗口=(30,30,120x96) 客户区=(30,30,120x96) dpi=96 owner=5179408
+- hwnd=5179408（锚点关联弹窗，可作 popupWindowId） class="Static" title="Fixture menu" 窗口=(30,30,150x108) 客户区=(30,30,150x108) dpi=96 owner=526574
+- hwnd=526574（锚点主窗口） class="Static" title="Fixture anchor" 窗口=(30,30,750x600) 客户区=(30,30,750x600) dpi=96
+说明：Win32 同进程可见顶层窗口，不是官方 cua listWindows。owner 链仅表示归属，不代表可点击性；同进程其他窗口可能是独立文档窗。先 capture 确认目标；click 严格使用明确传入的 popupWindowId、客户区物理像素。

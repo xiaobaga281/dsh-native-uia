@@ -18,7 +18,7 @@ async function fixture(views, receipt = {dispatched:true, effectStatus:'dispatch
   const calls = [];
   let reads = 0;
   const appHandle = 'fixture-app', windowId = '101';
-  const api = connectCua(() => ({method, params}) => {
+  const api = connectCua(() => async ({method, params}) => {
     if (method === 'getCapabilities') return {
       platform:'windows', permissions:{accessibility:true,screenRecording:true}, appLevelAccessibility:true,
       systemInput:false, keyboard:['window'], sessionLocked:false, methods:[], coordinateSpace:'screenshot-pixels', browser:false,
@@ -28,8 +28,8 @@ async function fixture(views, receipt = {dispatched:true, effectStatus:'dispatch
     assert.equal(params.windowId, windowId);
     calls.push({method,params});
     if (method === 'getState') {
-      const tree = views[Math.min(reads, views.length - 1)];
-      return {appHandle,windowId,tree,windows:[],snapshotId:'s' + ++reads,truncated:false};
+      const n = ++reads, sample = await views[Math.min(n-1, views.length-1)];
+      return {appHandle,windowId,windows:[],snapshotId:'s'+n,truncated:false,...typeof sample==='string'?{tree:sample}:sample};
     }
     if (method === 'typeText' && receipt instanceof Error) throw receipt;
     return receipt instanceof Error ? {dispatched:true,effectStatus:'dispatched_unverified'} : receipt;
@@ -80,4 +80,59 @@ test('selection-based editing propagates an uncertain input without fallback or 
   assert.equal(read.matched,false);
   assert.deepEqual(methods(), ['getState','selectText','typeText','getState']);
   assert.deepEqual(calls[1].params,{appHandle:'fixture-app',windowId:'101',snapshotId:'s1',elementId:field,text:'End.',prefix:'Bold run. ',selectionType:'text'});
+});
+test('waitForTree exposes actual incomplete/readability and diff-request evidence for absence checks', async () => {
+  const visible = view(expected,'Ready');
+  const absent = '- [42/100] Window "Draft"';
+  const absentOnly = ({tree,truncated,hasUnreadableElements,superseded,diffRequested}) =>
+    truncated===false && hasUnreadableElements===false && superseded===false && diffRequested===false && !tree.includes(field);
+  const {win,calls,methods}=await fixture([{tree:absent,truncated:true},{tree:absent,hasUnreadableElements:true},visible,absent]);
+  const result=await win.waitForTree(absentOnly,{timeoutMs:1500});
+  assert.equal(result.matched,true);
+  assert.equal(result.value.tree,absent);
+  assert.deepEqual(result.value,{tree:absent,truncated:false,hasUnreadableElements:false,superseded:false,diffRequested:false});
+  assert.deepEqual(methods(),Array(4).fill('getState'));
+  assert.ok(calls.every(c=>c.params.showDiff!==true));
+  const diff=await win.waitForTree(absentOnly,{showDiff:true,timeoutMs:0});
+  assert.equal(diff.matched,false);
+  assert.equal(diff.value.diffRequested,true);
+  assert.equal(calls.at(-1).params.showDiff,true);
+});
+
+test('waitForTree keeps a positive match from an admitted partial tree and returns the native completeness flags; ordinary reads stay strings', async () => {
+  const {win,methods}=await fixture([{tree:before,truncated:true,hasUnreadableElements:true}]);
+  assert.equal(await win.getAccessibilityTree(),before);
+  const found=await win.waitForTree(({tree})=>tree.includes(field),{timeoutMs:0});
+  assert.equal(found.matched,true);
+  assert.equal(found.value.truncated,true);
+  assert.equal(found.value.hasUnreadableElements,true);
+  assert.equal(found.value.superseded,false);
+  assert.deepEqual(methods(),['getState','getState']);
+});
+
+test('a superseded tree cannot satisfy waitForTree even if its text matches; current snapshot stays with the newer observation', async () => {
+  const gate=Promise.withResolvers(), latest=before.replace('Ready','Updated');
+  const {win,calls,methods}=await fixture([gate.promise,latest]);
+  let predicates=0;
+  const wait=win.waitForTree(({tree})=>{predicates++;return tree.includes('Ready')},{timeoutMs:0});
+  while(calls.length===0) await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(await win.getAccessibilityTree(),latest);
+  gate.resolve(before);
+  const result=await wait;
+  assert.equal(result.matched,false);
+  assert.equal(result.value.superseded,true);
+  assert.equal(result.value.tree,before);
+  assert.equal(predicates,0);
+  await win.click(field);
+  assert.equal(calls.at(-1).params.snapshotId,'s2');
+  assert.deepEqual(methods(),['getState','getState','click']);
+});
+
+test('waitForTree validates malformed predicates before reading and never dispatches input on timeout', async ()=>{
+  const {win,methods}=await fixture([before]);
+  await assert.rejects(win.waitForTree(null),/synchronous predicate/);
+  await assert.rejects(win.waitForTree(()=>true,{timeoutMs:-1}),/timeout/);
+  assert.deepEqual(methods(),[]);
+  await assert.rejects(win.waitForTree(()=>Promise.resolve(true),{timeoutMs:0}),/boolean observation predicate/);
+  assert.deepEqual(methods(),['getState']);
 });

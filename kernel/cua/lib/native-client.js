@@ -79,10 +79,23 @@ function connectionFailure(code, message, cause) {
 * @param cause - Original failure, when one is available.
 * @returns The cause itself when it is already a NativeError, otherwise a NativeError carrying the cause text.
 */
+function failureDetail(cause) {
+	if (!(cause instanceof Error)) return "";
+	const message = cause.message.trim();
+	if (message !== "") return message;
+	if (cause instanceof AggregateError && Array.isArray(cause.errors)) {
+		const parts = cause.errors.map((item) => {
+			if (item instanceof Error) return failureDetail(item);
+			return typeof item === "string" ? item.trim() : "";
+		}).filter(Boolean);
+		if (parts.length > 0) return parts.join("; ");
+	}
+	return typeof cause.code === "string" ? cause.code.trim() : "";
+}
 function connectionFailureDetailed(code, message, cause) {
 	const error = connectionFailure(code, message, cause);
 	if (error !== cause && cause instanceof Error) {
-		const detail = cause.message.trim();
+		const detail = failureDetail(cause);
 		if (detail !== "" && !error.message.includes(detail)) error.message += `\nUnderlying failure: ${detail}`;
 	}
 	return error;
@@ -125,7 +138,7 @@ var NativeClient = class {
 			this.receive(chunk);
 		});
 		this.handle.stdout.on("error", (error) => {
-			this.fail(connectionFailure("NATIVE_IO", `Native connection failed: ${error.message}`, error));
+			this.fail(connectionFailureDetailed("NATIVE_IO", `Native connection failed: ${error.message}`, error));
 		});
 		this.handle.stdout.on("end", () => {
 			this.fail(new NativeError("NATIVE_EOF", "Native connection ended; acquire fresh application handles"));
@@ -151,18 +164,21 @@ var NativeClient = class {
 	* @param callId - Logged tool invocation ID, when this request belongs to a tool execution.
 	* @param observePrepare - Optional observer of the `prepare` frame of this request. The helper sends that frame only
 	*   to a request that passes an observer.
+	* @param assertDispatch - Last synchronous safety fence for existing nested requests.
+	* @param wire - Private evidence of the native write and matching reply.
 	* @returns The validated helper result, after failure cleanup when needed.
 	*/
-	async request(method, params, signal, callId, observePrepare) {
+	async request(method, params, signal, callId, observePrepare, assertDispatch, wire) {
+		wire?.enter();
 		while (!signal.aborted && this.active?.kind === "cleanup") await this.active.outcome;
 		if (signal.aborted) throw new NativeError("NATIVE_CANCELLED", "Operation was cancelled before dispatch");
 		if (this.disposed) {
 			await this.dispose();
 			throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles", { cause: this.failure });
 		}
-		return this.send("request", method, params, signal, callId, observePrepare);
+		return this.send("request", method, params, signal, callId, observePrepare, assertDispatch, wire);
 	}
-	async send(kind, method, params, signal, callId, observePrepare) {
+	async send(kind, method, params, signal, callId, observePrepare, assertDispatch, wire) {
 		this.throwIfFailed();
 		if (this.active) throw new NativeError("NATIVE_BUSY", "Await native operations sequentially");
 		const id = callId ?? randomUUID();
@@ -184,6 +200,8 @@ var NativeClient = class {
 			if (kind === "cleanup") this.fail(error);
 			throw error;
 		}
+		// The request may have waited for native cleanup and JSON framing. No awaited work follows.
+		assertDispatch?.();
 		const outcome = Promise.withResolvers();
 		const interrupt = (error) => {
 			if (interruption || this.active?.id !== id) return;
@@ -192,6 +210,7 @@ var NativeClient = class {
 				return;
 			}
 			interruption = error;
+			if (!this.active.dispatchSent) this.active.dispatchWithheld = true;
 			cancellationTimer = setTimeout(() => {
 				this.fail(new NativeError("NATIVE_CLEANUP", "Native operation did not acknowledge cancellation and may have taken effect. Acquire fresh application handles and inspect the desktop before repeating input", { cause: error }));
 			}, this.config.graceMs);
@@ -210,7 +229,9 @@ var NativeClient = class {
 			resolve: outcome.resolve,
 			reject: outcome.reject,
 			...kind === "request" ? { cancel: abort } : {},
-			...observePrepare ? { observePrepare } : {}
+			...observePrepare ? { observePrepare, interrupt } : {},
+			...assertDispatch ? { assertDispatch } : {},
+			...wire ? { wire } : {}
 		};
 		signal.addEventListener("abort", abort, { once: true });
 		const timeoutMs = capture ? Math.min(this.config.timeoutMs, this.config.screenshotTimeoutMs) : this.config.timeoutMs;
@@ -221,6 +242,7 @@ var NativeClient = class {
 		try {
 			try {
 				try {
+					wire?.request();
 					this.handle.stdin.write(frame, (error) => {
 						if (error) this.fail(connectionFailureDetailed("NATIVE_IO", "Writing a helper request failed", error));
 					});
@@ -251,7 +273,7 @@ var NativeClient = class {
 			const failure = interruption && !this.failure ? interruption : error;
 			if (capture && diagnostics) failure.message += `\nScreenshot diagnostics:\n${diagnostics}`;
 			if (kind === "cleanup") {
-				this.fail(connectionFailure("NATIVE_CLEANUP", "Native resource cleanup failed; acquire fresh application handles", failure));
+				this.fail(connectionFailureDetailed("NATIVE_CLEANUP", "Native resource cleanup failed; acquire fresh application handles", failure));
 				return await this.rejectAfterCleanup(failure, this.waitForTransportClose());
 			}
 			if (this.disposed) return await this.rejectAfterCleanup(failure, this.dispose());
@@ -280,7 +302,7 @@ var NativeClient = class {
 			while (this.active) await this.active.outcome.catch(() => void 0);
 			return await this.send("cleanup", method, params, new AbortController().signal);
 		} catch (error) {
-			this.fail(connectionFailure("NATIVE_CLEANUP", "Native resource cleanup failed; acquire fresh application handles", error));
+			this.fail(connectionFailureDetailed("NATIVE_CLEANUP", "Native resource cleanup failed; acquire fresh application handles", error));
 			return this.rejectAfterCleanup(error, this.waitForTransportClose());
 		}
 	}
@@ -432,14 +454,26 @@ var NativeClient = class {
 	prepare(frame) {
 		const active = this.active;
 		if (!active?.observePrepare || frame.requestId !== active.id) throw new NativeError("NATIVE_PROTOCOL", "Helper prepare frame has no matching request");
+		active.wire?.prepare(frame.wait);
 		const observed = active.observePrepare(frame.pointer ? { pointer: frame.pointer } : {});
-		if (!frame.wait) return;
+		if (!frame.wait) {
+			active.dispatchSent = true;
+			return;
+		}
+		const abortPrepared = (error) => {
+			if (this.active !== active || active.dispatchSent || active.dispatchWithheld) return;
+			active.dispatchWithheld = true;
+			active.interrupt(error);
+		};
 		observed.then(() => {
-			if (this.active === active) this.control({
-				type: "dispatch",
-				id: active.id
-			}, "dispatch");
-		});
+			if (this.active !== active || active.dispatchSent || active.dispatchWithheld) return;
+			if (active.assertDispatch) {
+				try { active.assertDispatch(); } catch (error) { abortPrepared(error); return; }
+			}
+			active.dispatchSent = true;
+			active.wire?.dispatch();
+			this.control({ type: "dispatch", id: active.id }, "dispatch");
+		}, abortPrepared);
 	}
 	receiveFrame() {
 		try {
@@ -455,6 +489,7 @@ var NativeClient = class {
 			}
 			const active = this.active;
 			if (!active || reply.id !== active.id) throw new Error("Helper reply has no matching request");
+			active.wire?.reply(reply);
 			this.active = void 0;
 			if ("error" in reply) {
 				const error = new NativeError(reply.error.code, reply.error.message);

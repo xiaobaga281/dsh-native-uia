@@ -830,6 +830,7 @@ public static class IndWpf {
 }
 '@
 $script:renderLoaded = $false
+$script:silkLoaded = $false
 if ($script:wpfAssemblies) {
   # By simple NAME the compiler inside Add-Type does not resolve the WPF assemblies on this box;
   # the loaded locations do. Measured, not assumed.
@@ -839,7 +840,24 @@ if ($script:wpfAssemblies) {
   try { $wpfRefs += [System.Windows.Window].Assembly.Location } catch { }
   try { $wpfRefs += [System.Xaml.XamlReader].Assembly.Location } catch { }
   try {
-    Add-Type -TypeDefinition $renderSrc -ReferencedAssemblies $wpfRefs -ErrorAction Stop
+    $silkSource = Join-Path $PSScriptRoot 'assets\silk-motion.cs'
+    $script:silkLoaded = $false
+    $combinedRenderLoaded = $false
+    if (Test-Path -LiteralPath $silkSource) {
+      try {
+        Add-Type -TypeDefinition ($renderSrc + "`n" + [IO.File]::ReadAllText($silkSource)) -ReferencedAssemblies $wpfRefs -ErrorAction Stop
+        $combinedRenderLoaded = $true
+        if (-not $script:nativeLoaded) { throw "IndSmoke unavailable" }
+        [YupingSilk.CapsuleRaster]::SetMasks(
+          [IndSmoke]::Pixels(256,20,7309,4,2,4,.26,.30,.20,.12,1.9,.14,1.15,1,1.8,.16,255,255,255),
+          [IndSmoke]::Pixels(256,20,4421,6,2.6,4,.34,.38,.30,.32,1.7,.22,1.22,1,1.9,.06,255,255,255),
+          [IndSmoke]::Pixels(256,20,9157,5,2.4,4,.32,.36,.26,.28,1.7,.20,1.20,1,1.88,.06,255,255,255))
+        $script:silkLoaded = $true
+      } catch { Log ('silk unavailable; using original renderer: ' + $_.Exception.Message) }
+    }
+    if (-not $combinedRenderLoaded) {
+      Add-Type -TypeDefinition $renderSrc -ReferencedAssemblies $wpfRefs -ErrorAction Stop
+    }
     $script:renderLoaded = $true
   } catch {
     Log ('Add-Type WPF helper failed: ' + $_.Exception.Message + ' -- render loop falls back to DispatcherTimer')
@@ -960,7 +978,6 @@ $script:S = [ordered]@{
   ringImg         = $null
   pillOrb         = $null
   pillOrbScale    = $null
-  pillBars        = @()
   pillStyle       = 'orb'
   # Live references into the capsule's inner-floor mist so Update-PhaseLook can swap brushes in
   # place (acting <-> stopped) without rebuilding the visual tree or replaying the intro animation.
@@ -976,6 +993,8 @@ $script:S = [ordered]@{
   # Whether the thin smoke at the lip is drawn. Decoration only, so it is the person's switch; it
   # is part of the look, which is why it joins the layout key rather than being applied in place.
   mistOn          = $true
+  showBrandSignature = $false
+  takeoverMotion     = 'fade'
   lookVersion     = 0
   # How many times the visual tree has been thrown away (each one replays the intro animation).
   layoutBuilds    = 0
@@ -1022,6 +1041,10 @@ $script:S = [ordered]@{
   ringXfadeGen    = [Int64]0
   tide            = $null
   tideStarts      = 0
+  silk            = $null
+  silkEpoch       = [long]-1
+  silkHeading     = $null
+  silkWord        = $null
   hiding          = $false
   hideFadeGen     = [Int64]0
   pillX           = 0
@@ -1557,8 +1580,7 @@ function New-WhaleWagGeometry([System.Windows.Media.PathGeometry]$source, [doubl
 }
 
 function New-WhaleShape([double]$slot, [double]$inset, $stops, [bool]$animate) {
-  # One whale, two homes. The orb floats it on the dark shell and the paper capsule sets it inside
-  # its chip; both must be the SAME vector, or the identity mark becomes two different drawings.
+  # One whale, two shell tones: both use the same original vector.
   # `slot` is the square the mark lives in, `inset` how much of it the silhouette may use.
   $canvas = New-Object System.Windows.Controls.Canvas
   $canvas.Width = $slot
@@ -1623,9 +1645,7 @@ function New-PillOrb($ph, [bool]$inverse) {
   # host uses in its welcome wordmark; it is scaled into an 18 DIP slot so the silhouette stays
   # crisp at any DPI.
   #
-  # The whale is drawn straight onto the shell, in ink on the paper style: no chip behind it. A chip
-  # that only the paper style carried made its mark read as a second surface the black capsule never
-  # had, and the two styles stopped looking like the same object.
+  # The whale is drawn straight onto the shell, in ink on the paper style.
   $wrap = New-Object System.Windows.Controls.Grid
   $wrap.Width = 18; $wrap.Height = 18
   $wrap.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
@@ -1656,54 +1676,6 @@ function New-PillOrb($ph, [bool]$inverse) {
   return @{ wrap = $wrap; scale = $scale }
 }
 
-function New-PillBars($ph) {
-  # The information-dense shape: three bars in a fixed 18 DIP slot, so animating their heights never
-  # re-measures the capsule.
-  $panel = New-Object System.Windows.Controls.StackPanel
-  $panel.Orientation = [System.Windows.Controls.Orientation]::Horizontal
-  $panel.Height = 18
-  $panel.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-  $panel.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 10, 0
-  $bars = New-Object System.Collections.Generic.List[object]
-  for ($i = 0; $i -lt 3; $i++) {
-    $bar = New-Object System.Windows.Shapes.Rectangle
-    $bar.Width = 2.4
-    $bar.Height = 5.0
-    $bar.RadiusX = 1.2; $bar.RadiusY = 1.2
-    $bar.Fill = (New-Solid $ph.base 0.92)
-    $bar.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-    $bar.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 2.6, 0
-    $bar.IsHitTestVisible = $false
-    [void]$panel.Children.Add($bar)
-    [void]$bars.Add($bar)
-  }
-  return @{ panel = $panel; bars = $bars }
-}
-
-function New-PillMark {
-  # A 20 DIP rounded square holding the identity mark, for the `mark` style only -- here the chip IS
-  # the shape, so it has a surface of its own on purpose.
-  #
-  # This chip is the shape itself, so it is the one style allowed a second surface. `inverse` draws
-  # the bare whale in ink like `orb`; putting it through this function gives the paper capsule a
-  # background its whale should not have.
-  $chip = New-Object System.Windows.Controls.Border
-  $chip.Width = 20; $chip.Height = 20
-  $chip.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 6
-  $chip.Background = New-Solid @(242, 245, 250) 1.0
-  $chip.VerticalAlignment = [System.Windows.VerticalAlignment]::Center
-  $chip.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0
-  $chip.IsHitTestVisible = $false
-  # Dark whale on the light chip.
-  $ink = @(
-    @{ o = 0.00; c = @(255, 30, 33, 39) },
-    @{ o = 0.60; c = @(255, 12, 14, 18) },
-    @{ o = 1.00; c = @(255, 4, 5, 7) }
-  )
-  $chip.Child = (New-WhaleShape 20.0 13.0 $ink $false)
-  return $chip
-}
-
 # ---------------------------------------------------------------- the thin smoke (Silk Drift)
 # Thin smoke is a continuous DENSITY FIELD baked into seamless horizontal-wrapping tiles, never a
 # countable row of shapes. Four properties make it read as living silk mist instead of blurry blobs:
@@ -1722,33 +1694,35 @@ function New-PillMark {
 #      rather than invisible white-on-white or muddy grey.
 $script:MIST = [ordered]@{
   width      = 170.0   # full inner cavity width (172 - 2*1 border), DIP
-  height     = 20.0    # vertical mist region behind text (fades to 0 cleanly below baseline), DIP
-  inset      = 0.0     # hugs the inner r=21 rounded bottom wall (zero floating cutoff shelf)
+  height     = 17.0    # vertical mist region behind text (fades to 0 cleanly below baseline), DIP
+  inset      = 0.0     # hugs the inner r=17 rounded bottom wall (zero floating cutoff shelf)
   farTileW   = 224.0
-  farH       = 18.5
+  farH       = 15.5
   farSec     = 43.0
   nearTileW  = 154.0
-  nearH      = 19.5
+  nearH      = 16.5
   nearSec    = 19.0
   nearBTileW = 188.0
-  nearBH     = 19.0
+  nearBH     = 16.0
   nearBSec   = 29.0
   breathSec  = 11.0
   rimW       = 164.0
-  rimH       = 6.2
+  rimH       = 5.4
 }
 
 function Get-MistPalette([bool]$inverse, [string]$phase) {
   $stopped = ($phase -eq 'stopped')
   if ($stopped) {
     if ($inverse) {
-      return @{ far = @(224, 132, 136); near = @(255, 255, 255); rim = @(255, 118, 120); farOp = 0.24; nearOp = 0.56; nearBOp = 0.44; rimOp = 0.28 }
+      # Storm cloud body remains grey; stopped state retains the original warm rose rim.
+      return @{ far = @(112, 98, 105); near = @(59, 50, 56); rim = @(179, 102, 110); farOp = 0.22; nearOp = 0.30; nearBOp = 0.24; rimOp = 0.18 }
     }
     return @{ far = @(255, 116, 120); near = @(255, 196, 198); rim = @(255, 98, 102); farOp = 0.32; nearOp = 0.22; nearBOp = 0.18; rimOp = 0.30 }
   }
   if ($inverse) {
-    # Paper capsule: cool glacial mist-blue bed + luminous white silk wisps (visible, never dirty).
-    return @{ far = @(112, 146, 184); near = @(255, 255, 255); rim = @(148, 178, 212); farOp = 0.24; nearOp = 0.58; nearBOp = 0.46; rimOp = 0.28 }
+    # Paper capsule: layered neutral storm clouds; retain translucent wisps,
+    # a bright upper cavity and dark glyph contrast instead of making a solid black shelf.
+    return @{ far = @(104, 111, 123); near = @(52, 58, 68); rim = @(135, 143, 155); farOp = 0.22; nearOp = 0.32; nearBOp = 0.26; rimOp = 0.18 }
   }
   return @{ far = @(216, 230, 248); near = @(242, 248, 255); rim = @(226, 238, 252); farOp = 0.34; nearOp = 0.24; nearBOp = 0.20; rimOp = 0.30 }
 }
@@ -2001,21 +1975,12 @@ function New-PillFloor([bool]$inverse, [string]$phase) {
 }
 
 function Build-Pill($ph) {
-  # Four shapes, two things to decide: the shell (black or paper) and the mark.
-  #
-  # ALL FOUR are the same size: 44 DIP, 22 DIP radius. Size is not part of what "paper" means, so
-  # the shell colour and the height are decided separately: grouping `inverse` with `wave` as a
-  # "dense" two-line shape makes the paper capsule 56 DIP tall with a 25 DIP radius, and switching
-  # styles then jumps the pill under the pointer.
-  #
-  # The mark is the whale on every style. `orb` and `inverse` draw it bare on the shell; `mark`
-  # keeps the chip, because that chip IS the shape; `wave` shows bars instead.
   $style = [string]$script:S.pillStyle
   if ($style -eq '') { $style = 'orb' }
   $inverse = ($style -eq 'inverse')
   $border = New-Object System.Windows.Controls.Border
-  $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 22
-  $border.MinHeight = 44
+  $border.CornerRadius = New-Object System.Windows.CornerRadius -ArgumentList 18
+  $border.MinHeight = 36
   # FIXED width. A fixed length keeps the silhouette stable -- constant shape, constant position of
   # everything inside it, no layout shift when the state word changes -- and the smoke sheet fills
   # the full inner cavity instead of dictating width.
@@ -2096,17 +2061,10 @@ function Build-Pill($ph) {
   $c2.Width = [System.Windows.GridLength]::new(1.0, [System.Windows.GridUnitType]::Star)
   [void]$grid.ColumnDefinitions.Add($c0); [void]$grid.ColumnDefinitions.Add($c1); [void]$grid.ColumnDefinitions.Add($c2)
 
-  $orb = $null
-  $bars = $null
-  $indicator = $null
-  switch ($style) {
-    'orb'     { $orb = New-PillOrb $ph $false; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
-    'wave'    { $bars = New-PillBars $ph; $indicator = $bars.panel }
-    'mark'    { $indicator = New-PillMark }
-    # Same bare whale as `orb`, inked for the paper shell: no chip, same 18 DIP slot, same position.
-    'inverse' { $orb = New-PillOrb $ph $true; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
-    default   { $orb = New-PillOrb $ph $false; $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0; $indicator = $orb.wrap }
-  }
+  # Both themes use the exact original 18 DIP whale and the same shell geometry.
+  $orb = New-PillOrb $ph $inverse
+  $orb.wrap.Margin = New-Object System.Windows.Thickness -ArgumentList 0, 0, 9, 0
+  $indicator = $orb.wrap
   [System.Windows.Controls.Grid]::SetColumn($indicator, 0)
   [void]$grid.Children.Add($indicator)
 
@@ -2155,20 +2113,22 @@ function Build-Pill($ph) {
   [System.Windows.Controls.Grid]::SetColumn($stack, 1)
   [void]$grid.Children.Add($stack)
 
-  # The smoke sits BEHIND the text grid inside the full inner cavity, clipped to the true r=21
+  # The smoke sits BEHIND the text grid inside the full inner cavity, clipped to the true r=17
   # capsule inner contour via RectangleGeometry so it hugs the curved bottom glass cleanly without
   # an inset shelf or hard corner box. Skipped completely when switched off so zero animations run.
   $root = New-Object System.Windows.Controls.Grid
-  $root.ClipToBounds = $true
-  $initClip = New-Object System.Windows.Media.RectangleGeometry -ArgumentList (New-Object System.Windows.Rect -ArgumentList 0.0, 0.0, 170.0, 42.0), 21.0, 21.0
+  $mistHost = New-Object System.Windows.Controls.Grid
+  $mistHost.ClipToBounds = $true
+  $mistHost.IsHitTestVisible = $false
+  $initClip = New-Object System.Windows.Media.RectangleGeometry -ArgumentList (New-Object System.Windows.Rect -ArgumentList 0.0, 0.0, 170.0, 34.0), 17.0, 17.0
   $initClip.Freeze()
-  $root.Clip = $initClip
-  $root.Add_SizeChanged({
+  $mistHost.Clip = $initClip
+  $mistHost.Add_SizeChanged({
     param($sender, $e)
     $rw = [double]$e.NewSize.Width
     $rh = [double]$e.NewSize.Height
     if ($rw -gt 0.0 -and $rh -gt 0.0) {
-      $rr = [Math]::Min(21.0, $rh / 2.0)
+      $rr = [Math]::Min(17.0, $rh / 2.0)
       $cg = New-Object System.Windows.Media.RectangleGeometry -ArgumentList (New-Object System.Windows.Rect -ArgumentList 0.0, 0.0, $rw, $rh), $rr, $rr
       $cg.Freeze()
       $sender.Clip = $cg
@@ -2177,7 +2137,8 @@ function Build-Pill($ph) {
   $mistParts = $null
   if ($script:S.mistOn) {
     $mistParts = New-PillFloor $inverse ([string]$script:S.phase)
-    [void]$root.Children.Add($mistParts.floor)
+    [void]$mistHost.Children.Add($mistParts.floor)
+    [void]$root.Children.Add($mistHost)
   }
   [void]$root.Children.Add($grid)
   $border.Child = $root
@@ -2189,9 +2150,9 @@ function Build-Pill($ph) {
   $border.Opacity = 0.0
   return @{
     border = $border; text = $txt; sub = $sub; scale = $scale; brandRun = $brandRun; restRun = $restRun
+    silkHeading = $stack; silkWord = $restTxt
     orb = if ($null -ne $orb) { $orb.wrap } else { $null }
     orbScale = if ($null -ne $orb) { $orb.scale } else { $null }
-    bars = if ($null -ne $bars) { $bars.bars } else { @() }
     mistAnchor = if ($null -ne $mistParts) { $mistParts.anchor } else { $null }
     mistFar = if ($null -ne $mistParts) { $mistParts.far } else { $null }
     mistNear = if ($null -ne $mistParts) { $mistParts.near } else { $null }
@@ -2233,32 +2194,6 @@ function Start-PillOrb([bool]$on) {
   $scale.ScaleX = 1.0; $scale.ScaleY = 1.0
 }
 
-function Start-PillBars([bool]$on) {
-  # The wave style's own heartbeat: three bars at staggered delays, so the group reads as sound rather
-  # than three independent dots. Off freezes them mid-height and lets the colour carry the state.
-  $bars = @($script:S.pillBars)
-  if ($bars.Count -eq 0) { return }
-  $ease = New-Object System.Windows.Media.Animation.SineEase
-  $ease.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseInOut
-  $delays = @(0, 160, 320)
-  for ($i = 0; $i -lt $bars.Count; $i++) {
-    $bar = $bars[$i]
-    if (-not $on) {
-      try { $bar.BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $null) } catch { }
-      $bar.Height = 5.0
-      continue
-    }
-    $anim = New-Object System.Windows.Media.Animation.DoubleAnimation
-    $anim.From = 4.0; $anim.To = 15.0
-    $anim.Duration = [TimeSpan]::FromMilliseconds(620)
-    $anim.AutoReverse = $true
-    $anim.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
-    $anim.EasingFunction = $ease
-    $anim.BeginTime = [TimeSpan]::FromMilliseconds($delays[$i % 3])
-    $bar.BeginAnimation([System.Windows.FrameworkElement]::HeightProperty, $anim)
-  }
-}
-
 function Stop-WhaleTide {
   if ($null -ne $script:S.tide) {
     try { $script:S.tide.Clear($false) } catch { Log ('tide cleanup: ' + $_.Exception.Message) }
@@ -2282,6 +2217,7 @@ function Start-WhaleTide([bool]$closing) {
 }
 
 function Clear-Canvas {
+  Stop-Silk
   Stop-WhaleTide
   # Every call throws away the visual tree, so every call restarts the intro animation. Counting it
   # is what makes "one flash per action" measurable instead of a matter of opinion: a run that does
@@ -2292,9 +2228,10 @@ function Clear-Canvas {
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
   $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringHost = $null; $script:S.ringOld = $null; $script:S.ringImg = $null; $script:S.ringPhase = ''
   $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
-  $script:S.pillOrb = $null; $script:S.pillOrbScale = $null; $script:S.pillBars = @()
+  $script:S.pillOrb = $null; $script:S.pillOrbScale = $null
   $script:S.mistAnchor = $null; $script:S.mistFar = $null; $script:S.mistNear = $null; $script:S.mistNearB = $null; $script:S.mistFloor = $null
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
+  $script:S.silkHeading = $null; $script:S.silkWord = $null
   $script:S.appliedAlpha = $null
 }
 
@@ -2437,29 +2374,6 @@ function Update-PhaseLook([bool]$instant = $false) {
       }
     }
   }
-  # Keep wave-style bars aligned with the phase colour too.
-  $bars = @($script:S.pillBars)
-  if ($bars.Count -gt 0) {
-    $barTarget = ColA 0.92 $ph.base
-    foreach ($bar in $bars) {
-      if ($null -eq $bar) { continue }
-      if ($liveTransition -and ($bar.Fill -is [System.Windows.Media.SolidColorBrush])) {
-        $barPrev = $bar.Fill.Color
-        $nb = New-Object System.Windows.Media.SolidColorBrush -ArgumentList $barPrev
-        $bar.Fill = $nb
-        $barEase = New-Object System.Windows.Media.Animation.CubicEase
-        $barEase.EasingMode = [System.Windows.Media.Animation.EasingMode]::EaseOut
-        $barAnim = New-Object System.Windows.Media.Animation.ColorAnimation
-        $barAnim.From = $barPrev
-        $barAnim.To = $barTarget
-        $barAnim.Duration = [TimeSpan]::FromMilliseconds(380)
-        $barAnim.EasingFunction = $barEase
-        $nb.BeginAnimation([System.Windows.Media.SolidColorBrush]::ColorProperty, $barAnim)
-      } else {
-        $bar.Fill = (New-Solid $ph.base 0.92)
-      }
-    }
-  }
   # Recolour the inner-floor mist in place (acting silver <-> stopped warm-red) with cached frozen
   # brushes so the stopped state stays cohesive with zero visual-tree rebuild.
   if ($script:S.mistOn -and $script:S.pillOn) {
@@ -2522,7 +2436,6 @@ function Render-Layout {
     $script:S.pillSub = $p.sub
     $script:S.pillOrb = $p.orb
     $script:S.pillOrbScale = $p.orbScale
-    $script:S.pillBars = @($p.bars)
     $script:S.mistAnchor = $p.mistAnchor
     $script:S.mistFar = $p.mistFar
     $script:S.mistNear = $p.mistNear
@@ -2531,6 +2444,7 @@ function Render-Layout {
     $script:S.pillScale = $p.scale
     $script:S.pillBrandRun = $p.brandRun
     $script:S.pillRestRun = $p.restRun
+    $script:S.silkHeading = $p.silkHeading; $script:S.silkWord = $p.silkWord
   } else {
     $script:S.pillX = 0; $script:S.pillY = 0; $script:S.pillW = 0; $script:S.pillH = 0
     $script:S.pillDipX = 0.0; $script:S.pillDipY = 0.0; $script:S.pillDipW = 0.0
@@ -2538,9 +2452,154 @@ function Render-Layout {
   if ($script:S.pillOn) {
     Update-PillText
     Start-PillOrb ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'orb')
-    Start-PillBars ($script:S.phase -eq 'acting' -and $script:S.pillStyle -eq 'wave')
   }
   return $true
+}
+
+# Optional material animation: only the authoritative bridge selects owners and targets.
+# No animation is awaited by the input path, and an invalid/disabled cue leaves the old pill intact.
+function Stop-Silk {
+  if ($null -ne $script:S.silk) {
+    try { $script:S.silk.Dispose() } catch { Log ('silk cleanup: ' + $_.Exception.Message) }
+    $script:S.silk = $null
+  }
+}
+
+function Sync-SilkPhase([string]$phase, [bool]$emergency) {
+  if ($null -eq $script:S.silk) { return }
+  if ($phase -eq 'hidden' -or $emergency) { Stop-Silk; return }
+  try { $script:S.silk.SetGlobal(($phase -eq 'stopped'), $false) } catch { Stop-Silk }
+}
+
+function Silk-Rect($a) {
+  if ($null -eq $a) { return [System.Windows.Rect]::Empty }
+  $w = ArgOf $a 'w'; if ($null -eq $w) { $w = ArgOf $a 'width' }
+  $h = ArgOf $a 'h'; if ($null -eq $h) { $h = ArgOf $a 'height' }
+  $x = ArgOf $a 'x'; $y = ArgOf $a 'y'
+  try {
+    if ($null -eq $x -or $null -eq $y -or $null -eq $w -or $null -eq $h -or
+      [double]$w -le 0 -or [double]$h -le 0) { return [System.Windows.Rect]::Empty }
+    return [System.Windows.Rect]::new([double]$x,[double]$y,[double]$w,[double]$h)
+  } catch { return [System.Windows.Rect]::Empty }
+}
+
+function Cmd-Silk($A) {
+  $epoch = [long]-1
+  try { $epoch = [long](ArgOf $A 'epoch') } catch { }
+  $state = StrArg $A 'state' ''
+  $owner = StrArg $A 'owner' ''
+  $adopt = ($state -eq 'engaged' -and (BoolArg $A 'forcedStatic' $false))
+  $handoffDeadline = [long]0
+  try { $handoffDeadline = [long](ArgOf $A 'returnDeadline') } catch { }
+  $nativeReturn = ($state -eq 'returned' -and (BoolArg $A 'visible' $false) -and
+    [long](ArgOf $A 'returnRevision') -gt 0)
+  $expiredReturn = $nativeReturn -and $handoffDeadline -le [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $noMotion = (BoolArg $A 'reducedMotion' $false) -or -not [System.Windows.SystemParameters]::ClientAreaAnimation
+  # Acknowledges a native visible shell for the exact already-rendered endpoint.
+  # This private visual message does not start a new epoch or claim an owner.
+  if ($state -eq 'landed-visible') {
+    if ($epoch -lt 0 -or $epoch -ne $script:S.silkEpoch -or $null -eq $script:S.silk -or $noMotion -or
+        -not $script:S.visible -or -not $script:S.pillOn -or $owner.Length -eq 0 -or $owner.Length -gt 128) {
+      return @{ accepted = $false; landAfterMs = 0 }
+    }
+    try {
+      $target = Silk-Rect (ArgOf $A 'target')
+      $bounds = Silk-Rect (ArgOf $A 'bounds')
+      $hwnd = [long](ArgOf $A 'targetHwnd')
+      if ($target.IsEmpty -or $bounds.IsEmpty -or $hwnd -le 0) { return @{ accepted = $false; landAfterMs = 0 } }
+      $confirmed = $script:S.silk.ConfirmLand($epoch,$owner,$hwnd,$target,$bounds)
+      return @{ accepted = [bool]$confirmed; phase = $script:S.silk.Phase; landAfterMs = 0 }
+    } catch { return @{ accepted = $false; landAfterMs = 0 } }
+  }
+  # A proven normal native clear of an unseen deferred shell may retire only
+  # the current in-flight material. This is not a return token or a new owner.
+  if ($state -eq 'short-completed') {
+    $oldEpoch = [long]-1
+    $deadline = [long]0
+    try { $oldEpoch=[long](ArgOf $A 'fromEpoch'); $deadline=[long](ArgOf $A 'shortDeadline') } catch { }
+    if ($oldEpoch -lt 0 -or $oldEpoch -ne $script:S.silkEpoch -or $epoch -le $oldEpoch -or
+        $epoch -gt 9007199254740991 -or $null -eq $script:S.silk) { return @{ accepted=$false; landAfterMs=0 } }
+    $script:S.silkEpoch = $epoch
+    try {
+      $target=Silk-Rect (ArgOf $A 'target'); $bounds=Silk-Rect (ArgOf $A 'bounds')
+      $hwnd=[long](ArgOf $A 'targetHwnd')
+      $now=[DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      if ($deadline -gt $now -and $deadline -le $now+300 -and -not $noMotion -and
+          $script:S.visible -and $script:S.pillOn -and $owner.Length -gt 0 -and $owner.Length -le 128 -and
+          -not $target.IsEmpty -and -not $bounds.IsEmpty -and $hwnd -gt 0 -and
+          $script:S.silk.ShortComplete($oldEpoch,$owner,$hwnd,$target,$bounds)) {
+        return @{ accepted=$true; phase=$script:S.silk.Phase; landAfterMs=0 }
+      }
+    } catch { }
+    Stop-Silk
+    return @{ accepted=$false; landAfterMs=0 }
+  }
+  if ($epoch -le $script:S.silkEpoch -or $epoch -lt 0 -or $epoch -gt 9007199254740991) {
+    return @{ accepted = $false; stale = $true; landAfterMs = 0 }
+  }
+  $script:S.silkEpoch = $epoch
+  if (($state -in @('idle','cancelled')) -and $null -ne $script:S.silk -and $script:S.visible -and
+    -not (BoolArg $A 'reducedMotion' $false) -and [System.Windows.SystemParameters]::ClientAreaAnimation) {
+    try { $script:S.silk.CancelSmooth() } catch { Stop-Silk }
+    return @{ accepted = $false; landAfterMs = 0 }
+  }
+  if ($state -eq 'idle' -or $state -eq 'cancelled' -or -not $script:silkLoaded -or
+    -not $script:S.visible -or -not $script:S.pillOn -or $null -eq $script:S.pillOrb -or
+    $script:S.pillStyle -notin @('orb','inverse') -or $script:S.textOverride -ne '' -or
+    $expiredReturn -or ($noMotion -and -not $adopt)) {
+    Stop-Silk
+    return @{ accepted = $false; landAfterMs = 0 }
+  }
+  try {
+    if ($state -eq 'standby') {
+      if ($script:S.phase -ne 'acting') { Stop-Silk; return @{ accepted = $false; landAfterMs = 0 } }
+      if ($null -eq $script:S.silk) {
+        Position-Pill
+        $top = [System.Windows.Rect]::new($script:S.pillX,$script:S.pillY,$script:S.pillW,$script:S.pillH)
+        $monitors = New-Object 'System.Collections.Generic.List[System.Windows.Rect]'
+        foreach ($m in (Refresh-Screens)) { $r=$m.bounds; [void]$monitors.Add([System.Windows.Rect]::new($r.x,$r.y,$r.w,$r.h)) }
+        $script:S.silk = [YupingSilk.Director]::new($script:S.canvas,$script:S.pill,$script:S.pillOrb,$script:S.silkHeading,
+          $script:S.silkWord,$script:S.mistFloor,$top,$monitors.ToArray(),[double]$script:S.scale,($script:S.pillStyle -eq 'inverse'))
+      }
+      $script:S.silk.SetBrandSignature(([bool]$script:S.showBrandSignature),$noMotion)
+      $script:S.silk.SetFadeMode(([string]$script:S.takeoverMotion) -ne 'droplet')
+      $null = $script:S.silk.Update('standby','native-window',$epoch,[long]0,[System.Windows.Rect]::Empty,[System.Windows.Rect]::Empty,$noMotion,$true,[long]0)
+      Stop-WhaleTide
+      Sync-SilkPhase ([string]$script:S.phase) $false
+      return @{ accepted = $false; phase = $script:S.silk.Phase; landAfterMs = 0 }
+    }
+    $target = Silk-Rect (ArgOf $A 'target')
+    $bounds = Silk-Rect (ArgOf $A 'bounds')
+    $hwnd = [long](ArgOf $A 'targetHwnd')
+    if ($target.IsEmpty -or $hwnd -le 0 -or $owner.Length -eq 0 -or $owner.Length -gt 128 -or
+      ($state -eq 'engaged' -and $script:S.phase -ne 'acting') -or $state -notin @('engaged','returned')) { Stop-Silk; return @{ accepted = $false; landAfterMs = 0 } }
+    if ($null -eq $script:S.silk) {
+      if (($state -ne 'engaged' -or $script:S.phase -ne 'acting') -and -not $nativeReturn) { return @{ accepted = $false; landAfterMs = 0 } }
+      Position-Pill
+      $top = [System.Windows.Rect]::new($script:S.pillX,$script:S.pillY,$script:S.pillW,$script:S.pillH)
+      $monitors = New-Object 'System.Collections.Generic.List[System.Windows.Rect]'
+      foreach ($m in (Refresh-Screens)) { $r=$m.bounds; [void]$monitors.Add([System.Windows.Rect]::new($r.x,$r.y,$r.w,$r.h)) }
+      $script:S.silk = [YupingSilk.Director]::new($script:S.canvas,$script:S.pill,$script:S.pillOrb,$script:S.silkHeading,
+        $script:S.silkWord,$script:S.mistFloor,$top,$monitors.ToArray(),[double]$script:S.scale,($script:S.pillStyle -eq 'inverse'))
+    }
+    $motionArg = StrArg $A 'takeoverMotion' ''
+    if ($motionArg -eq 'fade' -or $motionArg -eq 'droplet') { $script:S.takeoverMotion = $motionArg }
+    $script:S.silk.SetBrandSignature(([bool]$script:S.showBrandSignature),$noMotion)
+    $script:S.silk.SetFadeMode(([string]$script:S.takeoverMotion) -ne 'droplet')
+    $accepted = $script:S.silk.Update($state,$owner,$epoch,$hwnd,$target,$bounds,$noMotion,($adopt -or $nativeReturn),$handoffDeadline)
+    if ($accepted) { Stop-WhaleTide }
+    Sync-SilkPhase ([string]$script:S.phase) $false
+    if ($state -eq 'returned' -and $accepted -and $script:S.phase -eq 'stopped') { Schedule-StoppedHide }
+    return @{ accepted = [bool]$accepted; phase = $script:S.silk.Phase; landAfterMs = $(if ($accepted -and $state -eq 'engaged') { if ($script:S.takeoverMotion -eq 'droplet') { 1350 } else { 260 } } else { 0 }) }
+  } catch { Log ('silk command skipped: ' + $_.Exception.Message); Stop-Silk; return @{ accepted = $false; landAfterMs = 0 } }
+}
+
+function Cmd-SilkStatus($A) {
+  return @{
+    epoch = $script:S.silkEpoch
+    phase = $(if ($null -eq $script:S.silk) { 'idle' } else { $script:S.silk.Phase })
+    settled = ($null -eq $script:S.silk -or $script:S.silk.Settled)
+  }
 }
 
 function CurrentPillText {
@@ -2930,6 +2989,7 @@ function Show-Overlay($m) {
 }
 
 function Hide-Overlay([string]$why) {
+  Stop-Silk
   Stop-WhaleTide
   Cancel-SoftHide $true
   Clear-RingOldLayer
@@ -3032,9 +3092,6 @@ function Update-Pulse([Int64]$now) {
   foreach ($b in $script:S.ring) { if ($null -ne $b) { $b.Opacity = $alpha } }
   $bloomAlpha = $alpha * 0.72
   foreach ($b in $script:S.bloom) { if ($null -ne $b) { $b.Opacity = $bloomAlpha } }
-  foreach ($bar in @($script:S.pillBars)) {
-    if ($null -ne $bar) { $bar.Opacity = 0.62 + 0.38 * $wave }
-  }
   return $true
 }
 
@@ -3049,6 +3106,7 @@ function Tick-Pulse {
   $script:S.lastPulseStamp = $now
   $script:S.framesRendered += 1
   [void](Update-Pulse $now)
+  if ($null -ne $script:S.silk) { try { $script:S.silk.Refresh() } catch { Stop-Silk } }
 }
 
 # ---------------------------------------------------------------- timers
@@ -3166,7 +3224,11 @@ function Schedule-StoppedHide {
     return
   }
   $t = New-Object System.Windows.Threading.DispatcherTimer
-  $t.Interval = [TimeSpan]::FromMilliseconds([double]$CFG.stoppedMs)
+  $visualMs = [double]$CFG.stoppedMs
+  if ($null -ne $script:S.silk -and $script:S.silk.IsInReturn) {
+    $visualMs += $script:S.silk.RemainingMs
+  }
+  $t.Interval = [TimeSpan]::FromMilliseconds($visualMs)
   $t.Add_Tick({
     param($sender, $e)
     try { $sender.Stop() } catch { }
@@ -3188,6 +3250,7 @@ function Set-PhaseInPlace([string]$phase, [bool]$emergency = $false) {
     if ($script:S.built) { Update-PhaseLook $emergency }
   }
   Update-PillText
+  Sync-SilkPhase $phase $emergency
   if (-not $script:S.visible) { $script:S.appliedAlpha = $null }
   Update-Pulse ([Diagnostics.Stopwatch]::GetTimestamp()) | Out-Null
 }
@@ -3228,6 +3291,7 @@ function Cmd-Ping($A) {
     wpfHelper     = [bool]$script:renderLoaded
     tide          = $(if ($null -eq $script:S.tide) { 'idle' } else { $script:S.tide.Phase })
     tideStarts    = $script:S.tideStarts
+    silkLoaded    = [bool]$script:silkLoaded
     motionAllowed = [System.Windows.SystemParameters]::ClientAreaAnimation
     visible       = $script:S.visible
     captureExcluded = [bool]($script:S.captureAffinity -eq [uint32]0x11)
@@ -3282,6 +3346,7 @@ function Cmd-Show($A) {
   $script:S.phase = $phase
   if ($phaseChanged) { $script:S.phaseStartTick = [Diagnostics.Stopwatch]::GetTimestamp() }
   Show-Overlay $m | Out-Null
+  Sync-SilkPhase $phase $false
   if ($opening -and $phase -eq 'acting') {
     Start-PillIntro
     Start-WhaleTide $false
@@ -3397,6 +3462,7 @@ function Cmd-Beat($A) {
     Update-PillText
   }
   if ($opening) { Start-PillIntro; Start-WhaleTide $false }
+  Sync-SilkPhase 'acting' $false
   $script:S.stats.beats += 1
   return [ordered]@{
     visible         = [bool]$script:S.visible
@@ -3462,6 +3528,7 @@ function Cmd-Phase($A) {
     phase           = [string]$script:S.phase
     text            = (CurrentPillText)
     periodMs        = [int]$script:PH[$script:S.phase].periodMs
+    layoutBuilds    = [Int64]$script:S.layoutBuilds
     autoHideAfterMs = $autoHide
     captureExcluded = [bool]($script:S.captureAffinity -eq [uint32]0x11)
     captureAffinity = [uint32]$script:S.captureAffinity
@@ -3535,6 +3602,8 @@ function Cmd-EscapePressed($A) {
 $handlers = @{
   ping     = 'Cmd-Ping'
   show     = 'Cmd-Show'
+  silk     = 'Cmd-Silk'
+  'silk-status' = 'Cmd-SilkStatus'
   beat     = 'Cmd-Beat'
   phase    = 'Cmd-Phase'
   capture_exclude = 'Cmd-CaptureExclude'
@@ -3573,7 +3642,8 @@ function Invoke-Request($line) {
     # what makes the four shapes selectable.
     if ($null -ne $styleArg) {
       $st = [string]$styleArg
-      if (@('orb','wave','mark','inverse') -notcontains $st) {
+      if ($st -in @('wave','mark')) { $st = 'orb' } # saved legacy style compatibility
+      if (@('orb','inverse') -notcontains $st) {
         Send-Err $id 'bad_style' ('unknown capsule style ' + (OneLine $st))
         return $true
       }
@@ -3607,6 +3677,22 @@ function Invoke-Request($line) {
       # against "true" and pinned the flag to false.
       $wantMist = BoolArg $A 'mist' ([bool]$script:S.mistOn)
       if ($wantMist -ne [bool]$script:S.mistOn) { $script:S.mistOn = $wantMist; $lookDirty = $true }
+    }
+    # Brand is independent of layout; changing it must not re-create a director/flight.
+    $signatureArg = ArgOf $A 'showBrandSignature'
+    if ($null -ne $signatureArg) {
+      $script:S.showBrandSignature = BoolArg $A 'showBrandSignature' $false
+      if ($null -ne $script:S.silk) {
+        $signatureNoMotion = (BoolArg $A 'reducedMotion' $false) -or -not [System.Windows.SystemParameters]::ClientAreaAnimation
+        try { $script:S.silk.SetBrandSignature(([bool]$script:S.showBrandSignature),$signatureNoMotion) } catch { Stop-Silk }
+      }
+    }
+    $motionArg = StrArg $A 'takeoverMotion' ''
+    if ($motionArg -eq 'fade' -or $motionArg -eq 'droplet') {
+      $script:S.takeoverMotion = $motionArg
+      if ($null -ne $script:S.silk) {
+        try { $script:S.silk.SetFadeMode($motionArg -eq 'fade') } catch { Stop-Silk }
+      }
     }
     $ringArg = ArgOf $A 'ring'
     if ($null -ne $ringArg) {
@@ -3693,6 +3779,7 @@ function Pump-Inbox {
 
 # ---------------------------------------------------------------- shutdown path
 function Close-Server([string]$why) {
+  Stop-Silk
   Stop-WhaleTide
   if ($script:S.closing) { return }
   $script:S.closing = $true

@@ -18,8 +18,9 @@ import { join } from 'node:path';
 export const RC2_HOST = '0.3.0-rc.2';
 export const RC3_HOST = '0.3.0-rc.3';
 export const RC4_HOST = '0.3.0-rc.4';
-/** Declared in package.json engines.dsh: the tested rc lines up to (not including) 0.4.0. */
-export const SUPPORTED_HOST_RANGE = '>=0.3.0-rc.2 <0.4.0';
+export const ALPHA1_HOST = '0.4.0-alpha.1';
+/** Same declaration for DSH's includePrerelease engine check and standard npm peers. */
+export const SUPPORTED_HOST_RANGE = '>=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0';
 
 /** Minimal SemVer parser (major.minor.patch[-prerelease][+build]) used by the engines.dsh check. */
 function parseSemver(text) {
@@ -94,12 +95,13 @@ function expandRangeToken(token) {
 
 /**
  * True when `version` satisfies a SemVer range: `||` alternatives of whitespace-separated
- * comparators (`>=0.3.0-rc.2 <0.4.0`), plus `^` / `~` shorthands and `*` / empty alternatives.
+ * comparators (`>=0.3.0-rc.2 <0.5.0`), plus `^` / `~` shorthands and `*` / empty alternatives.
  * Prereleases take part in matching, like DSH's own `semver` check with `includePrerelease`.
  * An alternative that does not parse invalidates the whole range (the same verdict as semver).
- * Wildcard x-ranges such as `0.3.x` and hyphen ranges are not needed by the doctor.
+ * Supports the x-ranges used by the doctor; hyphen ranges are not supported.
+ * Set includePrerelease=false for npm peer checks: prereleases need a comparator from their own version tuple.
  */
-export function versionSatisfiesRange(version, range) {
+export function versionSatisfiesRange(version, range, { includePrerelease = true } = {}) {
   const v = parseSemver(version);
   if (!v || typeof range !== 'string' || range.trim() === '') return false;
   const alternatives = [];
@@ -114,13 +116,23 @@ export function versionSatisfiesRange(version, range) {
     }
     alternatives.push(comparators);
   }
-  return alternatives.some((comparators) => comparators === null
-    || comparators.every((token) => comparatorHolds(v, token)));
+  return alternatives.some((comparators) => {
+    if (comparators !== null && !comparators.every((token) => comparatorHolds(v, token))) return false;
+    if (includePrerelease || v.pre.length === 0) return true;
+    return (comparators ?? []).some((token) => {
+      const target = parseSemver(token.replace(/^(>=|<=|>|<|=)/, ''));
+      return target?.pre.length > 0 && target.main.every((n, i) => n === v.main[i]);
+    });
+  });
 }
 
-/** True when a declared engines.dsh range still covers both host lines the compat layer was tested on. */
+/** Check the supported endpoints and next-line exclusion in both host and npm matching modes. */
 export function hostRangeCoversTestedHosts(range) {
-  return [RC2_HOST, RC3_HOST].every((v) => versionSatisfiesRange(v, range));
+  const admitted = [RC2_HOST, RC3_HOST, RC4_HOST, '0.3.0', '0.3.1', ALPHA1_HOST, '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0', '0.4.1', '0.4.9'];
+  const excluded = ['0.2.9', '0.3.0-rc.1', '0.5.0-0', '0.5.0-alpha.1', '0.5.0', '1.0.0'];
+  return [true, false].every(includePrerelease =>
+    admitted.every(v => versionSatisfiesRange(v, range, { includePrerelease })) &&
+    excluded.every(v => !versionSatisfiesRange(v, range, { includePrerelease })));
 }
 
 function versionFromManifest(file) {

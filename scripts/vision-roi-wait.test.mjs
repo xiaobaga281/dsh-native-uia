@@ -28,12 +28,17 @@ async function run(label,name,args,recognize,check,{staticFrame=false,scoped=tru
       hashScheme:'wgc-bgra-mix64-v1',hash,width:800,height:400,rect:{x:0,y:0,w:800,h:400},
       ...(unchanged?{unchanged:true}:{imageWidth:800,imageHeight:400,pngBase64:'c3ludGhldGlj'})};
   };
-  vision.releaseFreshWindow=async()=>{};vision.seedCache=()=>{seed++;return true;};
+  vision.releaseFreshWindow=async()=>{};
+  const initialVersion=vision.frameVersion(42);
   registerOcrTools({get:n=>n==='cuaAccess'?provider:null,tools:{register:d=>{defs[d.name]=d;return ()=>{};}}},{
     vision,metrics,store:{step(){}},images:{project(){}},stateCache:new Map()});
   try{
     const result=await defs[name].execute({appHandle:'h',windowId:'42',region,timeoutMs:700,intervalMs:100,
       waitTimeoutMs:700,pollMs:100,...args},{agent:{id:'synthetic'},signal:new AbortController().signal});
+    seed=vision.scopedFrames.size;
+    assert.equal(vision.sparseCache.size,0,'a bound ROI wait never seeds the HWND cache');
+    assert.equal(initialVersion !== vision.frameVersion(42),!!seed,'full fallback advances the version only when published');
+    if(seed) assert(vision.scopedFrames.get(binding).scope.current(),'published full fallback must belong to the current frame');
     check({result,frames,calls,seed,stats:metrics.snapshot()});total++;console.log('PASS',label);
   }finally{vision.dispose();}
 }

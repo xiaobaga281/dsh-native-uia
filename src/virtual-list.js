@@ -4,6 +4,7 @@ const row = /^(\s*)-\s+\[([^\]\r\n]+)\]\s+(\w+)(.*)$/u;
 const quoted = /"(?:[^"\\]|\\.)*"/u;
 const ownerRoles = new Set(['List','ListBox','Tree','Table','DataGrid','Grid','Menu','ComboBox']);
 
+const patternsField = /(?:^|\s)patterns=\[([^\]\r\n]*)\](?=\s|$)/u;
 const boundsField = /(?:^|\s)bounds=\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\](?=\s|$)/u;
 function bounds(flags) {
   const m = boundsField.exec(flags);
@@ -19,6 +20,28 @@ function intersection(a,b) {
   return [x,y,Math.max(0,Math.min(a[0]+a[2],b[0]+b[2])-x),Math.max(0,Math.min(a[1]+a[3],b[1]+b[3])-y)];
 }
 const area = b => !b || b[2]>0 && b[3]>0;
+// Read only explicit fields of the current native row (quoted data removed).
+// The selected flag is an observation, not completion of activation or a write.
+function selectionEvidence(flags) {
+  const result={};
+  const top=flags.replace(/\[[^\]\r\n]*\]/gu,'');
+  const selected=[...top.matchAll(/(?:^|\s)selected=([^\s]*)(?=\s|$)/gu)];
+  if (selected.length===1 && ['true','false'].includes(selected[0][1])) result.selected=selected[0][1]==='true';
+  const advertised=[...flags.matchAll(/(?:^|\s)patterns=\[([^\]\r\n]*)\](?=\s|$)/gu)];
+  if (advertised.length===1 && [...top.matchAll(/(?:^|\s)patterns=/gu)].length===1 && advertised[0][1].split(',').some(p=>p.trim()==='SelectionItem'))
+    result.pattern='SelectionItem';
+  return Object.keys(result).length ? result : undefined;
+}
+// Native WindowInfo.bounds and detailed UIA bounds are global physical pixels.
+// Only a uniquely matching observation's window limits this view.
+function windowViewport(state) {
+  const matches=state.windows?.filter(w=>w.windowId===state.windowId) ?? [];
+  if (matches.length!==1) return;
+  const b=matches[0].bounds;
+  if (!b) return;
+  const r=[b.x,b.y,b.width,b.height];
+  if (r.every(Number.isFinite) && r[2]>=0 && r[3]>=0) return r;
+}
 function scan(state, o, identity) {
   if (state.superseded) return {status:'observation_changed'};
   if (state.truncated || state.hasUnreadableElements) return {status:'incomplete_tree'};
@@ -36,8 +59,11 @@ function scan(state, o, identity) {
     while (stack.length && stack.at(-1).depth >= depth) stack.pop();
     // Ignore all quoted data (including a value or description), not trailing flags.
     const flags = tail.replace(/"(?:[^"\\]|\\.)*"/gu, '');
-    const n = {depth,id,role,name,parent:stack.at(-1), offscreen:/(?:^|\s)(?:isOffscreen=true|offscreen(?:=true)?)(?=\s|$)/iu.test(flags)};
-    if (role === leaf.role || role === o.role || role === 'Window') n.box = bounds(flags);
+    const scrollView=patternsField.exec(flags)?.[1].split(',').some(p=>p.trim()==='Scroll') ?? false;
+    const parent=stack.at(-1), scrollAncestor=parent?.scrollView ? parent : parent?.scrollAncestor;
+    const n = {depth,id,role,name,parent,scrollAncestor, scrollView, offscreen:/(?:^|\s)(?:isOffscreen=true|offscreen(?:=true)?)(?=\s|$)/iu.test(flags)};
+    if (role === leaf.role || role === o.role || role === 'Window' || scrollView) n.box = bounds(flags);
+    if (role===o.role && name===o.name) n.selection=selectionEvidence(flags);
     if (n.parent?.offscreen) n.offscreen = true;
     rows.push(n); stack.push(n);
   }
@@ -61,10 +87,38 @@ function scan(state, o, identity) {
   if (owners.length > 1) return {status:'ambiguous_container'};
   if (!owners.length) return {status:identity ? 'container_changed' : 'container_missing'};
   const anchor = owners[0], scope = identity ?? path(anchor);
-  let clip = anchor.box;
-  for (let p=anchor.parent;p;p=p.parent) if (p.role==='Window') clip=intersection(clip,p.box);
+  const frame=windowViewport(state);
+  let clip=intersection(anchor.box,frame), missingViewport=false;
+  // A supported ScrollPattern is viewport evidence even if the provider calls
+  // the control Other. Do not clip to arbitrary Group/Other layout rectangles.
+  for (let p=anchor.parent;p;p=p.parent) {
+    if (p.role==='Window' || p.scrollView) clip=intersection(clip,p.box);
+
+    if (p.scrollView && !p.box) missingViewport=true;
+  }
   if (anchor.offscreen || !area(clip)) return {status:'container_offscreen'};
-  let skipDepth, hit, matches = 0;
+  // Scroll capability proves clipping geometry, not an independent collection:
+  // some providers put all rows under an anonymous scroll presenter. Only
+  // recognized nested collection owners retain the pre-existing exclusion.
+  const anchorViewport={rect:clip,missing:missingViewport,key:null};
+  const viewportCache=new Map();
+  const viewportFor=n=>{
+    const first=n.scrollAncestor;
+    if (!first || first.depth<=anchor.depth) return anchorViewport;
+    let v=viewportCache.get(first);
+    if (!v) {
+      let rect=clip,missing=missingViewport;
+      for (let p=first;p && p.depth>anchor.depth;p=p.scrollAncestor) {
+        rect=intersection(rect,p.box);
+        missing ||= !p.box;
+      }
+      v={rect,missing,key:path(first)};
+      viewportCache.set(first,v);
+    }
+    return v;
+  };
+  let skipDepth, hit, hitViewport, matches = 0, commonViewport;
+  let mixedViewports=false;
   const names = [], boxes = [];
   for (let i = rows.indexOf(anchor) + 1; i < rows.length; i++) {
     const n = rows[i];
@@ -72,23 +126,80 @@ function scan(state, o, identity) {
     if (skipDepth !== undefined && n.depth > skipDepth) continue;
     skipDepth = undefined;
     if (ownerRoles.has(n.role) || n.offscreen) { skipDepth = n.depth; continue; }
-    const b=n.box, a=anchor.box;
-    if (n.role !== o.role || !area(intersection(b,clip))) continue;
+    if (n.role!==o.role) continue;
+    const b=n.box, a=anchor.box, v=viewportFor(n);
+    if (!area(intersection(b,v.rect))) continue;
+    if (!commonViewport) commonViewport=v;
+    else if (commonViewport!==v) mixedViewports=true;
     names.push(n.name);
     boxes.push(a && b ? [b[0]-a[0], b[1]-a[1], b[2], b[3]] : null);
-    if (n.name === o.name) { hit = n; matches++; }
+    if (n.name === o.name) { hit = n; hitViewport=v; matches++; }
   }
+  // Only the new optional edge correction needs a persisted presentation proof.
+  // Ordinary lookup keeps existing scope/visibility semantics. Count *all*
+  // observed same-collection items, including descendants of hidden wrappers;
+  // never choose another presenter merely because its name/geometry matches.
+  function correctionOwnerProof(item) {
+    if (o.deltaLinesY!=='autoDown' && o.deltaLinesY!=='autoUp') return;
+    let allMatches=0;
+    for (const n of rows) {
+      if (n.role!==o.role || n.name!==o.name) continue;
+      let p=n.parent;
+      while (p && p!==anchor && !ownerRoles.has(p.role)) p=p.parent;
+      if (p===anchor) allMatches++;
+    }
+    if (allMatches!==1) return;
+    // Preserve actual collection/ancestor RuntimeIds and the explicit
+    // ScrollPattern presenter chain, not a recyclable target row RuntimeId.
+    const stable=[];
+    for (let p=item.parent;p;p=p.parent) {
+      if (p.depth<=anchor.depth || p.scrollView) stable.push(p);
+    }
+    if (!stable.includes(anchor)) return;
+    const ids=new Map(stable.map(p=>[p.id,0]));
+    const paths=new Map(stable.map(p=>[path(p),0]));
+    if (ids.size!==stable.length || paths.size!==stable.length) return;
+    for (const n of rows) {
+      if (ids.has(n.id)) ids.set(n.id,ids.get(n.id)+1);
+      if (stable.some(p=>p.role===n.role && p.name===n.name)) {
+        const key=path(n);
+        if (paths.has(key)) paths.set(key,paths.get(key)+1);
+      }
+    }
+    if ([...ids.values(),...paths.values()].some(count=>count!==1)) return;
+    return JSON.stringify(stable.map(p=>[p.id,path(p)]));
+  }
+  let found;
   if (matches > 1) return { status:'ambiguous_item' };
   if (matches === 1) {
-    const b=hit.box;
-    if (!b || !anchor.box || !clip) return {status:'target_geometry_unavailable'};
+    const b=hit.box, {rect:r,missing,key}=hitViewport;
+    if (!b || !anchor.box || !r || missing) return {status:'target_geometry_unavailable'};
     const cx=b[0]+b[2]/2, cy=b[1]+b[3]/2;
-    const centered=cx>clip[0] && cx<clip[0]+clip[2] && cy>clip[1] && cy<clip[1]+clip[3];
-    return {status:'candidate', elementId:hit.id, scope, centered, stamp:JSON.stringify([hit.id,b,clip])};
+    const centered=cx>r[0] && cx<r[0]+r[2] && cy>r[1] && cy<r[1]+r[3];
+    // A correction is only for a vertical edge, not a clipped horizontal item
+    // or a viewport with missing geometry. It must follow the chosen direction.
+    const proof=correctionOwnerProof(hit);
+    // Only the same uniquely observed official window frame can supply a global
+    // point for the explicit pointer route. It remains a geometric candidate.
+    const ix=Math.floor(cx), iy=Math.floor(cy);
+    const int32=v=>Number.isInteger(v) && v>=-2147483648 && v<=2147483647;
+    const screenPoint=o.physicalScreenPoint && centered && frame && [...frame,frame[0]+frame[2],frame[1]+frame[3],ix,iy].every(int32) &&
+      frame[2]>0 && frame[3]>0 && ix>b[0] && ix<b[0]+b[2] && iy>b[1] && iy<b[1]+b[3] &&
+      ix>r[0] && ix<r[0]+r[2] && iy>r[1] && iy<r[1]+r[3] &&
+      ix>=frame[0] && ix<frame[0]+frame[2] && iy>=frame[1] && iy<frame[1]+frame[3] ?
+      {x:ix,y:iy,windowBounds:{x:frame[0],y:frame[1],width:frame[2],height:frame[3]}} : undefined;
+    const edgeDirection=proof && cx>r[0] && cx<r[0]+r[2] && b[2]>0 && b[3]>0
+      ? cy>=r[1]+r[3] ? -1 : cy<=r[1] ? 1 : 0 : 0;
+    found={status:'candidate', elementId:hit.id, centered, stamp:JSON.stringify([hit.id,b,r,key,screenPoint?.windowBounds]),
+      snapshotId:state.snapshotId, revealProof:state.revealProof, correctionProof:proof, edgeDirection,
+      selection:hit.selection,screenPoint};
   }
   if (!names.length) return { status:'no_visible_items' };
-  const viewport=anchor.box && clip ? [clip[0]-anchor.box[0],clip[1]-anchor.box[1],clip[2],clip[3]] : null;
-  return { names, scope, boxes, anchor:anchor.box, viewport };
+  // A stable, shared viewport is required for geometry-based progress or a
+  // larger adaptive wheel. Distinct presenters are not one ordered viewport.
+  const r=commonViewport.rect;
+  const viewport=anchor.box && r && !commonViewport.missing && !mixedViewports ? [r[0]-anchor.box[0],r[1]-anchor.box[1],r[2],r[3]] : null;
+  return { names, scope, boxes, anchor:anchor.box, viewport, viewportKey:viewport ? commonViewport.key : null, ...found };
 }
 
 // An overlapping ordered range with a unique anchor and a newly exposed edge is
@@ -106,7 +217,7 @@ function advances(old, fresh, down) {
 // fully visible rows relative to their own container, not to the desktop or to IDs.
 function subrowAdvance(old, fresh, down) {
   const a=old.anchor, b=fresh.anchor;
-  if (!a || !b || old.names.length !== fresh.names.length || !old.names.every((s,i)=>s===fresh.names[i]) ||
+  if (!a || !b || old.viewportKey!==fresh.viewportKey || old.names.length !== fresh.names.length || !old.names.every((s,i)=>s===fresh.names[i]) ||
       Math.abs(a[2]-b[2])>1 || Math.abs(a[3]-b[3])>1) return false;
   const counts=new Map();
   for (const s of old.names) counts.set(s,(counts.get(s)??0)+1);
@@ -122,72 +233,171 @@ function subrowAdvance(old, fresh, down) {
   }
   return count>=2 && high-low<=1;
 }
+// Measure physical row motion, not the number embedded in a name or a wheel receipt.
+// Only a dense, consistently sized column is used to predict a larger next step.
+function rowMotion(old, fresh, down) {
+  const v=fresh.viewport, a=old.viewport;
+  if (!v || !a || old.viewportKey!==fresh.viewportKey || v.some((x,i)=>Math.abs(x-a[i])>1) ||
+      new Set(old.names).size!==old.names.length || new Set(fresh.names).size!==fresh.names.length) return;
+  const oldIndex=new Map(old.names.map((s,i)=>[s,i]));
+  let low=Infinity, high=0, count=0, last=-1, firstY=Infinity, endY=-Infinity, height=0, dense=true;
+  for (let i=0;i<fresh.names.length;i++) {
+    const q=fresh.boxes[i], j=oldIndex.get(fresh.names[i]);
+    if (!q || q[2]<=0 || q[3]<=0) return;
+    if (i && (Math.abs(q[1]-endY)>2 || Math.abs(q[0]-fresh.boxes[0][0])>1 ||
+        Math.abs(q[3]-fresh.boxes[0][3])>2)) dense=false;
+    firstY=Math.min(firstY,q[1]); endY=q[1]+q[3]; height=Math.max(height,q[3]);
+    if (j===undefined || !fresh.names[i]) continue;
+    const p=old.boxes[j];
+    if (j<=last || !p || [0,2,3].some(k=>Math.abs(p[k]-q[k])>1)) return;
+    last=j;
+    const d=(p[1]-q[1])*(down?1:-1);
+    if (d<1 || d>=v[3]) return;
+    low=Math.min(low,d); high=Math.max(high,d); count++;
+  }
+  if (count<2 || high-low>1) return;
+  // Bound the span by *measured* visible rows as well as the clipped viewport:
+  // an owner can report its whole content extent, not its real client height.
+  const span=Math.min(endY,v[1]+v[3])-Math.max(firstY,v[1]);
+  return {distance:high, travel:dense ? Math.max(0,span-2*height) : 0};
+}
 const key = v => JSON.stringify([v.names,v.boxes.map(b=>b && Math.round(b[1]))]);
 
-/** Locate, never click. x/y are observed points in relative window thousandths, 0..999. */
+/** Locate, never click. Official scroll uses normalized thousandths; an explicit bound pointer uses physical window pixels. */
 export async function revealListItem(win, opts, readTree, waitForObservation) {
-  const o = opts ?? {}, {container, role, name, x, y, relative = true, deltaLinesY = -1, maxSteps = 48} = o;
+  const o = {...opts,physicalScreenPoint:win.physicalScreenPoint===true}, {container, role, name, x, y, normalized = true, deltaLinesY = -1, maxSteps = 48, pointerId} = o;
+  const boundPointer = pointerId !== undefined;
+  if (boundPointer && (typeof pointerId !== 'string' || !pointerId || pointerId.trim() !== pointerId || pointerId.length > 128 || normalized !== false)) throw new TypeError('revealListItem pointerId requires an existing bound pointer and normalized:false with window-local physical pixels');
+  if (o.moveBy !== undefined) throw new TypeError('revealListItem moveBy: Only mouseMove accepts moveBy');
+  if (o.relative !== undefined) throw new TypeError('revealListItem relative: Use normalized instead of relative for window coordinates');
+  const adaptive=deltaLinesY==='autoDown' || deltaLinesY==='autoUp';
   const chain = Array.isArray(container) ? container : [container];
   if (!chain.length || chain.some(c => !c || typeof c.role !== 'string' || !c.role || typeof c.name !== 'string') ||
       typeof role !== 'string' || !role ||
       typeof name !== 'string' || !name || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 ||
-      relative !== true || x > 999 || y > 999 ||
-      !Number.isInteger(deltaLinesY) || deltaLinesY === 0 || Math.abs(deltaLinesY) > 10 ||
-      !Number.isInteger(maxSteps) || maxSteps < 0 || maxSteps > 128) throw new TypeError('Expected a container role/name, item role, exact name and a relative (0..999) scroll point; maxSteps: 0..128.');
-  const read = () => readTree({details:true, showDiff:false});
+      (boundPointer ? x > 2147483647 || y > 2147483647 : normalized !== true || x > 999 || y > 999) ||
+      (!adaptive && (!Number.isInteger(deltaLinesY) || deltaLinesY === 0 || Math.abs(deltaLinesY)>10)) ||
+      !Number.isInteger(maxSteps) || maxSteps < 0 || maxSteps > 128) throw new TypeError('Expected a container role/name, item role, exact name and a valid normalized (0..999) or explicitly bound physical scroll point; maxSteps: 0..128.');
+  // Native traversal omits Menu descendants by default; an explicit menu
+  // target needs that existing read option, not an extra input or tool.
+  const menus=role==='MenuItem' || chain.some(c=>c.role==='Menu' || c.role==='MenuBar');
+  const read = () => readTree({details:true, showDiff:false,...menus && {includeMenus:true}});
   let view = scan(await read(), o);
   const identity = view.scope, seen = new Set(), until = performance.now() + 60_000, pending = Symbol();
-  let currentRead=read, staleError;
+  // Only explicit auto modes tune a wheel; existing omitted and numeric deltas stay fixed.
+  const direction=deltaLinesY==='autoUp'?1:-1;
+  let wheelLines=adaptive?direction:deltaLinesY, maxUnit=0, currentRead=read, staleError;
+  // A recycled RuntimeId may disappear just after either scroll route. Retry
+  // only getState within the original observation budget, never dispatch.
+  function preparePostDispatchRead() {
+    let staleCount=0;
+    currentRead=async () => {
+      try { return await read(); }
+      catch (error) {
+        const stale=error?.code==='STALE_SNAPSHOT' ||
+          (error?.code==null && typeof error?.message==='string' && error.message.startsWith('STALE_SNAPSHOT:'));
+        if (!stale || ++staleCount>2) throw error;
+        staleError=error; return pending;
+      }
+    };
+  }
   // A virtual provider can replace the row after it first clips into the viewport.
   // Return only the last snapshot's ID after its center, geometry and identity settle.
-  async function settle(candidate, steps) {
+  async function settle(candidate, steps, correct=false, pinnedPresenter=false) {
+    const stableMs=220;
     let stamp=candidate.centered ? candidate.stamp : null, since=performance.now(), last=candidate;
+    let edgeStamp=null, edgeSince=0, settledSnapshotId=null;
+    function rememberEdge(view) {
+      const eligible=correct && !!candidate.correctionProof && view.status==='candidate' && !view.centered &&
+        view.correctionProof===candidate.correctionProof && view.edgeDirection===direction;
+      const next=eligible ? view.stamp : null;
+      if (next!==edgeStamp) { edgeStamp=next; edgeSince=performance.now(); }
+    }
+    rememberEdge(candidate);
     const settled=await waitForObservation(currentRead, state=>{
-      if (state===pending) { stamp=null; return false; }
+      if (state===pending) { stamp=null; edgeStamp=null; settledSnapshotId=null; return false; }
+      // A newly formatted observation with the pre-action snapshot ID is not
+      // evidence of a new UI tree. Only this added correction requires distinct
+      // post-action snapshots before accepting its stable center.
+      if (pinnedPresenter && state.snapshotId===candidate.snapshotId) {
+        stamp=null; settledSnapshotId=null; last={status:'observation_changed'}; return false;
+      }
       last=scan(state,o,candidate.scope);
+      if (pinnedPresenter && (last.status==='candidate'
+          ? !last.correctionProof || last.correctionProof!==candidate.correctionProof
+          : !last.status || ['no_visible_items','container_missing','container_changed'].includes(last.status)))
+        last={status:'observation_changed'};
+      rememberEdge(last);
       if (last.status && !['candidate','no_visible_items','container_missing','container_changed'].includes(last.status)) return true;
-      if (last.status!=='candidate' || !last.centered) { stamp=null; return false; }
+      if (last.status!=='candidate' || !last.centered) { stamp=null; settledSnapshotId=null; return false; }
       const now=performance.now();
-      if (stamp!==last.stamp) { stamp=last.stamp; since=now; return false; }
-      return now-since>=220;
-    },Math.max(0,Math.floor(Math.min(1250,until-performance.now()))));
+      if (stamp!==last.stamp) { stamp=last.stamp; since=now; settledSnapshotId=last.snapshotId; return false; }
+      if (pinnedPresenter && (!settledSnapshotId || last.snapshotId===settledSnapshotId)) return false;
+      return now-since>=stableMs;
+    },Math.max(0,Math.floor(Math.min(1250,until-performance.now()))),undefined,
+    // Only a currently centered, matching stamp has a predictable acceptance time.
+    // A change resets since; edge waits, pending snapshots and expired hints keep normal cadence.
+    ()=>stamp===null ? undefined : stableMs-(performance.now()-since));
     if (settled.value===pending) throw staleError;
-    if (settled.matched && last.status==='candidate') return {status:'found',elementId:last.elementId,steps};
+    if (settled.matched && last.status==='candidate') {
+      if (pinnedPresenter || last.selection || last.screenPoint) win.noteSettledObservation?.(last);
+      return {status:'found',elementId:last.elementId,steps,...last.selection && {selection:last.selection},...last.screenPoint && {screenPoint:last.screenPoint}};
+    }
+    if (last.status==='candidate' && edgeStamp && edgeStamp===last.stamp && performance.now()-edgeSince>=stableMs)
+      return {status:'target_partially_visible',steps,correction:last};
     const status=last.status && last.status!=='candidate' ? last.status :
       last.status==='candidate' && !last.centered ? 'target_partially_visible' : 'target_unsettled';
     return {status,steps};
   }
   for (let steps = 0; ; steps++) {
-    if (view.status==='candidate') return settle(view,steps);
+    if (view.status==='candidate') {
+      const {correction,...result}=await settle(view,steps,adaptive && steps<maxSteps);
+      if (!correction || performance.now()>=until) return result;
+      // Only the explicit adaptive route may make a single edge correction.
+      // Only the advertised target action carries the original snapshot to the
+      // existing host dispatch. The pointer route cannot bind that proof, so
+      // absence never initiates an automatic fallback or another wheel.
+      const brought=await win.bringIntoView?.(correction);
+      if (brought?.status==='stale') return {status:'observation_changed',steps};
+      if (brought?.status!=='attempted') return result;
+      const correctionReceipt=brought.receipt;
+      if (correctionReceipt?.dispatched!==true || correctionReceipt.effectStatus &&
+          !['dispatched_unverified','verified_effect'].includes(correctionReceipt.effectStatus))
+        return {status:'scroll_unconfirmed',steps:steps+1};
+      // No second correction, no click. Settle only after a new observation
+      // of the same collection/presenter, including a recycled item ID.
+      preparePostDispatchRead();
+      return settle(correction,steps+1,false,true);
+    }
     if (view.status) return {status:view.status,steps};
     const before = key(view);
     if (seen.has(before)) return {status:'repeated_view', steps};
     seen.add(before);
     if (steps >= maxSteps || performance.now() >= until) return {status:'limit', steps};
-    const receipt = await win.scroll({x, y, relative, deltaLinesX:0, deltaLinesY});
+    const receipt = await win.scroll({x, y, normalized, deltaLinesX:0, deltaLinesY:wheelLines});
     if (receipt.dispatched !== true || receipt.effectStatus && !['dispatched_unverified','verified_effect'].includes(receipt.effectStatus))
       return {status:'scroll_unconfirmed', steps:steps + 1};
-    // Providers can lose a recycled RuntimeId partway through a read. Within
-    // the original observation budget retry only getState, never the wheel.
-    let staleCount = 0;
-    currentRead = async () => {
-      try { return await read(); }
-      catch (error) {
-        const stale = error?.code === 'STALE_SNAPSHOT' ||
-          (error?.code == null && typeof error?.message === 'string' && error.message.startsWith('STALE_SNAPSHOT:'));
-        if (!stale || ++staleCount > 2) throw error;
-        staleError = error; return pending;
-      }
-    };
+    preparePostDispatchRead();
+    const enlarged=adaptive && Math.abs(wheelLines)>1;
+    let sampled, next, motion;
     const result = await waitForObservation(currentRead, state => {
       if (state === pending) return false;
-      const v = scan(state, o, identity);
-      return v.status === 'candidate' || v.status === 'target_geometry_unavailable' || v.status === 'ambiguous_item' || v.status === 'incomplete_tree' || v.status === 'observation_changed' || !!v.names && (advances(view.names, v.names, deltaLinesY < 0) || subrowAdvance(view, v, deltaLinesY < 0));
+      sampled=state; next=scan(state,o,identity); motion=undefined;
+      if (next.status && !(enlarged && next.status==='candidate')) return ['candidate','target_geometry_unavailable','ambiguous_item','incomplete_tree','observation_changed'].includes(next.status);
+      if (!advances(view.names,next.names,wheelLines<0) && !subrowAdvance(view,next,wheelLines<0)) return false;
+      if (adaptive) motion=rowMotion(view,next,wheelLines<0);
+      return !enlarged || !!motion;
     }, Math.max(0, Math.floor(Math.min(900, until - performance.now()))));
     if (result.value === pending) throw staleError;
-    const next = scan(result.value, o, identity);
+    if (sampled!==result.value) next=scan(result.value,o,identity);
+    if (!result.matched && enlarged && next.status==='candidate') return {status:'range_unconfirmed',steps:steps+1};
     if (!result.matched && !next.status)
       return {status:next.names.length === view.names.length && next.names.every((s,i)=>s===view.names[i]) ? 'no_progress' : 'range_unconfirmed', steps:steps + 1};
+    if (adaptive && !next.status) {
+      const magnitude=Math.abs(wheelLines);
+      maxUnit=motion ? Math.max(maxUnit,motion.distance/magnitude) : 0;
+      wheelLines=direction*(motion ? Math.max(1,Math.min(10,magnitude+1,Math.floor(motion.travel/maxUnit))) : 1);
+    }
     view = next;
   }
 }

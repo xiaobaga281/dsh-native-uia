@@ -33,6 +33,9 @@ export class CuaWorker {
   id = 0;
   epoch = 0;
   noiseLines = 0;
+  stopping = false;
+  shutdownRequest = null;
+  shutdownPromise = null;
   pending = new Map();
   stats = { started: 0, requests: 0, timeouts: 0, noise: 0 };
 
@@ -69,7 +72,7 @@ export class CuaWorker {
   }
 
   start() {
-    if (this.running || !this.scriptPath) return;
+    if (this.stopping || this.running || !this.scriptPath) return;
     const proc = this.transport.start(POWERSHELL, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
@@ -96,6 +99,20 @@ export class CuaWorker {
   }
 
   #onReply(msg) {
+    if (!msg || typeof msg !== 'object') return;
+    // One display-only event from the current indicator generation. Never confuse an
+    // unsolicited transition completion with an RPC result or allow it to affect input.
+    if (!Object.hasOwn(msg, 'id') && msg.event === 'silk') {
+      const { phase, epoch, owner, targetHwnd } = msg;
+      if (!this.stopping && (phase === 'landed' || phase === 'cancelled' || phase === 'return-started') &&
+          Number.isSafeInteger(epoch) && epoch >= 0 &&
+          typeof owner === 'string' && owner.length > 0 && owner.length <= 256 &&
+          Number.isSafeInteger(targetHwnd) && targetHwnd > 0 && targetHwnd <= 0xffffffff) {
+        try { this.onEvent('silk', { phase, epoch, owner, targetHwnd, workerEpoch: this.epoch }); }
+        catch { /* A visual listener must never interrupt request/reply framing. */ }
+      }
+      return;
+    }
     const entry = this.pending.get(msg.id);
     if (entry === undefined) return;
     this.pending.delete(msg.id);
@@ -111,11 +128,18 @@ export class CuaWorker {
   }
 
   async call(cmd, args = {}, { timeoutMs = 10000 } = {}) {
-    if (!this.running) this.start();
+    if (this.stopping && cmd !== 'shutdown') throw new WorkerDeadError('indicator is shutting down');
+    if (!this.running) {
+      if (this.stopping) throw new WorkerDeadError('indicator is not running');
+      this.start();
+    }
+    // ActivityWindow.dispose() and shutdown() both request 'shutdown'; share one in-flight request
+    // so the script only sees a single shutdown command (the loop exits on the first one).
+    if (cmd === 'shutdown' && this.shutdownRequest !== null) return this.shutdownRequest;
     const id = ++this.id;
     const line = JSON.stringify({ id, cmd, args });
     this.stats.requests += 1;
-    return new Promise((resolve, reject) => {
+    const task = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
         this.stats.timeouts += 1;
@@ -141,24 +165,70 @@ export class CuaWorker {
         reject(new WorkerDeadError('indicator stdin is closed'));
       }
     });
+    if (cmd === 'shutdown') {
+      this.shutdownRequest = task;
+      const clearShutdown = () => {
+        if (this.shutdownRequest === task) this.shutdownRequest = null;
+      };
+      task.then(clearShutdown, clearShutdown);
+    }
+    return task;
   }
 
-  async shutdown({ killMs = 4000 } = {}) {
+  shutdown({ killMs = 1500, requestMs = 1500 } = {}) {
+    if (this.shutdownPromise !== null) return this.shutdownPromise;
     const proc = this.proc;
-    if (proc === null) return;
-    try {
-      await this.call('shutdown', {}, { timeoutMs: 4000 });
-    } catch { /* exit handler covers non-responsive process */ }
-    await new Promise((done) => {
-      const timer = setTimeout(() => {
-        if (proc.exitCode === null) proc.kill('SIGTERM');
-        done();
-      }, killMs);
-      timer.unref?.();
-      proc.once('exit', () => {
-        clearTimeout(timer);
-        done();
-      });
-    });
+    // An idle (never started) worker stays reusable; only an existing process enters teardown.
+    // Match LineProcess: judge liveness by exitCode and transport.proc (test doubles may omit signalCode).
+    if (proc === null || proc.exitCode !== null || this.transport.proc !== proc) return Promise.resolve();
+    this.stopping = true;
+    const requestBudget = Number.isFinite(requestMs) ? Math.max(50, requestMs) : 1500;
+    const killBudget = Number.isFinite(killMs) ? Math.max(0, killMs) : 1500;
+    this.shutdownPromise = (async () => {
+      let killTimer = null;
+      let finished = false;
+      let resolveExit;
+      const exitSignal = new Promise((resolve) => { resolveExit = resolve; });
+      const hasExited = () => finished || proc.exitCode !== null || this.transport.proc !== proc;
+      // Subscribe before awaiting the RPC: once the first shutdown command returns, the loop exits
+      // without answering later ones, so 'exit' fires while call() is still pending. Attaching an
+      // 'exit' listener after that await misses the event and sleeps the full killMs timer.
+      const onExit = () => {
+        if (finished) return;
+        finished = true;
+        if (killTimer !== null) { clearTimeout(killTimer); killTimer = null; }
+        resolveExit();
+      };
+      proc.once('exit', onExit);
+      if (proc.exitCode !== null || this.transport.proc !== proc) onExit();
+      try {
+        if (!hasExited() && this.running && !this.transport.stdinClosed) {
+          let reqTimer = null;
+          try {
+            await Promise.race([
+              this.call('shutdown', {}, { timeoutMs: requestBudget }).catch(() => undefined),
+              exitSignal,
+              new Promise((resolve) => { reqTimer = setTimeout(resolve, requestBudget); }),
+            ]);
+          } finally {
+            if (reqTimer !== null) clearTimeout(reqTimer);
+          }
+        }
+        if (!hasExited()) {
+          killTimer = setTimeout(() => {
+            killTimer = null;
+            if (!hasExited()) {
+              try { proc.kill('SIGTERM'); } catch { /* process may already be gone */ }
+            }
+            onExit();
+          }, killBudget);
+          await exitSignal;
+        }
+      } finally {
+        if (killTimer !== null) { clearTimeout(killTimer); killTimer = null; }
+        proc.removeListener('exit', onExit);
+      }
+    })();
+    return this.shutdownPromise;
   }
 }

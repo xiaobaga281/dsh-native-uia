@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppNotes } from '../src/notes.js';
@@ -141,6 +141,75 @@ export function memorySearchChecks() {
     assert.deepEqual(r2.pruneLegacy(), { ok: true, removed: 1, files: ['old-step-123.json'] });
     assert.equal(existsSync(legacyStepFile), false);
     assert.equal(existsSync(unrelatedJson), true);
+
+    // Step 5.3: batched importMany eviction & external invalidation on RecipeLibrary.
+    const capDir = join(dir, 'cap');
+    mkdirSync(capDir, { recursive: true });
+    const rCap = new RecipeLibrary(capDir, { maxKeep: 5 });
+    const oldRecipesDir = join(capDir, 'recipes');
+    mkdirSync(oldRecipesDir, { recursive: true });
+    for (let i = 1; i <= 3; i += 1) {
+      const slug = `old-${i}`;
+      writeFileSync(join(oldRecipesDir, `${slug}.json`), JSON.stringify({
+        name: slug,
+        slug,
+        app: 'Notepad',
+        code: `// old ${i}`,
+        updatedAt: 1000 + i,
+      }));
+    }
+    const batch = [];
+    for (let i = 1; i <= 8; i += 1) {
+      batch.push({ name: `new-${i}`, app: 'Notepad', description: `batch ${i}`, code: `// new ${i}` });
+    }
+    const imp = rCap.importMany(batch);
+    assert.equal(imp.ok, true);
+    assert.equal(imp.imported, 8);
+    assert.equal(rCap.count(), 5);
+    assert.equal(rCap.list().length, 5);
+    assert.equal(rCap.list().some((x) => x.slug.startsWith('old-')), false, 'older pre-existing recipes must be evicted first');
+    const keptSlug = rCap.list()[0].slug;
+    const extFile = join(oldRecipesDir, `${keptSlug}.json`);
+    const extData = JSON.parse(readFileSync(extFile, 'utf8'));
+    extData.description = 'external-updated-marker';
+    extData.app = 'Calc';
+    writeFileSync(extFile, JSON.stringify(extData, null, 2));
+    assert.equal(rCap.search('Notepad', 'external-updated-marker').length, 0);
+    assert.equal(rCap.search('Calc', 'external-updated-marker').length, 1);
+    assert.equal(rCap.count(), 5);
+
+    // Step 5.3: AppNotes defensive clone, zero-read cache hits, and external stat invalidation.
+    const nCache = new AppNotes(capDir);
+    assert.equal(nCache.save('Notepad', '使用 Ctrl+S 快速保存当前文档').ok, true);
+    const itemsCopy = nCache.getItems('Notepad');
+    itemsCopy.items[0].text = 'CORRUPTED';
+    itemsCopy.notes[0] = 'CORRUPTED';
+    itemsCopy.aliases.push('evil');
+    const freshItems = nCache.getItems('Notepad');
+    assert.equal(freshItems.items[0].text, '使用 Ctrl+S 快速保存当前文档');
+    assert.equal(freshItems.notes[0], '使用 Ctrl+S 快速保存当前文档');
+    assert.equal(freshItems.aliases.includes('evil'), false);
+    assert.equal(nCache.search('Notepad', '快速保存').length, 1);
+    const realRead = fs.readFileSync;
+    let bodyReads = 0;
+    fs.readFileSync = (...args) => { bodyReads += 1; return realRead.apply(fs, args); };
+    syncBuiltinESMExports();
+    try {
+      bodyReads = 0;
+      assert.equal(nCache.search('Notepad', '快速保存').length, 1);
+      assert.equal(nCache.getItems('Notepad').notes.length, 1);
+      assert.equal(bodyReads, 0, 'unchanged AppNotes search/getItems must not re-read file bodies');
+    } finally {
+      fs.readFileSync = realRead;
+      syncBuiltinESMExports();
+    }
+    const noteFile = join(capDir, 'notes', `${freshItems.slug}.json`);
+    const noteJson = JSON.parse(readFileSync(noteFile, 'utf8'));
+    noteJson.items[0].text = '外部更新后的快捷键 Ctrl+Shift+S 另存为';
+    noteJson.notes = [noteJson.items[0].text];
+    noteJson.updatedAt = Date.now() + 1000;
+    writeFileSync(noteFile, JSON.stringify(noteJson, null, 2));
+    assert.equal(nCache.search('Notepad', '另存为').length, 1, 'external note edit must invalidate cache immediately');
   }finally{rmSync(dir,{recursive:true,force:true});}
 }
 
@@ -213,6 +282,90 @@ export async function memoryToolChecks() {
   }
 }
 
+export async function toolVisibilityChecks() {
+  const hook = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === '@deepseek-ai/dsh-tools') return { shortCircuit: true, url: 'dsh-stub://tools-vis' };
+      return nextResolve(specifier, context);
+    },
+    load(url, context, nextLoad) {
+      if (url === 'dsh-stub://tools-vis') {
+        return { shortCircuit: true, format: 'module', source: 'export function defineTool(def) { return def; }' };
+      }
+      return nextLoad(url, context);
+    },
+  });
+  try {
+    const { publishScopedTools } = await import(`../src/toolkit/tool-visibility.js?t=${Date.now()}`);
+    let includeProvider;
+    const providerController = new AbortController();
+    let providerState = { ready: true, signal: providerController.signal };
+    let snapshotCalls = 0;
+    let revokeMidCall = false;
+    let releaseBody;
+    const ctx = {
+      get: () => undefined,
+      emit: () => {},
+      on: () => () => {},
+      tools: {
+        include(p) { includeProvider = p; return () => {}; },
+        get(name, agent) { return includeProvider.get(name, agent); },
+        getRegistration(name, agent) { return includeProvider.get(name, agent); },
+      },
+    };
+    const defs = new Map();
+    for (const name of [
+      'computer_find', 'computer_wait', 'computer_parse', 'computer_annotate',
+      'computer_screen', 'computer_popup', 'computer_mouse', 'computer_note', 'computer_recipe',
+    ]) {
+      defs.set(name, {
+        name,
+        async execute() {
+          if (revokeMidCall) {
+            const p = new Promise((resolve) => { releaseBody = resolve; });
+            await p;
+          }
+          return `ok:${name}`;
+        },
+      });
+    }
+    const vis = publishScopedTools(ctx, defs, {
+      store: { multiPointer: true },
+      windowGainProvider: {
+        snapshot() {
+          snapshotCalls += 1;
+          return providerState;
+        },
+        subscribe: () => () => {},
+      },
+    });
+    const session = { id: 's1' };
+    const agent = { id: 'a1', session, disposed: false };
+    const exec = { agent };
+    const entry = includeProvider.get('computer_use_capability', agent);
+    const loadRes = await entry.execute({ group: 'expert' }, exec);
+    assert.match(loadRes, /^Requested expert/);
+
+    snapshotCalls = 0;
+    const all = includeProvider.getAll(agent);
+    assert.equal(all.length, 10, 'entry + all 9 gain tools should be exposed in expert mode');
+    assert.equal(snapshotCalls, 1, `getAll() must snapshot provider at most once, got ${snapshotCalls}`);
+
+    // Post-await revocation must still withhold the result even without extra reconcile calls.
+    const findTool = includeProvider.get('computer_find', agent);
+    assert.equal(await findTool.execute({}, exec), 'ok:computer_find');
+    revokeMidCall = true;
+    const pending = findTool.execute({}, exec);
+    providerState = { ready: false, signal: new AbortController().signal };
+    providerController.abort();
+    releaseBody?.();
+    assert.match(await pending, /^\[CAPABILITY_CHANGED\]/);
+    vis.dispose();
+  } finally {
+    hook.deregister();
+  }
+}
+
 if(process.argv[1] && new URL(import.meta.url).pathname.endsWith('/'+process.argv[1].split(/[\\/]/).pop())) {
-  promptScopeChecks();memorySearchChecks();await memoryToolChecks();console.log('PASS scoped prompt, explicit local memory retrieval and stable safety prefix');
+  promptScopeChecks();memorySearchChecks();await memoryToolChecks();await toolVisibilityChecks();console.log('PASS scoped prompt, explicit local memory retrieval and stable safety prefix');
 }

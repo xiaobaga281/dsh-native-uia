@@ -73,20 +73,6 @@ export function decideDesktopNext({status, reason, haltHint, restoreDiagnostic, 
   if (effectStatus==='verified_effect') return CUA_NEXT.checkGoal;
 }
 
-export function supersededCuaObservation() {
-  const status='reobserve', reason='observation_superseded';
-  return {status,writable:false,reason,...outputDesktopNext({status,reason})};
-}
-
-export function sceneRejectionCode({status,reason} = {}) {
-  if (status==='uncertain') return 'SCENE_UNCERTAIN';
-  if (status==='halted') {
-    if (reason==='foreground_denied') return 'FOREGROUND_DENIED';
-    if (reason!=='interrupted') return 'SCENE_CHANGED';
-  }
-  return 'SCENE_REOBSERVE';
-}
-
 export function effectStatusForDispatch(outcome, verified=false) {
   if (outcome==='dispatched') return verified ? 'verified_effect' : 'dispatched_unverified';
   if (outcome==='partial') return 'partial_unverified';
@@ -132,6 +118,11 @@ export function pointerDispatch({ handedOff = false, response, error } = {}) {
   const partial = response.partial === true || !posted && (messages > 0 || releasePosted === true);
   return classifyDispatch({ phase: !posted && !partial && (response.dispatched === false || messages === 0)
     ? 'not-dispatched' : 'terminal', posted, partial, releasePosted });
+}
+
+// The tool and both popup transports must agree on which operations may already have sent input.
+export function isPopupWrite(command) {
+  return ['click', 'move', 'scroll'].includes(String(command ?? '').toLowerCase());
 }
 
 export function popupDispatch(result, { handedOff = false } = {}) {

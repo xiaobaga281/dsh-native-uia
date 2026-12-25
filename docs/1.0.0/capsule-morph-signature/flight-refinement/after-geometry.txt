@@ -1,0 +1,32 @@
+mirror back=False dx=800 dy=974 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.990 minArea=0.187
+mirror back=False dx=800 dy=25 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.990 minArea=0.187
+mirror back=False dx=320 dy=974 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.990 minArea=0.187
+mirror back=False dx=320 dy=25 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.990 minArea=0.187
+mirror back=False dx=180 dy=974 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.990 minArea=0.187
+mirror back=False dx=180 dy=25 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.990 minArea=0.187
+short back=False dx=0 dy=0 lateral=0.000 centerPath=0.000 maxFrameTurn=0.000 overshoot=0.000 reversePath=0.000
+short back=False dx=0 dy=2 lateral=0.396 centerPath=3.172 maxFrameTurn=10.344 overshoot=0.368 reversePath=0.368
+short back=False dx=0 dy=25 lateral=0.396 centerPath=26.087 maxFrameTurn=10.344 overshoot=0.368 reversePath=0.368
+short back=False dx=2 dy=0 lateral=0.000 centerPath=2.011 maxFrameTurn=0.000 overshoot=0.006 reversePath=0.006
+short back=False dx=2 dy=2 lateral=0.139 centerPath=3.932 maxFrameTurn=0.000 overshoot=0.499 reversePath=0.499
+short back=False dx=2 dy=25 lateral=0.559 centerPath=26.455 maxFrameTurn=5.638 overshoot=0.401 reversePath=0.401
+short back=False dx=14 dy=0 lateral=0.000 centerPath=18.914 maxFrameTurn=0.000 overshoot=1.187 reversePath=2.457
+short back=False dx=14 dy=2 lateral=0.420 centerPath=19.198 maxFrameTurn=6.608 overshoot=1.193 reversePath=2.449
+short back=False dx=14 dy=25 lateral=3.653 centerPath=37.703 maxFrameTurn=15.151 overshoot=1.219 reversePath=1.493
+mirror back=True dx=800 dy=974 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.954 minArea=0.226
+mirror back=True dx=800 dy=25 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.954 minArea=0.226
+mirror back=True dx=320 dy=974 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.954 minArea=0.226
+mirror back=True dx=320 dy=25 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.954 minArea=0.226
+mirror back=True dx=180 dy=974 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.954 minArea=0.226
+mirror back=True dx=180 dy=25 maxH=0.000 maxW=0.000 areaDiff=0.000 centerXerror=0.000 centerYerror=0.000 minLandHratio=0.954 minArea=0.226
+short back=True dx=0 dy=0 lateral=0.000 centerPath=0.000 maxFrameTurn=0.000 overshoot=0.000 reversePath=0.000
+short back=True dx=0 dy=2 lateral=0.397 centerPath=3.172 maxFrameTurn=11.090 overshoot=0.368 reversePath=0.368
+short back=True dx=0 dy=25 lateral=0.397 centerPath=26.087 maxFrameTurn=11.090 overshoot=0.368 reversePath=0.368
+short back=True dx=2 dy=0 lateral=0.000 centerPath=2.012 maxFrameTurn=0.000 overshoot=0.006 reversePath=0.006
+short back=True dx=2 dy=2 lateral=0.139 centerPath=3.932 maxFrameTurn=0.000 overshoot=0.498 reversePath=0.499
+short back=True dx=2 dy=25 lateral=0.523 centerPath=26.445 maxFrameTurn=6.059 overshoot=0.401 reversePath=0.401
+short back=True dx=14 dy=0 lateral=0.000 centerPath=18.824 maxFrameTurn=0.000 overshoot=1.261 reversePath=2.412
+short back=True dx=14 dy=2 lateral=0.401 centerPath=19.110 maxFrameTurn=5.101 overshoot=1.268 reversePath=2.404
+short back=True dx=14 dy=25 lateral=3.433 centerPath=37.634 maxFrameTurn=16.081 overshoot=1.291 reversePath=1.521
+trajectory cases=120 samples=30408
+

@@ -8,7 +8,7 @@
  *   6. heartbeat does NOT renew the lease (silent runs expire cleanly, deferred when busy);
  *   7. composeSubtext carries batch progress through every send site;
  *   8. all runtime settings (mode, palette, style, ring, pill, mist, captureExclude)
- *      are evaluated at send time and repainted live; idle preview skips when ring & pill are both off.
+ *      are evaluated at send time and repainted live; no arbitrary settings change lights an idle screen.
  *
  * Run: npm run test:lease
  */
@@ -227,7 +227,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(show.args.livePreview, undefined, 'external WPF livePreview field must not be sent');
 
   mode = 'foreground';
-  style = 'wave';
+  style = 'inverse';
   ring = false;
   pill = false;
   mist = false;
@@ -235,16 +235,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.equal(await activity.refresh(), true);
   const repaint = indicator.calls.filter((c) => c.cmd === 'phase').at(-1);
   assert.deepEqual(repaint.args.palette, palette);
-  assert.equal(repaint.args.style, 'wave');
+  assert.equal(repaint.args.style, 'inverse');
   assert.equal(repaint.args.ring, false);
   assert.equal(repaint.args.pill, false);
   assert.equal(repaint.args.mist, false);
   assert.equal(repaint.args.captureExclude, false);
   assert.equal(repaint.args.mode, 'foreground');
-  activity.dispose();
-
-  assert.equal(await activity.preview(), false, 'idle preview must skip when both ring and pill are off');
-  console.log('✅ 8. 全部外观与行为配置实时读取并透传，双关时跳过空闲预览');
+  await activity.end({ reason: 'settings-test' });
+  const afterStop = indicator.calls.length;
+  for (const enabled of [true, false]) {
+    ring = pill = mist = enabled;
+    style = enabled ? 'orb' : 'inverse';
+    assert.equal(await activity.refresh(), false, 'idle refresh is silent regardless of visual switches');
+    assert.equal(indicator.calls.length, afterStop, 'stopped state cannot be revived by an appearance change');
+  }
+  await activity.dispose();
+  console.log('✅ 8. 全部外观与行为配置实时读取并透传，停止及空闲时外观更新不点亮');
 }
 
 // --- 9: a new turn resumes a pending settle hold instead of letting the old timer hide it ----

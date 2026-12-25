@@ -20,8 +20,12 @@ export async function observationScope(ctx, vision, execution, args) {
         || typeof b.current !== 'function' || !b.current() || !version || execution.signal?.aborted || identity(provider) !== identity(ctx.get('cuaAccess'))
         || vision.frameVersion(Number(window)) !== version) return null;
     const grantCurrent = () => { try { return !b.signal.aborted && b.current() && identity(ctx.get('cuaAccess'))===identity(provider); } catch {return false;} };
-    return { grantCurrent, identity:b.identity, agent:identity(agent), provider:identity(provider), app, handle, window, version, binding: b.binding, signal: b.signal, current: () => grantCurrent() && vision.frameVersion(Number(window))===version };
+    return atFrameVersion(vision, { grantCurrent, identity:b.identity, agent:identity(agent), provider:identity(provider), app, handle, window, binding:b.binding, signal:b.signal }, version);
   } catch { return null; }
+}
+// The grant is unchanged. The frame predicate must close over the version actually published.
+export function atFrameVersion(vision, grant, version) {
+  return { ...grant, version, current: () => grant.grantCurrent() && vision.frameVersion(Number(grant.window)) === version };
 }
 export function sameScope(a,b) {
   return !!a && !!b && a.current() && b.current() && !a.signal.aborted && !b.signal.aborted

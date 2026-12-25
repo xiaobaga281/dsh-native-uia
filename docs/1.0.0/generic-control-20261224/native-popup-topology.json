@@ -1,0 +1,242 @@
+{
+  "listing": {
+    "ok": true,
+    "pid": 26276,
+    "anchor": "526574",
+    "windows": [
+      {
+        "hwnd": "2033716",
+        "title": "Fixture independent 7",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "985300",
+        "title": "Fixture independent 6",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "592096",
+        "title": "Fixture independent 5",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "1771748",
+        "title": "Fixture independent 4",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "657688",
+        "title": "Fixture independent 3",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "1312618",
+        "title": "Fixture independent 2",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "1836932",
+        "title": "Fixture independent 1",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "1705394",
+        "title": "Fixture independent 0",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 600,
+          "h": 450
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "1050882",
+        "title": "Fixture independent document",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 2400,
+          "h": 1500
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 2400,
+          "h": 1500
+        },
+        "dpi": 96,
+        "owner": "0"
+      },
+      {
+        "hwnd": "2426566",
+        "title": "Fixture submenu",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 120,
+          "h": 96
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 120,
+          "h": 96
+        },
+        "dpi": 96,
+        "owner": "5179408"
+      },
+      {
+        "hwnd": "5179408",
+        "title": "Fixture menu",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 150,
+          "h": 108
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 150,
+          "h": 108
+        },
+        "dpi": 96,
+        "owner": "526574"
+      },
+      {
+        "hwnd": "526574",
+        "title": "Fixture anchor",
+        "class": "Static",
+        "rect": {
+          "x": 30,
+          "y": 30,
+          "w": 750,
+          "h": 600
+        },
+        "client": {
+          "x": 30,
+          "y": 30,
+          "w": 750,
+          "h": 600
+        },
+        "dpi": 96,
+        "owner": "0"
+      }
+    ]
+  },
+  "anchor": "526574",
+  "menu": "5179408",
+  "submenu": "2426566",
+  "independent": "1050882",
+  "nativeExeSha256": "e2a0e8f623fdf5b9f693e57bb752bee8eaeb6e5fe8f5c32615e98a2ba7f313cf"
+}

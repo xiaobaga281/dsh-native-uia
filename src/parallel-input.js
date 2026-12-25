@@ -1,4 +1,4 @@
-// Each lane uses its own client for a different authorized application.
+// Each window uses its own bound client; the provider serializes operations on the same application.
 // The provider owns consent and dispatch; lanes only coordinate the batch and read back results.
 const providers=new WeakMap();
 const programs=new WeakMap();
@@ -19,7 +19,7 @@ function measurePhase(state,phase,start){
 }
 function finishTimings(state){
   return Object.freeze({lanes:state.lanes,totalMs:state.clock()-state.started,
-    ...Object.fromEntries(Object.entries(state.max).map(([phase,duration])=>[phase,duration]))});
+    ...state.max});
 }
 function timingClock(execution){
   const hook=execution?.timings;
@@ -52,7 +52,8 @@ const unconfirmed=()=>{throw Object.assign(new Error('unconfirmed'),{code:'TARGE
 // normalized for readback; all other characters must still match exactly.
 const sameText=(observed,expected)=>typeof observed==='string' &&
   observed.replace(/\r\n?/g,'\n')===expected.replace(/\r\n?/g,'\n');
-const rowPattern=/- \[(-?\d+(?:\/-?\d+){1,20})\] ([A-Za-z][A-Za-z0-9]*) ((?:(?:focused|disabled|expanded=(?:true|false)|selected=(?:true|false)|valueWritable=(?:true|false|unknown)|selectionWritable=(?:true|false|unknown)) )*)("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")(?= |$)/g;
+const rowSpace=/[^\S\n]/u;
+const rowValue=/^\s+([A-Za-z][A-Za-z0-9]*) ((?:(?:focused|disabled|expanded=(?:true|false)|selected=(?:true|false)|valueWritable=(?:true|false|unknown)|selectionWritable=(?:true|false|unknown)) )*)("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")(?= |$)/u;
 // Roles whose native value is directly editable through setValue. Controls
 // such as ComboBox can advertise valueWritable=true while only offering
 // ExpandCollapse/Selection actions; accepting them would pass preparation but
@@ -76,21 +77,35 @@ function waitForReadback(ms,signal){
 }
 const cancelledInput=()=>Object.assign(new Error('并行输入已取消或当前能力已关闭。'),{code:'CANCELLED'});
 function field(view,id,name,signal){
-  if(signal.aborted || typeof view?.tree!=='string' || view.truncated!==false ||
-     view.hasUnreadableElements || view.scene?.status==='uncertain') unconfirmed();
+  if(signal.aborted || typeof view?.tree!=='string' || typeof view.snapshotId!=='string' || !view.snapshotId ||
+     view.truncated!==false || view.hasUnreadableElements || view.superseded===true ||
+     view.diffRequested===true || view.scene?.status==='uncertain') unconfirmed();
   let found;
-  for(const m of view.tree.matchAll(rowPattern)){
-    if(m[1]!==id) continue;
-    if(!writableTypes.has(m[2]) || found ||
-       !/(?:^| )valueWritable=true /.test(m[3]) || /(?:^| )disabled /.test(m[3])) unconfirmed();
+  const tree=view.tree, needle='['+id+']';
+  // Locate exact IDs without splitting/allocating every unrelated row.
+  // A header is optional whitespace, '-', whitespace, then the exact ID;
+  // only LF starts a new row (the previous CR of CRLF is removed below).
+  for(let i=tree.indexOf(needle);i!==-1;i=tree.indexOf(needle,i+needle.length)){
+    let start=i;
+    while(start>0 && rowSpace.test(tree[start-1])) start--;
+    if(start===i || tree[start-1]!=='-') continue;
+    start--;
+    while(start>0 && rowSpace.test(tree[start-1])) start--;
+    if(start!==0 && tree[start-1]!=='\n') continue;
+    const valueStart=i+needle.length, newline=tree.indexOf('\n',valueStart);
+    const line=tree.slice(valueStart,newline===-1?tree.length:newline-(tree[newline-1]==='\r'?1:0));
+    // Every occurrence of this runtime ID counts, even a Text/unsupported/value-less row.
+    const m=rowValue.exec(line);
+    if(found || !m || !writableTypes.has(m[1]) ||
+       !/(?:^| )valueWritable=true /.test(m[2]) || /(?:^| )disabled /.test(m[2])) unconfirmed();
     found=m;
   }
   if(!found) unconfirmed();
   let label, value;
-  try { label=JSON.parse(found[4]); value=JSON.parse(found[5]); }
+  try { label=JSON.parse(found[3]); value=JSON.parse(found[4]); }
   catch { unconfirmed(); }
   if(label!==name) unconfirmed();
-  return value;
+  return {value,role:found[1]};
 }
 const valid=items=>Array.isArray(items) && items.length>=2 && items.length<=4 &&
   items.every(x=>x && Object.keys(x).length>=5 &&
@@ -105,11 +120,12 @@ const valid=items=>Array.isArray(items) && items.length>=2 && items.length<=4 &&
 
 export async function parallelInput(items,execution,{store,pointers,resolve}) {
   const clock=timingClock(execution);
-  const state=clock?parallelTimers(valid(items)?items.length:0,clock):null;
+  const inputValid=valid(items);
+  const state=clock?parallelTimers(inputValid?items.length:0,clock):null;
   const finish=()=>state?finishTimings(state):null;
   const reject=code=>({ok:false,code,posted:false});
   const result=value=>state?Object.freeze({...value,timings:finish()}):value;
-  if(!valid(items)) return result(reject('INVALID_ARGUMENT'));
+  if(!inputValid) return result(reject('INVALID_ARGUMENT'));
   if(!store?.multiPointer || !store.parallelWindows) return result(reject('PARALLEL_WINDOWS_DISABLED'));
   if(store.readOnly) return result(reject('READ_ONLY_MODE'));
   const tool=resolve(), {scene,open}=tool && providers.get(tool.execute) || {};
@@ -120,7 +136,7 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
   // No lane touches a field while a sibling is still authorizing or checking
   // a provider. A refusal before release cancels all waiting writers.
   const checks=[];
-  let released=false;
+  let released=false,expected=items.length,sharedBatch=false;
   let barrierStart=0;
   const measureBarrier=()=>{if(state) measurePhase(state,'barrierMs',barrierStart);};
   const ready=Promise.withResolvers();
@@ -129,10 +145,11 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
   const stopped=()=>Object.assign(new Error('Input group stopped'),{code:'INPUT_GROUP_STOPPED'});
   signal.addEventListener('abort',stop,{once:true});
   const gate=async(check)=>{
+    if(released){if(!current())throw stopped();await check();return;}
     checks.push(check);
-    if(checks.length===items.length){
+    if(checks.length===expected){
       try {
-        if(!current()) throw stopped();
+        if(!current() || (sharedBatch && lanes.some(l=>!l.current()))) throw stopped();
         for(const verify of checks) await verify();
         ready.resolve(true);
         measureBarrier();
@@ -145,7 +162,6 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
     if(!await ready.promise || !current()) throw stopped();
     released=true;
   };
-  const apps=new Set();
   const lanes=items.map(({appHandle,windowId,elementId,name,text,replace},index)=>{
     const target={appHandle,windowId}, parent={token:Symbol('input')};
     const exec={...execution,signal,parent,callId:execution.callId+'-input-'+index};
@@ -165,7 +181,15 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
       if(state) last=clock();
       return call('getState',{...target,maxDepth:75,maxElements:3500}).finally(()=>mark(phase));
     };
-    let snapshotId, initialValue;
+    let snapshotId, initialValue, role;
+    async function observeTarget(refresh=false){
+      const view=await read('prepareReadMs');
+      if(view.windowId!==windowId || view.appHandle!==appHandle) unconfirmed();
+      const item=field(view,elementId,name,signal);
+      if(refresh ? item.role!==role || item.value!==initialValue :
+        (item.value!=='' && item.value!==name && replace!==true)) unconfirmed();
+      snapshotId=view.snapshotId; initialValue=item.value; role=item.role;
+    }
     const matchesObserved=value=>value!==null &&
       (sameText(value,text) || (text==='' && initialValue!==name && value===name));
     async function confirmReadback(){
@@ -196,7 +220,10 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
           }
           let observed=null;
           try{
-            if(view.windowId===windowId && view.appHandle===appHandle) observed=field(view,elementId,name,signal);
+            if(view.windowId===windowId && view.appHandle===appHandle){
+              const item=field(view,elementId,name,signal);
+              if(item.role===role) observed=item.value;
+            }
           }catch{ /* A redraw or unreadable tree is not evidence of failure; poll again. */ }
           if(observed!==null && matchesObserved(observed)) return true;
           if(signal.aborted || !current()) throw cancelledInput();
@@ -210,6 +237,9 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
       }
     }
     return {
+      index,windowId,
+      application:()=>channel.application,
+      current:()=>channel.current?.()===true,
       async close(){
         if(state) last=clock();
         try{scene.finishProgram({agent:exec.agent,token:parent.token});}finally{await channel?.close();mark('closeMs');}
@@ -223,18 +253,13 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
         },participants);
         mark('openMs');
         if(!channel?.application) throw Object.assign(new Error('missing application lease'),{code:'WINDOW_PROVIDER_UNSUPPORTED'});
-        if(apps.has(channel.application)) throw Object.assign(new Error('shared application lease'),{code:'SHARED_APP_LEASE'});
-        apps.add(channel.application);
-        const view=await read('prepareReadMs'), value=field(view,elementId,name,signal);
-        if(view.windowId!==windowId || view.appHandle!==appHandle || !view.snapshotId ||
-           (value!=='' && value!==name && replace!==true)) unconfirmed();
-        snapshotId=view.snapshotId;
-        initialValue=value;
+        await observeTarget();
       },
-      async write(){
+      async write(shared){
         let status='not_dispatched';
         try {
           if(!current()){stop();return {windowId,status};}
+          if(shared) await observeTarget(true);
           if(state) last=clock();
           const r=await call('setValue',{...target,snapshotId,elementId,value:text});
           mark('writeMs');
@@ -244,8 +269,8 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
           if(r.dispatched!==true) return {windowId,status:r.effectStatus==='not_dispatched'?'not_dispatched':'unknown'};
           status='inspect_without_replay';
           const changed=!(sameText(initialValue,text) || (text==='' && initialValue===name));
-          if(r.effectStatus==='verified_effect') status='verified_value';
-          else if(r.effectStatus==='dispatched_unverified' && changed && await confirmReadback()) status='verified_value';
+          if(!shared && r.effectStatus==='verified_effect') status='verified_value';
+          else if((r.effectStatus==='dispatched_unverified' || r.effectStatus==='verified_effect') && changed && await confirmReadback()) status='verified_value';
           return {windowId,status};
         } catch(error){
           if(!released)stop();
@@ -263,7 +288,25 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
     if(!current() || prepared.some(r=>r.status!=='fulfilled'))
       outcome={...reject('INPUT_NOT_READY'),unready:prepared.flatMap((r,i)=>r.status==='rejected'?[{windowId:items[i].windowId,code:/^[A-Z_]{1,60}$/.test(r.reason?.code)?r.reason.code:'TARGET_MISMATCH'}]:[])};
     else {
-      const results=await Promise.all(lanes.map(l=>l.write()));
+      // Group by the provider's authorized identity, never the UI label or caller handle.
+      // Only different identities rendezvous inside their native application locks.
+      const groups=new Map();
+      for(const lane of lanes){
+        const id=lane.application();
+        if(!groups.has(id))groups.set(id,[]);
+        groups.get(id).push(lane);
+      }
+      expected=groups.size; sharedBatch=expected<lanes.length;
+      const results=new Array(lanes.length);
+      await Promise.all([...groups.values()].map(async group=>{
+        let proceed=true;
+        for(const l of group){
+          const entry=proceed ? await l.write(group.length>1) :
+            {windowId:l.windowId,status:'not_dispatched',code:'INPUT_GROUP_STOPPED'};
+          results[l.index]=entry;
+          proceed=entry.status==='verified_value';
+        }
+      }));
       const ok=results.every(r=>r.status==='verified_value');
       outcome={ok,results,next:ok?'verify_task_result':'inspect_without_replay'};
     }

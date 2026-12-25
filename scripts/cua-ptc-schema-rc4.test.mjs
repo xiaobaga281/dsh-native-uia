@@ -51,5 +51,5 @@ if (!process.versions.electron) {
     assert(!text.includes('$defs') && !text.includes('$schema'), `${name}: no unsupported metadata may leak`);
     console.log(`  ${name}: ${text.length} chars`);
   }
-  console.log('PASS cua PTC schema: actual rc.4 projectToolSchema/renderToolsSdk keeps the discriminated method union');
+  console.log('PASS cua PTC schema: actual host projectToolSchema/renderToolsSdk keeps the discriminated method union');
 }

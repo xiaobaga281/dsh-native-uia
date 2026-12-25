@@ -1,25 +1,39 @@
 # 御屏文档索引
 
-本目录保存 0.10.10 版本的源码工作树验收与问题记录，按主题放在 `0.10.10/` 下。文档中的窗口句柄、路径、耗时与结果只代表各自记录的时间点；自动测试、模拟 fixture 与实机证据在原文中分开标注。
+**当前版本：1.0.0（2026-12-25 通过 GitHub Release 发布；npm 暂未发布）。** 本目录只保留当前 1.0.0 资料与验收证据；旧版本目录已删除。本目录不进入 npm 包，仓库中按主题保留正式证据，开发过程中不积累临时生成物。
 
-## 按主题查阅
+## 目录结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/` | Host 接线、工具 facade、守卫、记忆、指针与视觉协调。 |
+| `client/` | DSH Web 详情页与助手卡片；只依赖 react。 |
+| `kernel/` | 随包内嵌的官方 CUA 源码与固定原生载荷；来源改动见 [UPSTREAM](../kernel/UPSTREAM.md)。 |
+| `worker/` | Windows OCR/WGC/弹窗/指针助手、状态视觉与丝绸动画源文件及运行载荷。 |
+| `scripts/` | 回归测试、夹具与安装/发布检查；索引见 [脚本说明](../scripts/README.md)。 |
+| `docs/1.0.0/` | 当前 1.0.0 的通用能力、选择/浮层与状态视觉验收。 |
+| `assets/`、`locale/`、`market/` | 发布用图标、阶段海报、本地化文案与市场条目。 |
+
+## 当前版本与前端革新
 
 | 入口 | 内容 |
 | --- | --- |
-| [capability-gap](0.10.10/capability-gap/README.md) | 五类网页控件操控差距盘点、原始 attempts/results 与受控页面服务 |
-| [capability-gap-acceptance](0.10.10/capability-gap-acceptance/README.md) | 三条能力路线的独立验收；最终见 [FOREGROUND.md](0.10.10/capability-gap-acceptance/FOREGROUND.md) |
-| [generic-enhancement](0.10.10/generic-enhancement/README.md) | 通用等待能力（`stable`）验收；量化结果见 [benchmark.md](0.10.10/generic-enhancement/benchmark.md) 与 [scenes.md](0.10.10/generic-enhancement/scenes.md) |
-| [pointer-timing-acceptance](0.10.10/pointer-timing-acceptance/README.md) | 虚拟指针时序同机证据；当前见 [latency.md](0.10.10/pointer-timing-acceptance/latency.md)，前一版见 [landing.md](0.10.10/pointer-timing-acceptance/landing.md) |
-| [pointer-sync](0.10.10/pointer-sync/README.md) | 虚拟指针与真实输入到站同步 |
-| [popup-live](0.10.10/popup-live/README.md) | 真实 Edge 弹窗绑定截图实机验收 |
-| [invoke-api-clarity](0.10.10/invoke-api-clarity/README.md) | `invoke` 回执澄清与 cua API / PTC 类型说明 |
-| [run-code-context](0.10.10/run-code-context/README.md) | 共享 PTC `run_code` 的 cua 初始化与 Promise 说明 |
+| [1.0.0 通用选择、露边项与浮层续轮](1.0.0/selection-edge-20261224/README.md) | 唯一新增原生露边校正；选择/浮层合成回执验收；真实公开发现与授权边界 |
+| [1.0.0 鲸鱼接管时钟统一](1.0.0/capsule-morph-signature/whale-clock/README.md) | 先滑/壳先收再放大；回程相反；签名与详情实际时序一致 |
+| [1.0.0 水滴两端细节精修](1.0.0/capsule-morph-signature/flight-refinement/README.md) | 出射侧收聚、先触边后铺展、真实左右/短路线及跨语言同形验证 |
+| [1.0.0 连续轮廓与银毫署名](1.0.0/capsule-morph-signature/README.md) | 本次批准的水滴形体、原胶囊材质与可选书写署名；逐窗视觉交接分层验收 |
+| [1.0.0 正常末窗回流与顶部脱壳修复](1.0.0/status-return-20261224/README.md) | 真实私有合成窗、离屏、正常/取消交接与双壳及顶部尺寸 |
+| [1.0.0 通用能力续轮](1.0.0/generic-control-20261224/README.md) | 动态树、嵌套滚动/菜单、OCR 原生词框与 owner 弹窗定位；分层验收 |
+| [1.0.0 通用能力增强计划（2026-12-25）](1.0.0/general-capability-plan-20261225/README.md) | 前次实机回执、P0 DPI 偏移根因与显式既有指针坐标增益、列表的选择观察增强；P1 坐标契约和非发布接收夹具；P2/P3 历史树精确排序、有界查询、发现输入兼容及并行值核对；独立受控实际复验停在应用发现；后续速度专项（OCR、列表、并行解析及共享 IPC）合成计数、P50/P95 与局限 |
+| [1.0.0 发布准备与整理验收](1.0.0/README.md) | 发布前版本整理、真实市场状态、目录整理与发布清单核对 |
 
-## 文件约定
+**下一步做什么：** [通用能力增强计划（2026-12-25）](1.0.0/general-capability-plan-20261225/README.md)。不再维护原生补丁或独立 COM 执行实验，官方签名内核保持，坐标缺陷保留历史证据并在既有增益层内完善通用能力；真实显示器矩阵仍待授权验收。历史基线见 [通用能力实机基线与下一轮优先级](1.0.0/next-capability-baseline.md)。
 
-- `README.md` 是每个主题的入口；同目录的 `*.json`、`*.jsonl`、`*.txt`、`*.html`、`*.png` 是对应证据，`*.mjs` 是夹具或校验脚本。
-- 各目录的 `verify-after.txt` 是当轮工作树的输出快照；全量验收入口仍以根目录 `npm run check` 为准。
-- 本目录不保留 `_tmp` 临时截图。基准 JSON 中仍可能记录生成时的 `_tmp` 路径，那只是当轮原始输出字段，不是需要重新创建的文档。
-- 本目录不进入 npm 发布包（`package.json` 的 `files` 白名单不含 `docs`）；对外说明见根目录 [README](../README.md)。
+## 记录约定
 
-返回：[项目 README](../README.md) · [项目标准](../PROJECT.md) · [操控说明](../kernel/cua/assets/computer-use.md) · [内核差异](../kernel/UPSTREAM.md) · [脚本索引](../scripts/README.md)
+- 每轮的 `README.md` 是主题入口，JSON、JSONL、TXT、HTML、PNG、脚本为对应正式证据。时间、窗口和耗时只代表记录当时，离线、模拟、受控实机分别标明；不能用旧结果代替现状。
+- 每轮保留完整必要原始测试、局限、预期负对照与不利样本。相同数据若来自同一个确证输出可共享引用，不合并不同时间的独立观测。各轮 `verify-after.txt` 为当时输出快照，当前统一入口仍是 `npm run check`。
+- 不保留构建缓存、临时截图、老打包文件及悬空说明。基准原 JSON 中历史 `_tmp` 路径是证据字段，不需要重新创建。市场图标及独立资源、许可证、锁定文件和原始源码必须保留。
+- `package.json` files 白名单不含 docs；当前发布文案见[项目 README](../README.md) 与 [CHANGELOG](../CHANGELOG.md)。
+
+返回：[项目标准](../PROJECT.md) · [操控说明](../kernel/cua/assets/computer-use.md) · [内核来源与改动](../kernel/UPSTREAM.md) · [脚本索引](../scripts/README.md)

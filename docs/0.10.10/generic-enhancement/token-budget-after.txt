@@ -1,8 +1,0 @@
-[prompt:full] utf16=2043<=2100 codePoints=2043 utf8=2043<=2400
-[prompt:parallel] utf16=2401<=2500 codePoints=2401 utf8=2405<=2700
-[prompt:noBatches] utf16=1993<=2000 codePoints=1993 utf8=1993<=2000
-[prompt:noPointer] utf16=1780<=1800 codePoints=1780 utf8=1780<=2100
-[prompt:findOnly] utf16=857<=900 codePoints=857 utf8=857<=1300
-[context:skill] computer-use.md utf16=6296 codePoints=6296 utf8=6306
-[context:tools] 112 tool/parameter descriptions, utf8=5089, max=209, min=11
-PASS token budget: fixed prompt sizes stay within the recorded baseline

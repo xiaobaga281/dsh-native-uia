@@ -1,0 +1,20 @@
+# 自有 WinForms 私有桌面 ProviderDescription 诊断｜只读证据
+
+目标：真实stock与御屏在自有WinForms ListBox公开SelectionItem.Select开始后均发生fixture主窗置前，真实helper代理未识别。以下只读诊断仅自产同类独立夹具，不是产品绑定/业务选择，不触碰用户窗口。
+
+实际三次只读自产试验，均为 never-activated 私有Windows desktop、独立Job、自己同进程后台MTA、已知own List HWND、同PID唯一alpha ListItem及直接父List匹配。无Root Desktop枚举，不读取其他应用、No Select/SetFocus/系统输入。只读事件trace含UTC ISO/QPC ticks+frequency、自有窗口类别及消息enter/exit，外部窗口只记other-or-unknown，不保存外部标识。所有进程退出，自有程序复读0，三个trace所有foregroundCategory为none；ready之后无Select/Focus/Activate/SelectionChanged，只有WM_GETOBJECT。最初的LB_SETCURSEL enter/exit是fixture初始化initial，在ready之前，不是测试选择。
+
+## 观测结果
+1. COM-first（18:46:17.694–17.757 CST），通过本机Microsoft公开UIAutomationCore COM TypeLib生成interop；IUIAutomation.ElementFromHandle→self List→FindAll Children限定self PID/alpha/ListItem→ControlViewWalker parent CompareElements，GetCurrentPropertyValueEx(30107,1)实际item description为 Microsoft: MSAA Proxy (unmanaged:uiautomationcore.dll)；owner含MSAA nested+Nonclient/HWND proxy。item GetRuntimeId实际返回空数组，owner非空42/实例；无法与过去真实helper节点ID匹配。70条trace（WM_GETOBJECT 64），trace SHA 27e5af5eba44bc84648fd86f7be5917954b18766963b60c10298f5141ba2f2b8，run-5ed54a32-7f42-4813-932d-3f11f0bb47a9/focus-trace.jsonl。
+2. .NET-first（18:48:07.831–08.024）：公共.NET UIAutomationClient FromHandle→同PID唯一alpha→direct parent Compare；SelectionItemPattern advertised但未调用，FrameworkId WinForm，ClassName空，默认UIAutomationClientsideProviders assembly false→true；public AutomationProperty.LookupById(30107)未注册，null。紧接同线程COM读30107：item和owner RuntimeId都与managed非空精确相同（42/854102/4/1与42/854102），item描述 Unidentified Provider (unmanaged:clr.dll)，owner另含 managed:MS.Internal.Automation.HwndProxyElementProvider, UIAutomationClient Version=4.0.0.0 等。不同client/proxy选择路径会改变实际ProviderDescription，不能直接称实际helper是COM-first MSAA。144条trace（WM_GETOBJECT 136），SHA 268a30929a8ab5f93d0597e1acc623dea11572f004ac559d6995ce1e56a16f54，run-777644f8-14e4-445d-9925-8c57521c65bb/focus-trace.jsonl。
+3. 同.NET node现有wrapper只读30107（18:49:56.589–56.744）：root另明确允许自产只读，独立先静态核实本机 AutomationElement._hnode : SafeNodeHandle、UiaCoreApi.UiaGetPropertyValue(SafeNodeHandle,int,object&) 的14-byte IL 02-03-04-28-CB-01-00-06-28-CA-01-00-06-2A，只RawUiaGetPropertyValue→CheckError；底层DLL UIAutomationCore.dll官方UiaGetPropertyValue。只对已验证own alpha节点反射现存wrapper、借用SafeHandle对象（不取裸指针、不Close、不注册proxy/属性、不触发选择或焦点），GC.KeepAlive。same managed node 30107成功，raw technical desc SHA da2da1da5db9a7a3f779ec1634411db7618231fa5cb6ea9aa0376474278b1070；sanitized Unidentified Provider (unmanaged:clr.dll)。紧接own COM-after-managed同RuntimeId item42/985260/4/1 + owner42/985260，描述原hash逐字相同，owner有managed HwndProxyElementProvider补充。这证明CLR未命名描述并非查询另一节点导致，但具体managed MsaaNativeProvider versus WindowsListBox未命名。144条trace（WM_GETOBJECT 136），SHA c854e42ff58127aefff99d46b4ac862bc261088a1e74ea83722426a3758ff744，run-9456de77-78df-4e06-a993-f4395a8995dd/focus-trace.jsonl。该私有wrapper只用于经明确批准的self诊断，不作为产品私有API或授权路径。
+
+独立静态溯源：managed MSAA proxy Select→Misc.SetFocus含两处SetForegroundWindow→accSelect flags3；另一WindowsListBox单选非combo直接LB_SETCURSEL与可选LBN_SELCHANGE，没有显式SetFocus。ProxySimple和MsaaNativeProvider RuntimeId生成可同样出现[3,index]段由UIA组合；观察42/HWND/4/1形态不具有唯一分类能力。FrameworkId WinForm更支持ProxySimple/WindowsListBox，但多Provider属性可能由别处补充，不能确证。未将unmanaged MSAA和managed MSAA混为一谈。
+
+临时自产代码、二进制hash：
+FocusDiag.cs d8ab99183710943cd7d05c6ec821ca7525f2c4d541cf0b1046615f503b54515f；exe cb7666175113f69fa580982f9352c3180932206a26f05f05741c77f293d9ebc4。
+FocusDiagManaged.cs ca25f339f1b3ba2ef67649ed5e129635824d4ad2548348cdaef6828248e2b884；exe e515684f70ed8932657ec4d1b83382c21ccfc891c3d3132f73a8500d22a474b3。
+FocusDiagManagedNode.cs 46f4390f61daf57fd6389daf5eded37a5cd6af6878f7763d85ed6d631d68f484；exe a43efd88d6f710f629f3e2ec7b4171797d31eee27d67daa0faf51b18316a13ba。
+OwnUiaInterop.dll 11abc87bbc1dc12426d5124db18d32bdb4f7102570bda8019d4e8406b8055583，由本机微软系统COM TypeLibConverter生成，仅此诊断使用，无系统修改/注册。
+
+所有真实raw diagnosis trace provider pid/providerId及可能路径已脱敏。本次资料仅只读自产，不更改正式D、权限、原生helper或守卫，不执行产品UIA写入。

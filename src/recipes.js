@@ -11,6 +11,7 @@ import {
 import { containsSensitiveText } from './redaction.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { jsonDirectorySignature } from './memory-directory.js';
 import { slugOf } from './slug.js';
 
 const DEFAULT_KEEP = 50;
@@ -126,20 +127,7 @@ export class RecipeLibrary {
    * a directory listing and one stat per recipe file.
    */
   #signature() {
-    try {
-      const parts = [];
-      for (const f of readdirSync(this.dir)) {
-        if (!f.endsWith('.json')) continue;
-        try {
-          const st = statSync(join(this.dir, f));
-          parts.push(`${f}:${st.size}:${st.mtimeMs}`);
-        } catch { /* vanished mid-scan: list() would skip it too */ }
-      }
-      parts.sort();
-      return parts.join('|');
-    } catch {
-      return null;
-    }
+    return jsonDirectorySignature(this.dir);
   }
 
   /**
@@ -153,15 +141,16 @@ export class RecipeLibrary {
     if (signature !== null && this.#countCache !== null && this.#countCache.signature === signature) {
       return this.#countCache.count;
     }
-    const count = this.list().length;
+    const count = this.#searchRows().length;
     if (signature !== null) this.#countCache = { signature, count };
     return count;
   }
 
   #evict() {
-    const all = this.list();
+    const all = this.#searchRows();
     let count = all.length;
     if (all.length > this.maxKeep) {
+      all.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
       for (const old of all.slice(this.maxKeep)) {
         try {
           unlinkSync(this.#file(old.slug));
@@ -173,7 +162,7 @@ export class RecipeLibrary {
     return count;
   }
 
-  save({ name, app = '', aliases = [], tags = [], description = '', code }) {
+  save({ name, app = '', aliases = [], tags = [], description = '', code }, { deferEvict = false } = {}) {
     const trimmedName = String(name ?? '').trim();
     const slug = slugOf(trimmedName);
     if (!slug) return { ok: false, error: '配方名称不能为空' };
@@ -230,9 +219,13 @@ export class RecipeLibrary {
       updatedAt: now,
     };
     writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8');
-    this.#searchMetadata.delete(slug);
+    this.#cacheMeta(slug, recipe);
+    if (deferEvict) {
+      this.#countCache = null;
+      return { ok: true, recipe };
+    }
     const count = this.#evict();
-    // `#evict()` just listed the directory, so the new count is known without another read pass.
+    // `#evict()` just scanned the directory metadata, so the new count is known without another read pass.
     const signature = this.#signature();
     if (signature !== null) this.#countCache = { signature, count };
     return { ok: true, recipe };
@@ -259,7 +252,7 @@ export class RecipeLibrary {
       // into a failed call, so the error is intentionally dropped here.
       try {
         writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8');
-        this.#searchMetadata.delete(slug);
+        this.#cacheMeta(slug, recipe);
       } catch { /* 计数写入失败不影响本次取用 */ }
     }
     return {
@@ -291,7 +284,7 @@ export class RecipeLibrary {
     recipe.updatedAt = now;
     writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8');
     this.#countCache = null;
-    this.#searchMetadata.delete(slug);
+    this.#cacheMeta(slug, recipe);
     return { ok: true, recipe };
   }
 
@@ -369,7 +362,7 @@ export class RecipeLibrary {
         tags: item.tags ?? [],
         description: item.description ?? '',
         code: item.code,
-      });
+      }, { deferEvict: true });
       if (r.ok) imported += 1;
       else {
         skipped += 1;
@@ -377,6 +370,9 @@ export class RecipeLibrary {
       }
     }
     if (imported === 0) return { ok: false, error: errors[0] ?? '未导入任何有效配方（需含 name 与 code）' };
+    const count = this.#evict();
+    const signature = this.#signature();
+    if (signature !== null) this.#countCache = { signature, count };
     return { ok: true, imported, skipped, errors };
   }
 
@@ -413,7 +409,42 @@ export class RecipeLibrary {
   // Only the requested application is considered. The local cache holds small metadata records,
   // never recipe code/history. Directory metadata validates cross-instance updates on every query.
   #searchMetadata = new Map();
+  #metaOf(slug, r) {
+    return {
+      name: cleanLabel(r.name, 160),
+      slug,
+      app: cleanLabel(r.app, 160),
+      aliases: normalizeAliases(r.aliases, memoryAppKey(r.app)),
+      tags: normalizeTags(r.tags),
+      appKeys: memoryAppKeys(r.app, r.aliases),
+      params: Array.isArray(r.params) ? r.params : extractParams(r.code),
+      description: cleanLabel(r.description, 240),
+      version: Number(r.version ?? 1),
+      useCount: Number(r.useCount ?? 0),
+      failCount: Number(r.failCount ?? 0),
+      stale: r.stale === true,
+      lastVerifiedAt: Number(r.lastVerifiedAt ?? 0),
+      updatedAt: Number(r.updatedAt) || 0,
+      sensitive: containsSensitiveText(r.name)
+        || containsSensitiveText(r.description || '')
+        || (r.aliases ?? []).some(containsSensitiveText)
+        || (r.tags ?? []).some(containsSensitiveText),
+    };
+  }
+  #cacheMeta(slug, recipe) {
+    try {
+      const stat = statSync(this.#file(slug));
+      const key = [stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':');
+      this.#searchMetadata.set(slug, { key, meta: this.#metaOf(slug, recipe) });
+    } catch {
+      this.#searchMetadata.delete(slug);
+    }
+  }
   #searchRows() {
+    if (!existsSync(this.dir)) {
+      this.#searchMetadata.clear();
+      return [];
+    }
     const seen = new Set();
     for (const f of readdirSync(this.dir)) {
       if (!f.endsWith('.json')) continue;
@@ -423,26 +454,7 @@ export class RecipeLibrary {
         const key = [stat.dev, stat.ino, stat.size, stat.ctimeMs, stat.mtimeMs].join(':');
         if (this.#searchMetadata.get(slug)?.key === key) continue;
         const r = this.#read(slug);
-        const meta = r && {
-          name: cleanLabel(r.name, 160),
-          slug,
-          app: cleanLabel(r.app, 160),
-          aliases: normalizeAliases(r.aliases, memoryAppKey(r.app)),
-          tags: normalizeTags(r.tags),
-          appKeys: memoryAppKeys(r.app, r.aliases),
-          params: Array.isArray(r.params) ? r.params : extractParams(r.code),
-          description: cleanLabel(r.description, 240),
-          version: Number(r.version ?? 1),
-          useCount: Number(r.useCount ?? 0),
-          failCount: Number(r.failCount ?? 0),
-          stale: r.stale === true,
-          lastVerifiedAt: Number(r.lastVerifiedAt ?? 0),
-          updatedAt: Number(r.updatedAt ?? 0),
-          sensitive: containsSensitiveText(r.name)
-            || containsSensitiveText(r.description || '')
-            || (r.aliases ?? []).some(containsSensitiveText)
-            || (r.tags ?? []).some(containsSensitiveText),
-        };
+        const meta = r && this.#metaOf(slug, r);
         this.#searchMetadata.set(slug, { key, meta });
       } catch { /* Missing during a concurrent edit; do not keep a stale hit. */ this.#searchMetadata.delete(f.slice(0, -5)); }
     }

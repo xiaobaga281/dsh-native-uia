@@ -21,6 +21,7 @@ const CuaScreenshotTargetConfig = Schema.object({
 });
 /** Shared configuration fields extended by native platform providers. */
 const CuaConfigFields = {
+	simulateUserInput: Schema.boolean().default(false),
 	blockSystemInput: Schema.boolean(),
 	requireSystemInputApproval: Schema.boolean().default(true),
 	approvalTimeoutMs: Schema.union([Schema.number().step(1).min(1).max(2 ** 31 - 1), Schema.const(false)]).default(3e4),

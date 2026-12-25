@@ -16,7 +16,7 @@ export class PointerHostError extends Error {
   }
 }
 
-function emitLog(logger, level, message) {
+export function emitLog(logger, level, message) {
   try {
     if (typeof logger === 'function') { logger(message, level); return; }
     if (!logger || typeof logger !== 'object') return;

@@ -6,7 +6,7 @@
  * CUA `StateResult`; `vision-daemon.js` re-exports it so `src/index.js`,
  * `scripts/test-real-machine.mjs` and `scripts/regression-guard.mjs` keep their imports.
  */
-import { findOcrOptions } from './ocr-policy.js';
+import { findOcrOptions, readScopedFrame } from './ocr-policy.js';
 import { formatOcrRows } from './vision-format.js';
 
 /**
@@ -15,6 +15,19 @@ import { formatOcrRows } from './vision-format.js';
  * background and append local WinRT OCR coordinates onto `result.tree` in-place, saving an extra
  * LLM round-trip while staying 100% compatible with official `StateResult` Zod parsing.
  */
+function countNonEmptyLines(text, limit) {
+  let count = 0;
+  let pos = 0;
+  const len = text.length;
+  while (pos < len && count < limit) {
+    const nl = text.indexOf('\n', pos);
+    const end = nl === -1 ? len : nl;
+    if (text.slice(pos, end).trim() !== '') count += 1;
+    pos = end + 1;
+  }
+  return count;
+}
+
 export async function enrichSparseState(vision, request, result, {
   minNodes = 5,
   maxLines = 12,
@@ -26,7 +39,7 @@ export async function enrichSparseState(vision, request, result, {
   if (request?.method !== 'getState' || request?.params?.showDiff === true) return result;
   if (!result || typeof result !== 'object' || typeof result.tree !== 'string' || result.truncated === true) return result;
 
-  const nodeCount = result.tree.split(/\r?\n/).filter((l) => l.trim() !== '').length;
+  const nodeCount = countNonEmptyLines(result.tree, minNodes);
   if (nodeCount >= minNodes) return result;
 
   const hwnd = Number(result.windowId ?? request.params?.windowId ?? result.focusedWindowId ?? 0);
@@ -34,28 +47,10 @@ export async function enrichSparseState(vision, request, result, {
 
   try {
     if (current && !current()) return result;
-    // Same-grant reuse: a recent computer_parse/find for this exact observation binding may have
-    // produced this frame. scopedFrame verifies the whole grant (binding, agent, provider, app,
-    // handle, window, frame version, signal); without a provable scope this stays a private read.
-    const scoped = scope && typeof vision.scopedFrame === 'function'
-      ? vision.scopedFrame(scope, hwnd, { lang: 'auto', ...findOcrOptions() }) : null;
-    // TTL-expired same-grant frame: confirm the native pixel hash instead of re-running OCR.
-    let revalidated = null;
-    if (!scoped && scope && typeof vision.scopedStaleFrame === 'function' && typeof vision.captureWindow === 'function') {
-      const stale = vision.scopedStaleFrame(scope, hwnd, { lang: 'auto', ...findOcrOptions() });
-      if (stale) {
-        try {
-          const cap = await vision.captureWindow(hwnd, { maxDim: findOcrOptions().maxDim, timeoutMs: 4000,
-            expectedHash: stale.cap.hash,
-            beforeSend() { if ((current && !current()) || !scope.current()) throw Object.assign(new Error('window grant changed'), { code: 'CANCELLED' }); } });
-          if (cap?.ok && cap.unchanged === true) {
-            vision.refreshScopedFrame?.(scope, hwnd);
-            revalidated = { ok: true, cap: stale.cap, ocr: stale.ocr, cached: true, validated: true };
-          }
-        } catch { /* fall through to a full capture + OCR */ }
-      }
-    }
-    const res = scoped ?? revalidated ?? await vision.captureAndOcr(hwnd, {
+    const hit = await readScopedFrame(vision, scope, hwnd, { lang: 'auto', ...findOcrOptions() }, {
+      timeoutMs: 4000, ocrTimeoutMs: 6000, io: { beforeSend() { if ((current && !current()) || !scope.current()) throw Object.assign(new Error('window grant changed'), { code: 'CANCELLED' }); } },
+    });
+    let res = hit ?? await vision.captureAndOcr(hwnd, {
       ...findOcrOptions(),
       lang: 'auto',
       captureTimeoutMs: 4000,
@@ -66,6 +61,7 @@ export async function enrichSparseState(vision, request, result, {
       ...(current ? {privateRead:true,useCache:false} : {}),
     });
     if (!res.ok || (current && !current()) || (confirm && !await confirm()) || (current && !current())) return result;
+    if (res.recheck) { res=res.recheck(); if (!res?.ok) return result; }
     if (scope && !res.cached) vision.seedScopedFrame?.(scope, hwnd, { lang: 'auto', cap: res.cap, ocr: res.ocr, ...findOcrOptions(), keepImage: false });
     const { cap, ocr, cached } = res;
     if (ocr.lines.length === 0) return result;

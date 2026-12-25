@@ -9,7 +9,7 @@
 import { readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { identity as serviceIdentity } from '../host/cordis-adapter.js';
-import { textMatchScore } from '../vision-format.js';
+import { compileTextMatch } from '../vision-format.js';
 
 /** Reused parameter fragments so every tool declares identical `{ type: ... }` objects. */
 export const STR = { type: 'string' };
@@ -67,22 +67,6 @@ export function pruneScreenCaptures(dir, keep = SCREEN_KEEP) {
  */
 export function prunePopupCaptures(dir, keep = POPUP_KEEP) {
   return pruneCaptureFiles(dir, 'popup-', '.png', keep, POPUP_KEEP);
-}
-
-/** Region box in captured-image pixels; a `rel:` spec is 0..999 of the image size. */
-export function screenRegionBounds(region, imageWidth, imageHeight) {
-  if (!region || typeof region !== 'object') return null;
-  if (region.relative === true) {
-    const x1 = (region.x / 1000) * imageWidth;
-    const y1 = (region.y / 1000) * imageHeight;
-    return {
-      x1,
-      y1,
-      x2: x1 + (region.w / 1000) * imageWidth,
-      y2: y1 + (region.h / 1000) * imageHeight,
-    };
-  }
-  return { x1: region.x, y1: region.y, x2: region.x + region.w, y2: region.y + region.h };
 }
 
 /**
@@ -202,18 +186,41 @@ export function regionLabel(region) {
   return `，裁剪区域=${region.relative ? 'rel:' : ''}(${region.x},${region.y},${region.w}x${region.h})`;
 }
 
-/**
- * Rank the lines of a UIA accessibility-tree snapshot against a query so `computer_find` can merge
- * them with fresh OCR hits. Pure string work; ordering is score first, snapshot order second.
- */
+// Only the first standalone quoted field in the native row grammar is the
+// accessible name. Quoted property values (e.g. helpText="Save") are not names.
+const nativeName = /^-\s+\[[^\]\r\n]+\]\s+\w+(?:\s+[\w.-]+(?:=[^\s"=]+)?)*\s+("(?:[^"\\]|\\.)*")(?=\s|$)/u;
+
+/** Rank cached rows for display only. Exact control names outrank incidental
+ * full-line matches; unrecognized tree formats retain their original text search.
+ * Each equal-score bucket only needs its first K rows, in snapshot order. */
 export function findUiaMatches(tree, query, limit = 12) {
   const q = String(query ?? '').trim();
-  if (!q) return [];
-  const scored = String(tree ?? '').split(/\r?\n/).map((line, index) => ({
-    line: line.trim(),
-    index,
-    score: textMatchScore(q, line),
-  })).filter((item) => item.line !== '' && item.score > 0);
-  scored.sort((a, b) => b.score - a.score || a.index - b.index);
-  return scored.slice(0, limit);
+  if (!q || !(limit > 0)) return [];
+  const folded = q.toLowerCase(), match = compileTextMatch(q), source = String(tree ?? ''), buckets = new Map();
+  let start = 0, index = 0;
+  while (start < source.length) {
+    const end = source.indexOf('\n', start);
+    const line = source.slice(start, end < 0 ? source.length : end).trim();
+    start = end < 0 ? source.length : end + 1;
+    const pos = index++;
+    if (!line) continue;
+    const lineScore = match(line);
+    if (!lineScore && !line.includes('\\')) continue; // Escaped native names can match only after decoding.
+    const token = nativeName.exec(line)?.[1];
+    let exact = false;
+    if (token) {
+      try {
+        const raw = token.includes('\\') ? JSON.parse(token) : token.slice(1, -1);
+        exact = raw.trim().toLowerCase() === folded;
+      } catch { /* Unknown escapes: stay with the original line search. */ }
+    }
+    const score = exact ? 1 : lineScore;
+    if (!score) continue;
+    const bucket = buckets.get(score) ?? [];
+    if (bucket.length < limit) {
+      bucket.push({ line, index: pos, score });
+      buckets.set(score, bucket);
+    }
+  }
+  return [...buckets.keys()].sort((a, b) => b - a).flatMap(s => buckets.get(s)).slice(0, limit);
 }

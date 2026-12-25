@@ -1,0 +1,546 @@
+{
+  "candidateRevision": "0.4.0-alpha.1-yuping.3",
+  "changedSourceFiles": {
+    "native/windows/animator/Animator.cs": {
+      "derivedSha256": "5d18b43dfecb78b761c11ffc4706b41cc3c9849c3049634bb13cb1ea2f6484e2",
+      "upstreamSha256": "aabed4d7dae0436717cc57d55962ed896446d3a248a4f6e659090073ba993034"
+    },
+    "native/windows/animator/CuaAnimator.csproj": {
+      "derivedSha256": "55c9b075c832b5779550722ed1e991eabb61d78401cbf8a780176471b8afdf89",
+      "upstreamSha256": "ba0681f2efca6d49fabe21712804beb2cc38436d5bc53abea12c20cdc86b5c0d"
+    },
+    "native/windows/animator/Instruction.cs": {
+      "derivedSha256": "8b8c2a031765c4f55c17dac8a7ef3179f2d64ea9b12204709e9b681c1656f59c",
+      "upstreamSha256": "81ba45ec79b01474c90f5c35b45149e9a9706b772627edeab229e469ab84209f"
+    },
+    "native/windows/animator/WindowFeedback.cs": {
+      "derivedSha256": "060a79d31ac55a52a5ef16962a39b261c9d79465e20c90cad6bcc8f047506ea7",
+      "upstreamSha256": "acfb97c283ae4cb60f1918a9bdf7022a669858acbb46bc4cfdc3585476110feb"
+    },
+    "native/windows/animator/WindowHint.cs": {
+      "derivedSha256": "43bda9caca8a29f39b91ba00084096cfbfec18d2d8b3dcebeefc95cde0d2469e",
+      "upstreamSha256": "8eeea36541795fab3a5b7aa4059f661e1529700e11fb82baadd6ee8258e2070e"
+    },
+    "native/windows/animator/packages.lock.json": {
+      "derivedSha256": "ed54713c56a2bf953728b642ebe4f434717d9c6098bc25917f43144c411b8831",
+      "upstreamSha256": "fb12b4ccc1f94e28911fb01a572c19611ed9a2ef661f26f81b5754d00d959cd9"
+    }
+  },
+  "darkRgbaExactVsPriorValidatedCandidate": {
+    "paused150.png": true,
+    "running150.png": true
+  },
+  "fixtureAssertionsPassed": 87,
+  "fixtureLogSha256": "6daa492fb85851f4e684b03017f5848677a5c964fc261954053dec276ce56b37",
+  "fixtureRenderSamplesVsV3": {
+    "inverse-compact100.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 2
+    },
+    "inverse-minimum100.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 2
+    },
+    "inverse-paused100.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 3
+    },
+    "inverse-paused150.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 3
+    },
+    "inverse-paused200.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 2
+    },
+    "inverse-running100.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 3
+    },
+    "inverse-running150.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 5
+    },
+    "inverse-running200.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 3
+    },
+    "inverse-short-paused125.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 3
+    },
+    "inverse-short125.png": {
+      "exact": false,
+      "maxRgbaChannelDelta": 4
+    },
+    "paused150.png": {
+      "exact": true,
+      "maxRgbaChannelDelta": 0
+    },
+    "running100.png": {
+      "exact": true,
+      "maxRgbaChannelDelta": 0
+    },
+    "running150.png": {
+      "exact": true,
+      "maxRgbaChannelDelta": 0
+    },
+    "running200.png": {
+      "exact": true,
+      "maxRgbaChannelDelta": 0
+    },
+    "short125.png": {
+      "exact": true,
+      "maxRgbaChannelDelta": 0
+    }
+  },
+  "fixtureRenderSamplesVsV3Note": "Black images byte-exact; independently timed inverse renders can have small animation-phase differences, at most 5/255 channels. Controlled fixed-phase independent EXE QA is separate.",
+  "lockedNugetPackagesVerified": 22,
+  "nugetAuditWarnings": [],
+  "priorVisualFixtureYuping2": {
+    "assertionsPassed": 61,
+    "comparisonScope": "Black images byte-exact; independently timed inverse renders can have small animation-phase differences, at most 5/255 channels. Controlled fixed-phase independent EXE QA is separate.",
+    "fixtureLogSha256": "47c5c46afae5930c6a1e591984319915d3a5b96dbb54fa5e537a3e026168c2a7",
+    "log": "PASS official settle compatible\nPASS private visual defer\nPASS defer clamp\nPASS defer negative\nPASS show hint bound pid and revision\nPASS show hint rejects missing pid\nPASS clear pending window pid optional\nPASS clear rejects zero pid\nPASS official pause message\nPASS official reduced motion\nPASS private appearance config\nPASS missing appearance compatible\nPASS different windows independently paused/running\nPASS mixed owners running dominates\nPASS all owners paused\nPASS one owner resume\nPASS release one holder preserves other\nPASS last window holder removed only\nPASS running expiry removes holder\nPASS fresh helper no prior holder\nPASS first-window presentation defer\nPASS stale presentation completion rejected\nPASS other owner presentation completion rejected\nPASS pause releases defer immediately\nPASS deferred owner left other remains\nPASS last holder clear cancels defer\nPASS visual deadline only\nPASS reduced motion bypass\nPASS hidden target visual gate cancelled\nPASS current revision reveal\nPASS forced snapshots monotonic revision\nPASS unbound commands cannot create target or fake return\nPASS private configured inverse\nPASS invalid/missing default orb\nPASS missing config restores orb\nPASS wide official target fixed shell geometry\nPASS narrow shell short variant\nPASS short label breakpoint\nPASS no undersize or clipping\nPASS too much radius cannot fit\nPASS shell within host 1\nPASS physical DPI/bottom gap 1\nPASS shell within host 1.25\nPASS physical DPI/bottom gap 1.25\nPASS shell within host 1.5\nPASS physical DPI/bottom gap 1.5\nPASS shell within host 2\nPASS physical DPI/bottom gap 2\nPASS approved transition durations\nPASS reduced static stops timer\nPASS actual running material bluer than paused\nPASS hidden stops timer\nPASS visible running timer\nPASS visible running phase advances\nPASS paused freezes timer\nPASS paused motion phase held\nPASS resume continues phase\nPASS closed/hidden drains animated timer\nPASS inverse running blue accent\nPASS appearance changes only presentation, frozen phase\nPASS dark exact pixel round-trip after inverse\nBLUE_BALANCE=30.0765625 PAUSED=7.343359375\nPASS_TOTAL=61\n",
+    "revision": "0.4.0-alpha.1-yuping.2"
+  },
+  "returnHandoff": {
+    "actualWpfFixtureLogSha256": "6daa492fb85851f4e684b03017f5848677a5c964fc261954053dec276ce56b37",
+    "actualWpfFixturePassTotal": 87,
+    "deadlineRationale": "Approved maximum is 300ms (first actual material-frame ack still immediately hides). Initial independent isolated cold completed-turn-to-first-frame samples were 205.6/213.9ms; this measured dispatcher/protocol boundary, not physical display present. No business wait is inserted.",
+    "exeSha256": "19d79471ad85d21e589a7c650c875d0f654c73d29c578d11af03f22b979e3610",
+    "lockedDependenciesChanged": false,
+    "nativeBehavior": "Release business owner, pointer and active motion immediately. Last previously visible exact geometry shell becomes neutral, textless and timer-free; bounded until first return material acknowledgement, invalidation, new owner, explicit clear, or timeout. No authorization or input change.",
+    "normalCompletionOnly": true,
+    "priorSteadyScreensVsYuping2": {
+      "inverse-compact100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-minimum100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-paused100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-paused150.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 3
+      },
+      "inverse-paused200.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-running100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 3
+      },
+      "inverse-running150.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-running200.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 3
+      },
+      "inverse-short-paused125.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-short125.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 4
+      },
+      "paused150.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "running100.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "running150.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "running200.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "short125.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      }
+    },
+    "protocol": {
+      "clearField": "returnVisual:true",
+      "returnReceipt": "returned + returnRevision",
+      "visualDeadlineMs": 300,
+      "visualRelease": "hide-return exact pid:HWND, window, pid, returnRevision"
+    },
+    "retiredOffscreenRenderSha256": {
+      "inverse-retired150.png": "909105e885021de60d08887a134c9eb321a99a0c8ef9a3ebec45b9329a3760bd",
+      "retired-handoff-proof.png": "1d7c75721b1e8921cf1563750e1b5ffc621da7fd0f0db771721b9a39da944aaf",
+      "retired150.png": "d7f00a0c195f508b2f84fa2a05c80af74cbf59eb757c5048564cb0406b5cc689"
+    },
+    "scope": "Actual private animator and WPF offscreen/pure fixture. No new real user activity, physical screen presentation, or input dispatch claim; independent isolated JS/host checks are separate. Prior online security audit evidence is unchanged, not rerun: this visual-only rebuild used the pinned locked SDK+package cache with NuGetAudit=false offline.",
+    "timeoutBoundaryFixture": "299ms valid; 300ms and 380ms late invalid; 87/87 total.",
+    "visualSourceChanges": {
+      "native/windows/animator/Animator.cs": {
+        "afterSha256": "5d18b43dfecb78b761c11ffc4706b41cc3c9849c3049634bb13cb1ea2f6484e2",
+        "beforeSha256": "12cb6dfe1a7563404fc7a140aac6705cf84efa8ef4fbb90d5f748eb78cb10962"
+      },
+      "native/windows/animator/Instruction.cs": {
+        "afterSha256": "8b8c2a031765c4f55c17dac8a7ef3179f2d64ea9b12204709e9b681c1656f59c",
+        "beforeSha256": "30f858d6b88f96f52b53d062db5717758dc871e29424c007314be4d5135c30ec"
+      },
+      "native/windows/animator/WindowFeedback.cs": {
+        "afterSha256": "060a79d31ac55a52a5ef16962a39b261c9d79465e20c90cad6bcc8f047506ea7",
+        "beforeSha256": "f275812f850afeac9a11a7fd034a56253d537da62da7561574a91d137a7affe6"
+      },
+      "native/windows/animator/WindowHint.cs": {
+        "afterSha256": "43bda9caca8a29f39b91ba00084096cfbfec18d2d8b3dcebeefc95cde0d2469e",
+        "beforeSha256": "e156100c0f2f00bf4c4ce78c3d2b5573de1b89f72872780163bb94f38d50f7df"
+      },
+      "native/windows/silk-fixture/SilkFixture.cs": {
+        "afterSha256": "1bf8890d783322f79579c75e587c156618a9f423bb067d68c0b2cf68ccea45c5",
+        "beforeSha256": "8bb9ed1cdc0bad4001267058ec73b23f405320d491ecd12d4640d13face739b2"
+      }
+    }
+  },
+  "scope": "Offscreen WPF/structured pure fixtures; no real app/window dispatch, installation, WDA bypass or physical display present claim",
+  "sdk": {
+    "archiveSha512": "0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282",
+    "metadata": "https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip",
+    "version": "10.0.405"
+  },
+  "securityPatch": {
+    "allFourUpgradedDllVersions": {
+      "assemblyVersion": "11.0.0.1",
+      "fileVersion": "11.0.126.57004",
+      "productVersion": "11.0.1+d203efbcc95e6e682202de9bfe890a1bfd20a3f9"
+    },
+    "auditEnabled": true,
+    "auditMode": "all",
+    "bundledNoticesSha256": {
+      "388c07f579998286e5df706a2e68bf6e01100187ccb0ff0310e26c3383f7b2b2": [
+        "Microsoft.Bcl.HashCode 1.1.1/THIRD-PARTY-NOTICES.TXT"
+      ],
+      "51fe2cc0347f36b3a22952fc7490e7ced90a557d5ce71344c1692f027285e66d": [
+        "System.Text.Json 11.0.1/THIRD-PARTY-NOTICES.TXT",
+        "Microsoft.Bcl.AsyncInterfaces 11.0.1/THIRD-PARTY-NOTICES.TXT",
+        "System.IO.Pipelines 11.0.1/THIRD-PARTY-NOTICES.TXT",
+        "System.Text.Encodings.Web 11.0.1/THIRD-PARTY-NOTICES.TXT"
+      ],
+      "d7a68596ab69b06f51ca278a6545148e4269a9381c26d597c13df5d88e08cf5b": [
+        "Microsoft.Bcl.HashCode 1.1.1/LICENSE.TXT"
+      ]
+    },
+    "candidateRevision": "0.4.0-alpha.1-yuping.2",
+    "changedPackages": {
+      "Microsoft.Bcl.AsyncInterfaces": {
+        "after": "11.0.1",
+        "afterLock": {
+          "contentHash": "Osa6UQkXbcAwUCKOUHQrIA+BhHp3y49IccCEE2ZYLwYbvdpPkIbrafd71Ry1psNLBz4pc729bbX1Gkrz/XVjFw==",
+          "dependencies": {
+            "System.Threading.Tasks.Extensions": "4.6.3"
+          },
+          "resolved": "11.0.1",
+          "type": "Transitive"
+        },
+        "before": "11.0.0",
+        "beforeLock": {
+          "contentHash": "Uw3pD0oeX6kNS+pa8U9VaqUh3tcdQeY/cUILF89zDLeYgvfat0pzIi9kjK1nkA9u+3R7ZtAY9GsU1cgqVS+u4A==",
+          "dependencies": {
+            "System.Threading.Tasks.Extensions": "4.6.3"
+          },
+          "resolved": "11.0.0",
+          "type": "Transitive"
+        }
+      },
+      "System.IO.Pipelines": {
+        "after": "11.0.1",
+        "afterLock": {
+          "contentHash": "feMBVdqRSSusRELiA8eS5GTUUbo3nacQMsqlLteqQ1BLkHoW960jgcW8fSwYr483UWn2QL6cZfpp7FFqmvu1tw==",
+          "dependencies": {
+            "System.Buffers": "4.6.1",
+            "System.Memory": "4.6.3",
+            "System.Threading.Tasks.Extensions": "4.6.3"
+          },
+          "resolved": "11.0.1",
+          "type": "Transitive"
+        },
+        "before": "11.0.0",
+        "beforeLock": {
+          "contentHash": "F3biHUDT5JWIKhEcZrRjKuYy7XGZOe3GOU2N6rSOQeZBx+Ko/PY7K+VaC3BwD+ofQ9k0MXIhEB7uqJSRkZAkQQ==",
+          "dependencies": {
+            "System.Buffers": "4.6.1",
+            "System.Memory": "4.6.3",
+            "System.Threading.Tasks.Extensions": "4.6.3"
+          },
+          "resolved": "11.0.0",
+          "type": "Transitive"
+        }
+      },
+      "System.Text.Encodings.Web": {
+        "after": "11.0.1",
+        "afterLock": {
+          "contentHash": "v392Ljqdp5GlxJocaEJ+h0md6vf/7aBhSAYki0rMXw4KzZDkhFT6QdVy8njfdrl8T5Xy48GDa0QB0UTgYYzG8g==",
+          "dependencies": {
+            "System.Buffers": "4.6.1",
+            "System.Memory": "4.6.3",
+            "System.Runtime.CompilerServices.Unsafe": "6.1.2"
+          },
+          "resolved": "11.0.1",
+          "type": "Transitive"
+        },
+        "before": "11.0.0",
+        "beforeLock": {
+          "contentHash": "yNdu/KHBHq1rCu0d6TwKWNL1SvomZB4c/S0l4XKF1PX0gOIlPfnGVeBg7sQ3dmgy5e3UA+JGidak3abyBdlYAQ==",
+          "dependencies": {
+            "System.Buffers": "4.6.1",
+            "System.Memory": "4.6.3",
+            "System.Runtime.CompilerServices.Unsafe": "6.1.2"
+          },
+          "resolved": "11.0.0",
+          "type": "Transitive"
+        }
+      },
+      "System.Text.Json": {
+        "after": "11.0.1",
+        "afterLock": {
+          "contentHash": "kG6MwRvVAzYZyiGYddvC9vqL5FXJva0nGCW69oAsCmWh3zxipvz2QC78o+Z42wH8lSCI4E7vP4Hk9TvhcLmCwA==",
+          "dependencies": {
+            "Microsoft.Bcl.AsyncInterfaces": "11.0.1",
+            "System.Buffers": "4.6.1",
+            "System.IO.Pipelines": "11.0.1",
+            "System.Memory": "4.6.3",
+            "System.Runtime.CompilerServices.Unsafe": "6.1.2",
+            "System.Text.Encodings.Web": "11.0.1",
+            "System.Threading.Tasks.Extensions": "4.6.3",
+            "System.ValueTuple": "4.6.2"
+          },
+          "requested": "[11.0.1, )",
+          "resolved": "11.0.1",
+          "type": "Direct"
+        },
+        "before": "11.0.0",
+        "beforeLock": {
+          "contentHash": "hyLfq7fRYbq8m3ENGqgEYkqxLeLx2xmNMlf6UG1a7RQo9OsTsfm4Ch/E6O+A5vYQ2ThneLUn1CHF644lmH5QhA==",
+          "dependencies": {
+            "Microsoft.Bcl.AsyncInterfaces": "11.0.0",
+            "System.Buffers": "4.6.1",
+            "System.IO.Pipelines": "11.0.0",
+            "System.Memory": "4.6.3",
+            "System.Runtime.CompilerServices.Unsafe": "6.1.2",
+            "System.Text.Encodings.Web": "11.0.0",
+            "System.Threading.Tasks.Extensions": "4.6.3",
+            "System.ValueTuple": "4.6.2"
+          },
+          "requested": "[11.0.0, )",
+          "resolved": "11.0.0",
+          "type": "Direct"
+        }
+      }
+    },
+    "changedRuntimeFiles": {
+      "Microsoft.Bcl.AsyncInterfaces.dll": {
+        "afterSha256": "43137785829bcfd65fac031f1f7db4d7a6cdb872ae0202ed207913f6774a8bca",
+        "beforeSha256": "5ec1d4c6bd9c232a3124015b254a80968305782ae7d26bfe3638e52d1b1a939d"
+      },
+      "System.IO.Pipelines.dll": {
+        "afterSha256": "6ee3866c537cf73d68967a9b648465816950522220703b1c8117a966453a374a",
+        "beforeSha256": "fe8a96be0e0516fd83f6f0469284ff1b97f22d6555fd70a120aed4dc347da1d5"
+      },
+      "System.Text.Encodings.Web.dll": {
+        "afterSha256": "60c7ccb7c0c39b391d1cfd15053cb0a83f7f5ac15d35df188cfadae5d46cc166",
+        "beforeSha256": "9725f15a977f9592955c0f8fd06ad6903deed081c222c89ef232d5b7c3525c7c"
+      },
+      "System.Text.Json.dll": {
+        "afterSha256": "35161a3f03e5112304809de4603ac41182dcbd003a028518ce67d9ce6727c037",
+        "beforeSha256": "3dbe6d82ccd63aad9f5aaa2369999aa4f40bbca8d7b4be9a862ed8ff477ba8e8"
+      },
+      "dsh-cua-animator.exe": {
+        "afterSha256": "2ae7b1d6d155a10d99351620a98c760bbfbe97ca457ad44556db5966cdfd5a7e",
+        "beforeSha256": "325283328a5e112319f78cf2138452582b6bd7f6b989cc83afb427de69c8a1c0"
+      }
+    },
+    "dependencyOnlyChangedSourceFiles": {
+      "native/windows/animator/CuaAnimator.csproj": {
+        "afterSha256": "55c9b075c832b5779550722ed1e991eabb61d78401cbf8a780176471b8afdf89",
+        "beforeSha256": "ba0681f2efca6d49fabe21712804beb2cc38436d5bc53abea12c20cdc86b5c0d"
+      },
+      "native/windows/animator/packages.lock.json": {
+        "afterSha256": "ed54713c56a2bf953728b642ebe4f434717d9c6098bc25917f43144c411b8831",
+        "beforeSha256": "fb12b4ccc1f94e28911fb01a572c19611ed9a2ef661f26f81b5754d00d959cd9"
+      },
+      "native/windows/silk-fixture/SilkFixture.csproj": {
+        "afterSha256": "b4d11f5c5bd21c3cf459bf508166e72e218809f3785cc0c603d16244f8aafda6",
+        "beforeSha256": "1d0e8bbb5a3c4c8c18f0596bef8f305643fb9dfa9abc9adb717d0ce4a75b4629"
+      },
+      "native/windows/silk-fixture/packages.lock.json": {
+        "afterSha256": "ed54713c56a2bf953728b642ebe4f434717d9c6098bc25917f43144c411b8831",
+        "beforeSha256": "fb12b4ccc1f94e28911fb01a572c19611ed9a2ef661f26f81b5754d00d959cd9"
+      }
+    },
+    "fixedVersion": "11.0.1",
+    "officialVulnerabilityReports": {
+      "animator": {
+        "exitCode": 0,
+        "knownVulnerablePackages": 0,
+        "rawSha256": "195bbb96d08873e5e77ed29309989f22f5056dcce96e1ca3d1973dfa3d58995f",
+        "report": {
+          "parameters": "--vulnerable --include-transitive",
+          "projects": [
+            {
+              "path": "native/windows/animator/CuaAnimator.csproj"
+            }
+          ],
+          "sources": [
+            "https://api.nuget.org/v3/index.json"
+          ],
+          "version": 1
+        }
+      },
+      "silk-fixture": {
+        "exitCode": 0,
+        "knownVulnerablePackages": 0,
+        "rawSha256": "3017adabf56e0107b70efc21dcc15677d1dbb04c342fefd685ef02a6b8b2a588",
+        "report": {
+          "parameters": "--vulnerable --include-transitive",
+          "projects": [
+            {
+              "path": "native/windows/silk-fixture/SilkFixture.csproj"
+            }
+          ],
+          "sources": [
+            "https://api.nuget.org/v3/index.json"
+          ],
+          "version": 1
+        }
+      }
+    },
+    "offscreenRenderSamplesVsPrivateV4": {
+      "inverse-compact100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-minimum100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 1
+      },
+      "inverse-paused100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-paused150.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-paused200.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-running100.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-running150.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 3
+      },
+      "inverse-running200.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 2
+      },
+      "inverse-short-paused125.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 3
+      },
+      "inverse-short125.png": {
+        "exact": false,
+        "maxRgbaChannelDelta": 3
+      },
+      "paused150.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "running100.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "running150.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "running200.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      },
+      "short125.png": {
+        "exact": true,
+        "maxRgbaChannelDelta": 0
+      }
+    },
+    "previousExeSha256": "325283328a5e112319f78cf2138452582b6bd7f6b989cc83afb427de69c8a1c0",
+    "rawLogSummary": {
+      "animator-publish": {
+        "exitCode": 0,
+        "nugetWarnings": [],
+        "rawSha256": "50dff6c8a5a8fde9548a2d47a98ceb69f2c9af0b777e0cbd557b85febf8bee74"
+      },
+      "animator-restore": {
+        "exitCode": 0,
+        "nugetWarnings": [],
+        "rawSha256": "f34d8482b708f2a9ff36eb56a312feafdb25fc0443aa8d9fe04dddda3b7f1f96"
+      },
+      "signature": {
+        "exitCode": 0,
+        "packagesVerified": 4,
+        "rawSha256": "5a407070e71b2c5863592965deafe1db7728fe31d90d1f14c4d2887e57eb1e38",
+        "signatureMode": "all"
+      },
+      "silk-fixture-publish": {
+        "exitCode": 0,
+        "nugetWarnings": [],
+        "rawSha256": "6659b5bca1c3c480c4a4fc0cc538f7b199382cc630bac473e7b96347c468c82a"
+      },
+      "silk-fixture-restore": {
+        "exitCode": 0,
+        "nugetWarnings": [],
+        "rawSha256": "3787edf1839c0b98cb58a4a33b42dd6b9ae7cd052b50519bb04a3efe1eec078d"
+      }
+    },
+    "referenceAdvisories": [
+      "https://github.com/dotnet/runtime/security/advisories/GHSA-jhxf-6qff-p2jg",
+      "https://github.com/dotnet/runtime/security/advisories/GHSA-mr7c-36pq-2g89"
+    ],
+    "scope": "Private animation helper only; official installed and embedded native CUA input/helper remain unchanged and outside this dependency patch. No assertion of risk-free software.",
+    "unchangedLockedPackages": 18,
+    "unchangedSourceFilesVsPrivateV4": 22
+  },
+  "stockBuildSeconds": 53.3653086,
+  "stockSourceCount": 34,
+  "stockSourceRechecked": 34,
+  "transitionSeconds": {
+    "pause": 0.55,
+    "resume": 0.52
+  },
+  "unchangedNonExeRuntimeFilesVsStockBuild": 14,
+  "unchangedUpstreamSourceFiles": 28,
+  "upstream": {
+    "asarSha256": "a04e4340e28146a6c893922849457fd9122cc4ca430cdff356de010cfadc2f0b",
+    "installedExeSha256": "1e5c3e8762386783c6831af255245230508c6baea56a50bbf2d6586b5c8e51cd",
+    "package": "@deepseek-ai/dsh-cua-animations",
+    "stockBuildExeSha256": "c7794fc1e1e2d0b76be205f0aa92222ce41b46b7bfb0709d26647fa08682eb07",
+    "stockSourceManifestSha256": "966e9a81d3d8679ed47abce211f146ef46a2af5f1a3396eba7f48f9704a5ed57",
+    "version": "0.4.0-alpha.1"
+  },
+  "upstreamNugetAuditWarnings": [
+    "NU1903 System.Text.Json 11.0.0 GHSA-jhxf-6qff-p2jg (CVE-2026-128145)",
+    "NU1903 System.Text.Json 11.0.0 GHSA-mr7c-36pq-2g89 (CVE-2026-136570)"
+  ]
+}

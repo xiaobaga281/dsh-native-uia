@@ -24,32 +24,78 @@ export function parseScreenCaptureStdout(stdout) {
   return null;
 }
 
-/** Normalize one `ocr.exe` answer into `{ ok, lang, annotated, lines }` with center points. */
+/** A recognized text box may have text without a usable rectangle. */
+function normalizeOcrBox(l) {
+  const text = String(l?.text ?? l?.t ?? '').trim();
+  if (![l?.x, l?.y, l?.w, l?.h].every(Number.isFinite) || l.x < 0 || l.y < 0 || l.w <= 0 || l.h <= 0) {
+    return { text }; // No fabricated pixel at (0,0).
+  }
+  const x = Math.round(l.x), y = Math.round(l.y);
+  const w = Math.max(1, Math.round(l.w)), h = Math.max(1, Math.round(l.h));
+  return { text, x, y, w, h, cx: Math.round(x + w / 2), cy: Math.round(y + h / 2) };
+}
+
+const validBox = b => [b?.x, b?.y, b?.w, b?.h].every(Number.isSafeInteger)
+  && b.x >= 0 && b.y >= 0 && b.w > 0 && b.h > 0;
+
+/**
+ * WinRT already returns real word rectangles alongside its horizontally merged lines.
+ * Record optional same-line word spans iff every word belongs to a single line and the
+ * line is textually reconstructable without guessing punctuation or character widths.
+ * Store the box relative to its parent line; ROI translation and cached window-local
+ * geometry therefore share the existing single coordinate transform. Resource bound:
+ * at most 2,048 words across a frame, 512 lines; older/oversized/untrusted replies
+ * retain the pre-existing line-only behavior.
+ */
+function attachWordBoxes(lines, rawWords) {
+  if (!Array.isArray(rawWords) || rawWords.length <= lines.length || rawWords.length > 2048 || lines.length > 512) return;
+  const groups = lines.map(() => []);
+  const bounds = lines.map(line => validBox(line) ? [line.x, line.y, line.x + line.w, line.y + line.h] : null);
+  for (const raw of rawWords) {
+    const word = normalizeOcrBox(raw);
+    if (!word.text || !validBox(word)) return;
+    let parent = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const box = bounds[i];
+      if (!box || word.x < box[0] || word.y < box[1] || word.x + word.w > box[2] || word.y + word.h > box[3]) continue;
+      if (parent !== -1) return;
+      parent = i;
+    }
+    if (parent === -1) return;
+    groups[parent].push(word);
+  }
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], words = groups[i];
+    if (words.length < 2) continue;
+    words.sort((a, b) => a.x - b.x);
+    const boxes = [];
+    let cursor = 0, previous = null;
+    for (const word of words) {
+      const at = line.text.indexOf(word.text, cursor);
+      // A gap in the text other than whitespace or conflicting geometry is not a
+      // complete word mapping. The line remains a coarse candidate.
+      if (at < 0 || /\S/u.test(line.text.slice(cursor, at)) ||
+          (previous && (word.x <= previous.x || word.x + word.w <= previous.x + previous.w
+            || previous.x + previous.w - word.x > Math.min(previous.w, word.w) / 2))) break;
+      cursor = at + word.text.length;
+      boxes.push([at, cursor, word.x - line.x, word.y - line.y, word.w, word.h]);
+      previous = word;
+    }
+    if (boxes.length === words.length && !/\S/u.test(line.text.slice(cursor))) line.wordBoxes = boxes;
+  }
+}
+
+/** Normalize one `ocr.exe` answer; line rows remain the shared output/default. */
 export function parseOcrLines(res) {
   if (!res || res.ok !== true) {
     return { ok: false, error: res?.error ?? 'ocr failed', lines: [], annotated: false };
   }
-  const raw = Array.isArray(res.lines) && res.lines.length > 0
-    ? res.lines
-    : (Array.isArray(res.words) ? res.words : []);
-  let incomplete = false;
-  const lines = raw.map((l) => {
-    const text = String(l?.text ?? l?.t ?? '').trim();
-    if (![l?.x, l?.y, l?.w, l?.h].every(Number.isFinite) || l.x < 0 || l.y < 0 || l.w <= 0 || l.h <= 0) {
-      if (text) incomplete = true;
-      return { text }; // Keep readable text without inventing a pixel at (0,0).
-    }
-    const x = Math.round(Number(l.x ?? 0));
-    const y = Math.round(Number(l.y ?? 0));
-    const w = Math.max(1, Math.round(Number(l.w ?? 0)));
-    const h = Math.max(1, Math.round(Number(l.h ?? 0)));
-    return {
-      text,
-      x, y, w, h,
-      cx: Math.round(x + w / 2),
-      cy: Math.round(y + h / 2),
-    };
-  }).filter((l) => l.text !== '');
+  const hasLines = Array.isArray(res.lines) && res.lines.length > 0;
+  const raw = hasLines ? res.lines : (Array.isArray(res.words) ? res.words : []);
+  const lines = raw.map(normalizeOcrBox).filter(l => l.text !== '');
+  const incomplete = lines.some(l => !Number.isFinite(l.cx) || !Number.isFinite(l.cy));
+  if (hasLines && !incomplete && res.partial !== true && res.truncated !== true && res.complete !== false)
+    attachWordBoxes(lines, res.words);
   return {
     ok: true,
     lang: String(res.lang ?? ''),
@@ -57,6 +103,35 @@ export function parseOcrLines(res) {
     ...(incomplete || res.partial === true || res.truncated === true || res.complete === false ? {partial:true} : {}),
     lines,
   };
+}
+
+/** Find complete, contiguous native words, not arbitrary substrings of their boxes.
+ * CJK character words can form a tight phrase without a synthetic inserted space.
+ * Only actual word rectangles are unioned; a sub-line target remains a candidate. */
+function wordCandidates(line, query) {
+  const score = textMatchScore(query, line?.text);
+  if (!score || score === 1 || !validBox(line) || !Array.isArray(line.wordBoxes)) return [];
+  const fold = value => value.trim().toLowerCase().replace(/\s+/gu, ' ');
+  const q = fold(query), words = line.wordBoxes;
+  const out = [];
+  for (let i = 0; i < words.length; i++) {
+    const start = words[i][0];
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (let j = i; j < words.length; j++) {
+      const [, end, dx, dy, w, h] = words[j];
+      const text = line.text.slice(start, end);
+      const t = fold(text);
+      if (!q.startsWith(t)) break;
+      left = Math.min(left, dx); top = Math.min(top, dy);
+      right = Math.max(right, dx + w); bottom = Math.max(bottom, dy + h);
+      if (q === t) {
+        const x = line.x + left, y = line.y + top, w = right - left, h = bottom - top;
+        out.push({ text, x, y, w, h, cx: Math.round(x+w/2), cy: Math.round(y+h/2), wordCandidate: true, sourceScore: score });
+        break;
+      }
+    }
+  }
+  return out;
 }
 
 function clamp(v, lo, hi) {
@@ -88,21 +163,31 @@ export function resolveRegionBounds(region, cap) {
  * Exact > compact exact > prefix > substring > punctuation-insensitive substring > all-tokens.
  * Shared by the OCR row filters, `computer_find`'s UIA snapshot search and full-desktop rows.
  */
-export function textMatchScore(query, text) {
-  const q = String(query ?? '').trim().toLowerCase();
-  const t = String(text ?? '').trim().toLowerCase();
+const foldedText = value => String(value ?? '').trim().toLowerCase();
+const compactText = value => value.replace(/[\s\p{P}\p{S}]+/gu, '');
+const queryTokens = value => value.split(/\s+/).filter(Boolean);
+
+function matchText(q, t, cq, tokens) {
   if (q === '' || t === '') return 0;
   if (t === q) return 1;
-  const compact = (value) => value.replace(/[\s\p{P}\p{S}]+/gu, '');
-  const cq = compact(q);
-  const ct = compact(t);
+  cq ??= compactText(q);
+  const ct = compactText(t);
   if (cq !== '' && ct === cq) return 0.95;
   if (t.startsWith(q)) return 0.93;
   if (t.includes(q)) return 0.9;
   if (cq !== '' && ct.includes(cq)) return 0.82;
-  const tokens = q.split(/\s+/).filter(Boolean);
-  if (tokens.length > 1 && tokens.every((token) => t.includes(token))) return 0.7;
+  tokens ??= queryTokens(q);
+  if (tokens.length > 1 && tokens.every(token => t.includes(token))) return 0.7;
   return 0;
+}
+export function textMatchScore(query, text) {
+  return matchText(foldedText(query), foldedText(text));
+}
+// Prepare once when scanning a snapshot. The one-off OCR scorer keeps its
+// lazy normalization and uses exactly the same ranking.
+export function compileTextMatch(query) {
+  const q = foldedText(query), cq = compactText(q), tokens = queryTokens(q);
+  return text => matchText(q, foldedText(text), cq, tokens);
 }
 
 /**
@@ -111,42 +196,57 @@ export function textMatchScore(query, text) {
  * math exists in a single place.
  */
 export function formatOcrRows(lines, cap, {
-  limit = 120,
-  textMax = 80,
-  query = '',
-  region = null,
-  includeScore = false,
-  offset = 0,
+  limit = 120, textMax = 80, query = '', region = null, includeScore = false, offset = 0, space = 'window', locateWords = false,
 } = {}) {
-  const scaleX = cap.imageWidth > 0 ? cap.width / cap.imageWidth : 1;
-  const scaleY = cap.imageHeight > 0 ? cap.height / cap.imageHeight : 1;
-  const bounds = resolveRegionBounds(region, cap);
-  const inRegion = bounds
-    ? lines.filter((l) => {
-      const cx = l.cx * scaleX;
-      const cy = l.cy * scaleY;
-      return cx >= bounds.x1 && cx <= bounds.x2 && cy >= bounds.y1 && cy <= bounds.y2;
-    })
-    : lines;
+  const imageSpace = space !== 'window';
+  const iw = cap?.imageWidth || (imageSpace && cap?.width), ih = cap?.imageHeight || (imageSpace && cap?.height);
+  const w = cap?.width || (imageSpace && iw), h = cap?.height || (imageSpace && ih);
+  const validSize = [iw, ih, w, h].every(n => Number.isFinite(n) && n > 0);
+  const sx = w / iw, sy = h / ih;
+  const ox = space === 'screen' ? Number(cap?.bounds?.x ?? 0) : 0;
+  const oy = space === 'screen' ? Number(cap?.bounds?.y ?? 0) : 0;
+  // Screen ROI is in the captured image. Window ROI is in physical client pixels.
+  const bounds = resolveRegionBounds(region, space === 'screen' ? { width: iw, height: ih } : cap);
+  const source = Array.isArray(lines) && (!imageSpace || validSize) ? lines : [];
   const q = String(query ?? '').trim();
-  const ranked = q
-    ? inRegion.map((l) => ({ line: l, score: textMatchScore(q, l.text) })).filter((item) => item.score > 0)
-    : inRegion.map((line) => ({ line, score: 0 }));
-  if (q) ranked.sort((a, b) => b.score - a.score);
-  const matched = ranked;
+  const all = locateWords && !imageSpace && q ? source.flatMap(line => {
+    const spans = wordCandidates(line, q);
+    return spans.length ? spans : [line];
+  }) : source;
+  const wordMode = all.some(line => line?.wordCandidate === true);
+  const hasCenter = l => validSize && Number.isFinite(l?.cx) && Number.isFinite(l?.cy)
+    && l.cx >= 0 && l.cx < iw && l.cy >= 0 && l.cy < ih;
+  const wordInImage = l => validBox(l) && l.x + l.w <= iw && l.y + l.h <= ih;
+  const inRegion = bounds ? all.filter(l => {
+    if (!hasCenter(l)) return false; // Text without geometry cannot be placed inside a requested ROI.
+    if (l.wordCandidate === true) {
+      // A partial word intersecting the ROI does not establish a complete word hit there.
+      return wordInImage(l) && l.x * sx >= bounds.x1 && l.y * sy >= bounds.y1 &&
+        (l.x + l.w) * sx <= bounds.x2 && (l.y + l.h) * sy <= bounds.y2;
+    }
+    const x = space === 'screen' ? l.cx : l.cx * sx, y = space === 'screen' ? l.cy : l.cy * sy;
+    return x >= bounds.x1 && x <= bounds.x2 && y >= bounds.y1 && y <= bounds.y2;
+  }) : all;
+  const matched = inRegion.map(line => ({ line, score: q ? (line?.wordCandidate === true ? line.sourceScore : textMatchScore(q, line?.text)) : 0 }));
+  const ranked = q ? matched.filter(r => r.score > 0).sort((a,b) => b.score - a.score) : matched;
   let exactPoint = null;
-  const rows = matched.slice(offset, offset + limit).map(({ line: l, score }, idx) => {
-    const cx = Math.round(l.cx * scaleX);
-    const cy = Math.round(l.cy * scaleY);
-    const rx = cap.width > 0 ? clamp(Math.round((cx / cap.width) * 1000), 0, 999) : 0;
-    const ry = cap.height > 0 ? clamp(Math.round((cy / cap.height) * 1000), 0, 999) : 0;
-    // An OCR ranking is not a locator. Only expose a point for one entire exact row,
-    // counting every match before pagination and validating its native image geometry.
-    const located = [cap.width, cap.height, cap.imageWidth, cap.imageHeight].every(n => Number.isFinite(n) && n > 0)
-      && Number.isFinite(l.cx) && Number.isFinite(l.cy) && cx >= 0 && cx < cap.width && cy >= 0 && cy < cap.height;
-    if (matched.length === 1 && score === 1 && located) exactPoint = [rx, ry];
+  const rows = ranked.slice(offset, offset + limit).map(({ line, score }, i) => {
+    const x = line?.cx * sx, y = line?.cy * sy;
+    const px = Math.round(ox + x), py = Math.round(oy + y);
+    const located = hasCenter(line) && (line?.wordCandidate !== true || wordInImage(line)) && Number.isFinite(ox) && Number.isFinite(oy)
+      && px >= ox && px < ox + w && py >= oy && py < oy + h;
+    let point = '无可用坐标';
+    if (located) {
+      // Window relative positions historically use rounded client pixels; popup/screen use image centers.
+      const rx = clamp(Math.round((imageSpace ? line.cx / iw : px / w) * 1000), 0, 999);
+      const ry = clamp(Math.round((imageSpace ? line.cy / ih : py / h) * 1000), 0, 999);
+      point = `px=(${px},${py})  rel=(${rx},${ry})`;
+      if (ranked.length === 1 && score === 1 && line?.wordCandidate !== true) exactPoint = [rx, ry];
+    }
+    const label = String(line?.text ?? '').replace(/\s+/g, ' ');
     const scoreInfo = includeScore && q ? `  score=${score.toFixed(2)}` : '';
-    return `#${offset + idx + 1} "${l.text.replace(/\s+/g, ' ').slice(0, textMax)}"${located ? `  px=(${cx},${cy})  rel=(${rx},${ry})` : '  无可用坐标'}${scoreInfo}`;
+    const candidateTag = locateWords && q && score < 1 ? (line?.wordCandidate === true ? '  词框候选' : '  行中心候选') : '';
+    return `#${offset + i + 1} "${(space === 'popup' ? label.trim() : label).slice(0, textMax)}"  ${point}${scoreInfo}${candidateTag}`;
   });
-  return { matchedCount: matched.length, regionCount: inRegion.length, rows, exactPoint };
+  return { matchedCount: ranked.length, regionCount: inRegion.length, rows, exactPoint, ...(wordMode ? {wordMode:true} : {}) };
 }

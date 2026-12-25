@@ -4,6 +4,7 @@ import vm from 'node:vm';
 import { ActivityWindow } from '../src/activity-window.js';
 import { protectionFeed } from '../src/protection-scope.js';
 import { Store } from '../src/state.js';
+import { THEMES, STYLES, TAKEOVER_MOTIONS } from '../src/themes.js';
 
 /**
  * Focused regressions for the opt-in capture-exclusion switch:
@@ -24,6 +25,17 @@ import { Store } from '../src/state.js';
     const defaults = new Store();
     assert.equal(defaults.captureExclude, false, 'Store must default capture exclusion off');
     assert.equal(defaults.summary().captureExclude, false);
+    assert.equal(defaults.showBrandSignature, false, 'brand signature is opt-in');
+    assert.equal(defaults.summary().showBrandSignature, false);
+    assert.equal(defaults.setBrandSignature('true'), false, 'non-boolean signature intent rejected');
+    assert.equal(defaults.showBrandSignature, false);
+    assert.equal(defaults.setBrandSignature(true), true);
+    assert.equal(defaults.summary().showBrandSignature, true);
+    assert.equal(defaults.takeoverMotion, 'fade', 'takeover motion must default to clean fade');
+    assert.equal(defaults.summary().takeoverMotion, 'fade');
+    assert.equal(defaults.setTakeoverMotion('invalid'), false);
+    assert.equal(defaults.setTakeoverMotion('droplet'), true);
+    assert.equal(defaults.summary().takeoverMotion, 'droplet');
     assert.equal(defaults.setCaptureExclude(true), true);
     assert.equal(defaults.summary().captureExclude, true);
     for (const value of ['1', 'true', 'yes']) {
@@ -44,15 +56,21 @@ import { Store } from '../src/state.js';
   defaultActivity.claim();
   assert.equal(calls[0].cmd, 'show');
   assert.equal(calls[0].args.captureExclude, false, 'an omitted resolver must send captureExclude=false');
+  assert.equal(calls[0].args.showBrandSignature, false, 'an omitted signature resolver must send false');
+  assert.equal(calls[0].args.takeoverMotion, 'fade', 'an omitted motion resolver must default to fade');
   await defaultActivity.end({ reason: 'test' });
 
   const optedInCalls = [];
   const optedInActivity = new ActivityWindow({
     indicator: { async call(cmd, args) { optedInCalls.push({ cmd, args }); return {}; } },
     resolveCaptureExclude: () => true,
+    resolveBrandSignature: () => true,
+    resolveTakeoverMotion: () => 'droplet',
   });
   optedInActivity.claim();
   assert.equal(optedInCalls[0].args.captureExclude, true, 'an explicit true resolver must still opt in');
+  assert.equal(optedInCalls[0].args.showBrandSignature, true, 'an explicit true signature resolver must opt in');
+  assert.equal(optedInCalls[0].args.takeoverMotion, 'droplet', 'explicit droplet resolver must propagate');
   await optedInActivity.end({ reason: 'test' });
 
   const root = new URL('../', import.meta.url);
@@ -180,7 +198,22 @@ function renderNode(vnode, path) {
   const node = { type, props: { ...props, children: undefined }, children: [] };
   if (props && props.ref) props.ref.current = node;
   node.focus = () => { document.activeElement = node; };
-  node.setAttribute = () => {};
+  // Browser-like DOM data-* reflection; the takeover Canvas commits its exact landing via
+  // the target element's real dataset. Do not fabricate a canvas implementation in this
+  // hooks harness: native-browser Canvas pixels are covered by isolated preview QA.
+  const dataKey = (key) => key.slice(5).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  node.dataset = {};
+  for (const [key, value] of Object.entries(node.props)) {
+    if (key.startsWith('data-') && value !== undefined && value !== null) node.dataset[dataKey(key)] = String(value);
+  }
+  node.setAttribute = (key, value) => {
+    node.props[key] = String(value);
+    if (key.startsWith('data-')) node.dataset[dataKey(key)] = String(value);
+  };
+  node.removeAttribute = (key) => {
+    delete node.props[key];
+    if (key.startsWith('data-')) delete node.dataset[dataKey(key)];
+  };
   node.isConnected = true;
   node.children = props.children.flatMap((child, i) => {
     const rendered = renderNode(child, `${path}.c${i}`);
@@ -200,6 +233,11 @@ function renderRoot(root, treeRef) {
     dirty = false;
     visited = [];
     treeRef.tree = renderNode(root, 'root');
+    // Match React unmount semantics: a view removal must dispose its polling effects
+    // before mounting the replacement. This also exercises modal cleanup faithfully.
+    for (const [path, inst] of instances) {
+      if (!visited.includes(inst)) { cleanupInstance(inst); instances.delete(path); }
+    }
     for (const inst of visited) {
       for (const cell of inst.hooks) {
         if (cell.kind !== 'effect') continue;
@@ -283,17 +321,29 @@ function emitDocumentEvent(type, event) {
 
 let uiGeneration = 'a'.repeat(48);
 let serverCaptureExclude = false;
+let serverBrandSignature; // older/omitted summary is explicitly OFF
+let serverTakeoverMotion = 'fade';
+const serverLook = { theme: 'brand', style: 'orb', ring: true, pill: true, mist: true };
 // B-06 fixture: the summary starts read-only while the config snapshot (which lags behind writes)
 // keeps saying readOnly:true for the whole scenario, so a config-based switch would stick on.
 let serverReadOnly = true;
-let owner = 'embedded', loseFeed = false, stallNext = null, recovery = null, nativeHelper = null;
+let owner = 'embedded', loseFeed = false, stallNext = null, recovery = null;
+let nativeHelper = { source: 'bundled', verification: 'verified' }, phaseOverride = null, guardAvailable = true, sceneRecovery = null;
 let visionStatus = { ocrAvailable: true, ocrRunning: false }, gpuCastAvailable = true, winAnimAvailable=true;
-const protection = protectionFeed(() => ({owner, phase: recovery?.state ?? (owner === 'embedded' ? 'active' : 'conflict'), recovery, nativeHelper, detail: owner === 'embedded' ? '已挂载' : '测试提供者正在使用内核',
-  embeddedKernel:owner === 'embedded', readOnlyRequested:serverReadOnly, kernelReadOnly:serverReadOnly && owner === 'embedded', kernelRiskGuard:owner === 'embedded', emergencyStop:owner === 'embedded', resultEnrichment:owner === 'embedded', virtualPointer:false, popup:true}));
+const protection = protectionFeed(() => ({owner, phase: recovery?.state ?? phaseOverride ?? (owner === 'embedded' ? 'active' : 'conflict'), recovery, nativeHelper, sceneRecovery, detail: owner === 'embedded' ? '已挂载' : '测试提供者正在使用内核',
+  embeddedKernel:owner === 'embedded' && (!phaseOverride || phaseOverride === 'active'), readOnlyRequested:serverReadOnly, kernelReadOnly:serverReadOnly && owner === 'embedded' && guardAvailable, kernelRiskGuard:owner === 'embedded' && guardAvailable, emergencyStop:owner === 'embedded', resultEnrichment:owner === 'embedded', virtualPointer:false, popup:true}));
 const staleConfigReadOnly = true;
 const actionRequests = [];
+const summaryRequests = [];
+let inFlightSummaries = 0;
+let maxConcurrentSummaries = 0;
+let summaryGate = null;
+let summaryHang = false;
+let accelerateSummaryTimeout = false;
+let protectionRequests = 0;
 async function fakeRpc(channel, endpoint, payload, signal) {
   if (endpoint === 'protection') {
+    protectionRequests++;
     if (loseFeed) throw new Error('simulated transport loss');
     if (stallNext) { const stalled = stallNext; stallNext = null; return stalled; }
     if (payload.instanceId !== uiGeneration) return {ok:false,error:{message:'御屏实例已更换'}};
@@ -301,32 +351,53 @@ async function fakeRpc(channel, endpoint, payload, signal) {
   }
   assert.equal(channel, '/dsh-native-uia');
   if (endpoint === 'summary') {
-    const summary = {
-      instanceId: uiGeneration,
-      pointerMode: 'background', theme: 'brand', style: 'orb',
-      ring: true, pill: true, mist: true,
-      captureExclude: serverCaptureExclude,
-      livePreview: true, winAnim: true, readOnly: serverReadOnly,
-      customKeywords: [], customApps: [], indicatorScreens: 0,
-      appGrants: [], appIcons: {}, appGrantsPersistent: true, appGrantsAvailable: true,
-      visionStatus, gpuCastAvailable, winAnimAvailable,
-      running: false, busy: false, auditTail: [],
-      config: {
-        kernelLifecycle: { state: 'conflict', detail: '测试提供者正在使用内核' },
-        host: '127.0.0.1', port: 3099, leaseMs: 300000, idleMs: 120000,
-        themes: [], styles: [], defaultTheme: 'brand', defaultStyle: 'orb',
-        readOnly: staleConfigReadOnly, gpuCastAvailable: true, winAnimAvailable: true,
-      },
-    };
-    return { ok: true, value: summary };
+    summaryRequests.push(payload.include);
+    if (summaryHang) {
+      summaryHang = false;
+      return new Promise(() => {});
+    }
+    inFlightSummaries += 1;
+    if (inFlightSummaries > maxConcurrentSummaries) maxConcurrentSummaries = inFlightSummaries;
+    try {
+      if (summaryGate) {
+        const gate = summaryGate;
+        summaryGate = null;
+        await gate;
+      }
+      const summary = {
+        instanceId: uiGeneration,
+        pointerMode: 'background', ...serverLook,
+        captureExclude: serverCaptureExclude,
+        ...(serverBrandSignature === undefined ? {} : { showBrandSignature: serverBrandSignature }),
+        takeoverMotion: serverTakeoverMotion,
+        livePreview: true, winAnim: true, readOnly: serverReadOnly,
+        customKeywords: [], customApps: [], indicatorScreens: 0,
+        appGrants: [], appIcons: {}, appGrantsPersistent: true, appGrantsAvailable: true,
+        visionStatus, gpuCastAvailable, winAnimAvailable,
+        running: false, busy: false, auditTail: [],
+        config: {
+          kernelLifecycle: { state: 'conflict', detail: '测试提供者正在使用内核' },
+          host: '127.0.0.1', port: 3099, leaseMs: 300000, idleMs: 120000,
+          themes: THEMES, styles: STYLES, takeoverMotions: TAKEOVER_MOTIONS,
+          defaultTheme: 'brand', defaultStyle: 'orb', defaultTakeoverMotion: 'fade',
+          readOnly: staleConfigReadOnly, gpuCastAvailable: true, winAnimAvailable: true,
+        },
+      };
+      return { ok: true, value: summary };
+    } finally {
+      inFlightSummaries -= 1;
+    }
   }
   if (endpoint === 'action') {
     assert.equal(payload.instanceId, 'a'.repeat(48));
     const body = JSON.parse(JSON.stringify(payload.body));
     actionRequests.push(body);
+    if (Object.hasOwn(serverLook, body.kind)) serverLook[body.kind] = body[body.kind];
     if (body.kind === 'capture') serverCaptureExclude = body.captureExclude;
+    if (body.kind === 'brandSignature') serverBrandSignature = body.showBrandSignature;
+    if (body.kind === 'takeoverMotion') serverTakeoverMotion = body.takeoverMotion;
     if (body.kind === 'read_only') { serverReadOnly = body.readOnly; protection.notify(); }
-    return { ok: true, value: { ok: true, captureExclude: serverCaptureExclude, readOnly: serverReadOnly } };
+    return { ok: true, value: { ok: true, captureExclude: serverCaptureExclude, readOnly: serverReadOnly, showBrandSignature: serverBrandSignature === true, takeoverMotion: serverTakeoverMotion } };
   }
   throw new Error(`unexpected RPC ${endpoint}`);
 }
@@ -337,7 +408,7 @@ const sandbox = {
   document,
   fetch: () => { throw new Error("direct fetch must not be used"); },
   console,
-  setTimeout: globalThis.setTimeout,
+  setTimeout: (fn, ms, ...args) => globalThis.setTimeout(fn, accelerateSummaryTimeout && ms === 8000 ? 25 : ms, ...args),
   clearTimeout: globalThis.clearTimeout,
   setInterval,
   clearInterval,
@@ -354,12 +425,18 @@ const exported = definition.factory((name) => {
   throw new Error(`unexpected require ${name}`);
 });
 assert.deepEqual(required, ['react']);
-let ConfigPanel = null;
+let ConfigPanel = null, RowPanel = null;
 exported.apply({
   connection: { rpc: { call: fakeRpc } },
   slots: {
-    inject(name, callback) { if (name === 'plugins.bundle.config') callback(); },
-    register(options, component) { if (options.name === 'plugins.bundle.config') ConfigPanel = component; },
+    inject(name, callback) { if (['plugins.bundle.config','plugins.row.config'].includes(name)) callback(); },
+    register(options, component) {
+      if (options.name === 'plugins.bundle.config') ConfigPanel = component;
+      if (options.name === 'plugins.row.config') {
+        assert.equal(options.key, 'dsh-native-uia#native-uia', 'existing row route must remain unchanged');
+        RowPanel = component;
+      }
+    },
   },
   inject(deps, callback) {
     if (deps.includes('uiSession')) {
@@ -373,6 +450,7 @@ exported.apply({
   get() { return undefined; },
 });
 assert.equal(typeof ConfigPanel, 'function');
+assert.equal(typeof RowPanel, 'function');
 assert(created.some((node) => node.textContent?.includes('.dsh-uia-modal-backdrop')), 'modal CSS was not injected');
 // B-01 regression: the approval-* rules live behind the same injected style element; a stray `;`
 // after the fu-ack rule used to turn the following concatenations into discarded unary + strings.
@@ -393,10 +471,81 @@ const settle = async () => {
   for (let i = 0; i < 4; i++) await new Promise((resolve) => originalSetTimeout(resolve, 0));
 };
 let tree = renderRoot(root, state);
+assert(!byClass(tree,'dsh-uia-warn'),'initial loading should not flash any yellow status card');
 await settle();
 tree = renderRoot(root, state);
+assert(!byClass(tree,'dsh-uia-warn'),'initial protection request should remain neutral until confirmed or failed');
 await settle(); tree = renderRoot(root, state);
 assert(textOf(tree).includes('内核只读：已拦截写入'), 'read-only must be positively confirmed by the live owner');
+const warningCount = () => descendants(tree).filter(n => n.props?.className === 'dsh-uia-warn').length;
+const healthyDetails = () => {
+  assert.equal(warningCount(), 0, 'healthy detail page has no yellow status card');
+  assert(!textOf(tree).includes('当前保护范围') && !textOf(tree).includes('操控内核：已就绪'));
+  assert(!textOf(tree).includes('随包助手已通过清单校验'), 'duplicate healthy verifier notice hidden');
+};
+healthyDetails();
+assert(summaryRequests.every(x => x === ''), 'ordinary bundle details must not request full notes/recipes');
+assert(textOf(tree).includes('配方与应用笔记') && buttonByText(tree,'打开管理'));
+const refreshDetail = async () => { protection.notify(); emitDocumentEvent('visibilitychange',{}); await settle(); tree = renderRoot(root,state); };
+serverReadOnly = false; await refreshDetail(); healthyDetails();
+assert(textOf(tree).includes('已关闭：御屏不以只读模式拦截写入。'));
+serverReadOnly = true; await refreshDetail(); healthyDetails();
+guardAvailable = false; await refreshDetail();
+assert.equal(warningCount(),1,'missing guard must surface instead of hiding a real problem');
+assert(textOf(tree).includes('只读守卫未就绪') && textOf(tree).includes('当前内核能力未就绪：自定义高危确认'));
+guardAvailable = true; nativeHelper = {source:'bundled',verification:'rejected',detail:'模拟清单校验失败'}; await refreshDetail();
+assert.equal(warningCount(),1);assert(textOf(tree).includes('原生助手校验失败')&&textOf(tree).includes('模拟清单校验失败'));
+nativeHelper = {source:'bundled',verification:'pending'}; await refreshDetail();
+assert.equal(warningCount(),1);assert(textOf(tree).includes('正在校验原生助手'));
+nativeHelper = null;await refreshDetail();
+assert.equal(warningCount(),1);assert(textOf(tree).includes('校验状态未确认'));
+nativeHelper = {source:'bundled',verification:'verified'}; phaseOverride='failed'; await refreshDetail();
+assert.equal(warningCount(),1);assert(textOf(tree).includes('操控内核：启动失败'));
+owner='unknown';phaseOverride='active';await refreshDetail();
+assert.equal(warningCount(),1);assert(textOf(tree).includes('操控内核：状态未确认')&&!textOf(tree).includes('操控内核：已就绪'));
+owner='embedded';phaseOverride = null; sceneRecovery={state:'restart-required',pendingCount:1}; await refreshDetail();
+assert.equal(warningCount(),1);assert(textOf(tree).includes('批次隔离')&&textOf(tree).includes('完全退出并重新打开 DSH'));
+assert(!/宽松模式|严格模式|自动解除隔离/.test(textOf(tree)),'obsolete retired scene mode guidance must not be displayed');
+sceneRecovery={state:'awaiting-native-confirmation',pendingCount:1}; await refreshDetail();
+assert(textOf(tree).includes('需要原执行器确认不再继续派发'));
+sceneRecovery = null; await refreshDetail(); healthyDetails();
+
+// The new entry uses the existing management pane and an actual component unmount, not
+// a duplicate CRUD panel, a private host route, or an eager transfer of user data.
+const heavy = 'notes,recipes';
+const readsAtEntry = summaryRequests.length;
+buttonByText(tree,'打开管理').props.onClick(); tree=renderRoot(root,state); await settle(); tree=renderRoot(root,state);
+assert(textOf(tree).includes('自动化配方库') && textOf(tree).includes('应用经验笔记'));
+assert(!textOf(tree).includes('只读观察模式') && !textOf(tree).includes('截屏排除'), 'ConfigPanel must be unmounted in manager view');
+assert.equal(descendants(tree).filter(n=>n.type==='section'&&n.props['aria-label']==='御屏配方与笔记').length,1);
+assert.equal(summaryRequests[readsAtEntry],heavy,'first full payload only on explicit navigation');
+const protectionWhileManaging=protectionRequests, readsWhileManaging=summaryRequests.length;
+emitDocumentEvent('visibilitychange',{}); await settle(); tree=renderRoot(root,state);
+assert(summaryRequests.slice(readsWhileManaging).length>0);
+assert(summaryRequests.slice(readsWhileManaging).every(x=>x===heavy), 'only the manager polls when open');
+assert.equal(protectionRequests,protectionWhileManaging,'configuration protection poll must be stopped in manager view');
+const readsAtBack=summaryRequests.length;
+buttonByText(tree,'返回插件详情').props.onClick(); tree=renderRoot(root,state);
+assert(!byClass(tree,'dsh-uia-warn'),'returning to detail should not flash a warning before reads resolve');
+await settle(); tree=renderRoot(root,state);
+assert(textOf(tree).includes('只读观察模式')&&buttonByText(tree,'打开管理'));
+assert(!textOf(tree).includes('自动化配方库') && !textOf(tree).includes('返回插件详情'));
+const readsAfterBack=summaryRequests.length;
+emitDocumentEvent('visibilitychange',{});await settle();tree=renderRoot(root,state);
+assert(summaryRequests.slice(readsAtBack).length>0 && summaryRequests.slice(readsAtBack).every(x=>x===''));
+assert(summaryRequests.slice(readsAfterBack).length>0, 'only the light bundle summary resumes');
+healthyDetails();
+const rowStart=summaryRequests.length;
+tree=renderRoot(react.createElement(RowPanel,{view:'summary'}),state);await settle();
+assert(textOf(tree).includes('管理自动化配方与应用经验笔记')&&!textOf(tree).includes('自动化配方库'));
+assert.equal(summaryRequests.length,rowStart,'official row summary must not mount the heavy panel');
+tree=renderRoot(react.createElement(RowPanel,{view:'page'}),state);await settle();
+tree=renderRoot(react.createElement(RowPanel,{view:'page'}),state);
+assert(textOf(tree).includes('自动化配方库')&&descendants(tree).filter(n=>n.type==='section'&&n.props['aria-label']==='御屏配方与笔记').length===1);
+assert(summaryRequests.slice(rowStart).every(x=>x===heavy)&&summaryRequests.length>rowStart);
+tree=renderRoot(root,state);await settle();tree=renderRoot(root,state);await settle();tree=renderRoot(root,state);healthyDetails();
+assert.equal(actionRequests.length,0,'entry, navigation and status rendering must not write settings');
+
 owner = 'official'; protection.notify(); await settle(); tree = renderRoot(root,state);
 assert(findNode(tree,n=>n.props.role === 'alert' && textOf(n).includes('御屏只读已开启，但不限制当前提供者')));
 assert(textOf(tree).includes('DSH 官方内核') && textOf(tree).includes('内核级急停：御屏未覆盖'));
@@ -405,6 +554,7 @@ assert(textOf(tree).includes('虚拟鼠标未启用，独立弹窗已启用'));
 assert(!textOf(tree).includes('内核只读：已拦截写入') && serverReadOnly, 'no stale coverage or automatic policy edit');
 loseFeed = true; protection.notify(); await settle(); tree = renderRoot(root,state);
 assert(textOf(tree).includes('保护状态未确认') && !textOf(tree).includes('DSH 官方内核'));
+assert.equal(warningCount(),1,'unknown coverage uses one existing diagnostic notice, not two cards');
 loseFeed = false; owner = 'other'; emitDocumentEvent('visibilitychange', {}); await settle(); tree = renderRoot(root,state);
 assert(textOf(tree).includes('其他提供者'));
 owner='unknown'; protection.notify(); await settle(); tree=renderRoot(root,state);
@@ -416,10 +566,10 @@ protection.notify();await settle();tree=renderRoot(root,state);
 assert(textOf(tree).includes('操控内核：等待释放') && textOf(tree).includes('停滞组件：操控内核（释放）'));
 assert(!textOf(tree).includes('需要手动重启'));
 recovery={...recovery,state:'restart_required'};
-nativeHelper={source:'custom',verification:'unverified',detail:'未按清单校验'};
+nativeHelper={source:'bundled',verification:'rejected',detail:'未按清单校验'};
 protection.notify();await settle();tree=renderRoot(root,state);
 assert(findNode(tree,n=>n.props.role==='alert'&&textOf(n).includes('需要手动重启')));
-assert(textOf(tree).includes('完全退出并重新打开 DSH')&&textOf(tree).includes('自定义助手未经校验'));
+assert(textOf(tree).includes('完全退出并重新打开 DSH')&&textOf(tree).includes('原生助手校验失败，未启用'));
 const runtime=()=>findNode(tree,n=>n.type==='div' && n.props.className==='dsh-uia-stat' && textOf(n).startsWith('运行能力'));
 assert(textOf(runtime()).includes('OCR 助手已找到，未运行')&&!textOf(tree).includes('能力就绪'));
 visionStatus=undefined;gpuCastAvailable=undefined;winAnimAvailable=undefined;
@@ -548,6 +698,113 @@ assert.equal(readOnly.props.title, '只读观察模式已关闭，点击开启�
 assert(textOf(tree).includes('操控内核：存在冲突'));
 assert(textOf(tree).includes('测试提供者正在使用内核'));
 assert(!textOf(tree).includes('关闭官方 CUA 设置中的电脑操控'), 'foreign provider must not show unrelated official switch guidance');
+// The same actual component updates the in-page preview immediately and sends only
+// the existing settings RPC. Its local acting/stopped controls must never call host RPC.
+const lookStart = actionRequests.length;
+const stage = () => byClass(tree, 'dsh-uia-stage');
+const lookAction = async (button, expected, verify) => {
+  const before = actionRequests.length;
+  assert(button, 'appearance control missing');
+  button.props.onClick(); tree = renderRoot(root,state);
+  verify();
+  await settle(); tree = renderRoot(root,state);
+  verify();
+  assert.deepEqual(actionRequests.slice(before), [expected]);
+};
+await lookAction(buttonByText(tree,'反白'), {kind:'style',style:'inverse'}, () => assert.equal(stage().props['data-surface'],'paper'));
+assert.match(byClass(tree,'dsh-uia-pill-inner').props.style.background,/255,255,255/);
+await lookAction(buttonByText(tree,'深黑'), {kind:'style',style:'orb'}, () => assert.equal(stage().props['data-surface'],'dark'));
+await lookAction(findNode(tree,n=>n.type==='button'&&n.props['aria-label']===`氛围光：${THEMES.find(t=>t.id==='graphite').name}`),
+  {kind:'theme',theme:'graphite'}, () => assert.match(byClass(tree,'dsh-uia-atmo').props.style.background,new RegExp(THEMES.find(t=>t.id==='graphite').ringFrom,'i')));
+const toggleTitle = title=>findNode(tree,n=>n.type==='button'&&n.props.title===title);
+assert.equal(toggleTitle('品牌署名已关闭，点击开启').props['aria-pressed'],'false','omitted summary must never opt into brand signature');
+await lookAction(toggleTitle('屏幕边缘氛围光已开启，点击关闭'), {kind:'ring',ring:false}, () => assert(!byClass(stage(),'dsh-uia-stage-ring')));
+await lookAction(toggleTitle('底缘薄云正在显示，点击关闭'), {kind:'mist',mist:false}, () => assert.equal(byClass(stage(),'dsh-uia-pill-floor').props['data-on'],undefined));
+await lookAction(toggleTitle('顶部控制胶囊已开启，点击关闭'), {kind:'pill',pill:false}, () => assert(byClass(stage(),'dsh-uia-pill-off')));
+await lookAction(toggleTitle('顶部控制胶囊已关闭，点击开启'), {kind:'pill',pill:true}, () => assert(byClass(stage(),'dsh-uia-pill-inner')));
+const afterAppearance = actionRequests.length;
+buttonByText(tree,'已停止').props.onClick();tree=renderRoot(root,state);
+assert.equal(textOf(byClass(stage(),'dsh-uia-pill-state')),'已停止');
+buttonByText(tree,'接管态').props.onClick();tree=renderRoot(root,state);
+assert.equal(stage().props['data-takeover'],'true');
+assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'正在操作');
+assert.equal(byClass(stage(),'dsh-uia-tk-signature'),null,'default off must not leave a detached-brand placeholder');
+buttonByText(tree,'暂停态').props.onClick();tree=renderRoot(root,state);
+assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'已暂停');
+buttonByText(tree,'重播').props.onClick();tree=renderRoot(root,state);
+assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'正在操作');
+buttonByText(tree,'操控态').props.onClick();tree=renderRoot(root,state);
+assert.equal(stage().props['data-takeover'],undefined);
+assert.equal(textOf(byClass(stage(),'dsh-uia-pill-state')),'正在操控电脑');
+await settle();
+assert.equal(actionRequests.length,afterAppearance,'in-page preview state is purely local');
+assert.equal(actionRequests.slice(lookStart).length,7);
+
+// Brand is a separate visual preference, not a new takeover/replay or a capture/privacy write.
+const brandWrites = actionRequests.length;
+buttonByText(tree,'接管态').props.onClick();tree=renderRoot(root,state);
+buttonByText(tree,'暂停态').props.onClick();tree=renderRoot(root,state);
+const takeoverKey = byClass(stage(),'dsh-uia-tk-scene').props.key;
+await lookAction(toggleTitle('品牌署名已关闭，点击开启'), {kind:'brandSignature',showBrandSignature:true}, () => {
+  assert.equal(toggleTitle('品牌署名已开启，点击关闭').props['aria-pressed'],'true');
+  const signature=byClass(stage(),'dsh-uia-tk-signature');
+  assert(signature && signature.type==='canvas' && signature.props['aria-label']==='DeepSeek Harness','true must mount actual signature Canvas, not plain text');
+  assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'已暂停','signature switch must preserve paused takeover');
+  assert.equal(byClass(stage(),'dsh-uia-tk-scene').props.key,takeoverKey,'signature switch must not replay the capsule');
+});
+await lookAction(toggleTitle('品牌署名已开启，点击关闭'), {kind:'brandSignature',showBrandSignature:false}, () => {
+  assert.equal(toggleTitle('品牌署名已关闭，点击开启').props['aria-pressed'],'false');
+  assert.equal(byClass(stage(),'dsh-uia-tk-signature'),null,'off removes Canvas entirely');
+  assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'已暂停');
+  assert.equal(byClass(stage(),'dsh-uia-tk-scene').props.key,takeoverKey);
+});
+serverBrandSignature=true;await refreshDetail();
+assert.equal(toggleTitle('品牌署名已开启，点击关闭').props['aria-pressed'],'true','summary refresh must reflect explicit true');
+assert(byClass(stage(),'dsh-uia-tk-signature'));
+serverBrandSignature=false;await refreshDetail();
+assert.equal(toggleTitle('品牌署名已关闭，点击开启').props['aria-pressed'],'false','summary refresh must reflect explicit false');
+assert.equal(byClass(stage(),'dsh-uia-tk-signature'),null);
+assert.equal(actionRequests.length,brandWrites+2,'only the two user-selected signature writes may leave the preview');
+// Takeover motion switch: default clean fade, droplet preserved and selectable via RPC.
+assert.equal(buttonByText(tree,'简洁渐隐').props['aria-pressed'],'true');
+assert.equal(buttonByText(tree,'水滴形变').props['aria-pressed'],'false');
+await lookAction(buttonByText(tree,'水滴形变'), {kind:'takeoverMotion',takeoverMotion:'droplet'}, () => {
+  assert.equal(buttonByText(tree,'水滴形变').props['aria-pressed'],'true');
+  assert.equal(buttonByText(tree,'简洁渐隐').props['aria-pressed'],'false');
+});
+await lookAction(buttonByText(tree,'简洁渐隐'), {kind:'takeoverMotion',takeoverMotion:'fade'}, () => {
+  assert.equal(buttonByText(tree,'简洁渐隐').props['aria-pressed'],'true');
+  assert.equal(buttonByText(tree,'水滴形变').props['aria-pressed'],'false');
+});
+buttonByText(tree,'操控态').props.onClick();tree=renderRoot(root,state);
+assert.equal(stage().props['data-takeover'],undefined);
+let releaseSummaryGate;
+summaryGate = new Promise((resolve) => { releaseSummaryGate = resolve; });
+emitDocumentEvent('visibilitychange', {});
+const duringSummary = summaryRequests.length;
+emitDocumentEvent('visibilitychange', {});
+emitDocumentEvent('visibilitychange', {});
+assert.equal(summaryRequests.length, duringSummary, 'forced refreshes must not overlap an in-flight summary poll');
+releaseSummaryGate();
+await settle();
+assert.equal(summaryRequests.length, duringSummary + 1, 'multiple refreshes during an in-flight poll must coalesce into one follow-up');
+assert.equal(maxConcurrentSummaries, 1, 'summary polls must never overlap concurrently');
+// A summary RPC that ignores AbortSignal and never settles must time out, retrigger exactly once,
+// and recover when the next attempt succeeds. Compress the 8s watchdog only in this test.
+accelerateSummaryTimeout = true;
+const beforeHungSummary = summaryRequests.length;
+summaryHang = true;
+emitDocumentEvent('visibilitychange', {});
+await new Promise((resolve) => originalSetTimeout(resolve, 5));
+assert.equal(summaryRequests.length, beforeHungSummary + 1);
+emitDocumentEvent('visibilitychange', {});
+assert.equal(summaryRequests.length, beforeHungSummary + 1, 'a hung summary poll must remain single-flight');
+await new Promise((resolve) => originalSetTimeout(resolve, 60));
+await settle();
+assert.equal(summaryRequests.length, beforeHungSummary + 2, 'summary watchdog must clear inFlight and retry once');
+tree = renderRoot(root, state);
+assert(!textOf(tree).includes('御屏状态请求超时'), 'a successful retry must clear the timeout error');
+accelerateSummaryTimeout = false;
 const writesBeforeReconnect = actionRequests.length;
 uiGeneration = 'b'.repeat(48);
 emitDocumentEvent('visibilitychange', {});
@@ -562,4 +819,4 @@ assert.equal(actionRequests.length, writesBeforeReconnect, 'a stale page must no
 for (const inst of instances.values()) cleanupInstance(inst);
 for (const timer of timers) originalClearTimeout(timer);
 assert.equal(timers.size, 0, 'test left timers behind');
-console.log('capture exclusion UI: default off, warning dialog, cancel paths and confirm all OK');
+console.log('capture exclusion UI: default off, warning dialog, cancel paths and confirm all OK; healthy detail cards removed, exceptions and single-view recipe navigation verified; in-page appearance controls, explicit opt-in signature and local-only phase preview verified');

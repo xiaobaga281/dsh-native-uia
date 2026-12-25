@@ -164,6 +164,90 @@ test('ambiguous duplicate UIA rows are rejected independently of application nam
   assert.equal(r.code,'INPUT_NOT_READY');
 });
 
+// Test the existing gain entry with the same synthetic provider, not a parser-only stub.
+function multiRowStateFixture(mode) {
+  const items=[base(1),base(2)], values=['',''], writes=[], reads=[];
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const i=Number(p.windowId)-1, item=items[i], updated=values[i]!== '';
+    if(method==='getState'){
+      reads.push(i);
+      let tree=row(item,values[i]);
+      const duplicate='  - ['+item.elementId+'] Text "duplicate without value"';
+      const unrelated='  - [42/999] Text "other"';
+      if(i===0){
+        if(mode==='middle-lf' || mode==='middle-crlf')
+          tree+= (mode==='middle-crlf'?'\r\n':'\n')+unrelated;
+        if(mode==='duplicate-first' && !updated) tree=duplicate+'\n'+tree;
+        if(mode==='duplicate-last' && !updated) tree+=' helpText="hint"\n'+duplicate;
+        if(mode==='duplicate-readback' && updated) tree+=' helpText="hint"\n'+duplicate;
+      }
+      return {...p,appHandle:item.appHandle,truncated:false,tree,scene:{status:'ready'},
+        ...(!(i===0&&updated&&mode==='missing-snapshot')&&{snapshotId:'s'+i}),
+        ...(i===0&&updated&&mode==='superseded'&&{superseded:true}),
+        ...(i===0&&updated&&mode==='diff'&&{diffRequested:true})};
+    }
+    writes.push(i); values[i]=p.value;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},open);
+  return {run:()=>parallelInput(items,exec(),deps(tool)),writes,reads};
+}
+for(const mode of ['middle-lf','middle-crlf']) test('unique field value ending before a later native row: '+mode,async()=>{
+  const f=multiRowStateFixture(mode),r=await f.run();
+  assert.equal(r.ok,true,JSON.stringify(r));
+  assert.deepEqual(f.writes.sort(),[0,1]); assert.equal(f.reads.length,4,'no added native reads');
+});
+for(const mode of ['duplicate-first','duplicate-last']) test('same runtime ID remains ambiguous even when the second row has no writable value: '+mode,async()=>{
+  const f=multiRowStateFixture(mode),r=await f.run();
+  assert.equal(r.code,'INPUT_NOT_READY'); assert.deepEqual(f.writes,[]);
+});
+for(const mode of ['duplicate-readback','missing-snapshot','superseded','diff']) test('not a unique complete current value observation: '+mode,async()=>{
+  const f=multiRowStateFixture(mode),r=await f.run();
+  assert.equal(r.ok,false,JSON.stringify(r));
+  assert.deepEqual(r.results.map(x=>x.status),['inspect_without_replay','verified_value']);
+  assert.deepEqual(f.writes.sort(),[0,1],'readback does not re-dispatch');
+});
+
+
+test('exact candidate scanning accepts whitespace headers but ignores ID-shaped text, near IDs and repeated same-line text',async()=>{
+  const items=[base(1),base(2)], values=['',''], reads=[], writes=[];
+  items[0].elementId='-42/-1/10';
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const i=Number(p.windowId)-1,item=items[i],id=item.elementId;
+    if(method==='getState'){
+      reads.push(i);
+      const fake='- [42/999] Text "not a row - ['+id+']" helpText="['+id+']"';
+      const prefix='- ['+id+'/0] Text "longer id"';
+      const suffix='- [0'+id+'] Text "other id"';
+      // Non-LF whitespace is accepted by the old row-header grammar, but
+      // does not split a row on its own. The helpText repeats the real ID.
+      const exact='\u00a0\t-\u2000\f'+row(item,values[i]).slice(2)+' helpText="- ['+id+']"';
+      const textRow=fake+'\u2028 - ['+id+'] Text "not a new LF row"';
+      return {...p,snapshotId:'s'+i,truncated:false,scene:{status:'ready'},
+        tree:[fake,prefix,suffix,textRow,exact,'- [42/998] Text "after value"'].join('\r\n')};
+    }
+    writes.push(i);values[i]=p.value;return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},open);
+  const r=await parallelInput(items,exec(),deps(tool));
+  assert.equal(r.ok,true,JSON.stringify(r));
+  assert.deepEqual(writes.sort(),[0,1]);assert.deepEqual(reads.sort(),[0,0,1,1]);
+});
+
+for(const mode of ['embedded-only','spaced-duplicate']) test('candidate scanning does not treat '+mode+' as unique writable field',async()=>{
+  const items=[base(1),base(2)], writes=[];
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const i=Number(p.windowId)-1,item=items[i],id=item.elementId;
+    if(method==='getState'){
+      const fake='- [42/999] Text "- ['+id+'] Edit valueWritable=true '+JSON.stringify(item.name)+' = \\"\\""';
+      const duplicate='\u3000-\u00a0['+id+'] Text "second occurrence has no value"';
+      return {...p,snapshotId:'s'+i,truncated:false,scene:{status:'ready'},tree:i===1?row(item,''):
+        mode==='embedded-only'?fake+'\r - ['+id+'] Text "not an LF-split row"':row(item,'')+'\r\n'+duplicate};
+    }
+    writes.push(i);return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},open);
+  const r=await parallelInput(items,exec(),deps(tool));
+  assert.equal(r.code,'INPUT_NOT_READY',JSON.stringify(r));assert.deepEqual(writes,[]);
+});
+
 test('non-writable, disabled and other-kind rows are rejected without app-specific rules',async()=>{
   const items=[base(1),base(2)];
   for(const [kind,extra] of [['Document','valueWritable=false '],['Document','disabled '],['Text','valueWritable=true ']]){

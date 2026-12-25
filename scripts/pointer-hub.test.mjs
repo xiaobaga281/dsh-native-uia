@@ -637,7 +637,7 @@ await test('host error -> {ok:false,code,error} with Chinese hint + failed audit
   const r = await h.hub.perform('click', { pointerId: created.pointer.pointerId, x: 9999, y: 9999 }, exec());
   assert.equal(r.ok, false);
   assert.equal(r.code, 'OUT_OF_BOUNDS');
-  assert.match(r.error, /坐标超出目标窗口范围/);
+  assert.match(r.error, /坐标超出目标范围；窗口本地坐标以原始 GetWindowRect 为原点，不能直接套用可见截图像素/);
   assert.deepEqual(h.events.map((e) => e.type), ['start', 'end']);
   assert.equal(h.hub.pendingCount(), 0);
   const entry = h.audit.entries.at(-1);
@@ -1080,6 +1080,7 @@ writeFileSync(helperPath, [
   "    case 'echo': reply({ id: req.id, ok: true, echo: req.value, gotOp: req.op }); break;",
   "    case 'fail': reply({ id: req.id, ok: false, code: 'WINDOW_GONE', message: '窗口不存在' }); break;",
   "    case 'split': { const s = JSON.stringify({ id: req.id, ok: true, split: true }); process.stdout.write(s.slice(0, 8)); setTimeout(() => process.stdout.write(s.slice(8) + '\\n'), 15); break; }",
+  "    case 'split-utf8': { const b = Buffer.from(JSON.stringify({ id: req.id, ok: false, code: 'WINDOW_GONE', message: '中' }) + '\\n'); const i = b.indexOf(Buffer.from('中')) + 1; process.stdout.write(b.subarray(0, i)); setTimeout(() => process.stdout.write(b.subarray(i)), 30); break; }",
   "    case 'two': { const a = JSON.stringify({ id: req.id, ok: true, first: true }); process.stdout.write(a + '\\n' + JSON.stringify({ id: 999999, ok: true }) + '\\n'); break; }",
   "    case 'pointer.create': reply({ id: req.id, ok: true, windowTitle: 'Fixture' }); break;",
   "    case 'pointer.inspect': reply({ id: req.id, ok: true, windowTitle: 'Fixture', width: 200, height: 100 }); break;",
@@ -1116,6 +1117,7 @@ await test('ensureReady shares one spawn; hello protocol check; echo keeps clien
     assert.equal(echo.echo, 42);
     const split = await client.request('split');
     assert.equal(split.split, true);
+    await assert.rejects(() => client.request('split-utf8'), e => e.code === 'WINDOW_GONE' && e.message === '中');
     const two = await client.request('two');
     assert.equal(two.first, true);
     await assert.rejects(() => client.request('fail'), (e) => e instanceof PointerHostError && e.code === 'WINDOW_GONE' && e.message.includes('窗口不存在'));
@@ -1218,7 +1220,7 @@ await test('registerPointerTools registers one computer_mouse defineTool with th
   assert.deepEqual(tool.parameters.button.enum, ['left', 'right', 'middle']);
   for (const key of ['appHandle', 'windowId', 'pointerId']) assert.equal(tool.parameters[key].type, 'string', key);
   assert.match(tool.description, /PostMessage/);
-  assert.match(tool.description, /does NOT move the system cursor or steal foreground focus/);
+  assert.match(tool.description, /does NOT move the system cursor or request foreground focus/);
   assert.match(tool.description, /window-local physical pixels/);
   assert.match(tool.description, /MULTI_POINTER_DISABLED/);
   assert.match(tool.description, /create/);
@@ -1749,18 +1751,39 @@ await test('registered parallel action uses two guarded lanes; disabled, unowned
   assert.match(await parallel, /2\/2/);
 });
 
-await test('independent cross-window consent migrates fail-closed, explicit false survives restart', async () => {
-  const { Store, savedParallelPreference: pref } = await import('../src/state.js');
-  const state = new Store();
-  assert.equal(state.summary().parallelWindows, false);
-  for (const old of [null, {}, { multiPointer: true }, { scenarioBatches: true }, { multiPointer: true, scenarioBatches: false },
-    { multiPointer: true, scenarioBatches: true, parallelWindows: 'yes' }, { multiPointer: true, scenarioBatches: true, parallelWindows: false }]) assert.equal(pref(old), false);
-  assert.equal(pref({ multiPointer: true, scenarioBatches: true }), true);
-  assert.equal(pref({ parallelWindows: true, scenarioBatches: false, multiPointer: true }), true);
-  assert.equal(state.setParallelWindows('true'), false);
-  state.setParallelWindows(true);
-  state.setScenarioBatches(false);
-  assert.equal(state.summary().parallelWindows, true);
+await test('single visible pointer/parallel preference persists; old flags cannot independently enable it', async () => {
+  const { Store } = await import('../src/state.js');
+  // Execute the actual settings-load branch against a private Store, not the old unused migration helper.
+  const source = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
+  const branch = source.match(/if \(saved && typeof saved\.multiPointer === 'boolean'\) \{[\s\S]*?\n    \}/)?.[0];
+  assert.ok(branch, 'production settings branch must be present');
+  const load = new Function('store', 'saved', branch);
+  for (const saved of [null, {}, { parallelWindows: true }, { multiPointer: 'true', parallelWindows: true },
+    { multiPointer: false, parallelWindows: true }, { multiPointer: false, scenarioBatches: true }]) {
+    const state = new Store();
+    load(state, saved);
+    assert.equal(state.summary().multiPointer, false);
+    assert.equal(state.summary().parallelWindows, false);
+  }
+  for (const saved of [{ multiPointer: true }, { multiPointer: true, parallelWindows: false, scenarioBatches: false }]) {
+    const state = new Store();
+    load(state, saved);
+    assert.equal(state.summary().multiPointer, true);
+    assert.equal(state.summary().parallelWindows, true);
+    const changes = [];
+    state.onMultiPointerChange(value => changes.push(value));
+    assert.equal(state.setPointerCapability('false'), false);
+    assert.equal(state.summary().parallelWindows, true);
+    assert.equal(state.setParallelWindows(false), true, 'legacy runtime RPC setter remains compatible');
+    assert.equal(state.setPointerCapability(true), true);
+    assert.equal(state.summary().parallelWindows, true);
+    assert.equal(state.setPointerCapability(false), true);
+    assert.deepEqual(changes, [false]);
+    const reloaded = new Store();
+    load(reloaded, JSON.parse(JSON.stringify(state.summary())));
+    assert.equal(reloaded.summary().multiPointer, false);
+    assert.equal(reloaded.summary().parallelWindows, false);
+  }
 });
 
 await test('revoking cross-window consent during the final grant cancels the whole group without disabling single writes', async () => {
@@ -2231,6 +2254,108 @@ await test('scroll: validates deltas, dispatches pointer.scroll, and composes in
   const noMod = await h.hub.perform('click', { pointerId: a.pointerId, x: 15, y: 25 }, exec());
   assert.equal(noMod.ok, true);
   assert.equal(Object.hasOwn(h.host.ops('pointer.click').at(-1).payload, 'modifiers'), false);
+  await h.hub.dispose();
+});
+
+await test('explicit bound scroll returns a structured receipt; wrong app/window/agent, revocation and incomplete native send never authorize another route', async () => {
+  let allowed=true;
+  const h = makeHub({authorize:async()=>allowed?IDENTITY:null});
+  const p = await makePointer(h,'1001');
+  const registrations=[];registerPointerTools(h.ctx,{pointers:h.hub},tool=>{registrations.push(tool);return ()=>{};});
+  const tool=registrations[0];
+  const args={action:'scroll',pointerId:p.pointerId,appHandle:p.appHandle,windowId:p.windowId,x:15,y:25,deltaLinesY:-2};
+  const call=async (changes={},agent='agent-1')=>JSON.parse(await tool.execute({...args,...changes},exec(agent)));
+  assert.deepEqual(await call(),{pointerId:p.pointerId,appHandle:p.appHandle,windowId:p.windowId,dispatched:true,effectStatus:'dispatched_unverified'});
+  assert.equal(h.host.ops('pointer.scroll').length,1);
+  for(const wrong of [{appHandle:'other'},{windowId:'9999'},{windowId:undefined},{appHandle:undefined}]){
+    const r=await call(wrong);assert.equal(r.dispatched,false);assert.equal(r.effectStatus,'not_dispatched');assert.equal(h.host.ops('pointer.scroll').length,1);
+  }
+  assert.equal((await call({},'agent-other')).dispatched,false);assert.equal(h.host.ops('pointer.scroll').length,1);
+  allowed=false;assert.equal((await call()).dispatched,false);assert.equal(h.host.ops('pointer.scroll').length,1);
+  allowed=true;h.host.onRequest=async op=>op==='pointer.scroll'?{ok:false,posted:false,messages:1,partial:true}:undefined;
+  const uncertain=await call();assert.equal(uncertain.dispatched,false);assert.equal(uncertain.effectStatus,'partial_unverified');assert.equal(h.host.ops('pointer.scroll').length,2);
+  // Existing unbound API still returns its original Chinese text.
+  assert.match(await tool.execute({action:'scroll',pointerId:p.pointerId,x:15,y:25,deltaLinesY:-1},exec()),/\[|computer_mouse scroll/);
+  await h.hub.dispose();
+});
+
+
+await test('screenPoint explicit click: public tool reuses native inspect+click, single raw-origin conversion at four DPI and negative origin', async()=>{
+  const host=new FakeHost(); host.scopedCancellation=true;
+  const h=makeHub({host});
+  const p=await makePointer(h,'1001');
+  const registrations=[];registerPointerTools(h.ctx,{pointers:h.hub},t=>{registrations.push(t);return ()=>{};});
+  const tool=registrations[0];
+  const base={action:'click',pointerId:p.pointerId,appHandle:p.appHandle,windowId:p.windowId};
+  let inspected;
+  for(const [dpi,inset] of [[96,7],[120,9],[144,11],[192,14]]) {
+    const raw=[dpi===144?-1200:270,240,dpi===144?-200:1074,929];
+    const frame=[raw[0]+inset,raw[1],raw[2]-inset,raw[3]-inset];
+    const x=frame[0]+142,y=frame[1]+128;
+    const screenPoint={x,y,windowBounds:{x:frame[0],y:frame[1],width:frame[2]-frame[0],height:frame[3]-frame[1]}};
+    host.onRequest=async(op,payload)=>{
+      if(op==='pointer.inspect'){
+        assert.equal(payload.screenGeometry,true);assert.equal(payload.pointerId,p.pointerId);inspected=payload;
+        return {ok:true,windowTitle:'Fixture',rawRect:raw,frameRect:frame,width:raw[2]-raw[0],height:raw[3]-raw[1]};
+      }
+    };
+    const before=host.ops('pointer.click').length;
+    const result=JSON.parse(await tool.execute({...base,screenPoint},exec()));
+    assert.deepEqual(result,{pointerId:p.pointerId,appHandle:p.appHandle,windowId:p.windowId,dispatched:true,effectStatus:'dispatched_unverified'});
+    assert(inspected);assert.equal(host.ops('pointer.click').length,before+1);
+    const payload=host.ops('pointer.click').at(-1).payload;
+    assert.deepEqual([payload.x,payload.y],[142+inset,128]);
+    assert.deepEqual(payload.expectedRawRect,raw); assert.deepEqual(payload.expectedFrameRect,frame);
+    assert.equal(Object.hasOwn(payload,'screenPoint'),false);
+    assert.equal(h.audit.entries.at(-1).params.x,payload.x);
+    assert.equal(h.audit.entries.at(-1).params.y,payload.y);
+  }
+  // Existing input uses its exact former window-local payload and inspect request.
+  host.onRequest=async(op,payload)=>op==='pointer.inspect'?(assert.equal(payload.screenGeometry,undefined),{ok:true,windowTitle:'Fixture',width:804,height:689}):undefined;
+  assert.match(await tool.execute({action:'click',pointerId:p.pointerId,x:153,y:128},exec()),/posted=true/);
+  const legacy=host.ops('pointer.click').at(-1).payload;
+  assert.equal(legacy.expectedRawRect,undefined);assert.equal(legacy.expectedFrameRect,undefined);assert.equal(legacy.x,153);
+  await h.hub.dispose();
+});
+await test('screenPoint rejects stale geometry, ambiguous input, wrong window/agent and missing verified raw rect without dispatch or fallback', async()=>{
+  const host=new FakeHost(); host.scopedCancellation=true;
+  let allow=true;
+  const h=makeHub({host,authorize:async()=>allow?IDENTITY:null});
+  const p=await makePointer(h,'1001');
+  const registrations=[];registerPointerTools(h.ctx,{pointers:h.hub},t=>{registrations.push(t);return ()=>{};});
+  const tool=registrations[0];
+  const screenPoint={x:463,y:342,windowBounds:{x:281,y:240,width:782,height:678}};
+  const base={action:'click',pointerId:p.pointerId,appHandle:p.appHandle,windowId:p.windowId,screenPoint};
+  const reply={ok:true,windowTitle:'Fixture',rawRect:[270,240,1074,929],frameRect:[281,240,1063,918],width:804,height:689};
+  let info=reply;
+  host.onRequest=async op=>op==='pointer.inspect'?info:undefined;
+  for(const changes of [
+    {x:142,y:128},{clickCount:2},{windowId:'1002'},{appHandle:'other'},{windowId:undefined},{screenPoint:{...screenPoint,x:1.5}},
+    {screenPoint:{...screenPoint,x:1063}},{screenPoint:{...screenPoint,windowBounds:{...screenPoint.windowBounds,width:0}}},
+    {screenPoint:{...screenPoint,windowBounds:{...screenPoint.windowBounds,width:2147483647}}},
+    {screenPoint:{...screenPoint,unrelated:true}},{screenPoint:null}
+  ]) {
+    const r=JSON.parse(await tool.execute({...base,...changes},exec()));assert.equal(r.dispatched,false);
+    assert.equal(host.ops('pointer.click').length,0);
+  }
+  assert.equal(JSON.parse(await tool.execute(base,exec('other-agent'))).dispatched,false);
+  assert.equal(host.ops('pointer.click').length,0);
+  for(const altered of [
+    {...reply,rawRect:undefined},{...reply,width:805},{...reply,frameRect:[282,240,1064,918]},
+    {...reply,frameRect:[281,240,1063,919]},{...reply,rawRect:[500,240,1304,929]},
+    {...reply,rawRect:[270,240,1074.2,929]}
+  ]) {
+    info=altered;assert.equal(JSON.parse(await tool.execute(base,exec())).dispatched,false);
+    assert.equal(host.ops('pointer.click').length,0);
+  }
+  allow=false; info=reply;
+  assert.equal(JSON.parse(await tool.execute(base,exec())).dispatched,false);
+  assert.equal(host.ops('pointer.click').length,0);
+  allow=true;
+  host.fail['pointer.click']={code:'WINDOW_CHANGED', response:{ok:false,posted:false,messages:0}};
+  const stopped=JSON.parse(await tool.execute(base,exec()));
+  assert.equal(stopped.dispatched,false);assert.equal(host.ops('pointer.click').length,1);
+  assert.equal(host.ops('pointer.move').length,0);assert.equal(host.ops('pointer.scroll').length,0);
   await h.hub.dispose();
 });
 

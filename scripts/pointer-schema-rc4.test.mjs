@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Acceptance against the installed Windows DSH 0.3.0-rc.4, not a schema imitation.
+// Acceptance against an installed supported Windows DSH (0.3.0-rc.4 or 0.4.0-alpha.1), not a schema imitation.
 // node scripts/pointer-schema-rc4.test.mjs <path-to-resources/app.asar>
 // Or set DSH_UIA_QA_ASAR. No profile, desktop window, native input or model is used.
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ export function installInstalledToolsResolver(archive) {
   const peers = new Map(['dsh-tools','dsh-tool-registry-ptc'].map(name => {
     const dir=hostPackage(archive,name);
     const manifest=JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'));
-    assert.equal(manifest.version,'0.3.0-rc.4','This regression targets the actual rc.4 host');
+    assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(manifest.version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
     return ['@deepseek-ai/'+name,pathToFileURL(path.join(dir,manifest.main)).href];
   }));
   return registerHooks({ resolve(specifier, context, next) {
@@ -143,6 +143,16 @@ async function check(archive) {
     const items = tool.parameters.properties.actions.items;
     assert.deepEqual(items.required, ['action', 'pointerId']);
     assert.equal(items.additionalProperties, false);
+    // Same existing registration; valid screen coordinates reach the original missing-pointer
+    // check, malformed nested values are rejected by the actual installed host argument parser.
+    const sp={action:'click',pointerId:'fixture-pointer',appHandle:'a',windowId:'31',
+      screenPoint:{x:-1,y:50,windowBounds:{x:-20,y:0,width:100,height:100}}};
+    const spR=JSON.parse(await tool.execute(sp,exec));
+    assert.equal(spR.dispatched,false);
+    assert.equal(spR.effectStatus,'not_dispatched');
+    assert.equal(spR.code,'POINTER_NOT_FOUND');
+    await assert.rejects(tool.execute({...sp,screenPoint:{...sp.screenPoint,x:'bad'}},exec),
+      e=>e instanceof ToolArgsError && e.message.includes('screenPoint.x'));
     const base = { action: 'move', pointerId: 'fixture-pointer', x: 1, y: 2 };
     const invoke = (actions) => tool.execute({ action: 'parallel', actions }, exec);
     const { pointerId: _id, ...noId } = base;
@@ -545,7 +555,8 @@ async function check(archive) {
     off(); off = null;
     assert.deepEqual(ctx.tools.getAll().map((t) => t.name), []);
     assert.match(await retainedParse.execute({},programExec),/CAPABILITY_INACTIVE/);
-    return 'PASS DSH 0.3.0-rc.4: native+PTC chat/base/specialized/expert, scope isolation, preset denial, add/replace/release, short cross-turn catalogue + stale active-call barrier, idle/hard deadlines, stale pinned calls and post-execute raw-value revocation, provider ABA/active cancellation/queued read veto + history purge, 9 compiled tools and 2..4 Hub gate.';
+    const hostVersion = JSON.parse(fs.readFileSync(path.join(hostPackage(archive, 'dsh-cua'), 'package.json'), 'utf8')).version;
+  return `PASS DSH ${hostVersion}: native+PTC chat/base/specialized/expert, scope isolation, preset denial, add/replace/release, short cross-turn catalogue + stale active-call barrier, idle/hard deadlines, stale pinned calls and post-execute raw-value revocation, provider ABA/active cancellation/queued read veto + history purge, 9 compiled tools and 2..4 Hub gate.`;
   } finally {
     try { off?.(); vision?.dispose(); await hub?.dispose(); dropRoot?.(); await fakeScope?.dispose(); await ptcScope?.dispose(); await agentScope?.dispose(); await accessFiber?.dispose(); } finally {
       nativeFiber.dispose(); toolsFiber.dispose(); resolver.deregister();

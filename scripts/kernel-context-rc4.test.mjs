@@ -23,7 +23,8 @@ try{
     nativeAllow:text(p).match(/^\s+allow: \[([a-z_, ]+)\]\s*$/m)?.[1]?.split(',').map(x=>x.trim()),
     skillTool:text(p).includes("name: '@deepseek-ai/dsh-tool-skill'"),
     ptc:text(p).includes("name: '@deepseek-ai/dsh-tool-registry-ptc'")}]));
-  assert.equal(JSON.parse(fs.readFileSync(path.join(pkg('dsh-tools'),'package.json'),'utf8')).version,'0.3.0-rc.4');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(pkg('dsh-tools'),'package.json'),'utf8')).version;
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(hostVersion), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
   assert.deepEqual(real.chat,{complete:true,nativeAllow:['web_search','web_fetch'],skillTool:false,ptc:false});
   assert.deepEqual(real.minimal,{complete:true,nativeAllow:undefined,skillTool:false,ptc:false});
   const rootPatch=fs.readFileSync(path.join(pkg('dsh-web-app'),'cordis.patch.yml'),'utf8');
@@ -122,7 +123,7 @@ try{
       assert.equal(out[mode].catalogDescriptionChars,0);
     }
     for(const mode of ['standard','ptc','cordis'])assert.equal(out[mode].catalogDescriptionChars,327);
-    console.log(JSON.stringify({host:'0.3.0-rc.4',scope:'real host persona, ToolStep and skill pre-step projection; not native CUA runtime or a full host launch',rows:out},null,2));
+    console.log(JSON.stringify({host:hostVersion,scope:'real host persona, ToolStep and skill pre-step projection; not native CUA runtime or a full host launch',rows:out},null,2));
   }finally{
     for(const dispose of mounted.reverse())await dispose?.();
     hooks.deregister();

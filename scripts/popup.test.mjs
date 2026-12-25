@@ -116,6 +116,7 @@ function makeEnv(overrides = {}) {
     vision,
     store,
     audit,
+    pointers: overrides.pointers,
     captureDir: join(dataDir, 'captures'),
     images,
     // `useDaemon` exercises the resident-helper path: no injected runner, so the tool must reach
@@ -256,6 +257,29 @@ await test('纯函数：choosePanelPopup 拒绝锚点主窗口，未知句柄返
   assert.equal(ok.redirected, false);
 });
 
+await test('OCR text-only/out-of-range rows do not become coordinates on any surface', async () => {
+  const { formatOcrRows,parseOcrLines } = await import('../src/vision-format.js');
+  const cap={ width:101, height:81, imageWidth:50, imageHeight:40, bounds:{x:-1200,y:50} };
+  const { lines,partial }=parseOcrLines({ok:true,lines:[
+    {text:'Missing'}, {text:'Partial',x:0,y:0,w:2}, {text:'NullBox',x:null,y:0,w:2,h:2},
+    {text:'Beyond',x:509,y:409,w:4,h:4}, {text:'Valid',x:10,y:20,w:4,h:8},
+    {text:'Valid',x:12,y:20,w:4,h:8},
+  ]});
+  assert.equal(partial,true);
+  for(const space of ['window','popup','screen']){
+    const result=formatOcrRows(lines,cap,{space});
+    assert.equal(result.rows.length,6);
+    for(const row of result.rows.slice(0,4)) { assert.match(row,/无可用坐标/);assert.doesNotMatch(row,/px=|rel=/); }
+    assert.deepEqual(result.rows.slice(4).map(s=>s.match(/px=.*$/)[0]),space==='screen'
+      ? ['px=(-1176,99)  rel=(240,600)','px=(-1172,99)  rel=(280,600)']
+      : space==='popup' ? ['px=(24,49)  rel=(240,600)','px=(28,49)  rel=(280,600)']
+      : ['px=(24,49)  rel=(238,605)','px=(28,49)  rel=(277,605)']);
+    assert.equal(formatOcrRows(lines,cap,{space,query:'Valid',limit:1}).exactPoint,null);
+    assert.equal(formatOcrRows(lines,cap,{space,region:{x:0,y:0,w:101,h:81}}).regionCount,2);
+  }
+  assert.deepEqual(popupOcrRows(lines,cap).rows,formatOcrRows(lines,cap,{space:'popup'}).rows);
+});
+
 await test('纯函数：popupOcrRows 将 OCR 图像坐标换算到客户区像素并保留 rel', async () => {
   const rows = popupOcrRows([{ text: '最近使用', cx: 100, cy: 200 }], { width: 1000, height: 800, imageWidth: 500, imageHeight: 400 });
   assert.equal(rows.rows[0], '#1 "最近使用"  px=(200,400)  rel=(200,500)');
@@ -290,10 +314,10 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
   try {
     assert(env.tool, 'computer_popup not registered');
     const list = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, env.execution);
-    assert(list.includes('独立弹窗'), `list output should mark popups: ${list}`);
+    assert(list.includes('同进程窗口'), `list output should mark popups: ${list}`);
     assert(list.includes('5310158') && list.includes('854186'), 'list should show popup and anchor');
     assert(list.includes('可作 popupWindowId'), 'list should teach popupWindowId');
-    assert(list.includes('主弹窗建议') && list.includes('主弹窗建议（面积最大、非瞬态提示）：popupWindowId=5310158'), `list should recommend the largest panel: ${list}`);
+    assert(!list.includes('主弹窗建议') && !list.includes('勿作点击目标'), list);
     assert.equal(env.calls.audits.at(-1).decision, 'allowed');
     assert.equal(env.calls.audits.at(-1).method, 'computer_popup');
 
@@ -392,7 +416,7 @@ await test('守卫：只读 / Esc 急停 / 自定义敏感应用都会拦截 cli
     assert.equal(readOnly.calls.audits.at(-1).code, 'READ_ONLY_MODE');
     // list is still allowed in read-only mode (observation is harmless)
     const list = await readOnly.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, readOnly.execution);
-    assert(list.includes('独立弹窗'));
+    assert(list.includes('同进程窗口'));
   } finally { readOnly.dispose(); rmSync(readOnly.dataDir, { recursive: true, force: true }); }
 
   const killed = makeEnv({ killed: true });
@@ -609,7 +633,7 @@ await test('常驻优先：有 vision.popupCall 时走常驻，不启动一次�
   });
   try {
     const list = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, env.execution);
-    assert(list.includes('独立弹窗'), list);
+    assert(list.includes('同进程窗口'), list);
     const cap = await env.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158' }, env.execution);
     assert(cap.includes('PrintWindow'), `capture must report the occlusion-free source: ${cap}`);
     const click = await env.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 86, y: 148 }, env.execution);
@@ -804,6 +828,405 @@ await test('泛型扩展：move-bound、waitClose:false 与 scroll-bound 协议�
     const roMove = await env.tool.execute({ action: 'move', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 18, y: 28 }, env.execution);
     assert(roMove.includes('只读观察模式'), roMove);
   } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+
+await test('generic popup list: small owned menu, nested submenu, and a large independent same-process window', async () => {
+  const mk=(hwnd, owner, w, h, title)=>({hwnd,owner,title,class:'SyntheticTopLevel',rect:{x:20,y:20,w,h},client:{x:20,y:20,w,h},dpi:96});
+  const menu=mk('222','854186',180,120,'Menu');
+  const submenu=mk('223','222',120,100,'Submenu');
+  const large=mk('888','0',1600,1000,'Independent document');
+  const anchor=mk('854186','0',500,400,'Anchor');
+  const orphan=mk('224','555',111,91,'Owner not in visible list');
+  const rest=Array.from({length:8},(_,i)=>mk(String(900+i),'0',400,300,'Other document '+i));
+  const listing={ok:true,pid:22308,anchor:anchor.hwnd,windows:[large,...rest,submenu,menu,orphan,anchor]};
+  const env=makeEnv({runner:async argv=>{
+    env.calls.runner.push(argv);
+    if(argv[0]==='list')return listing;
+    if(argv[0]==='capture-bound')return {ok:true,width:120,height:100,imageWidth:120,imageHeight:100,scale:1,origin:{x:20,y:20},dpi:96,pngBase64:PNG_B64};
+    if(argv[0]==='click-bound')return {ok:true,hwnd:argv[1],x:Number(argv[2]),y:Number(argv[3]),count:1};
+    throw Error('Unexpected helper command '+argv[0]);
+  }});
+  try {
+    const args={appHandle:'h',windowId:anchor.hwnd};
+    const compact=await env.tool.execute({...args,action:'list'},env.execution);
+    const lines=compact.split('\n');
+    const line=id=>lines.find(l=>l.startsWith('- hwnd='+id+'（'));
+    assert(line('222')?.includes('锚点关联弹窗') && line('223')?.includes('锚点关联弹窗'),compact);
+    assert(!compact.includes('勿作点击目标') && !compact.includes('主弹窗建议'),compact);
+    assert(lines.indexOf(line('222'))<lines.indexOf(line('888')) && lines.indexOf(line('223'))<lines.indexOf(line('888')),compact);
+    assert(line('888')?.includes('同进程窗口') && !line('888')?.includes('锚点关联弹窗'),compact);
+    const full=await env.tool.execute({...args,action:'list',detail:'full'},env.execution);
+    assert(full.includes('hwnd=224（同进程窗口') && full.includes('owner=555'),full);
+    assert(!full.includes('面积最大') && !full.includes('点击它只会关闭提示'),full);
+    const wanted=await env.tool.execute({...args,action:'list',popupWindowId:'907'},env.execution);
+    assert(wanted.split('\n')[1].startsWith('- hwnd=907（'),wanted);
+    await env.tool.execute({...args,action:'capture',popupWindowId:submenu.hwnd,ocr:false},env.execution);
+    await env.tool.execute({...args,action:'click',popupWindowId:submenu.hwnd,x:12,y:15},env.execution);
+    const sent=env.calls.runner.filter(a=>a[0]==='click-bound');
+    assert.equal(sent.length,1);
+    assert.equal(sent[0][1],submenu.hwnd);
+    assert.equal(sent[0][5],'message');
+    const denied=await env.tool.execute({...args,action:'click',popupWindowId:'999',x:12,y:15},env.execution);
+    assert(denied.includes('当前不可见'),denied);
+    assert.equal(env.calls.runner.filter(a=>a[0]==='click-bound').length,1);
+  } finally {env.dispose();rmSync(env.dataDir,{recursive:true,force:true});}
+});
+
+
+await test('same-app identical popup labels: explicit owned target + independent receipt and non-target value, ten synthetic attempts',async()=>{
+  const make=(hwnd,owner,title='Identical choices')=>({hwnd,owner,title,class:'SyntheticTopLevel',rect:{x:20,y:20,w:160,h:120},client:{x:20,y:20,w:160,h:120},dpi:96});
+  const anchor=make('854186','0','Identical document'), other=make('8888','0','Identical document');
+  const a=make('341',anchor.hwnd), b=make('342',other.hwnd);
+  const baseArgs={appHandle:'h',windowId:anchor.hwnd,popupWindowId:a.hwnd};
+  for(let trial=0;trial<10;trial++){
+    let writes=0;const business={341:{value:'initial',commits:0},342:{value:'initial',commits:0}};
+    const env=makeEnv({runner:async args=>{
+      if(args[0]==='list') return {ok:true,pid:22308,anchor:anchor.hwnd,windows:[b,other,a,anchor]};
+      if(args[0]==='capture-bound') {assert.equal(args[1],a.hwnd);return {ok:true,width:160,height:120,imageWidth:160,imageHeight:120,scale:1,origin:{x:20,y:20},dpi:96,pngBase64:PNG_B64};}
+      if(args[0]==='click-bound'){
+        ++writes;assert.equal(args[1],a.hwnd);
+        const receiver=business[args[1]];receiver.value='key-B';receiver.commits++;
+        return {ok:true,hwnd:args[1],x:Number(args[2]),y:Number(args[3]),count:1};
+      }
+      throw Error('unexpected popup command');
+    }});
+    try{
+      const visible=await env.tool.execute({action:'list',appHandle:'h',windowId:anchor.hwnd},env.execution);
+      assert.match(visible, /hwnd=341（锚点关联弹窗/);
+      assert.match(visible, /hwnd=342（同进程窗口/);
+      await env.tool.execute({...baseArgs,action:'capture',ocr:false},env.execution);
+      const dispatched=await env.tool.execute({...baseArgs,action:'click',x:15,y:20,waitClose:false},env.execution);
+      assert(dispatched.includes('已向弹窗'),dispatched);
+      // A returned dispatch is not the proof of the mock business outcome.
+      assert.equal(writes,1);
+      assert.deepEqual(business[341],{value:'key-B',commits:1});
+      assert.deepEqual(business[342],{value:'initial',commits:0});
+    }finally{env.dispose();rmSync(env.dataDir,{recursive:true,force:true});}
+  }
+});
+await test('same-name popup replaced after capture: old explicit id is not substituted; synthetic receiver gets zero writes',async()=>{
+  const make=(hwnd,owner,title='Identical choices')=>({hwnd,owner,title,class:'SyntheticTopLevel',rect:{x:20,y:20,w:160,h:120},client:{x:20,y:20,w:160,h:120},dpi:96});
+  const anchor=make('854186','0','Identical document'), a=make('341',anchor.hwnd), next=make('343',anchor.hwnd);
+  let captured=false,writes=0;
+  const args={appHandle:'h',windowId:anchor.hwnd,popupWindowId:a.hwnd};
+  const env=makeEnv({runner:async input=>{
+    if(input[0]==='list')return {ok:true,pid:22308,anchor:anchor.hwnd,windows:[captured?next:a,anchor]};
+    if(input[0]==='capture-bound'){captured=true;return {ok:true,width:160,height:120,imageWidth:160,imageHeight:120,scale:1,origin:{x:20,y:20},dpi:96,pngBase64:PNG_B64};}
+    if(input[0]==='click-bound'){++writes;throw Error('must not dispatch using replaced target');}
+    throw Error('unexpected');
+  }});
+  try{
+    await env.tool.execute({...args,action:'capture',ocr:false},env.execution);
+    const out=await env.tool.execute({...args,action:'click',x:15,y:20,waitClose:false},env.execution);
+    assert(out.includes('当前不可见'),out);assert.equal(writes,0);
+  }finally{env.dispose();rmSync(env.dataDir,{recursive:true,force:true});}
+});
+
+await test('same-window popup writes serialize; second click re-lists after first closes popup and never dispatches', async () => {
+  const firstClickGate = Promise.withResolvers();
+  const events = [];
+  let popupOpen = true;
+  let clicks = 0;
+  const env = makeEnv({
+    runner: async (args) => {
+      if (args[0] === 'list') {
+        events.push('list:' + (popupOpen ? 'open' : 'closed'));
+        return {
+          ...LISTING,
+          windows: popupOpen ? LISTING.windows : LISTING.windows.filter((w) => w.hwnd !== '5310158'),
+        };
+      }
+      if (args[0] === 'click-bound') {
+        clicks += 1;
+        events.push('click:' + clicks);
+        if (clicks === 1) await firstClickGate.promise;
+        popupOpen = false;
+        return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: 1, button: 'left', closed: true };
+      }
+      return { ok: false, error: 'unexpected' };
+    },
+  });
+  const base = { appHandle: 'h', windowId: '854186', popupWindowId: '5310158', action: 'click', x: 10, y: 10 };
+  try {
+    const p1 = env.tool.execute(base, env.execution);
+    const p2 = env.tool.execute(base, env.execution);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(events, ['list:open', 'list:open', 'click:1'], 'second click must wait behind first before its own list');
+    firstClickGate.resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.match(r1, /已向弹窗/);
+    assert.match(r2, /当前不可见/);
+    assert.equal(clicks, 1);
+    assert.equal(env.calls.audits.at(-1).code, 'INVALID_TARGET');
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('computer_popup shares PointerHub same-HWND lane (including 0-prefixed alias) and keeps multiPointer:false / foreground working', async () => {
+  const { PointerHub } = await import('../src/pointers/hub.js');
+  const listeners = new Map();
+  let halted = false;
+  const hostOps = [];
+  let active = 0;
+  let maxActive = 0;
+  const order = [];
+  const popupGate = Promise.withResolvers();
+  const host = {
+    running: true,
+    scopedCancellation: true,
+    ensureReady: async () => {},
+    stop: async () => {},
+    request: async (op) => {
+      hostOps.push(op);
+      if (op === 'pointer.create') return { ok: true };
+      if (op === 'pointer.inspect') return { ok: true, windowTitle: 'Weixin', width: 771, height: 771 };
+      if (op === 'pointer.click') {
+        active += 1; maxActive = Math.max(maxActive, active);
+        order.push('mouse');
+        await new Promise((r) => setTimeout(r, 15));
+        active -= 1;
+        return { ok: true, posted: true };
+      }
+      return { ok: true };
+    },
+  };
+  const sharedStore = {
+    multiPointer: true, pointerMode: 'background', readOnly: false, winAnimOn: false,
+    customApps: [], customKeywords: [], step: () => ({ at: Date.now() }), actionDone: () => {},
+  };
+  const hubCuaAccess = {
+    authorizeWindowRead: async (sid, handle, wid) => (
+      sid === 's1' && handle === 'h' && ['854186', '5310158', '05310158'].includes(String(wid))
+        ? { id: 'a'.repeat(64), name: 'Weixin', executablePath: 'C:\\Weixin\\Weixin.exe' }
+        : undefined
+    ),
+  };
+  const hubCtx = {
+    get: (name) => (name === 'cuaAccess' ? hubCuaAccess : undefined),
+    on: (name, fn) => {
+      const set = listeners.get(name) ?? new Set();
+      set.add(fn); listeners.set(name, set);
+      return () => set.delete(fn);
+    },
+  };
+  const hub = new PointerHub(hubCtx, { store: sharedStore, isHalted: () => halted, host, officialWaitMs: 500 });
+  hub.attach();
+  const env = makeEnv({
+    pointers: hub,
+    runner: async (args) => {
+      if (args[0] === 'list') return LISTING;
+      if (args[0] === 'click-bound') {
+        active += 1; maxActive = Math.max(maxActive, active);
+        order.push('popup');
+        await popupGate.promise;
+        active -= 1;
+        return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: 1, button: 'left' };
+      }
+      return { ok: false, error: 'unexpected' };
+    },
+  });
+  Object.assign(env.store, sharedStore);
+  try {
+    const created = await hub.perform('create', { appHandle: 'h', windowId: '05310158' }, env.execution);
+    assert.equal(created.ok, true);
+    const pPopup = env.tool.execute({ appHandle: 'h', windowId: '854186', popupWindowId: '5310158', action: 'click', x: 12, y: 12 }, env.execution);
+    await new Promise((r) => setTimeout(r, 20));
+    const pMouse = hub.perform('click', { pointerId: created.pointer.pointerId, x: 20, y: 20 }, env.execution);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(order, ['popup'], 'computer_mouse on 0-prefixed HWND alias must wait behind popup write');
+    popupGate.resolve();
+    const [rPopup, rMouse] = await Promise.all([pPopup, pMouse]);
+    assert.match(rPopup, /已向弹窗/);
+    assert.equal(rMouse.ok, true);
+    assert.equal(maxActive, 1, 'popup and mouse writes on the same HWND must never overlap');
+    assert.deepEqual(order, ['popup', 'mouse']);
+
+    // multiPointer:false + pointerMode:foreground still lets computer_popup run without calling pointerhost.
+    sharedStore.multiPointer = false;
+    sharedStore.pointerMode = 'foreground';
+    Object.assign(env.store, sharedStore);
+    const beforeHost = hostOps.length;
+    const fgOut = await env.tool.execute({ appHandle: 'h', windowId: '854186', popupWindowId: '5310158', action: 'click', x: 12, y: 12 }, env.execution);
+    assert.match(fgOut, /已向弹窗/);
+    assert.deepEqual(hostOps.slice(beforeHost).filter((op) => !op.startsWith('overlay.')), [], 'popup foreground click must not invoke pointer.* input');
+  } finally {
+    await hub.dispose();
+    env.dispose();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+await test('computer_popup waits for in-flight official CUA write and times out cleanly with OFFICIAL_IN_FLIGHT', async () => {
+  const { PointerHub } = await import('../src/pointers/hub.js');
+  const listeners = new Map();
+  const emit = (name, ev) => { for (const fn of listeners.get(name) ?? []) fn(ev); };
+  const host = { running: false, ensureReady: async () => {}, stop: async () => {}, request: async () => ({ ok: true }) };
+  const hub = new PointerHub({
+    get: () => undefined,
+    on: (name, fn) => {
+      const set = listeners.get(name) ?? new Set();
+      set.add(fn); listeners.set(name, set);
+      return () => set.delete(fn);
+    },
+  }, { store: { multiPointer: false, pointerMode: 'background' }, isHalted: () => false, host, officialWaitMs: 60 });
+  hub.attach();
+  const events = [];
+  const env = makeEnv({
+    pointers: hub,
+    runner: async (args) => {
+      events.push(args[0]);
+      if (args[0] === 'list') return LISTING;
+      if (args[0] === 'click-bound') return { ok: true, hwnd: args[1], x: 10, y: 10, count: 1, button: 'left' };
+      return { ok: false, error: 'unexpected' };
+    },
+  });
+  const base = { appHandle: 'h', windowId: '854186', popupWindowId: '5310158', action: 'click', x: 10, y: 10 };
+  try {
+    const op1 = Promise.withResolvers();
+    emit('cua/operation-submit', { method: 'click', target: { windowId: '854186' }, finished: op1.promise });
+    const p1 = env.tool.execute(base, env.execution);
+    await new Promise((r) => setTimeout(r, 25));
+    assert.deepEqual(events, [], 'popup write must not list/dispatch while official write is in flight');
+    op1.resolve();
+    assert.match(await p1, /已向弹窗/);
+    assert(events.includes('click-bound'));
+
+    events.length = 0;
+    const op2 = Promise.withResolvers();
+    emit('cua/operation-submit', { method: 'click', target: { windowId: '854186' }, finished: op2.promise });
+    const out = await env.tool.execute(base, env.execution);
+    op2.resolve();
+    assert.doesNotMatch(out, /已向弹窗/);
+    assert.equal(events.includes('click-bound'), false);
+    assert.equal(env.calls.audits.at(-1).code, 'OFFICIAL_IN_FLIGHT');
+  } finally {
+    await hub.dispose();
+    env.dispose();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+await test('PointerHub abortAll(disabled) preserves popup write while abortAll(esc) cancels queued popup write', async () => {
+  const { PointerHub } = await import('../src/pointers/hub.js');
+  const gate = Promise.withResolvers();
+  let clicks = 0;
+  const host = { running: false, ensureReady: async () => {}, stop: async () => {}, request: async () => ({ ok: true }) };
+  const hub = new PointerHub({ get: () => undefined, on: () => () => {} }, {
+    store: { multiPointer: false, pointerMode: 'background' }, isHalted: () => false, host, officialWaitMs: 500,
+  });
+  const env = makeEnv({
+    pointers: hub,
+    runner: async (args) => {
+      if (args[0] === 'list') return LISTING;
+      if (args[0] === 'click-bound') {
+        clicks += 1;
+        await gate.promise;
+        return { ok: true, hwnd: args[1], x: 10, y: 10, count: 1, button: 'left' };
+      }
+      return { ok: false, error: 'unexpected' };
+    },
+  });
+  const base = { appHandle: 'h', windowId: '854186', popupWindowId: '5310158', action: 'click', x: 10, y: 10 };
+  try {
+    const first = env.tool.execute(base, env.execution);
+    const second = env.tool.execute(base, env.execution);
+    await new Promise((r) => setTimeout(r, 25));
+    await hub.abortAll('disabled');
+    const esc = hub.abortAll('esc');
+    await new Promise((r) => setTimeout(r, 20));
+    gate.resolve();
+    const [r1, r2] = await Promise.all([first, second, esc]);
+    assert.match(r1, /已向弹窗/, 'abortAll(disabled) and active popup write must not be aborted mid-flight');
+    assert.doesNotMatch(r2, /已向弹窗/, 'queued popup write must be aborted by abortAll(esc)');
+    assert.equal(clicks, 1);
+    assert(env.calls.audits.some((entry) => entry.code === 'HALTED_BY_USER'), 'queued popup write aborted by esc must audit HALTED_BY_USER');
+  } finally {
+    await hub.dispose();
+    env.dispose();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
+});
+
+await test('popup confirmation and queued cancellation follow the shared lane signal and pending accounting', async () => {
+  const { PointerHub } = await import('../src/pointers/hub.js');
+  const hub = new PointerHub({ get: () => undefined, on: () => () => {} }, {
+    isHalted: () => false,
+    host: { running: false, ensureReady: async () => {}, stop: async () => {}, request: async () => ({ ok: true }) },
+    officialWaitMs: 500,
+  });
+  let clicks = 0;
+  const asked = [];
+  const userQuestions = {
+    ask(card) {
+      return new Promise((resolve) => {
+        asked.push(card);
+        card.signal?.addEventListener('abort', () => resolve({ answers: [{ selected: ['允许本次操作'] }] }), { once: true });
+      });
+    },
+  };
+  const env = makeEnv({
+    pointers: hub, customKeywords: ['Weixin'], userQuestions,
+    runner: async (args) => {
+      if (args[0] === 'list') return LISTING;
+      if (args[0] === 'click-bound') { clicks += 1; return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: 1, button: 'left' }; }
+      return { ok: false, error: 'unexpected' };
+    },
+  });
+  const args = { appHandle: 'h', windowId: '854186', popupWindowId: '5310158', action: 'click', x: 10, y: 10 };
+  try {
+    const first = env.tool.execute(args, env.execution);
+    for (let i = 0; i < 50 && asked.length === 0; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.equal(asked.length, 1, 'the high-risk popup click must ask for confirmation');
+    assert.equal(asked[0].signal?.aborted, false);
+    assert.equal(hub.pendingCount(), 1, 'a popup write in its lane must be counted as pending');
+    await hub.abortAll('esc');
+    const abortedResult = await first;
+    assert.equal(asked[0].signal?.aborted, true, 'lane abort must cancel the confirmation card signal');
+    assert.equal(clicks, 0, 'aborted confirmation must not dispatch a click');
+    assert(!abortedResult.includes('已向弹窗'), 'aborted confirmation must not report success');
+    assert.equal(hub.pendingCount(), 0, 'lane and pending count must be released after cancellation');
+    env.store.customKeywords = [];
+    const next = await env.tool.execute(args, env.execution);
+    assert.match(next, /已向弹窗/, 'the lane must remain usable after the aborted confirmation');
+    assert.equal(clicks, 1);
+    assert.equal(hub.pendingCount(), 0);
+
+    // A queued popup write cancelled by its caller must report a stable CANCELLED code, not
+    // DOMException.code (20), and must leave the active writer unaffected.
+    const gate = Promise.withResolvers();
+    const entered = Promise.withResolvers();
+    const cancelEnv = makeEnv({
+      pointers: hub,
+      runner: async (args) => {
+        if (args[0] === 'list') return LISTING;
+        if (args[0] === 'click-bound') { entered.resolve(); await gate.promise; return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: 1, button: 'left' }; }
+        return { ok: false, error: 'unexpected' };
+      },
+    });
+    try {
+      const active = cancelEnv.tool.execute(args, cancelEnv.execution);
+      await entered.promise;
+      const controller = new AbortController();
+      const queuedExecution = { ...cancelEnv.execution, signal: controller.signal };
+      const queued = cancelEnv.tool.execute(args, queuedExecution);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      controller.abort();
+      const out = await queued;
+      assert(cancelEnv.calls.audits.some((entry) => entry.code === 'CANCELLED'), 'cancelled queued popup must audit code=CANCELLED');
+      assert(!cancelEnv.calls.audits.some((entry) => entry.code === 20), 'DOMException numeric code must not leak into audit');
+      assert.doesNotMatch(out, /已向弹窗/);
+      gate.resolve();
+      await active;
+    } finally {
+      gate.resolve();
+      cancelEnv.dispose();
+      rmSync(cancelEnv.dataDir, { recursive: true, force: true });
+    }
+  } finally {
+    await hub.dispose().catch(() => {});
+    env.dispose();
+    rmSync(env.dataDir, { recursive: true, force: true });
+  }
 });
 
 hook.deregister();

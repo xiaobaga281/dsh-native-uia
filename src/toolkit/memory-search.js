@@ -1,6 +1,4 @@
 /** Local lexical matching for explicit memory retrieval. No network, LLM or background scan. */
-export const NOTE_KINDS = Object.freeze(['control', 'shortcut', 'popup', 'focus', 'quirk', 'general']);
-
 const KIND_ALIASES = new Map([
   ['control', 'control'], ['ctrl', 'control'], ['ui', 'control'], ['uia', 'control'], ['element', 'control'],
   ['控件', 'control'], ['元素', 'control'], ['按钮', 'control'], ['输入', 'control'],

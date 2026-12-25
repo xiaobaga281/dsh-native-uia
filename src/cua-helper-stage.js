@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { constants, createReadStream, readFileSync } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const executable = 'dsh-cua-windows.exe';
@@ -187,17 +187,15 @@ export async function stageCuaHelper(dataDir, { signal, runtimeTemp } = {}) {
   });
 }
 
-const policyError = (code, message) => Object.assign(new Error(message), { code });
 const NO_HELPER = Object.freeze({ source: 'none', verification: 'not-applicable' });
 
 /** Prepare once per supervisor attempt. Reports describe the embedded helper only, never the host provider. */
 export function createHelperPreparation({
-  dataDir, helperPath, allowUnverifiedHelper, notify = () => {},
+  dataDir, notify = () => {},
   platform = process.platform, stage = stageCuaHelper,
 }) {
-  const custom = helperPath != null;
-  const source = custom ? 'custom' : 'bundled';
-  const omitted = !custom && platform !== 'win32';
+  const source = 'bundled';
+  const omitted = platform !== 'win32';
   let state = omitted ? NO_HELPER : { source, verification: 'pending' };
   let revision = 0;
   function set(current, update) {
@@ -213,15 +211,6 @@ export function createHelperPreparation({
       const current = ++revision;
       set(current, { source, verification: 'pending' });
       try {
-        if (custom) {
-          if (allowUnverifiedHelper !== true) throw policyError('CUA_HELPER_CUSTOM_DISABLED', '自定义助手默认禁止。请移除 helperPath；仅开发调试可显式设置 allowUnverifiedHelper: true。');
-          if (typeof helperPath !== 'string' || !isAbsolute(helperPath)) throw policyError('CUA_HELPER_CUSTOM_PATH', '自定义助手必须是可访问的绝对文件路径。');
-          const present = await lstat(helperPath);
-          if (!present.isFile()) throw policyError('CUA_HELPER_CUSTOM_PATH', '自定义助手必须是可访问的常规文件，不接受链接。');
-          signal?.throwIfAborted();
-          set(current, { source, verification: 'unverified', detail: '开发模式：自定义助手未通过御屏完整性校验。' });
-          return helperPath;
-        }
         const path = await stage(dataDir, { signal });
         signal?.throwIfAborted();
         if (!path) throw mismatch('no staged path');
@@ -229,9 +218,8 @@ export function createHelperPreparation({
         return path;
       } catch (error) {
         signal?.throwIfAborted();
-        const detail = error?.code === 'CUA_HELPER_CUSTOM_DISABLED' || error?.code === 'CUA_HELPER_CUSTOM_PATH' ? error.message
-          : error?.code === 'CUA_HELPER_ASCII_PATH' ? '找不到可验证的原生助手目录。请将 dataDir 配置为可写的纯 ASCII 路径。'
-            : custom ? '无法读取自定义助手文件。' : '随包助手无法完成完整性校验或部署，未启动。';
+        const detail = error?.code === 'CUA_HELPER_ASCII_PATH' ? '找不到可验证的原生助手目录。请将 dataDir 配置为可写的纯 ASCII 路径。'
+          : '随包助手无法完成完整性校验或部署，未启动。';
         set(current, { source, verification: 'rejected', detail });
         throw Object.assign(new Error(detail, { cause: error }), { code: error?.code ?? 'CUA_HELPER_PREPARATION_FAILED' });
       }

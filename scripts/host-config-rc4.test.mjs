@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire, registerHooks } from 'node:module';
 
 const script = fileURLToPath(import.meta.url);
 const input = process.argv[2] ?? process.env.DSH_UIA_QA_ASAR;
@@ -22,7 +23,59 @@ export function runHostCompositionRegression(archive) {
 async function test(asar) {
   const packages = path.join(asar, 'dsh', 'node_modules', '@deepseek-ai');
   const hostPackage = JSON.parse(fs.readFileSync(path.join(packages, 'dsh-cua', 'package.json'), 'utf8'));
-  assert.equal(hostPackage.version, '0.3.0-rc.4');
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(hostPackage.version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  const hostVersion = hostPackage.version;
+  const requireHost=createRequire(path.join(asar,'dsh','package.json'));
+  const semver=requireHost('semver');
+  const manifest=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
+  const {versionSatisfiesRange}=await import('../src/host-compat.js');
+  const probes=[['0.3.0-rc.1',false,false],['0.3.0-rc.2',true,true],['0.3.0-rc.3',true,true],['0.3.0-rc.4',true,true],['0.3.0',true,true],['0.3.1-alpha.1',false,true],['0.4.0-alpha.1',true,true],['0.4.0-alpha.2',true,true],['0.4.0',true,true],['0.4.1',true,true],['0.4.1-alpha.1',false,true],['0.4.9',true,true],['0.5.0-0',false,false],['0.5.0-alpha.1',false,false],['0.5.0',false,false]];
+  for (const [v,npm,dsh] of probes) for(const includePrerelease of [false,true]) {
+    const expected=includePrerelease?dsh:npm;
+    assert.equal(semver.satisfies(v,manifest.engines.dsh,{includePrerelease}),expected,'host range '+v);
+    assert.equal(versionSatisfiesRange(v,manifest.engines.dsh,{includePrerelease}),expected,'doctor range '+v);
+  }
+  for (const [name,range] of Object.entries(manifest.peerDependencies)) {
+    const actual=JSON.parse(fs.readFileSync(path.join(packages,name.slice('@deepseek-ai/'.length),'package.json'),'utf8')).version;
+    for(const includePrerelease of [false,true]) {
+      assert.equal(semver.satisfies(actual,range,{includePrerelease}),true,name+' actual host '+actual);
+      assert.equal(versionSatisfiesRange(actual,range,{includePrerelease}),true,name+' doctor range '+actual);
+    }
+  }
+  const rootURL=new URL('../',import.meta.url).href;
+  const hook=registerHooks({resolve(spec,ctx,next) {
+    if(spec.startsWith('@deepseek-ai/') && ctx.parentURL?.startsWith(rootURL)) return {url:pathToFileURL(requireHost.resolve(spec)).href,shortCircuit:true};
+    return next(spec,ctx);
+  }});
+  try {
+    const {Config}=await import('../src/index.js');
+    const embedded=await import('../kernel/cua-windows/lib/index.js');
+    assert.equal(Config({}).simulateUserInput,false);
+    assert.notEqual(Config.dict.simulateUserInput.meta.volatile,true,'Official simulation config is not a live preference');
+    assert.equal(Config({simulateUserInput:false}).simulateUserInput,false);
+    assert.equal(Config({simulateUserInput:true}).simulateUserInput,true);
+    assert.throws(()=>Config({simulateUserInput:'true'}));
+    const source=fs.readFileSync(new URL('../src/index.js',import.meta.url),'utf8');
+    // Invoke the production configuration callback with inert dependency fixtures;
+    // no plugin apply, profile, helper launch, desktop entry or input runs here.
+    const callback=source.match(/config: (async \(\{ signal \} = \{\}\) => \{[\s\S]*?\n    \}),\r?\n  \}\);/)?.[1];
+    assert.ok(callback,'kernel configuration callback not located');
+    for(const [config,expected] of [[Config({}),false],[Config({simulateUserInput:false}),false],[Config({simulateUserInput:true}),true]]) {
+      for(const enabled of [false,true]) {
+        let reconciles=0;
+        const fake={prepare:async()=>'/pure-fixture'};
+        const optional=()=>({entry:{fiber:{effectiveConfig:{enabled:{get:()=>enabled}}}}});
+        const prefs={reconcileInput:async()=>{reconciles++;return 'unchanged';}};
+        const load=new Function('helper','optional','prefs','logger','config','return ('+callback+');');
+        const outgoing=await load(fake,optional,prefs,()=>{},config)();
+        assert.equal(outgoing.simulateUserInput,expected);
+        assert.equal(embedded.Config(outgoing).simulateUserInput,expected);
+        assert.equal('blockSystemInput' in outgoing,false);
+        assert.equal('requireSystemInputApproval' in outgoing,false);
+        assert.equal(reconciles,enabled?0:1);
+      }
+    }
+  } finally { hook.deregister(); }
   const { parseEntryYaml, applyEntryPatches } = await import(pathToFileURL(
     path.join(packages, 'cordis-plugin-include', 'lib', 'index.js')).href);
   const official = parseEntryYaml(fs.readFileSync(path.join(packages, 'dsh-web-app', 'cua.patch.yml'), 'utf8'));
@@ -72,14 +125,14 @@ async function test(asar) {
   assert.equal(uninstalled.has('native-uia'), false);
   for (const id of ids.filter((id) => id !== 'ui-cua')) assert.deepEqual(uninstalled.get(id), base.get(id));
   assert.deepEqual(uninstalled.get('ui-cua').config, offOfficial[0].config, 'uninstall preserves deliberate user settings');
-  console.log('PASS DSH RC.4 Include: install, disable, re-enable, official setting preservation, uninstall/recompose.');
-  await checkManager({ asar, packages, compose, official, plugin, base });
+  console.log(`PASS DSH ${hostVersion} Include: install, disable, re-enable, official setting preservation, uninstall/recompose.`);
+  await checkManager({ asar, packages, compose, official, plugin, base, hostVersion });
 }
 
 /** Real manager operations, with only HMR reconciliation and pnpm transport isolated.
  * The official rows retain the same active Fiber identities throughout the fixture.
  */
-async function checkManager({ asar, packages, compose, official, plugin, base }) {
+async function checkManager({ asar, packages, compose, official, plugin, base, hostVersion }) {
   const { PluginManager } = await import(pathToFileURL(path.join(packages, 'dsh-plugin-manager', 'lib', 'index.js')).href);
   const methods = PluginManager.prototype;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-uia-manager-'));
@@ -177,7 +230,7 @@ async function checkManager({ asar, packages, compose, official, plugin, base })
     await manager.removeBundle(name);
     assert.equal(removeCalls, 2);
     checkOfficialStillRunning();
-    console.log('PASS DSH RC.4 PluginManager: active official rows unchanged through enable, remove, reinstall, and remove; historical duplicate id+name triggers bundle-in-use.');
+    console.log(`PASS DSH ${hostVersion} PluginManager: active official rows unchanged through enable, remove, reinstall, and remove; historical duplicate id+name triggers bundle-in-use.`);
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
   }

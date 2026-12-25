@@ -131,6 +131,8 @@ static class Native {
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll")] public static extern IntPtr GetThreadDpiAwarenessContext();
+  [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(IntPtr a, IntPtr b);
   [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint ms);
   [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint ms);
 }
@@ -260,6 +262,8 @@ class WorkItem {
   public int DurationMs = 300;
   public int ModMask = 0;
   public string ExpectedTitle;
+  public bool HasExpectedScreenRects;
+  public Native.RECT ExpectedRawRect, ExpectedFrameRect;
   public bool Animate = true;
   public readonly CancellationTokenSource Cts = new CancellationTokenSource();
   public volatile bool CancelRequested;   // 在途：CTS 已取消 / 即将取消
@@ -398,11 +402,17 @@ class OverlayManager {
   const double DwellMs = 30000.0;
   const double FadeMs = 1000.0;
   const double TravelBaseMs = 400.0;
+  const int ActiveAnimMs = 15;
+  const int IdleAnimMs = 80;
 
   readonly Dispatcher ui;
   readonly Dictionary<long, OverlayWindow> windows = new Dictionary<long, OverlayWindow>();
+  readonly List<OverlayWindow> trackerWindows = new List<OverlayWindow>();
+  readonly List<OverlayWindow> animWindows = new List<OverlayWindow>();
+  readonly List<Slot> tickSlots = new List<Slot>();
   readonly DispatcherTimer tracker;
   readonly DispatcherTimer anim;
+  int animIntervalMs = ActiveAnimMs;
   Geometry arrowGeometry;
   Transform arrowTransform;
 
@@ -415,8 +425,34 @@ class OverlayManager {
     tracker.Interval = TimeSpan.FromMilliseconds(60);
     tracker.Tick += delegate { TrackerTick(); };
     anim = new DispatcherTimer(DispatcherPriority.Render, d);
-    anim.Interval = TimeSpan.FromMilliseconds(15);
+    anim.Interval = TimeSpan.FromMilliseconds(ActiveAnimMs);
     anim.Tick += delegate { AnimTick(); };
+  }
+
+  void SetAnimInterval(int ms) {
+    if (animIntervalMs == ms) return;
+    animIntervalMs = ms;
+    anim.Interval = TimeSpan.FromMilliseconds(ms);
+  }
+
+  void StartActiveAnim() {
+    SetAnimInterval(ActiveAnimMs);
+    if (!anim.IsEnabled) anim.Start();
+  }
+
+  void StopAnim() {
+    try { anim.Stop(); } catch { }
+    SetAnimInterval(ActiveAnimMs);
+  }
+
+  static bool SlotNeedsFastTick(Slot slot, double now) {
+    if (slot.Moving || slot.PressAnim || slot.Fading || slot.PendingPulse || slot.AwaitingFrame
+        || slot.TetherOn || slot.Schedule.Count != 0 || slot.DragOwner != null
+        || slot.ReleaseOwner != null || slot.Frame != null || slot.ReleaseRequested) return true;
+    if (now - slot.LastTouchMs <= 700.0) return true;
+    if (slot.IsPointer && now - slot.LastTouchMs >= DwellMs - 200.0) return true;
+    if (!slot.IsPointer && slot.SettleAtMs >= 0.0 && now - slot.SettleAtMs >= DwellMs - 200.0) return true;
+    return false;
   }
 
   public void Post(Action a) {
@@ -433,12 +469,17 @@ class OverlayManager {
 
   void TrackerTickCore() {
     double now = Now.Ms;
-    var copy = new List<OverlayWindow>(windows.Values);
-    foreach (OverlayWindow w in copy) {
-      if (w.Disposed) continue;
-      if (!anim.IsEnabled) UpdateWindow(w, now);
-      if (w.Disposed) continue;
-      SyncTarget(w);
+    trackerWindows.Clear();
+    trackerWindows.AddRange(windows.Values);
+    try {
+      foreach (OverlayWindow w in trackerWindows) {
+        if (w.Disposed) continue;
+        if (!anim.IsEnabled) UpdateWindow(w, now);
+        if (w.Disposed) continue;
+        SyncTarget(w);
+      }
+    } finally {
+      trackerWindows.Clear();
     }
   }
 
@@ -528,6 +569,7 @@ class OverlayManager {
     bool adjacent = prev == surface;
     bool resized = !w.HasRect || w.LastRect.Left != r.Left || w.LastRect.Top != r.Top
       || w.LastRect.Right != r.Right || w.LastRect.Bottom != r.Bottom;
+    bool wasHidden = w.Hidden;
     if (!adjacent || resized || w.Hidden) {
       // At the boundary headed by a topmost predecessor, HWND_TOP means the
       // top of the surface's current (normal) band. Using the predecessor
@@ -547,8 +589,8 @@ class OverlayManager {
       }
       w.LastRect = r; w.HasRect = true;
     }
-    if (!anim.IsEnabled) {
-      foreach (Slot slot in w.Slots.Values) if (slot.Animate) { anim.Start(); break; }
+    if (!anim.IsEnabled || (wasHidden && !w.Hidden)) {
+      foreach (Slot slot in w.Slots.Values) if (slot.Animate) { StartActiveAnim(); break; }
     }
   }
 
@@ -569,15 +611,27 @@ class OverlayManager {
 
   void AnimTickCore() {
     double now = Now.Ms;
-    var copy = new List<OverlayWindow>(windows.Values);
+    animWindows.Clear();
+    animWindows.AddRange(windows.Values);
     bool needsFrames = false;
-    foreach (OverlayWindow w in copy) {
-      if (w.Disposed) continue;
-      UpdateWindow(w, now);
-      if (w.Ripples.Count != 0) needsFrames = true;
-      foreach (Slot slot in w.Slots.Values) if (slot.Animate && !w.Hidden) { needsFrames = true; break; }
+    bool needsFast = false;
+    try {
+      foreach (OverlayWindow w in animWindows) {
+        if (w.Disposed) continue;
+        UpdateWindow(w, now);
+        if (w.Disposed) continue;
+        if (w.Ripples.Count != 0) { needsFrames = true; needsFast = true; }
+        foreach (Slot slot in w.Slots.Values) {
+          if (!slot.Animate || w.Hidden) continue;
+          needsFrames = true;
+          if (SlotNeedsFastTick(slot, now)) needsFast = true;
+        }
+      }
+    } finally {
+      animWindows.Clear();
     }
-    if (!needsFrames) anim.Stop();
+    if (!needsFrames) StopAnim();
+    else SetAnimInterval(needsFast ? ActiveAnimMs : IdleAnimMs);
   }
 
   // ---- window lifecycle --------------------------------------------------
@@ -741,7 +795,7 @@ class OverlayManager {
     w.Slots.Clear();
     w.Ripples.Clear();
     try { w.Source.Dispose(); } catch { }
-    if (windows.Count == 0) { try { tracker.Stop(); } catch { } try { anim.Stop(); } catch { } }
+    if (windows.Count == 0) { try { tracker.Stop(); } catch { } StopAnim(); }
     // A long model pause can outlive every visible slot. Keep only one target-free
     // spare across all windows, without retaining the old surface or restarting timers.
     if (reserved) QueueWarm(true);
@@ -885,6 +939,7 @@ class OverlayManager {
     slot.RemoveOnFadeEnd = true;
     slot.Schedule.Clear();
     slot.TetherOn = false;
+    if (slot.Animate) StartActiveAnim();
   }
 
   // ---- gesture animation (pointer 与 overlay.cue 共用) --------------------
@@ -1008,7 +1063,7 @@ class OverlayManager {
       ApplyVisual(w, slot, now, w.DpiScale > 0.2 ? w.DpiScale : 1.0);
       return 0.0;
     }
-    if (!anim.IsEnabled) anim.Start();
+    StartActiveAnim();
 
     double travel = 0.0;
     if (slot.AppearMs <= 0.0) {
@@ -1229,6 +1284,7 @@ class OverlayManager {
     OverlayWindow w; Slot slot;
     if (!FindPointer(item, out w, out slot)) return;
     bool visible = Now.Ms - postedAt < PointerFrame.BudgetMs && slot.Animate && !w.Hidden && !item.FeedbackCancelled && !item.CancelRequested;
+    if (visible) StartActiveAnim();
     if (phase == 1) { ClearReleaseTail(slot); if (visible) DoPress(w, slot, true); return; } // actual second button-down
     if (phase == 2) {
       if (visible) { slot.TetherOn = true; slot.TetherX = slot.X; slot.TetherY = slot.Y; slot.DragOwner = item; }
@@ -1271,7 +1327,7 @@ class OverlayManager {
         ApplyVisual(w, slot, now, w.DpiScale > 0.2 ? w.DpiScale : 1.0);
       }
     }
-    anim.Stop();
+    StopAnim();
   }
 
   public void Settle(string slotId) {
@@ -1291,7 +1347,7 @@ class OverlayManager {
       if (w.Disposed) continue;
       Slot slot;
       if (w.Slots.TryGetValue(key, out slot)) {
-        if (graceful == true) slot.ReleaseRequested = true;
+        if (graceful == true) { slot.ReleaseRequested = true; if (slot.Animate) StartActiveAnim(); }
         else if (!graceful.HasValue && slot.Animate) StartFade(slot, Now.Ms); // protocol 1
         else RemoveSlot(w, slot);
         return;
@@ -1307,7 +1363,7 @@ class OverlayManager {
       if (w.Disposed) continue;
       Slot slot;
       if (w.Slots.TryGetValue(key, out slot)) {
-        if (graceful) slot.ReleaseRequested = true; else RemoveSlot(w, slot);
+        if (graceful) { slot.ReleaseRequested = true; if (slot.Animate) StartActiveAnim(); } else RemoveSlot(w, slot);
       }
     }
   }
@@ -1319,7 +1375,7 @@ class OverlayManager {
     foreach (OverlayWindow w in copy) DisposeWindow(w);
     windows.Clear();
     try { tracker.Stop(); } catch { }
-    try { anim.Stop(); } catch { }
+    StopAnim();
   }
 
   // ---- per-frame update --------------------------------------------------
@@ -1332,9 +1388,11 @@ class OverlayManager {
   void UpdateWindow(OverlayWindow w, double now) {
     RefreshScale(w);
     double s = w.DpiScale > 0.2 ? w.DpiScale : 1.0;
-    var slots = new List<Slot>(w.Slots.Values);
-    foreach (Slot slot in slots) {
-      if (slot.Removed || w.Disposed) break;
+    tickSlots.Clear();
+    tickSlots.AddRange(w.Slots.Values);
+    try {
+      foreach (Slot slot in tickSlots) {
+        if (slot.Removed || w.Disposed) break;
 
       WorkItem release = slot.ReleaseOwner;
       if (release != null && (release.CancelRequested || release.FeedbackCancelled || !slot.Animate || w.Hidden || now >= slot.ReleaseDeadline))
@@ -1399,6 +1457,9 @@ class OverlayManager {
         // Cold WPF creation and first ripple layout can consume part of the timer tick.
         slot.VisibleUntilMs = Now.Ms + 350;
       }
+      }
+    } finally {
+      tickSlots.Clear();
     }
     if (w.Disposed) return;
 
@@ -1441,7 +1502,7 @@ class OverlayManager {
     // Avoid invalidating an otherwise idle layered HWND every animation tick.
     // Only the slow breathing scale is sampled less often, never position or press.
     bool idle = now - slot.LastTouchMs > 700 && !slot.Moving && !slot.PressAnim && !slot.Fading;
-    if (!slot.Animate || slot.AwaitingFrame || now - slot.LastAuraPaint >= (idle ? 80 : 40)) {
+    if (!slot.Animate || slot.AwaitingFrame || now - slot.LastAuraPaint >= (idle ? 70 : 40)) {
       slot.LastAuraPaint = now;
       double phase = (now - slot.AppearMs) / 2730.0;
       phase = phase - Math.Floor(phase / 2.0) * 2.0;
@@ -1717,6 +1778,14 @@ class PointerHost {
   void HandleInspect(long id, Dictionary<string, object> req) {
     PointerState p = FindPointer(Str(req, "pointerId"));
     if (p == null) { SendError(id, "POINTER_NOT_FOUND", "指针不存在或已关闭"); return; }
+    object mode;
+    if (req.TryGetValue("screenGeometry", out mode) && mode is bool && (bool)mode) {
+      Native.RECT raw, frame;
+      if (!TryScreenGeometry(p, out raw, out frame)) { SendError(id, "WINDOW_CHANGED", "无法核实当前窗口物理坐标"); return; }
+      SendOkWith(id, "windowTitle", ReadTitle(new IntPtr(p.Hwnd)), "width", raw.Width, "height", raw.Height,
+        "rawRect", RectValues(raw), "frameRect", RectValues(frame));
+      return;
+    }
     Native.RECT rect; string code, msg;
     if (!ValidateWindow(p, out rect, out code, out msg)) { SendError(id, code, msg); return; }
     SendOkWith(id, "windowTitle", ReadTitle(new IntPtr(p.Hwnd)), "width", rect.Width, "height", rect.Height);
@@ -1773,6 +1842,12 @@ class PointerHost {
     if (p == null) { SendError(id, "POINTER_NOT_FOUND", "pointer 不存在或已关闭"); return; }
     var it = new WorkItem();
     it.Id = id; it.Pointer = p; it.Kind = "click"; it.X = x; it.Y = y; it.Button = button; it.ClickCount = count; it.HoldMs = hold; it.ModMask = modMask;
+    if (req.ContainsKey("expectedRawRect") || req.ContainsKey("expectedFrameRect")) {
+      if (count!=1 || !TryRect(req, "expectedRawRect", out it.ExpectedRawRect) || !TryRect(req, "expectedFrameRect", out it.ExpectedFrameRect)) {
+        SendError(id, "INVALID_ARGUMENT", "屏幕坐标缺少有效的窗口几何"); return;
+      }
+      it.HasExpectedScreenRects = true;
+    }
     SetGestureOptions(it, req);
     Enqueue(it);
   }
@@ -2070,21 +2145,84 @@ class PointerHost {
   }
 
   /// <summary>从绑定的顶层窗口向下命中（ChildWindowFromPointEx，跳过不可见/禁用/透明子窗口）。</summary>
-  static IntPtr HitChild(IntPtr top, Native.RECT wr, int x, int y, out IntPtr lparam) {
+  static IntPtr HitChild(IntPtr top, Native.RECT wr, int x, int y, out IntPtr lparam, bool checkedPoint = false) {
+    lparam = IntPtr.Zero;
     Native.POINT screen; screen.X = wr.Left + x; screen.Y = wr.Top + y;
     IntPtr cur = top;
     Native.POINT pt = screen;
-    Native.ScreenToClient(cur, ref pt);
-    for (int i = 0; i < 32; i++) {
+    if (!Native.ScreenToClient(cur, ref pt) && checkedPoint) return IntPtr.Zero;
+    int depth=0;
+    for (; depth < 32; depth++) {
       IntPtr child = Native.ChildWindowFromPointEx(cur, pt, Native.CWP_SKIPINVISIBLE | Native.CWP_SKIPDISABLED | Native.CWP_SKIPTRANSPARENT);
       if (child == IntPtr.Zero || child == cur) break;
-      if (Native.GetAncestor(child, Native.GA_ROOT) != top) break; // 防御：绝不投递到别顶层窗口
+      if (Native.GetAncestor(child, Native.GA_ROOT) != top) {
+        if (checkedPoint) return IntPtr.Zero;
+        break;
+      } // never address another top-level window
       cur = child;
       pt = screen;
-      Native.ScreenToClient(cur, ref pt);
+      if (!Native.ScreenToClient(cur, ref pt) && checkedPoint) return IntPtr.Zero;
+    }
+    if (checkedPoint) {
+      Native.RECT client;
+      if (depth==32 || !Native.GetClientRect(cur,out client) || pt.X<client.Left || pt.X>=client.Right || pt.Y<client.Top || pt.Y>=client.Bottom ||
+          pt.X<short.MinValue || pt.X>short.MaxValue || pt.Y<short.MinValue || pt.Y>short.MaxValue) return IntPtr.Zero;
     }
     lparam = MakeLParam(pt.X, pt.Y);
     return cur;
+  }
+
+  // Only the explicit screenPoint route uses these physical rectangles. No DPI ratio is inferred.
+  static bool IsPhysicalDpiContext() {
+    try { return Native.AreDpiAwarenessContextsEqual(Native.GetThreadDpiAwarenessContext(), new IntPtr(-4)); }
+    catch (EntryPointNotFoundException) { return false; }
+  }
+
+  static bool PositiveRect(Native.RECT r) {
+    long w=(long)r.Right-r.Left, h=(long)r.Bottom-r.Top;
+    return w>0 && w<=int.MaxValue && h>0 && h<=int.MaxValue;
+  }
+
+  static int[] RectValues(Native.RECT r) { return new int[] {r.Left,r.Top,r.Right,r.Bottom}; }
+
+  static bool TryRect(Dictionary<string, object> req, string key, out Native.RECT r) {
+    r=new Native.RECT();
+    object value;
+    if (!req.TryGetValue(key,out value)) return false;
+    var values=value as System.Collections.IList;
+    return values!=null && values.Count==4 &&
+      TryIntVal(values[0],out r.Left) && TryIntVal(values[1],out r.Top) &&
+      TryIntVal(values[2],out r.Right) && TryIntVal(values[3],out r.Bottom) && PositiveRect(r);
+  }
+
+  static bool TryScreenGeometry(PointerState p,out Native.RECT raw,out Native.RECT frame) {
+    raw=new Native.RECT(); frame=new Native.RECT();
+    string code,message;
+    if (!IsPhysicalDpiContext() || !ValidateWindow(p,out raw,out code,out message) || !PositiveRect(raw)) return false;
+    IntPtr h=new IntPtr(p.Hwnd);
+    int pid;
+    if (Native.GetAncestor(h,Native.GA_ROOT)!=h || Native.GetWindowThreadProcessId(h,out pid)!=p.ThreadId ||
+        pid!=p.Pid || Native.GetClassLong(h,Native.GCW_ATOM)!=p.ClassAtom) return false;
+    Native.RECT second;
+    if (Native.DwmGetFrameBounds(h,9,out frame,16)!=0 || !PositiveRect(frame) ||
+        !Native.GetWindowRect(h,out second) || !SameRect(raw,second)) return false;
+    return true;
+  }
+
+  static bool ScreenPointCurrent(WorkItem it, Native.RECT raw) {
+    if (!it.HasExpectedScreenRects) return true;
+    Native.RECT current,frame;
+    if (!TryScreenGeometry(it.Pointer,out current,out frame) || !SameRect(raw,current) ||
+        !SameRect(current,it.ExpectedRawRect) || !SameRect(frame,it.ExpectedFrameRect)) return false;
+    long gx=(long)raw.Left+it.X, gy=(long)raw.Top+it.Y;
+    return gx>=frame.Left && gx<frame.Right && gy>=frame.Top && gy<frame.Bottom;
+  }
+
+  static bool ScreenTargetCurrent(WorkItem it, Native.RECT raw, IntPtr target, IntPtr lp) {
+    if (!it.HasExpectedScreenRects) return true;
+    if (!ScreenPointCurrent(it,raw)) return false;
+    IntPtr check;
+    return HitChild(new IntPtr(it.Pointer.Hwnd),raw,it.X,it.Y,out check,true)==target && check==lp;
   }
 
   static string PostDebug(IntPtr target, IntPtr lparam) {
@@ -2221,13 +2359,16 @@ class PointerHost {
     if (it.CancelRequested) return ErrorBody("CANCELLED", "操作已取消");
     IntPtr top = new IntPtr(it.Pointer.Hwnd);
     IntPtr lp;
-    IntPtr target = HitChild(top, wr, it.X, it.Y, out lp);
+    if (!ScreenPointCurrent(it,wr)) return ErrorBody("WINDOW_CHANGED", "屏幕点对应的窗口几何已变化");
+    IntPtr target = HitChild(top, wr, it.X, it.Y, out lp,it.HasExpectedScreenRects);
+    if (target==IntPtr.Zero) return ErrorBody("WINDOW_CHANGED", "无法核实屏幕点对应的客户区");
     uint downMsg, upMsg, dblMsg; int mk;
     ValidButton(it.Button, out downMsg, out upMsg, out dblMsg, out mk);
     await PostGesture(it, "click", it.X, it.Y, it.ClickCount, it.HoldMs, 0, 0, 0).ConfigureAwait(false);
 
     int messages = 0;
     if (it.CancelRequested) return ErrorBody("CANCELLED", "操作已取消");
+    if (!ScreenTargetCurrent(it,wr,target,lp)) return ErrorBody("WINDOW_CHANGED", "屏幕点对应的窗口或接收者已变化");
     if (!Native.PostMessage(target, Native.WM_MOUSEMOVE, new IntPtr(it.ModMask), lp)) return ErrorBody("POST_FAILED", "PostMessage(WM_MOUSEMOVE) 失败" + PostDebug(target, lp));
     messages++;
     bool pressed = false;
@@ -2238,6 +2379,8 @@ class PointerHost {
         if (it.CancelRequested) throw new OperationCanceledException();
         if (it.ExpectedTitle != null && !string.Equals(it.ExpectedTitle, ReadTitle(top), StringComparison.Ordinal))
           return InputError("WINDOW_CHANGED", "窗口标题已变化，请重新观察后重试", messages, releasePosted);
+        if (!ScreenTargetCurrent(it,wr,target,lp))
+          return InputError("WINDOW_CHANGED", "屏幕点对应的窗口或接收者已变化", messages, releasePosted);
         uint dm = (c == 0) ? downMsg : dblMsg;
         if (!Native.PostMessage(target, dm, new IntPtr(mk | it.ModMask), lp))
           return InputError("POST_FAILED", "PostMessage(button down) 失败" + PostDebug(target, lp), messages, releasePosted);

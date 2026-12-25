@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  RC2_HOST, RC3_HOST, SUPPORTED_HOST_RANGE,
+  RC2_HOST, RC3_HOST, RC4_HOST, ALPHA1_HOST, SUPPORTED_HOST_RANGE,
   detectHostVersion, hasNativeQuestionTimeout, isLegacyHostVersion,
   createQuestionTimeoutShim, installHostCompat,
   versionSatisfiesRange, hostRangeCoversTestedHosts,
@@ -95,36 +95,38 @@ async function test(name, fn) {
 }
 
 try {
-  await test('supported host range: rc.2 and rc.3 up to (not including) 0.4.0; legacy predicate', () => {
-    assert.equal(SUPPORTED_HOST_RANGE, '>=0.3.0-rc.2 <0.4.0');
+  await test('supported host range: rc.2 through every 0.3.x and 0.4.x, below 0.5.0; legacy predicate', () => {
+    assert.equal(SUPPORTED_HOST_RANGE, '>=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0');
     assert.equal(isLegacyHostVersion(RC2_HOST), true);
     assert.equal(isLegacyHostVersion(RC3_HOST), false);
   });
 
-  await test('engines.dsh range covers rc.2/rc.3 and every 0.3.x below 0.4.0, rejects 0.4.0 and older lines', () => {
+  await test('engine and peer ranges admit rc.2/3/4 and alpha.1; exclude the next line in both modes', () => {
     const range = SUPPORTED_HOST_RANGE;
-    for (const v of [RC2_HOST, RC3_HOST, '0.3.0', '0.3.1', '0.3.9']) {
-      assert.equal(versionSatisfiesRange(v, range), true, `${v} should be accepted by ${range}`);
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    assert.equal(pkg.engines.dsh, range);
+    const peers = Object.entries(pkg.peerDependencies).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'));
+    assert.equal(peers.length,18);
+    const positives = [RC2_HOST, RC3_HOST, RC4_HOST, '0.3.0', '0.3.1', '0.3.9', ALPHA1_HOST, '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0', '0.4.1', '0.4.9'];
+    const negatives = ['0.5.0-0','0.5.0-alpha.1','0.5.0', '0.5.1', '0.2.9', '0.3.0-rc.1', '1.0.0', 'garbage'];
+    for (const includePrerelease of [true,false]) {
+      for (const [name,declared] of [['engines.dsh',range],...peers]) {
+        assert.equal(declared,range);
+        for (const v of positives) assert.equal(versionSatisfiesRange(v,declared,{includePrerelease}),true,name+' rejects '+v);
+        for (const v of negatives) assert.equal(versionSatisfiesRange(v,declared,{includePrerelease}),false,name+' admits '+v);
+      }
+      for (const [name,versions] of [['@deepseek-ai/cordis',['4.2.0','4.2.1','4.2.2-alpha.3']],['@deepseek-ai/schemastery',['3.20.0','3.20.1','3.20.2-alpha.3']]]) {
+        for(const v of versions) assert.equal(versionSatisfiesRange(v,pkg.peerDependencies[name],{includePrerelease}),true);
+      }
     }
-    for (const v of ['0.4.0', '0.4.1', '0.2.9', '0.3.0-rc.1', '1.0.0', 'garbage']) {
-      assert.equal(versionSatisfiesRange(v, range), false, `${v} should be rejected by ${range}`);
-    }
-    assert.equal(hostRangeCoversTestedHosts(range), true);
-    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.3 <0.4.0'), false, 'range dropping rc.2 must be reported');
-    assert.equal(hostRangeCoversTestedHosts('0.3.0-rc.2 || 0.3.0-rc.3'), true, 'the former exact list still covers both lines');
-    assert.equal(hostRangeCoversTestedHosts('<0.4.0'), true, 'an open lower bound also covers both tested lines');
-    assert.equal(hostRangeCoversTestedHosts(''), false);
-    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.2 <0.4.0 || >=0.4.0'), true);
-    // DSH matches engines.dsh with includePrerelease: <0.4.0 also admits the 0.4.0 prereleases.
-    assert.equal(versionSatisfiesRange('0.4.0-rc.1', range), true);
-    // An unparseable alternative invalidates the whole range in semver; the doctor must agree.
-    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.2 <0.4.0 || garbage'), false);
-    assert.equal(hostRangeCoversTestedHosts('>=0.3.0-rc.2 <0.4.0 ||'), true, 'empty alternative means *');
+    // npm needs a prerelease comparator for the same tuple; DSH includes prereleases across tuples.
+    assert.equal(versionSatisfiesRange('0.4.1-alpha.1',range),true);
+    assert.equal(versionSatisfiesRange('0.4.1-alpha.1',range,{includePrerelease:false}),false);
+    assert.equal(hostRangeCoversTestedHosts(range),true);
+    for(const bad of ['>=0.3.0-rc.2 <0.5.0','>=0.3.0-rc.3 <0.4.0','0.3.0-rc.2 || 0.3.0-rc.3','<0.4.0','','>=0.3.0-rc.2 <0.4.0 || >=0.4.0',range+' || garbage',range+' ||',undefined,42]) assert.equal(hostRangeCoversTestedHosts(bad),false);
     assert.equal(versionSatisfiesRange('0.3.1', '^0.3.0-rc.2'), true);
-    assert.equal(versionSatisfiesRange('0.4.0-rc.1', '^0.3.0-rc.2'), false, 'caret must not admit next-line prereleases');
+    assert.equal(versionSatisfiesRange('0.4.0-rc.1', '^0.3.0-rc.2'), false);
     assert.equal(versionSatisfiesRange('0.3.5', '0.3.x'), true);
-    assert.equal(hostRangeCoversTestedHosts(undefined), false);
-    assert.equal(hostRangeCoversTestedHosts(42), false);
   });
 
   await test('detectHostVersion reads profileContext.installAnchor', () => {
@@ -331,6 +333,8 @@ await test('installHostCompat waits for late rc.2 service via ctx.inject', async
     assert.equal(find('宿主兼容声明').ok, true);
     assert.equal(find('宿主版本探测').ok, true);
     assert.equal(find('宿主版本探测').detail, '0.3.0-rc.2');
+    assert.equal(find('宿主依赖声明').ok, true);
+    assert.equal(find('宿主版本匹配').ok, true);
     assert.equal(find('审批超时能力').ok, true);
     assert.ok(find('审批超时能力').detail.includes('rc.2 补偿'));
     compat.dispose();
@@ -342,6 +346,16 @@ await test('installHostCompat waits for late rc.2 service via ctx.inject', async
     const nativeCheck = reportNative.checks.find((c) => c.name === '审批超时能力');
     assert.equal(nativeCheck.ok, true);
     assert.ok(nativeCheck.detail.includes('原生'));
+    for (const [version,expected] of [[RC4_HOST,true],[ALPHA1_HOST,true],['0.5.0-alpha.1',false]]) {
+      const anchor=writeManifest(join(tmp,'doctor-version'),version);
+      const result=await buildDoctorReport({dataDir:tmp,optional:(name)=>name==='userQuestions'?makeRc3Service():undefined,ctx:{get:name=>name==='profileContext'?{installAnchor:anchor}:undefined}});
+      assert.equal(result.checks.find(c=>c.name==='宿主版本探测').detail,version);
+      assert.equal(result.checks.find(c=>c.name==='宿主版本匹配').ok,expected);
+      if (!expected) assert.ok(result.failed.includes('宿主版本匹配'));
+    }
+    const unknown=await buildDoctorReport({dataDir:tmp,optional:(name)=>name==='userQuestions'?makeRc3Service():undefined,ctx:{get:()=>({installAnchor:join(tmp,'missing-host')})}});
+    assert.equal(unknown.checks.find(c=>c.name==='宿主版本探测').ok,false);
+    assert.equal(unknown.checks.find(c=>c.name==='宿主版本匹配').optional,true);
   });
 
   await test('index.js installs shim conditionally and passes ctx to doctor', () => {

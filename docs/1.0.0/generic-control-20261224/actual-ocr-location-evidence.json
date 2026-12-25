@@ -1,0 +1,777 @@
+{
+  "scope": "Synthetic static PNGs read by the shipped unmodified native WinRT OCR helper. Point correctness means containment in independent synthetic button rectangles; no physical input, window capture, or claimed real business success.",
+  "hostVersion": "0.4.0-alpha.1",
+  "hostAsarSha256": "a04e4340e28146a6c893922849457fd9122cc4ca430cdff356de010cfadc2f0b",
+  "nativeOcrSha256": "012244435141a04ebebdb25db64095445f04a99d97a20e7a569de909ce8d714a",
+  "baselineFormatterSha256": "e6f4193db1e1b6b5cef97e729adedcaa32c70e6c580eea721817d17925db7da6",
+  "candidateFormatterSha256": "b390216af345a0645d3d78e19879d1ff5323433cadaadccc4647694525156519",
+  "stats": {
+    "queries": 14,
+    "uniqueLabels": 13,
+    "recognizedBefore": 11,
+    "recognizedAfter": 11,
+    "correctBefore": 4,
+    "correctAfter": 11,
+    "dupTargetCount": 2,
+    "dupCoveredBefore": 1,
+    "dupCoveredAfter": 2,
+    "unchangedDefaultRowFrames": 5
+  },
+  "cases": [
+    {
+      "name": "toolbar-en",
+      "requestedLanguage": "en-US",
+      "recognizedLanguage": "zh-Hans-CN",
+      "pngSha256": "e271b46e7443342fdcd1fb78d361315e9d0c02e4b761195ce589f42bfbba4f6c",
+      "rawOcrSha256": "f860017e6d83aed15b01e95e9cd1c914f0d379a920ef63e4294f2743303c6879",
+      "nativeLines": [
+        {
+          "text": "Open Save CanceI",
+          "x": 34,
+          "y": 70,
+          "w": 231,
+          "h": 27
+        }
+      ],
+      "nativeWords": [
+        {
+          "t": "Open",
+          "x": 34,
+          "y": 72,
+          "w": 62,
+          "h": 25
+        },
+        {
+          "t": "Save",
+          "x": 118,
+          "y": 72,
+          "w": 51,
+          "h": 19
+        },
+        {
+          "t": "CanceI",
+          "x": 191,
+          "y": 70,
+          "w": 74,
+          "h": 20
+        }
+      ],
+      "queries": [
+        {
+          "label": "Open",
+          "targets": [
+            [
+              25,
+              53,
+              105,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                150,
+                84
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                65,
+                85
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "Save",
+          "targets": [
+            [
+              109,
+              53,
+              178,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                150,
+                84
+              ]
+            ],
+            "matched": 1,
+            "covered": 1
+          },
+          "after": {
+            "points": [
+              [
+                144,
+                82
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "Cancel",
+          "targets": [
+            [
+              182,
+              53,
+              274,
+              102
+            ]
+          ],
+          "before": {
+            "points": [],
+            "matched": 0,
+            "covered": 0
+          },
+          "after": {
+            "points": [],
+            "matched": 0,
+            "covered": 0,
+            "wordMode": false,
+            "preciseClickSuggestion": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "multiword-en",
+      "requestedLanguage": "en-US",
+      "recognizedLanguage": "zh-Hans-CN",
+      "pngSha256": "eb28cc5a8259ed88a099e807c859c8b582f47569689d74eb73d3f1d49a48b1e0",
+      "rawOcrSha256": "566646898776136a553d890581bbe897aa894cf44fb706cf5246191e3cab9a36",
+      "nativeLines": [
+        {
+          "text": "Search all Open file Cancel",
+          "x": 34,
+          "y": 70,
+          "w": 328,
+          "h": 27
+        }
+      ],
+      "nativeWords": [
+        {
+          "t": "Search",
+          "x": 34,
+          "y": 70,
+          "w": 74,
+          "h": 20
+        },
+        {
+          "t": "all",
+          "x": 118,
+          "y": 70,
+          "w": 23,
+          "h": 20
+        },
+        {
+          "t": "Open",
+          "x": 163,
+          "y": 72,
+          "w": 62,
+          "h": 25
+        },
+        {
+          "t": "file",
+          "x": 233,
+          "y": 70,
+          "w": 33,
+          "h": 20
+        },
+        {
+          "t": "Cancel",
+          "x": 288,
+          "y": 70,
+          "w": 74,
+          "h": 20
+        }
+      ],
+      "queries": [
+        {
+          "label": "Search all",
+          "targets": [
+            [
+              25,
+              53,
+              150,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                198,
+                84
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                88,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "Open file",
+          "targets": [
+            [
+              154,
+              53,
+              275,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                198,
+                84
+              ]
+            ],
+            "matched": 1,
+            "covered": 1
+          },
+          "after": {
+            "points": [
+              [
+                215,
+                84
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "Cancel",
+          "targets": [
+            [
+              279,
+              53,
+              371,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                198,
+                84
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                325,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "duplicate-en",
+      "requestedLanguage": "en-US",
+      "recognizedLanguage": "zh-Hans-CN",
+      "pngSha256": "05540cddbe52976e0602ac00339622f1b120d8b1c2ac74adda15adaba4218bf5",
+      "rawOcrSha256": "6af38fb0da275b3b89fac4d050f1c85b52ea56a1912cdceb406731ef25b20f1d",
+      "nativeLines": [
+        {
+          "text": "Save Save Close",
+          "x": 34,
+          "y": 70,
+          "w": 206,
+          "h": 21
+        }
+      ],
+      "nativeWords": [
+        {
+          "t": "Save",
+          "x": 34,
+          "y": 72,
+          "w": 51,
+          "h": 19
+        },
+        {
+          "t": "Save",
+          "x": 107,
+          "y": 72,
+          "w": 51,
+          "h": 19
+        },
+        {
+          "t": "Close",
+          "x": 180,
+          "y": 70,
+          "w": 60,
+          "h": 20
+        }
+      ],
+      "queries": [
+        {
+          "label": "Save",
+          "targets": [
+            [
+              25,
+              53,
+              94,
+              102
+            ],
+            [
+              98,
+              53,
+              167,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                137,
+                81
+              ]
+            ],
+            "matched": 1,
+            "covered": 1
+          },
+          "after": {
+            "points": [
+              [
+                60,
+                82
+              ],
+              [
+                133,
+                82
+              ]
+            ],
+            "matched": 2,
+            "covered": 2,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "Close",
+          "targets": [
+            [
+              171,
+              53,
+              249,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                137,
+                81
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                210,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "toolbar-zh",
+      "requestedLanguage": "zh-Hans",
+      "recognizedLanguage": "zh-Hans-CN",
+      "pngSha256": "3c448827e97a42c221a4b9c8e271c39aa548e17d2decaab15b4209a193a72ca4",
+      "rawOcrSha256": "22b2b6bb3e73eaed8e9884df03631ddba5ee22f9a61557fddd76547cc0022e3e",
+      "nativeLines": [
+        {
+          "text": "打开 保存 取消",
+          "x": 33,
+          "y": 68,
+          "w": 195,
+          "h": 25
+        }
+      ],
+      "nativeWords": [
+        {
+          "t": "打",
+          "x": 33,
+          "y": 68,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "开",
+          "x": 59,
+          "y": 68,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "保",
+          "x": 105,
+          "y": 68,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "存",
+          "x": 132,
+          "y": 68,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "取",
+          "x": 177,
+          "y": 68,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "消",
+          "x": 204,
+          "y": 68,
+          "w": 24,
+          "h": 25
+        }
+      ],
+      "queries": [
+        {
+          "label": "打开",
+          "targets": [
+            [
+              25,
+              53,
+              93,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                131,
+                81
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                59,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "保存",
+          "targets": [
+            [
+              97,
+              53,
+              165,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                131,
+                81
+              ]
+            ],
+            "matched": 1,
+            "covered": 1
+          },
+          "after": {
+            "points": [
+              [
+                132,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "取消",
+          "targets": [
+            [
+              169,
+              53,
+              237,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                131,
+                81
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                203,
+                81
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        }
+      ]
+    },
+    {
+      "name": "phrase-zh",
+      "requestedLanguage": "zh-Hans",
+      "recognizedLanguage": "zh-Hans-CN",
+      "pngSha256": "be9867c15568f5a17954023bc0d8790dc4f37e6d4cd1e01337ced5c0f46508ad",
+      "rawOcrSha256": "046a4999d8f532cc0d53b0a2b92c901f09288a7df023ac5bc7c535920fafb32a",
+      "nativeLines": [
+        {
+          "text": "选择文件 新建项目 关闭窗囗",
+          "x": 33,
+          "y": 66,
+          "w": 350,
+          "h": 27
+        }
+      ],
+      "nativeWords": [
+        {
+          "t": "选",
+          "x": 33,
+          "y": 68,
+          "w": 26,
+          "h": 25
+        },
+        {
+          "t": "择",
+          "x": 59,
+          "y": 68,
+          "w": 26,
+          "h": 25
+        },
+        {
+          "t": "文",
+          "x": 86,
+          "y": 66,
+          "w": 25,
+          "h": 26
+        },
+        {
+          "t": "件",
+          "x": 111,
+          "y": 68,
+          "w": 26,
+          "h": 25
+        },
+        {
+          "t": "新",
+          "x": 157,
+          "y": 67,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "建",
+          "x": 184,
+          "y": 68,
+          "w": 25,
+          "h": 24
+        },
+        {
+          "t": "项",
+          "x": 209,
+          "y": 68,
+          "w": 26,
+          "h": 24
+        },
+        {
+          "t": "目",
+          "x": 238,
+          "y": 68,
+          "w": 19,
+          "h": 25
+        },
+        {
+          "t": "关",
+          "x": 282,
+          "y": 68,
+          "w": 25,
+          "h": 24
+        },
+        {
+          "t": "闭",
+          "x": 308,
+          "y": 67,
+          "w": 24,
+          "h": 26
+        },
+        {
+          "t": "窗",
+          "x": 334,
+          "y": 67,
+          "w": 24,
+          "h": 26
+        },
+        {
+          "t": "囗",
+          "x": 362,
+          "y": 68,
+          "w": 21,
+          "h": 23
+        }
+      ],
+      "queries": [
+        {
+          "label": "选择文件",
+          "targets": [
+            [
+              25,
+              53,
+              145,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                208,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 0
+          },
+          "after": {
+            "points": [
+              [
+                85,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "新建项目",
+          "targets": [
+            [
+              149,
+              53,
+              269,
+              102
+            ]
+          ],
+          "before": {
+            "points": [
+              [
+                208,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1
+          },
+          "after": {
+            "points": [
+              [
+                207,
+                80
+              ]
+            ],
+            "matched": 1,
+            "covered": 1,
+            "wordMode": true,
+            "preciseClickSuggestion": null
+          }
+        },
+        {
+          "label": "关闭窗口",
+          "targets": [
+            [
+              273,
+              53,
+              393,
+              102
+            ]
+          ],
+          "before": {
+            "points": [],
+            "matched": 0,
+            "covered": 0
+          },
+          "after": {
+            "points": [],
+            "matched": 0,
+            "covered": 0,
+            "wordMode": false,
+            "preciseClickSuggestion": null
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -13,6 +13,7 @@ import {
 } from './toolkit/memory-search.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { jsonDirectorySignature } from './memory-directory.js';
 import { containsSensitiveText } from './redaction.js';
 import { slugOf as slugify, NOTE_SLUG_MAX_LEN } from './slug.js';
 
@@ -80,6 +81,18 @@ function normalizeEntry(parsed, fallbackSlug) {
   };
 }
 
+function cloneEntry(entry) {
+  if (!entry) return null;
+  return {
+    app: entry.app,
+    slug: entry.slug,
+    aliases: [...entry.aliases],
+    notes: [...entry.notes],
+    items: entry.items.map((item) => ({ ...item, tags: [...item.tags] })),
+    updatedAt: entry.updatedAt,
+  };
+}
+
 function pickEvictIndex(items) {
   // Never evict the newest appended entry (last slot); rank older items by staleness, then hits, then age.
   let worstIdx = 0;
@@ -144,8 +157,28 @@ export class AppNotes {
     };
     writeFileSync(this.#file(slug), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
     this.#countCache = null;
-    this.#metaCache.delete(slug);
-    return normalizeEntry(payload, slug);
+    const saved = normalizeEntry(payload, slug);
+    if (saved) {
+      try {
+        const st = statSync(this.#file(slug));
+        const key = `${st.dev}:${st.ino}:${st.size}:${st.ctimeMs}:${st.mtimeMs}`;
+        const meta = {
+          fileSlug: slug,
+          slug: saved.slug,
+          app: saved.app,
+          aliases: saved.aliases,
+          appKeys: memoryAppKeys(saved.app, saved.aliases),
+          updatedAt: saved.updatedAt,
+          count: saved.notes.length,
+        };
+        this.#metaCache.set(slug, { key, meta, entry: saved });
+      } catch {
+        this.#metaCache.delete(slug);
+      }
+    } else {
+      this.#metaCache.delete(slug);
+    }
+    return cloneEntry(saved);
   }
 
   /**
@@ -154,24 +187,14 @@ export class AppNotes {
    * listing and one stat per note file.
    */
   #signature() {
-    try {
-      const parts = [];
-      for (const f of readdirSync(this.dir)) {
-        if (!f.endsWith('.json')) continue;
-        try {
-          const st = statSync(join(this.dir, f));
-          parts.push(`${f}:${st.size}:${st.mtimeMs}`);
-        } catch { /* vanished mid-scan: listAll() would skip it too */ }
-      }
-      parts.sort();
-      return parts.join('|');
-    } catch {
-      return null;
-    }
+    return jsonDirectorySignature(this.dir);
   }
 
   #index() {
-    if (!existsSync(this.dir)) return [];
+    if (!existsSync(this.dir)) {
+      this.#metaCache.clear();
+      return [];
+    }
     const seen = new Set();
     for (const f of readdirSync(this.dir)) {
       if (!f.endsWith('.json')) continue;
@@ -183,6 +206,7 @@ export class AppNotes {
         if (this.#metaCache.get(slug)?.key === key) continue;
         const entry = this.#read(slug);
         const meta = entry ? {
+          fileSlug: slug,
           slug: entry.slug,
           app: entry.app,
           aliases: entry.aliases,
@@ -190,7 +214,7 @@ export class AppNotes {
           updatedAt: entry.updatedAt,
           count: entry.notes.length,
         } : null;
-        this.#metaCache.set(slug, { key, meta });
+        this.#metaCache.set(slug, { key, meta, entry });
       } catch {
         this.#metaCache.delete(slug);
       }
@@ -212,14 +236,14 @@ export class AppNotes {
         if (b.slug === directSlug && a.slug !== directSlug) return 1;
         return (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.slug.localeCompare(b.slug);
       })
-      .map((m) => this.#read(m.slug))
+      .map((m) => cloneEntry(this.#metaCache.get(m.fileSlug)?.entry) ?? this.#read(m.fileSlug))
       .filter((e) => e && e.notes.length > 0);
   }
 
   /**
    * Total number of stored note lines, using the same rule as `listAll()` (valid entries with a
    * non-empty `notes` array). The always-on `/api/summary` count must not read note bodies on
-   * every 1.5 s poll: the first call or any directory change recomputes through `listAll()`, and
+   * every 1.5 s poll: the first call or any directory change recomputes through `#index()`, and
    * polls in between hit this cache.
    */
   count() {
@@ -227,7 +251,7 @@ export class AppNotes {
     if (signature !== null && this.#countCache !== null && this.#countCache.signature === signature) {
       return this.#countCache.count;
     }
-    const count = this.listAll().reduce((acc, e) => acc + e.notes.length, 0);
+    const count = this.#index().reduce((acc, m) => acc + m.count, 0);
     if (signature !== null) this.#countCache = { signature, count };
     return count;
   }
@@ -251,12 +275,16 @@ export class AppNotes {
 
     const wantedKeys = memoryAppKeys(appLabel, extraAliases);
     const direct = this.#read(slug);
-    const matchedMeta = direct
-      ? { slug }
-      : this.#index().find((m) => keysOverlap(m.appKeys, wantedKeys));
-    const targetSlug = matchedMeta?.slug || slug;
-    const prev = (matchedMeta ? this.#read(targetSlug) : null)
-      ?? { app: appLabel, slug: targetSlug, aliases: [], notes: [], items: [], updatedAt: 0 };
+    let targetSlug = slug;
+    let prev = direct;
+    if (!prev) {
+      const matchedMeta = this.#index().find((m) => keysOverlap(m.appKeys, wantedKeys));
+      if (matchedMeta) {
+        targetSlug = matchedMeta.slug;
+        prev = cloneEntry(this.#metaCache.get(matchedMeta.fileSlug)?.entry) ?? this.#read(targetSlug);
+      }
+    }
+    prev ??= { app: appLabel, slug: targetSlug, aliases: [], notes: [], items: [], updatedAt: 0 };
 
     const canonicalApp = prev.app || appLabel;
     const aliases = normalizeAliases([...(prev.aliases ?? []), ...extraAliases, appLabel], memoryAppKey(canonicalApp));
@@ -395,16 +423,15 @@ export class AppNotes {
   }
 
   listAll() {
-    if (!existsSync(this.dir)) return [];
-    const out = [];
-    for (const name of readdirSync(this.dir)) {
-      if (!name.endsWith('.json')) continue;
-      const slug = name.slice(0, -5);
-      const entry = this.#read(slug);
-      if (entry && entry.notes.length > 0) out.push(entry);
+    if (!existsSync(this.dir)) {
+      this.#metaCache.clear();
+      return [];
     }
-    out.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-    return out;
+    return this.#index()
+      .filter((m) => m.count > 0)
+      .map((m) => cloneEntry(this.#metaCache.get(m.fileSlug)?.entry) ?? this.#read(m.fileSlug))
+      .filter((entry) => entry && entry.notes.length > 0)
+      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
   /** Search explicitly named applications (and optional aliases). Never leaks across unrelated apps. */

@@ -1,0 +1,11 @@
+Traceback (most recent call last):
+  File "C:\Users\25616\AppData\Local\Temp\yuping-popup-topology-review-20261224\scripts\run-pointer-isolated.py", line 322, in <module>
+    sys.exit(child_run(winsta, private, active, node, which, marker))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "C:\Users\25616\AppData\Local\Temp\yuping-popup-topology-review-20261224\scripts\run-pointer-isolated.py", line 189, in child_run
+    ns["run"](ROOT, lambda: assert_private(winsta, private, active), lambda exe,args=(): LayerProcess(exe,winsta+"\\"+private,args))
+  File "C:\Users\25616\AppData\Local\Temp\yuping-popup-topology-review-20261224\scripts\pointer-layer-private.py", line 53, in run
+    assert records[menu]['rect']['w']*records[menu]['rect']['h']<40000
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError
+Test complete; all fixture process handles closed

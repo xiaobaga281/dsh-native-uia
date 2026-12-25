@@ -11,6 +11,7 @@ const GROUP = Object.freeze({
 });
 const WINDOW_GROUPS = new Set(['base','vision','popup','pointer']);
 const WINDOW_TOOLS = new Set([...WINDOW_GROUPS].flatMap(group=>GROUP[group]));
+const TOOL_GROUP = new Map(Object.entries(GROUP).flatMap(([group, names]) => names.map((name) => [name, group])));
 const CHOICES = ['chat', ...Object.keys(GROUP), 'expert'];
 const MODES = ['add', 'replace', 'release'];
 const unavailable = '[CAPABILITY_INACTIVE] Capability changed. Request it again if needed.';
@@ -46,7 +47,8 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
     if (group === 'popup') return String(process.env.DSH_NATIVE_UIA_POPUP ?? '').trim() !== '0';
     return true;
   };
-  const available = group => enabled(group) && GROUP[group].some(name => defs.has(name));
+  const available = (group, provider = providerState()) => enabled(group, provider) && GROUP[group].some(name => defs.has(name));
+  const hasTool = (s, name) => Boolean(s) && defs.has(name) && s.groups.has(TOOL_GROUP.get(name));
   const changed = () => {
     try { ctx.emit?.('tools/change'); }
     catch { /* A host listener failure cannot change scope mutation or replay a call. */ }
@@ -94,10 +96,11 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
     }
     return s;
   };
-  const visible = (scope) => {
-    const policy = policyOf(scope);
-    const provider = providerState();
-    const s = reconcile(scope, policy, provider), groups = new Set(), names = new Set();
+  const visible = (scope, precomputed) => {
+    const policy = precomputed ? precomputed.policy : policyOf(scope);
+    const provider = precomputed ? precomputed.provider : providerState();
+    const s = precomputed && 'state' in precomputed ? precomputed.state : reconcile(scope, policy, provider);
+    const groups = new Set(), names = new Set();
     // The unscoped view is also the inclusion's metadata used for host conflict
     // checks. It never includes executable gain groups.
     if (alive && (scope === undefined || !scope?.disposed && policy.level !== 'off')) names.add(ENTRY);
@@ -108,7 +111,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
         groups.add(group); names.add(name);
       }
     }
-    return { pointerAvailable:policy.level==='scoped' && available('pointer'), mode: groups.size === 0 ? 'chat' : s.expert ? 'expert' : groups.size === 1 && groups.has('base') ? 'base' : 'specialized', groups, names };
+    return { pointerAvailable:policy.level==='scoped' && available('pointer', provider), mode: groups.size === 0 ? 'chat' : s.expert ? 'expert' : groups.size === 1 && groups.has('base') ? 'base' : 'specialized', groups, names };
   };
   const registered = (name, agent, tool, execution) => currentGainBinding(ctx, name, agent, tool, execution);
   const canCall = (agent, execution) =>
@@ -126,16 +129,17 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
       const agent = execution?.agent;
       if (!canCall(agent, execution)) return unavailable;
       const policy = policyOf(agent);
+      const provider = providerState();
       if (policy.level !== 'scoped') {
-        reconcile(agent, policy);
+        reconcile(agent, policy, provider);
         return disabled;
       }
-      if (get(ENTRY, agent) !== entry || !registered(ENTRY, agent, entry, execution)) return unavailable;
+      if (get(ENTRY, agent, { policy }) !== entry || !registered(ENTRY, agent, entry, execution)) return unavailable;
       if (!CHOICES.includes(group) || !MODES.includes(mode) || (group === 'chat' && mode !== 'add') ||
           (group === 'expert' && mode === 'release')) return invalid;
-      const s = reconcile(agent, policy), old = s?.groups ?? new Set();
-      if (group !== 'chat' && group !== 'expert' && mode !== 'release' && !available(group)) {
-        if (WINDOW_GROUPS.has(group) && !providerState()?.ready) {
+      const s = reconcile(agent, policy, provider), old = s?.groups ?? new Set();
+      if (group !== 'chat' && group !== 'expert' && mode !== 'release' && !available(group, provider)) {
+        if (WINDOW_GROUPS.has(group) && !provider?.ready) {
           return '[WINDOW_PROVIDER_UNSUPPORTED] 当前 CUA 提供者不能核验窗口授权，御屏窗口工具未加载。请使用该提供者的原生 CUA。';
         }
         return disabled;
@@ -144,9 +148,9 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
       if (group === 'chat') next.clear();
       else if (mode === 'release') next.delete(group);
       else if (group === 'expert') {
-        for (const g of Object.keys(GROUP)) if (available(g)) next.add(g);
+        for (const g of Object.keys(GROUP)) if (available(g, provider)) next.add(g);
       } else {
-        if (mode === 'add' && available('base')) next.add('base'); // legacy add semantics
+        if (mode === 'add' && available('base', provider)) next.add('base'); // legacy add semantics
         next.add(group); // replace keeps only the requested group
       }
       const removed = [...old].filter(g => !next.has(g));
@@ -163,7 +167,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
         if (s) { scopes.delete(agent); changed(); }
         return 'Desktop enhancements closed.';
       }
-      const scopeState = s ?? { wrappers: new Map(), pointerEpoch, windowEpoch, expert: false, holding: new Map(), provider: providerState(), preset: policy.id,
+      const scopeState = s ?? { wrappers: new Map(), pointerEpoch, windowEpoch, expert: false, holding: new Map(), provider, preset: policy.id,
         root: gainRootOf(ctx, agent), session: agent.session, policyEpoch: policyEpoch(agent), turn: turnOf(agent.session),
         hardUntil: now() + HARD_MS, idleUntil: 0 };
       // Revoked names must get a fresh definition later so a pinned step can never
@@ -200,9 +204,9 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
       return 'Desktop enhancements are unavailable in the minimal preset. This entry cannot activate them.';
     },
   });
-  const get = (name, scope) => {
+  const get = (name, scope, precomputed) => {
     if (!alive) return undefined;
-    const policy = policyOf(scope);
+    const policy = precomputed ? precomputed.policy : policyOf(scope);
     if (name === ENTRY) {
       if (scope === undefined) return entry;
       if (scope?.disposed || policy.level === 'off') return undefined;
@@ -217,8 +221,9 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
       }
       return current.definition;
     }
-    const s = reconcile(scope, policy);
-    if (!s || !visible(scope).names.has(name)) return undefined;
+    const provider = precomputed ? precomputed.provider : providerState();
+    const s = precomputed && 'state' in precomputed ? precomputed.state : reconcile(scope, policy, provider);
+    if (!hasTool(s, name)) return undefined;
     if (!s.wrappers.has(name)) {
       const original = defs.get(name);
       const providerSignal = WINDOW_TOOLS.has(name) ? s.provider?.signal : undefined;
@@ -232,10 +237,13 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
       const viewOf = execution => bodyExecutions.get(execution) ?? execution;
       // During execution and projection, unlike view building, reading the host
       // registry cannot cause a cyclic inclusion and sees newly imposed restrictions.
-      const current = (execution) => !providerSignal?.aborted && !turn?.controller.signal.aborted &&
-        canCall(scope, execution) && execution?.agent === scope &&
-        reconcile(scope)?.wrappers.get(name) === wrapper && visible(scope).names.has(name) &&
-        registered(name, scope, wrapper, execution);
+      const current = (execution) => {
+        if (providerSignal?.aborted || turn?.controller.signal.aborted ||
+            !canCall(scope, execution) || execution?.agent !== scope) return false;
+        const live = reconcile(scope);
+        return live?.wrappers.get(name) === wrapper && hasTool(live, name) &&
+          registered(name, scope, wrapper, execution);
+      };
       const changedDuring = '[CAPABILITY_CHANGED] Result withheld. An already dispatched action may have happened; re-observe, do not replay.';
       const started = new WeakSet();
       const revokedError = (execution) => new Error(started.has(execution) ? changedDuring : unavailable);
@@ -316,7 +324,15 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
     return s.wrappers.get(name);
   };
   const off = ctx.tools.include({
-    get, getAll(scope) { return Array.from(visible(scope).names, n=>get(n,scope)).filter(Boolean); },
+    get: (name, scope) => get(name, scope),
+    getAll(scope) {
+      if (!alive) return [];
+      const policy = policyOf(scope);
+      const provider = providerState();
+      const state = reconcile(scope, policy, provider);
+      const precomputed = { policy, provider, state };
+      return Array.from(visible(scope, precomputed).names, (n) => get(n, scope, precomputed)).filter(Boolean);
+    },
   });
   const unwatch = store?.onMultiPointerChange?.((on)=>{ if (!on) pointerEpoch++; changed(); });
   let providerNotice = false;
@@ -344,7 +360,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
     } catch { /* session epoch and live preset/root comparison still protect callers */ }
   }, {global:true});
   const endAgent = ctx.on?.('agent/disposed', ({agent}={}) => { if (validScope(agent)) scopes.delete(agent); }, {global:true});
-  return { visibility: visible, dispose() {
+  return { visibility: (scope) => visible(scope), dispose() {
     if (!alive) return;
     alive=false;
     for (const stop of [unwatch,unwatchProvider,endTurn,revokeCatalog,presetChanged,endAgent,off]) { try { stop?.(); } catch { /* continue teardown */ } }

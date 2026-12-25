@@ -8,7 +8,8 @@ import { LineDaemon, POWERSHELL, PopupDaemon, ScreenDaemon, SCREEN_CAPTURE_SCRIP
 import { allowsAutomaticOcrSecondary, detectedOcrResources, OCR_RESOURCE_SAMPLE_MS,
   OCR_SECONDARY_IDLE_MS, OCR_SECONDARY_RETRY_MS, resolveOcrWorkerPolicy } from './ocr-pool-policy.js';
 import { formatOcrRows, parseOcrLines, parseScreenCaptureStdout, resolveRegionBounds } from './vision-format.js';
-import { sameScope } from './observation-results.js';
+import { sameScope, atFrameVersion } from './observation-results.js';
+import { isPopupWrite } from './dispatch-classification.js';
 
 // Composition module for the 御屏 vision stack. The transport clients live in `line-daemon.js`,
 // the pure OCR/region formatting in `vision-format.js` and the sparse-UIA fallback in
@@ -135,6 +136,8 @@ export class VisionDaemon {
     // HWND alone. A hit additionally requires sameScope() against the stored scope, so another
     // agent/consent/provider generation can never borrow a frame across grants.
     this.scopedFrames = new Map();
+    // binding -> Set of in-flight scoped captures. One binding may legitimately have
+    // concurrent flights with different timeout budgets or PNG requirements.
     this.scopedInflight = new Map();
     this.inflight = new Map();
     this.frameVersions = new Map();
@@ -200,13 +203,12 @@ export class VisionDaemon {
    *
    * The resident helper answers in ~1-3 ms instead of ~30-40 ms of cold start per call. If it
    * cannot start (missing binary, blocked spawn) observations can use the one-shot fallback.
-   * A click whose dispatch is uncertain is never replayed; read fresh state before deciding
-   * whether another click is needed.
+   * A popup input whose dispatch is uncertain is never replayed; observe its effect instead.
    */
   async popupCall(payload, { timeoutMs = 8000, oneShot, beforeSend } = {}) {
     if (process.platform !== 'win32') return { ok: false, phase: 'not-dispatched', error: 'popup helpers require Windows' };
     if (this.disposed) return { ok: false, phase: 'not-dispatched', error: 'popup helper disposed' };
-    const isWrite = payload?.cmd === 'click';
+    const isWrite = isPopupWrite(payload?.cmd);
     const assertSend = () => {
       try { beforeSend?.(); }
       catch (error) {
@@ -215,7 +217,7 @@ export class VisionDaemon {
         });
       }
     };
-    const unknownOutcome = () => ({ ok: false, phase: 'unknown', code: 'OUTCOME_UNKNOWN', error: '助手未确认点击结果；请重新观察，不要自动重试。' });
+    const unknownOutcome = () => ({ ok: false, phase: 'unknown', code: 'OUTCOME_UNKNOWN', error: '助手未确认弹窗输入结果；请重新观察，不要自动重试。' });
     const budget = Math.max(500, Math.round(Number(timeoutMs) || 8000));
     if (!this.disposed && this.popup.available && this.popup.stats.readyFailures < 2) {
       try {
@@ -252,7 +254,11 @@ export class VisionDaemon {
       this.frameVersions.set(h, this.mutationVersion);
       this.sparseCache.delete(h);
       for (const [binding, entry] of this.scopedFrames) if (entry.hwnd === h) this.scopedFrames.delete(binding);
-      for (const [binding, entry] of this.scopedInflight) if (entry.hwnd === h) this.scopedInflight.delete(binding);
+      for (const [binding, entries] of this.scopedInflight) {
+        for (const entry of entries) {
+          if (entry.hwnd === h) { this.scopedInflight.delete(binding); break; }
+        }
+      }
     } else {
       // On overflow advance the global epoch before forgetting per-window revisions: an old
       // flight may still exist and must never match a reused initial version.
@@ -302,14 +308,16 @@ export class VisionDaemon {
    * window/frame-version/signal identity. A stale grant or another session therefore misses
    * (never falls back to the HWND-only sparseCache).
    */
-  scopedFrame(scope, hwnd, { lang = 'auto', maxDim = 1440, upscale = 2, allowUnscaled = false } = {}) {
-    const h = Number(hwnd);
+  #matchingFrame(scope, hwnd, { lang = 'auto', maxDim = 1440, upscale = 2, allowUnscaled = false } = {}) {
     if (!scope?.binding || this.disposed || !(this.cacheTtlMs > 0)) return null;
     const entry = this.scopedFrames.get(scope.binding);
-    if (!entry || entry.hwnd !== h) return null;
-    if (!sameScope(scope, entry.scope)) return null;
-    const effectiveLang = String(lang || 'auto').trim() || 'auto';
-    if (entry.lang !== effectiveLang || !entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled)) return null;
+    if (!entry || entry.hwnd !== Number(hwnd) || !sameScope(scope, entry.scope)) return null;
+    return entry.lang === (String(lang || 'auto').trim() || 'auto') && entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled) ? entry : null;
+  }
+
+  scopedFrame(scope, hwnd, options) {
+    const entry = this.#matchingFrame(scope, hwnd, options);
+    if (!entry) return null;
     const ageMs = Date.now() - entry.at;
     if (!(ageMs >= 0) || ageMs > this.cacheTtlMs) return null;
     return { ok: true, cap: cloneVisionResult(entry.cap), ocr: cloneVisionResult(entry.ocr), cached: true, ageMs, totalMs: 0 };
@@ -320,24 +328,22 @@ export class VisionDaemon {
    * Only a sameScope()-matching grant can obtain it, and only the caller's own captureWindow
    * expectedHash check decides whether the OCR is still valid.
    */
-  scopedStaleFrame(scope, hwnd, { lang = 'auto', maxDim = 1440, upscale = 2, allowUnscaled = false } = {}) {
-    const h = Number(hwnd);
-    if (!scope?.binding || this.disposed || !(this.cacheTtlMs > 0)) return null;
-    const entry = this.scopedFrames.get(scope.binding);
-    if (!entry || entry.hwnd !== h) return null;
-    if (!sameScope(scope, entry.scope)) return null;
-    const effectiveLang = String(lang || 'auto').trim() || 'auto';
-    if (entry.lang !== effectiveLang || !entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled)) return null;
+  scopedStaleFrame(scope, hwnd, options) {
+    const entry = this.#matchingFrame(scope, hwnd, options);
+    if (!entry) return null;
     if (typeof entry.cap?.hash !== 'string' || entry.cap.hash === '') return null;
     const ageMs = Date.now() - entry.at;
     if (ageMs <= this.cacheTtlMs) return null; // still fresh → scopedFrame handles it
-    return { cap: cloneVisionResult(entry.cap), ocr: cloneVisionResult(entry.ocr), ageMs };
+    const current = () => !this.disposed && this.scopedFrames.get(scope.binding) === entry && sameScope(scope, entry.scope);
+    return { cap: cloneVisionResult(entry.cap), ocr: cloneVisionResult(entry.ocr), ageMs, current,
+      refresh: () => current() && this.refreshScopedFrame(scope, hwnd) };
   }
 
   /** Refresh a scoped entry after its native pixel hash proved the frame is unchanged. */
   refreshScopedFrame(scope, hwnd) {
     const entry = scope?.binding ? this.scopedFrames.get(scope.binding) : null;
     if (!entry || entry.hwnd !== Number(hwnd) || !sameScope(scope, entry.scope)) return false;
+    delete entry.cap.rect; // Unchanged client pixels do not prove the old global position.
     entry.at = Date.now();
     return true;
   }
@@ -347,11 +353,21 @@ export class VisionDaemon {
    * is dropped by invalidateCache(hwnd)/dispose like the shared cache, and never becomes visible
    * to a different agent, consent or provider generation.
    */
-  seedScopedFrame(scope, hwnd, { lang = 'auto', cap, ocr, maxDim = 1440, upscale = 2, keepImage = true } = {}) {
+  seedScopedFrame(scope, hwnd, { lang = 'auto', cap, ocr, maxDim = 1440, upscale = 2, keepImage = true, replace = false } = {}) {
     const h = Number(hwnd);
     if (!scope?.binding || this.disposed || !(this.cacheTtlMs > 0)) return false;
     if (!cap || cap.ok === false || !ocr || ocr.ok === false || !Array.isArray(ocr.lines) || ocr.lines.length === 0) return false;
-    if (scope.version !== this.frameVersion(h)) return false;
+    if (Number(scope.window) !== h || scope.version !== this.frameVersion(h) || scope.signal?.aborted || !scope.current?.()) return false;
+    const existing = this.scopedFrames.get(scope.binding);
+    const existingHasImage = typeof existing?.cap?.pngBase64 === 'string' && existing.cap.pngBase64.length > 0;
+    const storesImage = keepImage === true && typeof cap.pngBase64 === 'string' && cap.pngBase64.length > 0;
+    if (!replace && existingHasImage && !storesImage && existing.hwnd === h && sameScope(existing.scope, scope)) return false;
+    if (replace) {
+      if (typeof scope.grantCurrent !== 'function') return false;
+      this.invalidateCache(h);
+      scope = atFrameVersion(this, scope, this.frameVersion(h));
+      if (!scope.current()) return false;
+    }
     if (this.scopedFrames.size >= 64 && !this.scopedFrames.has(scope.binding)) {
       const oldest = this.scopedFrames.keys().next().value;
       if (oldest !== undefined) this.scopedFrames.delete(oldest);
@@ -480,10 +496,10 @@ export class VisionDaemon {
   async captureWindowFresh(hwnd, { lease, maxDim = 960, timeoutMs = 8000, mode = 'image',
     expectedHash, beforeSend, recheck, signal, deadlineMs } = {}) {
     const h = Number(hwnd);
-    const fail = (code, error) => {
+    const fail = (code, error, proofRejected = false) => {
       // One logical failed capture, not one counter per PENDING retry.
       if (code === 'no_fresh_frame') this.metrics?.increment?.('wgcNoFreshFrames');
-      return { ok: false, code, error, fresh: false };
+      return { ok: false, code, error, fresh: false, ...(proofRejected ? { proofRejected: true } : {}) };
     };
     const hex32 = (s) => typeof s === 'string' && /^[0-9a-f]{32}$/i.test(s);
     const hex16 = (s) => typeof s === 'string' && /^[0-9a-f]{16}$/i.test(s);
@@ -598,7 +614,7 @@ export class VisionDaemon {
             (prior && res.attemptGeneration !== requestLease.sessionGeneration) ||
             (resumeGeneration !== undefined && res.attemptGeneration !== resumeGeneration) ||
             Object.keys(res).some(key => !['ok','fresh','pending','code','hwnd','leaseId','attemptId','attemptGeneration'].includes(key))) {
-          return fail('no_fresh_frame', '助手没有提供有效的待取帧回执。');
+          return fail('no_fresh_frame', '助手没有提供有效的待取帧回执。', true);
         }
         resumeGeneration = res.attemptGeneration;
         // Yield outside the native FIFO with short progressive backoff so we catch the next vsync.
@@ -609,7 +625,7 @@ export class VisionDaemon {
       if (tryUsed && res?.ok === true && (res.attemptId !== attemptId || res.method !== 'wgc' ||
           res.sequence !== (prior ? requestLease.sequence + 1 : 1) ||
           (resumeGeneration !== undefined && res.sessionGeneration !== resumeGeneration))) {
-        return fail('no_fresh_frame','助手没有提供与请求匹配的新帧凭据。');
+        return fail('no_fresh_frame','助手没有提供与请求匹配的新帧凭据。', true);
       }
       if (res?.ok !== true) {
         const code = res?.code === 'bad_arg' || res?.code === 'unknown_mode' ? 'fresh_capture_unavailable'
@@ -622,12 +638,12 @@ export class VisionDaemon {
         || prior && (res.sessionGeneration !== requestLease.sessionGeneration || res.sequence <= requestLease.sequence)
         || res.unchanged === true && (!priorHash || res.hash.toLowerCase() !== priorHash
           || res.sessionGeneration !== requestLease.sessionGeneration)) {
-        return fail('no_fresh_frame', '助手没有提供可验证的新帧回执。');
+        return fail('no_fresh_frame', '助手没有提供可验证的新帧回执。', true);
       }
       const { width: imageWidth, height: imageHeight, rect, pngBase64 } = res;
       if (![rect?.w, rect?.h].every((n) => Number.isInteger(n) && n > 0)
         || !Number.isInteger(rect.x) || !Number.isInteger(rect.y)) {
-        return fail('no_fresh_frame', '助手没有提供真实窗口几何。');
+        return fail('no_fresh_frame', '助手没有提供真实窗口几何。', true);
       }
       const receipt = { ok: true, fresh: true, hwnd: h, leaseId: res.leaseId, method: 'wgc', sessionGeneration: res.sessionGeneration,
         sequence: res.sequence, hashScheme: res.hashScheme, hash: res.hash.toLowerCase(), width: rect.w, height: rect.h, rect,
@@ -635,7 +651,7 @@ export class VisionDaemon {
       if (mode === 'hash' || res.unchanged === true) return receipt;
       if (![imageWidth, imageHeight].every((n) => Number.isInteger(n) && n > 0 && n <= requestedDim)
         || typeof pngBase64 !== 'string' || !pngBase64 || pngBase64.length > 64 * 1024 * 1024) {
-        return fail('no_fresh_frame', '助手没有提供完整且可校验的实时图像。');
+        return fail('no_fresh_frame', '助手没有提供完整且可校验的实时图像。', true);
       }
       return { ...receipt, imageWidth, imageHeight, pngBase64 };
     } catch (error) {
@@ -1156,7 +1172,7 @@ export class VisionDaemon {
       // A visibility boundary may not borrow an HWND-only entry from another grant.
       privateRead = false, scope = null, needPng = true, signal, beforeSend,
     } = options ?? {};
-    const scopedRead = privateRead || Boolean(signal) || typeof beforeSend === 'function';
+    const scopedRead = Boolean(scope) || privateRead || Boolean(signal) || typeof beforeSend === 'function';
     const h = Number(hwnd);
     if (!isWindowHandle(h)) return { ok: false, stage: 'capture', error: 'invalid hwnd' };
     if (this.disposed) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
@@ -1188,31 +1204,103 @@ export class VisionDaemon {
     }
     const wantPng = needPng !== false;
     const canShareScoped = Boolean(scope?.binding) && !region
+      && !scope.signal?.aborted
       && typeof scope.current === 'function' && scope.current() && scope.version === version;
-    const awaitScoped = async (promise) => {
-      if (!signal) return promise;
+    if (canShareScoped && typeof beforeSend === 'function') {
+      try { beforeSend(); } catch { return interrupted(); }
+    }
+    const awaitScopedWaiter = async (entry) => {
+      const waiter = { signal, beforeSend };
+      entry.waiters.add(waiter);
       let onAbort;
-      const aborted = new Promise((resolve) => {
-        onAbort = () => resolve(interrupted());
-        signal.addEventListener('abort', onAbort, { once: true });
-      });
-      try { return await Promise.race([promise, aborted]); }
-      finally { signal.removeEventListener('abort', onAbort); }
+      let result;
+      try {
+        if (!signal) {
+          result = await entry.promise;
+        } else if (signal.aborted) {
+          return interrupted();
+        } else {
+          const aborted = new Promise((resolve) => {
+            onAbort = () => {
+              entry.waiters.delete(waiter);
+              if (entry.waiters.size === 0 && !entry.settled) entry.cancelIfAbandoned();
+              resolve(interrupted());
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+          });
+          result = await Promise.race([entry.promise, aborted]);
+        }
+      } catch (error) {
+        if (signal?.aborted || !scope.current() || version !== this.frameVersion(h)) return interrupted();
+        throw error;
+      } finally {
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+        entry.waiters.delete(waiter);
+        if (entry.waiters.size === 0 && !entry.settled) entry.cancelIfAbandoned();
+      }
+      if (signal?.aborted || !scope.current() || version !== this.frameVersion(h)) return interrupted();
+      if (typeof beforeSend === 'function') {
+        try { beforeSend(); } catch { return interrupted(); }
+      }
+      return cloneVisionResult(result);
     };
     if (canShareScoped) {
-      const existing = this.scopedInflight.get(scope.binding);
-      if (existing && existing.hwnd === h && existing.version === version
-        && existing.lang === effectiveLang && existing.maxDim >= maxDim && existing.upscale >= upscale
-        && (!wantPng || existing.needPng)
-        && sameScope(existing.scope, scope)) {
-        const shared = await awaitScoped(existing.promise);
-        if (signal?.aborted || !scope.current() || version !== this.frameVersion(h)) return interrupted();
-        return cloneVisionResult(shared);
+      const flights = this.scopedInflight.get(scope.binding);
+      if (flights) {
+        for (const existing of flights) {
+          if (existing.aborted || existing.settled || existing.hwnd !== h || existing.version !== version
+            || existing.lang !== effectiveLang || existing.maxDim < maxDim || existing.upscale < upscale
+            || existing.captureTimeoutMs !== captureTimeoutMs || existing.ocrTimeoutMs !== ocrTimeoutMs
+            || (wantPng && !existing.needPng) || !sameScope(existing.scope, scope)) continue;
+          return awaitScopedWaiter(existing);
+        }
       }
     }
     const key = version + '|' + visionFlightKey(h, maxDim, effectiveLang, upscale, captureTimeoutMs, ocrTimeoutMs)
       + (revalidate === true || revalidate === 'stale' ? '|revalidate' : '')
       + (region || scopedRead ? '|unshared:' + randomUUID() : '');
+    let scopedEntry = null;
+    let execSignal = signal;
+    let execBeforeSend = beforeSend;
+    let onScopeAbort = null;
+    if (canShareScoped) {
+      const flightAbort = new AbortController();
+      const waiters = new Set();
+      scopedEntry = {
+        scope, hwnd: h, version, lang: effectiveLang, maxDim, upscale, needPng: wantPng,
+        captureTimeoutMs, ocrTimeoutMs,
+        promise: null, waiters, settled: false, aborted: false,
+        cancelIfAbandoned: () => {
+          if (scopedEntry.aborted || scopedEntry.settled) return;
+          scopedEntry.aborted = true;
+          const bucket = this.scopedInflight.get(scope.binding);
+          if (bucket?.delete(scopedEntry) && bucket.size === 0) this.scopedInflight.delete(scope.binding);
+          flightAbort.abort();
+        },
+      };
+      execSignal = flightAbort.signal;
+      execBeforeSend = () => {
+        if (flightAbort.signal.aborted || !scope.current() || version !== this.frameVersion(h)) {
+          throw Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), { code: 'CANCELLED' });
+        }
+        let anyLive = false;
+        let lastError;
+        for (const w of waiters) {
+          if (w.signal?.aborted) continue;
+          if (typeof w.beforeSend === 'function') {
+            try { w.beforeSend(); anyLive = true; break; }
+            catch (err) { lastError = err; }
+          } else {
+            anyLive = true; break;
+          }
+        }
+        if (!anyLive) {
+          throw lastError ?? Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), { code: 'CANCELLED' });
+        }
+      };
+      onScopeAbort = () => scopedEntry.cancelIfAbandoned();
+      scope.signal?.addEventListener?.('abort', onScopeAbort, { once: true });
+    }
     const flightPromise = this.#joinFlight(key, async (state) => {
       // dispose() may run between scheduling this flight and its first microtask.
       if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
@@ -1248,22 +1336,22 @@ export class VisionDaemon {
           }
         }
       }
-      if (cap === null) cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, preferRaw: needPng !== true, signal, beforeSend });
+      if (cap === null) cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, preferRaw: needPng !== true, signal: execSignal, beforeSend: execBeforeSend });
       // A late capture from a disposed flight must not proceed to OCR (nor publish to the cache).
       if (state.cancelled) { if (cap?.shm) this.releaseShm(cap.shm); return { ok: false, stage: 'capture', error: 'vision daemon disposed' }; }
-      if (signal?.aborted || version !== this.frameVersion(h)) { if (cap?.shm) this.releaseShm(cap.shm); return interrupted(); }
+      if (execSignal?.aborted || version !== this.frameVersion(h)) { if (cap?.shm) this.releaseShm(cap.shm); return interrupted(); }
       if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
       let ocr;
       try {
-        ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal, beforeSend });
-        if (cap.shm && !ocr.ok && isShmFallbackError(ocr.error) && !state.cancelled && !signal?.aborted && version === this.frameVersion(h)) {
+        ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal: execSignal, beforeSend: execBeforeSend });
+        if (cap.shm && !ocr.ok && isShmFallbackError(ocr.error) && !state.cancelled && !execSignal?.aborted && version === this.frameVersion(h)) {
           this.releaseShm(cap.shm);
           delete cap.shm;
-          cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, preferRaw: false, signal, beforeSend });
+          cap = await this.captureWindow(h, { maxDim, timeoutMs: captureTimeoutMs, preferRaw: false, signal: execSignal, beforeSend: execBeforeSend });
           if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
-          if (signal?.aborted || version !== this.frameVersion(h)) return interrupted();
+          if (execSignal?.aborted || version !== this.frameVersion(h)) return interrupted();
           if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
-          ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal, beforeSend });
+          ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal: execSignal, beforeSend: execBeforeSend });
         }
       } finally {
         if (cap?.shm) {
@@ -1272,7 +1360,7 @@ export class VisionDaemon {
         }
       }
       if (state.cancelled) return { ok: false, stage: 'ocr', error: 'vision daemon disposed' };
-      if (signal?.aborted || version !== this.frameVersion(h)) return interrupted();
+      if (execSignal?.aborted || version !== this.frameVersion(h)) return interrupted();
       if (!ocr.ok) return { ok: false, stage: 'ocr', error: ocr.error, cap, ocr };
       const totalMs = Date.now() - startedAt;
       if (!state.cancelled && !scopedRead && !region && this.cacheTtlMs > 0) {
@@ -1284,14 +1372,21 @@ export class VisionDaemon {
       }
       return { ok: true, cap, ocr, cached: false, ageMs: 0, totalMs };
     });
-    if (canShareScoped && !signal) {
-      this.scopedInflight.set(scope.binding, { scope, hwnd: h, version, lang: effectiveLang, maxDim, upscale, needPng: wantPng, promise: flightPromise });
+    if (scopedEntry) {
+      scopedEntry.promise = flightPromise;
+      const bucket = this.scopedInflight.get(scope.binding) ?? new Set();
+      bucket.add(scopedEntry);
+      this.scopedInflight.set(scope.binding, bucket);
       void flightPromise.finally(() => {
-        if (this.scopedInflight.get(scope.binding)?.promise === flightPromise) this.scopedInflight.delete(scope.binding);
+        scopedEntry.settled = true;
+        if (onScopeAbort) scope.signal?.removeEventListener?.('abort', onScopeAbort);
+        const current = this.scopedInflight.get(scope.binding);
+        if (current?.delete(scopedEntry) && current.size === 0) this.scopedInflight.delete(scope.binding);
       }).catch(() => {});
+      return awaitScopedWaiter(scopedEntry);
     }
-    const result = canShareScoped ? await awaitScoped(flightPromise) : await flightPromise;
-    return !signal?.aborted && version === this.frameVersion(h) && (!canShareScoped || scope.current())
+    const result = await flightPromise;
+    return !signal?.aborted && version === this.frameVersion(h)
       ? cloneVisionResult(result) : interrupted();
   }
 

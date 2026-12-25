@@ -14,7 +14,8 @@ if (!process.versions.electron) {
     }));
 } else {
   const nm = path.join(archive, 'dsh/node_modules/@deepseek-ai');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(nm,'dsh-cua/package.json'))).version,'0.3.0-rc.4');
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(nm,'dsh-cua/package.json'))).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(nm,'dsh-cua/package.json'))).version;
   const req = createRequire(pathToFileURL(path.join(archive,'dsh/package.json')));
   const ids = new Map(['@deepseek-ai/cordis','@deepseek-ai/cordis-plugin-loader'].map(id => [id,pathToFileURL(req.resolve(id)).href]));
   const hooks = registerHooks({ resolve(s, ctx, next) {
@@ -94,7 +95,7 @@ if (!process.versions.electron) {
     assert.notEqual(b.ledger,ledger);
     assert.equal(b.ledger.needsRecovery(targetWindow,applicationId),false);
     assert.equal(b.ledger.recoveryStatus().state,'clear');
-    console.log('PASS real rc.4 roots: mid-flight quarantine survives disable/enable, module reload and plugin reinstall; independent root remains isolated.');
+    console.log(`PASS real ${hostVersion} roots: mid-flight quarantine survives disable/enable, module reload and plugin reinstall; independent root remains isolated.`);
   } finally {
     for (const [root,loaderFiber] of roots.reverse()) {
       await root.get('loader')?.root.update([]);

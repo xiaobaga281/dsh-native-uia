@@ -8,7 +8,7 @@ import { revealListItem } from "../../../src/virtual-list.js";
 const windowId = z.string().min(1);
 const pixelDimension = z.number().int().positive().max(2 ** 32 - 1);
 const point = z.number().nonnegative();
-const relativePoint = z.number().int().min(0).max(999);
+const normalizedPoint = z.number().int().min(0).max(999);
 const traversalLimit = z.number().min(1).multipleOf(1);
 const nativeTraversalLimits = z.object({
 	maxElements: z.number().int().min(1).max(1e4),
@@ -58,13 +58,13 @@ const coordinate = {
 };
 const absoluteCoordinate = {
 	...coordinate,
-	relative: z.literal(false).optional().describe("Omitted or false uses pixels in the latest screenshot returned by this tool.")
+	normalized: z.literal(false).optional().describe("Omitted or false uses pixels in the latest screenshot returned by this tool.")
 };
-const relativeCoordinate = {
+const normalizedCoordinate = {
 	...coordinate,
-	relative: z.literal(true).describe("Use integer thousandths of the window width and height, from 0 to 999."),
-	x: relativePoint,
-	y: relativePoint
+	normalized: z.literal(true).describe("Use integer thousandths of the window width and height, from 0 to 999."),
+	x: normalizedPoint,
+	y: normalizedPoint
 };
 const bounds = z.object({
 	x: z.number(),
@@ -77,17 +77,29 @@ const operation = (method, params) => z.object({
 	params: z.object(params).strict()
 }).strict();
 const imageBase64 = z.string().min(1).refine((value) => Buffer.from(value, "base64").toString("base64") === value, { message: "Expected canonical base64 image data" });
-/** Shared hover target variants. Providers may add options without replacing a target or its coordinate mode. */
+/** Shared motion instructions for the object API and raw tool schema. */
+const MOTION_DESCRIPTION = "Use signed 32-bit integers for [dx, dy]. Positive x moves right and positive y moves down. Using moveBy and normalized together is not supported.";
+/** Migration advice for programs and raw requests that used window thousandths. */
+const RELATIVE_REPLACEMENT = "Use normalized instead of relative for window coordinates";
+/** Validate a known motion request without matching displacements against position targets. */
+const MouseMotionRequest = operation("mouseMove", {
+	...window,
+	x: z.int32(),
+	y: z.int32(),
+	moveBy: z.literal(true).describe(MOTION_DESCRIPTION)
+});
+/** Element, window position or signed movement accepted by mouseMove. */
 const MouseMoveTargets = [
 	z.object(snapshot).strict(),
 	z.object(absoluteCoordinate).strict(),
-	z.object(relativeCoordinate).strict()
+	z.object(normalizedCoordinate).strict(),
+	MouseMotionRequest.shape.params
 ];
 const dragTargets = [z.object({
 	...window,
 	...pointer,
 	snapshotId: z.string().min(1).optional(),
-	relative: z.literal(false).optional(),
+	normalized: z.literal(false).optional(),
 	fromX: point,
 	fromY: point,
 	toX: point,
@@ -96,11 +108,11 @@ const dragTargets = [z.object({
 	...window,
 	...pointer,
 	snapshotId: z.string().min(1).optional(),
-	relative: relativeCoordinate.relative,
-	fromX: relativePoint,
-	fromY: relativePoint,
-	toX: relativePoint,
-	toY: relativePoint
+	normalized: normalizedCoordinate.normalized,
+	fromX: normalizedPoint,
+	fromY: normalizedPoint,
+	toX: normalizedPoint,
+	toY: normalizedPoint
 }).strict()];
 const systemInputOption = { useSystemInput: z.boolean().optional().describe("True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.") };
 const toggle = z.object({
@@ -160,7 +172,7 @@ function requestSchema(input) {
 					...input
 				}).strict(),
 				z.object({
-					...relativeCoordinate,
+					...normalizedCoordinate,
 					...click,
 					...input
 				}).strict()
@@ -213,7 +225,7 @@ function requestSchema(input) {
 				deltaLinesX: z.number().int().min(-10).max(10),
 				deltaLinesY: z.number().int().min(-10).max(10)
 			}).strict(), z.object({
-				...relativeCoordinate,
+				...normalizedCoordinate,
 				deltaLinesX: z.number().int().min(-10).max(10),
 				deltaLinesY: z.number().int().min(-10).max(10)
 			}).strict()])
@@ -228,7 +240,7 @@ function requestSchema(input) {
 /** Portable operations for providers without explicit system-input selection. */
 const Request = requestSchema({});
 requestSchema(systemInputOption);
-z.object({
+z.object({ windowId: windowId.optional() }).strict(), z.object({
 	durationMs: z.number().int().min(1).max(5e3),
 	steps: z.number().int().min(1).max(240)
 }).strict(), z.object({
@@ -349,7 +361,7 @@ const ActionResult = z.object({
 	next: z.enum(CUA_NEXT_VALUES).optional(),
 	note: z.string().optional()
 });
-/** Hover reports whether the selected route moved the user's system pointer. */
+/** The route reports requested system pointer movement, not the final cursor position. */
 const HoverResult = ActionResult.extend({
 	hoverRoute: z.enum([
 		"accessibility",
@@ -378,15 +390,28 @@ function requestIssueMessage(issues, parent = []) {
 		return `${fields.join(".")}: ${issue.message}`;
 	}))].join("; ");
 }
+function coordinateOptions(method, options) {
+	const motion = options && "moveBy" in options ? options.moveBy : void 0;
+	if (motion !== void 0) {
+		if (method !== "mouseMove") throw pointerIssue(method, "moveBy", "Only mouseMove accepts moveBy");
+		if (typeof motion !== "boolean") throw pointerIssue(method, "moveBy", "Expected a boolean");
+		if (motion && options?.normalized !== void 0) throw pointerIssue(method, "normalized", "Omit normalized for moveBy");
+	}
+	if (options && "relative" in options && options.relative !== false && options.relative !== void 0) throw pointerIssue(method, "relative", motion ? "Omit relative for moveBy" : RELATIVE_REPLACEMENT);
+	return options?.normalized === void 0 ? {} : { normalized: options.normalized };
+}
+function pointerIssue(method, field, message) {
+	return /* @__PURE__ */ new Error(`${method} ${field}: ${message}`);
+}
 function validatedCall(dispatch) {
 	return (method, params, options) => {
-		const request = Request.safeParse({
+		const request = (method === "mouseMove" && params.moveBy === true ? MouseMotionRequest : Request).safeParse({
 			method,
 			params
 		});
 		if (!request.success) throw new Error(`${method} ${requestIssueMessage(request.error.issues)}`);
 		if (options) {
-			const extra = Object.entries(options).filter(([key, value]) => value !== void 0 && !MouseMoveTargets.some((target) => Object.hasOwn(target.shape, key)));
+			const extra = Object.entries(options).filter(([key, value]) => key !== "relative" && value !== void 0 && !MouseMoveTargets.some((target) => Object.hasOwn(target.shape, key)));
 			Object.assign(request.data.params, Object.fromEntries(extra));
 		}
 		return dispatch(request.data);
@@ -409,9 +434,9 @@ const CUA_API_METHODS = Object.freeze([
 * @param dispatch - Current tool authority; screenshots resolve to program Images and rejections propagate without retries.
 * @returns Objects independent of variable storage and evaluator lifecycle.
 */
-function createCuaApi(dispatch) {
+function createCuaApi(dispatch, getMouse) {
 	const call = validatedCall(dispatch);
-	const objects = createCuaObjects(call);
+	const objects = createCuaObjects(call, getMouse);
 	const api = {
 		async getCapabilities() {
 			return {
@@ -430,6 +455,14 @@ function createCuaApi(dispatch) {
 			});
 		},
 		async findApps(query) {
+			// Compatibility at this read-only object boundary; the native query is still a string/null.
+			if (query !== null && typeof query === "object") {
+				const proto = Object.getPrototypeOf(query), field = Object.getOwnPropertyDescriptor(query, "query");
+				if ((proto !== null && Object.getPrototypeOf(proto) !== null) || Reflect.ownKeys(query).length !== 1 ||
+					!field?.enumerable || typeof field.value !== "string" || field.value.trim() === "")
+					throw new TypeError("findApps expects a string or null: use cua.findApps('App'); the single-field {query:'App'} form also works.");
+				query = field.value;
+			}
 			return AppsResult.parse(await call("findApps", { query })).map(record => ({ ...record, discoverySource: "catalog" }));
 		},
 		async getState() {
@@ -452,23 +485,26 @@ function createCuaApi(dispatch) {
 	return api;
 }
 // Poll only read operations. A timeout never repeats or upgrades an action receipt.
-async function waitForObservation(read, matches, timeoutMs) {
+async function waitForObservation(read, matches, timeoutMs, canMatch, nextDelayCap) {
 	if (typeof matches!=="function" || !Number.isInteger(timeoutMs) || timeoutMs<0 || timeoutMs>10000)
 		throw new TypeError("Expected a synchronous predicate and a timeout of 0..10000 ms");
 	const until=Date.now()+timeoutMs;
 	for (let delay=60;;delay=Math.min(400,delay*2)) {
 		const value=await read();
-		const matched=matches(value);
+		const matched=canMatch && !canMatch(value) ? false : matches(value);
 		if (typeof matched!=="boolean") throw new TypeError("Expected a boolean observation predicate");
 		if (matched)
 			return {matched,value};
 		const left=until-Date.now();
 		if (left<=0) return {matched:false,value};
-		await new Promise(resolve=>setTimeout(resolve,Math.min(delay,left)));
+		// An internal settle hint only shortens the next read interval; it never matches by itself.
+		const cap=nextDelayCap?.();
+		const next=Number.isFinite(cap) && cap>0 ? Math.min(delay,Math.ceil(cap)) : delay;
+		await new Promise(resolve=>setTimeout(resolve,Math.min(next,left)));
 		if (Date.now()>=until) return {matched:false,value};
 	}
 }
-function createCuaObjects(call) {
+function createCuaObjects(call, getMouse) {
 	const observed = /* @__PURE__ */ new Map();
 	function observation(target) {
 		return observed.get(target.appHandle)?.get(target.windowId);
@@ -499,7 +535,7 @@ function createCuaObjects(call) {
 			return { useSystemInput };
 		}
 		const elementParams = () => ({ snapshotId: currentSnapshot(target) });
-		async function readTree(options) {
+		async function readTree(options, includeRevealProof=false) {
 			requireAccessibility();
 			const token = {};
 			remember(target, token);
@@ -514,7 +550,9 @@ function createCuaObjects(call) {
 			if (observation(target) === token) {
 				token.snapshotId = state.snapshotId;
 			}
-			return observation(target) === token ? state : { ...state, superseded: true };
+			if (observation(target)!==token) return {...state,superseded:true};
+			// Private opt-in reveal proof, not projected by the public tree API.
+			return includeRevealProof ? {...state,revealProof:token} : state;
 		}
 		return {
 			surface: {
@@ -523,7 +561,10 @@ function createCuaObjects(call) {
 				},
 				async getAccessibilityTree(options) { return (await readTree(options)).tree; },
 				async waitForTree(matches, {timeoutMs=1500,...options}={}) {
-					return waitForObservation(async ()=>({tree:await this.getAccessibilityTree(options)}),matches,timeoutMs);
+					return waitForObservation(async () => {
+						const {tree,truncated,hasUnreadableElements,superseded}=await readTree(options);
+						return {tree,truncated,hasUnreadableElements:hasUnreadableElements===true,superseded:superseded===true,diffRequested:options.showDiff===true};
+					},matches,timeoutMs,value=>!value.superseded);
 				},
 				async listActions(elementId) {
 					requireAccessibility();
@@ -614,6 +655,21 @@ function createCuaObjects(call) {
 		}), () => void 0, () => {
 			if (!capabilities.keyboard.includes("window")) throw new Error("Window-scoped keyboard input is not supported on current platform.");
 		});
+		function currentRevealProof({snapshotId,revealProof}={}) {
+			// Pair the exact accepted facade token with the native snapshot ID:
+			// a provider may reuse an opaque snapshot ID across concurrent reads.
+			return !!revealProof && observation({appHandle,windowId})===revealProof &&
+				revealProof.snapshotId===snapshotId;
+		}
+		async function bringIntoView(proof) {
+			const {elementId,snapshotId}=proof;
+			if (!currentRevealProof(proof)) return {status:"stale"};
+			const actions=ActionNamesResult.parse(await base.call("listActions", {snapshotId,elementId}));
+			if (!currentRevealProof(proof)) return {status:"stale"};
+			if (!actions.includes("ScrollItem.ScrollIntoView")) return {status:"unsupported"};
+			const receipt=await base.action("performAction", {snapshotId,elementId,action:"ScrollItem.ScrollIntoView"});
+			return {status:"attempted",receipt};
+		}
 		async function scroll(options) {
 			if (options.deltaLinesX === 0 && options.deltaLinesY === 0) throw new Error("At least one scroll delta must be nonzero");
 			return base.action("scroll", {
@@ -622,7 +678,7 @@ function createCuaObjects(call) {
 				y: options.y,
 				deltaLinesX: options.deltaLinesX,
 				deltaLinesY: options.deltaLinesY,
-				...options.relative === void 0 ? {} : { relative: options.relative }
+				...coordinateOptions("scroll", options)
 			});
 		}
 		return {
@@ -638,18 +694,28 @@ function createCuaObjects(call) {
 			},
 			async mouseMove(targetPoint, options) {
 				base.systemInputOptions("mouseMove", options?.useSystemInput);
-				const relative = options?.relative === void 0 ? {} : { relative: options.relative };
+				const normalized = coordinateOptions("mouseMove", options);
+				if (options?.moveBy) {
+					if (typeof targetPoint === "string") throw pointerIssue("mouseMove", "target", "moveBy requires a [dx, dy] pair");
+					const [x, y] = targetPoint;
+					return HoverResult.parse(await base.call("mouseMove", {
+						x,
+						y,
+						...normalized,
+						moveBy: true
+					}, options));
+				}
 				if (typeof targetPoint === "string") return HoverResult.parse(await base.call("mouseMove", {
 					...base.elementParams(),
 					elementId: targetPoint,
-					...relative
+					...normalized
 				}, options));
 				const [x, y] = targetPoint;
 				return HoverResult.parse(await base.call("mouseMove", {
 					...coordinateParams(appHandle, windowId),
 					x,
 					y,
-					...relative
+					...normalized
 				}, options));
 			},
 			async toggleMouse(mouseButton, direction, options) {
@@ -664,12 +730,12 @@ function createCuaObjects(call) {
 				if (mouseButton !== "left" && clickCount !== 1) throw new Error("Only left double-click is supported");
 				const modifiers = options?.modifiers === void 0 ? {} : { modifiers: [...options.modifiers] };
 				const hold = options?.holdMs === void 0 ? {} : { holdMs: options.holdMs };
-				const relative = options?.relative === void 0 ? {} : { relative: options.relative };
+				const normalized = coordinateOptions("click", options);
 				if (typeof targetPoint === "string") return base.action("click", {
 					...base.elementParams(),
 					...modifiers,
 					...hold,
-					...relative,
+					...normalized,
 					elementId: targetPoint,
 					...mouseButton === "left" ? {} : { mouseButton },
 					...clickCount === 1 ? {} : { clickCount }
@@ -683,13 +749,44 @@ function createCuaObjects(call) {
 					clickCount,
 					...modifiers,
 					...hold,
-					...relative
+					...normalized
 				}, base.systemInputOptions("click", options?.useSystemInput));
 			},
-			async revealListItem(options) {
-				return revealListItem({ scroll }, options, base.readTree, waitForObservation);
-			},
-			scroll,
+				async revealListItem(options) {
+					const pointerId = options?.pointerId;
+					const withProof=capabilities.platform==="windows" && ["autoDown","autoUp"].includes(options?.deltaLinesY);
+					let settledObservation;
+					const reveal={
+						physicalScreenPoint:capabilities.platform==="windows",
+						...withProof && {bringIntoView},
+						noteSettledObservation(candidate) {
+							settledObservation={snapshotId:candidate.snapshotId,revealProof:candidate.revealProof};
+						}
+					};
+					const read=options=>base.readTree(options,true);
+					const run=(route)=>{
+						const result=revealListItem({scroll:route,...reveal},options,read,waitForObservation);
+						// A corrected ID or the new selection fact must still belong
+						// to the same accepted tree at result completion. Ordinary
+						// results with neither preserve their old semantics.
+						return result.then(value=>value.status==="found" && settledObservation &&
+							!currentRevealProof(settledObservation) ?
+							{status:"observation_changed",steps:value.steps} : value);
+					};
+					if (pointerId === void 0) return run(scroll);
+					if (typeof getMouse !== "function") throw new Error("Background list scroll requires the shared PTC computer_mouse binding; no system scroll was sent");
+					const boundScroll = async ({ x, y, deltaLinesX, deltaLinesY }) => {
+						const mouse = getMouse();
+						if (typeof mouse !== "function") throw new Error("Load the pointer capability and create a pointer for this window first; no system scroll was sent");
+						const output = await mouse({ action: "scroll", pointerId, appHandle, windowId, x, y, deltaLinesX, deltaLinesY });
+						let receipt;
+						try { receipt = JSON.parse(output); } catch { return { dispatched: false, effectStatus: "unknown" }; }
+						if (receipt?.pointerId !== pointerId || receipt.appHandle !== appHandle || receipt.windowId !== windowId || !["not_dispatched","dispatched_unverified","partial_unverified","unknown"].includes(receipt.effectStatus)) return { dispatched: false, effectStatus: "unknown" };
+						return { dispatched: receipt.dispatched === true && receipt.effectStatus === "dispatched_unverified", effectStatus: receipt.effectStatus };
+					};
+					return run(boundScroll);
+				},
+				scroll,
 			async drag(from, to, options) {
 				return ActionResult.parse(await base.call("drag", {
 					...coordinateParams(appHandle, windowId),
@@ -697,7 +794,7 @@ function createCuaObjects(call) {
 					fromY: from[1],
 					toX: to[0],
 					toY: to[1],
-					...options?.relative === void 0 ? {} : { relative: options.relative },
+					...coordinateOptions("drag", options),
 					...options?.mouseButton === void 0 ? {} : { mouseButton: options.mouseButton },
 					...options?.modifiers === void 0 ? {} : { modifiers: [...options.modifiers] }
 				}, base.systemInputOptions("drag", options?.useSystemInput)));
@@ -744,8 +841,8 @@ function createCuaObjects(call) {
 * @param getTool - Resolves the current execution's tools.cua binding on every operation; do not capture a completed execution's binding.
 * @returns Application and window objects using the current tool binding. Rejections propagate without retries.
 */
-function connectCua(getTool) {
-	return createCuaApi((operation) => getTool()(operation));
+function connectCua(getTool, getMouse) {
+	return createCuaApi((operation) => getTool()(operation), getMouse);
 }
 //#endregion
 export { connectCua };

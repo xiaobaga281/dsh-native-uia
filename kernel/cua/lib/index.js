@@ -13,7 +13,7 @@ import { describeCuaDiscovery } from "../../../src/cua-discovery.js";
 import { CUA_NEXT_VALUES, describeDesktopNext, outputDesktopNext } from "../../../src/dispatch-classification.js";
 import { CUA_PROMPT_SECTION_NAME, withHeldInputGuidance, withSystemInputGuidance } from "./guidance.js";
 import { toPtcParameterSchema } from "./ptc-schema.js";
-import assert from "node:assert/strict";
+import { NativeClient, NativeError } from "./native-client.js";
 import { HarnessError } from "@deepseek-ai/dsh-error";
 import { UserQuestionError } from "@deepseek-ai/dsh-user-questions";
 import { readFileSync } from "node:fs";
@@ -30,80 +30,8 @@ import NodePtcRuntime from "@deepseek-ai/dsh-ptc-runtime-node";
 import { PtcToolRegistry } from "@deepseek-ai/dsh-tool-registry-ptc";
 import { createScope } from "@deepseek-ai/dsh-scope";
 import { brandString } from "@deepseek-ai/dsh-brand";
-//#region lib/types/native-client.js
-/** Agent-scoped JSONL requests over a connection to the shared native helper. */
-const Reply = z.union([z.object({
-	id: z.string(),
-	result: z.json()
-}).strict(), z.object({
-	id: z.string(),
-	error: z.object({
-		code: z.string().min(1),
-		message: z.string()
-	}).strict()
-}).strict()]);
-const screenshotPrefix = "[cua-screenshot] ";
-const ScreenshotDiagnostic = z.object({
-	requestId: z.string(),
-	stage: z.string(),
-	elapsedMs: z.number().nonnegative(),
-	errorCode: z.string().optional()
-});
-const Prepare = z.object({
-	type: z.literal("prepare"),
-	requestId: z.string(),
-	wait: z.boolean(),
-	pointer: z.object({
-		x: z.number(),
-		y: z.number(),
-		gesture: z.discriminatedUnion("kind", [
-			z.object({ kind: z.literal("move") }).strict(),
-			z.object({
-				kind: z.literal("click"),
-				count: z.number().int().positive(),
-				holdMs: z.number().nonnegative()
-			}).strict(),
-			z.object({
-				kind: z.literal("drag"),
-				toX: z.number(),
-				toY: z.number(),
-				durationMs: z.number().nonnegative()
-			}).strict()
-		])
-	}).strict().optional()
-}).strict();
-const WireReply = z.union([
-	Reply,
-	ScreenshotDiagnostic.extend({ type: z.literal("diagnostic") }),
-	Prepare
-]);
-/**
-* Native refusal, transport failure, or host-side CUA refusal with a stable machine-readable code.
-* The helper supplies its own codes, such as `APP_ACCESS_DENIED` or `STALE_SNAPSHOT`, so consumers
-* tolerate unknown codes; the host adds `NATIVE_*` transport codes, application-access codes,
-* and `MODEL_DOES_NOT_SUPPORT_IMAGES` for a screenshot requested by a model without image input.
-*/
-var NativeError = class extends HarnessError {
-	/**
-	* @param code - Native error code or a host-owned code.
-	* @param message - Actionable diagnostic, without its code prefix.
-	* @param options - Original failure when available.
-	*/
-	constructor(code, message, options) {
-		super(`${code}: ${message}`, code, options);
-		this.name = "NativeError";
-	}
-};
-function connectionFailure(code, message, cause) {
-	return cause instanceof NativeError ? cause : new NativeError(code, message, { cause });
-}
-/** Preserve the original failure together with any distinct cleanup failure. */
-function combineFailures(original, cleanup) {
-	if (original === cleanup) return original;
-	if (original instanceof AggregateError && original.errors.includes(cleanup)) return original;
-	if (cleanup instanceof AggregateError && cleanup.errors.includes(original)) return cleanup;
-	return new AggregateError([original, cleanup], `Native operation and cleanup failed.\nOperation: ${String(original)}\nCleanup: ${String(cleanup)}`, { cause: original });
-}
+export { Config, CuaAccess, CuaConfig, apply, installCua };
+
 /** Host-only evidence for one native mutation; a writable-stream callback is not an input receipt. */
 function createNativeMutationReceipt(method, params) {
 	const expectedAppHandle = method === "launchApp" ? params.appHandle : void 0;
@@ -178,401 +106,6 @@ function isBlockedNativeDisposition(code) {
 		|| code === "WINDOW_ACCESS_REQUIRED" || code === "YUPING_GUARD_UNAVAILABLE" || code === "READ_ONLY_MODE";
 }
 
-/** One Agent owns this connection and its native handles; other Agents use independent connections. */
-var NativeClient = class {
-	reportDiagnostic;
-	handle;
-	config;
-	chunks = [];
-	bufferedBytes = 0;
-	failure;
-	disposal;
-	finishedDisposal = false;
-	transportClosed;
-	cleanups = /* @__PURE__ */ new Set();
-	failureListeners = /* @__PURE__ */ new Set();
-	diagnostics = [];
-	diagnosticBytes = 0;
-	discardedDiagnostics = false;
-	active;
-	/**
-	* @param owner - Managed subprocess provider.
-	* @param config - Executable, transport bounds and deadlines.
-	* @param createChannel - Platform-owned connection and process lifecycle.
-	* @param reportDiagnostic - Optional Host diagnostic sink; never receives captured content.
-	*/
-	constructor(owner, config, createChannel, reportDiagnostic) {
-		this.reportDiagnostic = reportDiagnostic;
-		this.config = config;
-		this.handle = createChannel(owner, config);
-		this.handle.stdout.on("data", (chunk) => {
-			this.receive(chunk);
-		});
-		this.handle.stdout.on("error", (error) => {
-			this.fail(connectionFailure("NATIVE_IO", `Native connection failed: ${error.message}`, error));
-		});
-		this.handle.stdout.on("end", () => {
-			this.fail(new NativeError("NATIVE_EOF", "Native connection ended; acquire fresh application handles"));
-		});
-		this.handle.stdout.on("close", () => {
-			this.fail(new NativeError("NATIVE_EOF", "Native connection closed; acquire fresh application handles"));
-		});
-		this.handle.stdin.on("error", (error) => {
-			this.fail(connectionFailure("NATIVE_IO", "Writing native requests failed", error));
-		});
-		this.handle.done.then(() => {
-			this.fail(new NativeError("NATIVE_EXITED", "Native connection closed; acquire fresh application handles"));
-		}, (error) => {
-			this.fail(connectionFailure("NATIVE_EXITED", "Native connection failed", error));
-		});
-	}
-	/**
-	* Send one operation after any active native cleanup acknowledges completion.
-	* Native refusals preserve this connection; transport failures invalidate its handles.
-	* @param method - Helper operation name.
-	* @param params - JSON operation parameters.
-	* @param signal - Cancellation stops this request; the connection survives when native cleanup acknowledges it.
-	* @param callId - Logged tool invocation ID, when this request belongs to a tool execution.
-	* @param observePrepare - Optional observer of the `prepare` frame of this request. The helper sends that frame only
-	*   to a request that passes an observer.
-	* @param assertDispatch - Last synchronous safety fence for existing nested requests.
-	* @param wire - Private evidence of the native write and matching reply.
-	* @returns The validated helper result, after failure cleanup when needed.
-	*/
-	async request(method, params, signal, callId, observePrepare, assertDispatch, wire) {
-		wire?.enter();
-		while (!signal.aborted && this.active?.kind === "cleanup") await this.active.outcome;
-		if (signal.aborted) throw new NativeError("NATIVE_CANCELLED", "Operation was cancelled before dispatch");
-		if (this.disposed) {
-			await this.dispose();
-			throw new NativeError("NATIVE_CLOSED", "Helper is closed; acquire fresh application handles", { cause: this.failure });
-		}
-		return this.send("request", method, params, signal, callId, observePrepare, assertDispatch, wire);
-	}
-	async send(kind, method, params, signal, callId, observePrepare, assertDispatch, wire) {
-		this.throwIfFailed();
-		if (this.active) throw new NativeError("NATIVE_BUSY", "Await native operations sequentially");
-		const id = callId ?? randomUUID();
-		const capture = method === "screenshot";
-		this.diagnostics = [];
-		this.diagnosticBytes = 0;
-		this.discardedDiagnostics = false;
-		const started = performance.now();
-		let interruption;
-		let cancellationTimer;
-		const frame = `${JSON.stringify({
-			id,
-			method,
-			params,
-			...observePrepare ? { prepare: true } : {}
-		})}\n`;
-		if (Buffer.byteLength(frame) > this.config.maxRequestBytes) {
-			const error = new NativeError("NATIVE_REQUEST_LIMIT", "Request exceeded the configured byte limit before dispatch");
-			if (kind === "cleanup") this.fail(error);
-			throw error;
-		}
-		// The request may have waited for native cleanup and JSON framing. No awaited work follows.
-		assertDispatch?.();
-		const outcome = Promise.withResolvers();
-		const interrupt = (error) => {
-			if (interruption || this.active?.id !== id) return;
-			if (kind === "cleanup") {
-				this.fail(error);
-				return;
-			}
-			interruption = error;
-			if ((this.active.assertDispatch || this.active.wire) && !this.active.dispatchSent) this.active.dispatchWithheld = true;
-			cancellationTimer = setTimeout(() => {
-				this.fail(new NativeError("NATIVE_CLEANUP", "Native operation did not acknowledge cancellation and may have taken effect. Acquire fresh application handles and inspect the desktop before repeating input", { cause: error }));
-			}, this.config.graceMs);
-			this.control({
-				type: "cancel",
-				id
-			}, "cancellation");
-		};
-		const abort = () => {
-			interrupt(new NativeError("NATIVE_CANCELLED", "Operation cancelled; inspect fresh state before retrying input"));
-		};
-		this.active = {
-			kind,
-			id,
-			outcome: outcome.promise,
-			resolve: outcome.resolve,
-			reject: outcome.reject,
-			...kind === "request" ? { cancel: abort } : {},
-			...observePrepare ? { observePrepare } : {},
-			...assertDispatch || wire ? { assertDispatch, interrupt } : {},
-			...wire ? { wire } : {}
-		};
-		signal.addEventListener("abort", abort, { once: true });
-		const timeoutMs = capture ? Math.min(this.config.timeoutMs, this.config.screenshotTimeoutMs) : this.config.timeoutMs;
-		const timer = setTimeout(() => {
-			interrupt(new NativeError("NATIVE_TIMEOUT", `Operation exceeded ${timeoutMs}ms`));
-		}, timeoutMs);
-		let diagnostics = "";
-		try {
-			try {
-				try {
-					wire?.request();
-					this.handle.stdin.write(frame, (error) => {
-						if (error) this.fail(connectionFailure("NATIVE_IO", "Writing a helper request failed", error));
-					});
-					if (capture) this.diagnostic(screenshotPrefix + JSON.stringify({
-						requestId: id,
-						stage: "host.dispatch",
-						elapsedMs: 0
-					}));
-				} catch (error) {
-					this.fail(connectionFailure("NATIVE_IO", "Writing a helper request failed", error));
-				}
-				const result = await outcome.promise;
-				this.throwIfFailed();
-				if (interruption) throw interruption;
-				if (capture) this.diagnostic(screenshotPrefix + JSON.stringify({
-					requestId: id,
-					stage: "host.reply",
-					elapsedMs: performance.now() - started
-				}));
-				return result;
-			} finally {
-				clearTimeout(timer);
-				clearTimeout(cancellationTimer);
-				signal.removeEventListener("abort", abort);
-				if (capture) diagnostics = this.screenshotDiagnostics();
-			}
-		} catch (error) {
-			const failure = interruption && !this.failure ? interruption : error;
-			if (capture && diagnostics) failure.message += `\nScreenshot diagnostics:\n${diagnostics}`;
-			if (kind === "cleanup") {
-				this.fail(connectionFailure("NATIVE_CLEANUP", "Native resource cleanup failed; acquire fresh application handles", failure));
-				return await this.rejectAfterCleanup(failure, this.waitForTransportClose());
-			}
-			if (this.disposed) return await this.rejectAfterCleanup(failure, this.dispose());
-			throw failure;
-		} finally {
-			if (capture) {
-				if (diagnostics) this.diagnostic(diagnostics);
-				this.diagnostic(screenshotPrefix + JSON.stringify({
-					requestId: id,
-					stage: "host.settled",
-					elapsedMs: performance.now() - started
-				}));
-			}
-		}
-	}
-	/**
-	* Dispatch cleanup after any active request acknowledges completion or cancellation.
-	* Available during graceful disposal. A refusal or timeout invalidates the connection; cleanup
-	* awaits its closure before rejecting. Distinct operation and close failures are aggregated.
-	* @param method - Host-only helper cleanup operation.
-	* @param params - Resources owned by the enclosing execution.
-	* @returns The native cleanup acknowledgement, bounded by the connection's request deadline.
-	*/
-	async requestCleanup(method, params) {
-		try {
-			while (this.active) await this.active.outcome.catch(() => void 0);
-			return await this.send("cleanup", method, params, new AbortController().signal);
-		} catch (error) {
-			this.fail(connectionFailure("NATIVE_CLEANUP", "Native resource cleanup failed; acquire fresh application handles", error));
-			return this.rejectAfterCleanup(error, this.waitForTransportClose());
-		}
-	}
-	/** Await owned cleanup while retaining the operation's original failure. */
-	async rejectAfterCleanup(original, cleanup) {
-		try {
-			await cleanup;
-		} catch (error) {
-			throw combineFailures(original, error);
-		}
-		throw original;
-	}
-	/**
-	* Register resource cleanup before graceful connection closure.
-	* @param cleanup Stops resource admission and releases native state through requestCleanup.
-	* canRequest is false after forced closure; then perform local cleanup only. A true value
-	* does not guarantee that the transport survives the callback. Never call request or dispose here.
-	* @returns Removal after the resource's normal cleanup settles; an admitted callback remains awaited.
-	* @throws NativeError when the connection has failed or disposal has begun.
-	*/
-	registerCleanup(cleanup) {
-		if (this.disposed) throw new NativeError("NATIVE_CLOSED", "Cannot register cleanup on a closing helper", { cause: this.failure });
-		this.cleanups.add(cleanup);
-		return () => {
-			this.cleanups.delete(cleanup);
-		};
-	}
-	screenshotDiagnostics() {
-		const records = [...this.diagnostics];
-		if (this.discardedDiagnostics) records.unshift("[Earlier screenshot diagnostic records were discarded from the bounded diagnostic buffer.]");
-		return records.join("\n");
-	}
-	retainDiagnostic(value) {
-		if (value.requestId !== this.active?.id) return;
-		const line = screenshotPrefix + JSON.stringify(ScreenshotDiagnostic.parse(value));
-		this.diagnostics.push(line);
-		this.diagnosticBytes += Buffer.byteLength(line);
-		while (this.diagnosticBytes > 8192) {
-			const discarded = this.diagnostics.shift();
-			assert(discarded !== void 0, "Diagnostic bytes must belong to retained records");
-			this.diagnosticBytes -= Buffer.byteLength(discarded);
-			this.discardedDiagnostics = true;
-		}
-	}
-	diagnostic(message) {
-		try {
-			this.reportDiagnostic?.(message);
-		} catch (error) {}
-	}
-	/** Whether this connection rejects new operations because it failed or is closing. */
-	get disposed() {
-		return this.failure !== void 0 || this.disposal !== void 0;
-	}
-	/** Whether disposal has settled, including registered resource cleanup and any close failure. */
-	get cleanupSettled() {
-		return this.finishedDisposal;
-	}
-	/**
-	* Observe this connection entering a failed or invalidated state.
-	* @param listener - Called once when the connection fails or is invalidated.
-	* @returns Disposer removing the listener.
-	*/
-	onFailed(listener) {
-		this.failureListeners.add(listener);
-		return () => {
-			this.failureListeners.delete(listener);
-		};
-	}
-	/** Invalidate this Agent's handles and close its connection; await dispose for native cleanup. */
-	invalidate() {
-		this.fail(new NativeError("NATIVE_DISPOSED", "Helper disposed"));
-	}
-	/** Stop new operations, settle registered resources, and await connection closure even when cleanup fails. */
-	dispose() {
-		return this.disposal ??= Promise.resolve().then(async () => {
-			this.active?.cancel?.();
-			const results = await Promise.allSettled([...this.cleanups].map((cleanup) => Promise.resolve().then(() => cleanup(this.failure === void 0))));
-			this.cleanups.clear();
-			const errors = /* @__PURE__ */ new Set();
-			for (const result of results) if (result.status === "rejected") errors.add(result.reason);
-			try {
-				this.invalidate();
-				await this.waitForTransportClose();
-			} catch (error) {
-				errors.add(error);
-			}
-			if (errors.size > 0) throw [...errors].reduce(combineFailures);
-		}).finally(() => {
-			this.finishedDisposal = true;
-		});
-	}
-	/** Join transport closure without invoking resource callbacks or waiting on their disposal. */
-	waitForTransportClose() {
-		return this.transportClosed ??= Promise.resolve().then(() => this.handle.waitForClose()).finally(() => {
-			this.handle.stdout.destroy();
-			this.handle.stdin.destroy();
-		});
-	}
-	/** Reject execution after an asynchronous transport callback invalidates the connection. */
-	throwIfFailed() {
-		if (this.failure !== void 0) throw this.failure;
-	}
-	fail(error) {
-		if (this.failure) return;
-		this.failure = error;
-		this.chunks.length = 0;
-		this.bufferedBytes = 0;
-		this.active?.reject(error);
-		this.active = void 0;
-		this.handle.close();
-		const listeners = [...this.failureListeners];
-		this.failureListeners.clear();
-		for (const listener of listeners) try {
-			listener();
-		} catch (error) {
-			this.diagnostic(`Native failure listener failed: ${String(error)}`);
-		}
-	}
-	receive(chunk) {
-		let offset = 0;
-		while (offset < chunk.length && !this.failure) {
-			const newline = chunk.indexOf(10, offset);
-			const end = newline < 0 ? chunk.length : newline + 1;
-			const piece = chunk.subarray(offset, end);
-			if (this.bufferedBytes + piece.length > this.config.maxResponseBytes) {
-				this.fail(new NativeError("NATIVE_RESPONSE_LIMIT", "Helper response exceeded the configured byte limit"));
-				return;
-			}
-			this.chunks.push(piece);
-			this.bufferedBytes += piece.length;
-			if (newline >= 0) this.receiveFrame();
-			offset = end;
-		}
-	}
-	/** Write a control frame for the active request; a failed write invalidates the connection. */
-	control(frame, action) {
-		try {
-			this.handle.stdin.write(`${JSON.stringify(frame)}\n`, (failure) => {
-				if (failure) this.fail(connectionFailure("NATIVE_IO", `Sending native ${action} failed`, failure));
-			});
-		} catch (failure) {
-			this.fail(connectionFailure("NATIVE_IO", `Sending native ${action} failed`, failure));
-		}
-	}
-	/**
-	* Hand a `prepare` frame to the observer of its request. When the helper waits, tell it to dispatch once the observer
-	* settles, unless the request has settled by then.
-	*/
-	prepare(frame) {
-		const active = this.active;
-		if (!active?.observePrepare || frame.requestId !== active.id) throw new NativeError("NATIVE_PROTOCOL", "Helper prepare frame has no matching request");
-		active.wire?.prepare(frame.wait);
-		const observed = active.observePrepare(frame.pointer ? { pointer: frame.pointer } : {});
-		if (!frame.wait) {
-			if (active.assertDispatch || active.wire) active.dispatchSent = true;
-			return;
-		}
-		const abortPrepared = (error) => {
-			if (this.active !== active || active.dispatchSent || active.dispatchWithheld) return;
-			active.dispatchWithheld = true;
-			active.interrupt(error);
-		};
-		observed.then(() => {
-			if (this.active !== active || active.dispatchSent || active.dispatchWithheld) return;
-			if (active.assertDispatch) {
-				try { active.assertDispatch(); } catch (error) { abortPrepared(error); return; }
-			}
-			if (active.assertDispatch || active.wire) active.dispatchSent = true;
-			active.wire?.dispatch();
-			this.control({ type: "dispatch", id: active.id }, "dispatch");
-		}, active.assertDispatch || active.wire ? abortPrepared : void 0);
-	}
-	receiveFrame() {
-		try {
-			const frame = Buffer.concat(this.chunks, this.bufferedBytes);
-			const line = new TextDecoder("utf-8", { fatal: true }).decode(frame.subarray(0, frame.length - 1));
-			const reply = WireReply.parse(JSON.parse(line));
-			this.chunks.length = 0;
-			this.bufferedBytes = 0;
-			if ("type" in reply) {
-				if (reply.type === "diagnostic") this.retainDiagnostic(reply);
-				else this.prepare(reply);
-				return;
-			}
-			const active = this.active;
-			if (!active || reply.id !== active.id) throw new Error("Helper reply has no matching request");
-			active.wire?.reply(reply);
-			this.active = void 0;
-			if ("error" in reply) {
-				const error = new NativeError(reply.error.code, reply.error.message);
-				if (active.kind === "cleanup" || reply.error.code === "NATIVE_RESPONSE_LIMIT") this.fail(error);
-				active.reject(error);
-			} else active.resolve(reply.result);
-		} catch (error) {
-			this.fail(new NativeError("NATIVE_PROTOCOL", "Helper returned an invalid response; acquire fresh application handles", { cause: error }));
-		}
-	}
-};
-//#endregion
 //#region lib/types/locales.js
 /** Locale-owned application-access approval messages. */
 /** English application-access messages. */
@@ -621,8 +154,8 @@ const de = {
 const ru = {
 	question: "Разрешить агенту управлять этим приложением через Computer Use?",
 	detail: "После разрешения агент сможет просматривать это приложение и управлять им. Управлять разрешениями приложений можно в любое время в настройках плагина.",
-	sessionDetail: "После разрешения агент сможет просматривать это приложение и управлять им в этом сеансе.",
-	approve: "Разрешить для этого сеанса"
+	sessionDetail: "После разрешения агент сможет просматривать это приложение и управлять им в этой сессии.",
+	approve: "Разрешить для этой сессии"
 };
 /** Portuguese dictionary, checked against the English keys. */
 const pt = {
@@ -786,7 +319,7 @@ const systemInputControlPrompt = {
 		es: "Si lo permites, el agente podrá pulsar teclas y mover o hacer clic con el ratón, lo que puede interrumpir tu actividad actual. Este permiso solo es válido en esta sesión y caduca al cerrarla o reiniciar DeepSeek Harness.",
 		fr: "Une fois autorisé, l’agent peut saisir des touches, déplacer la souris et cliquer, ce qui peut interrompre votre activité en cours. Cette autorisation ne s’applique qu’à cette session et expire lorsque vous la fermez ou redémarrez DeepSeek Harness.",
 		de: "Nach der Freigabe kann der Agent Tasten drücken sowie die Maus bewegen und klicken, was Ihre laufende Arbeit unterbrechen kann. Diese Erlaubnis gilt nur für diese Sitzung und endet beim Schließen der Sitzung oder Neustart von DeepSeek Harness.",
-		ru: "После разрешения агент сможет нажимать клавиши, перемещать курсор и кликать мышью, что может прервать ваши текущие действия. Разрешение действует только в этом сеансе и сбрасывается при его закрытии или перезапуске DeepSeek Harness.",
+		ru: "После разрешения агент сможет нажимать клавиши, перемещать курсор и кликать мышью, что может прервать ваши текущие действия. Разрешение действует только в этой сессии и сбрасывается при её закрытии или перезапуске DeepSeek Harness.",
 		pt: "Depois de permitido, o agente poderá digitar teclas e mover ou clicar com o mouse, o que pode interromper o que você está fazendo. Esta permissão vale apenas para esta sessão e expira ao encerrá-la ou reiniciar o DeepSeek Harness."
 	}
 };
@@ -1165,6 +698,369 @@ var CuaHeldInputs = class {
 		};
 	}
 };
+//#endregion
+//#region lib/types/protocol.js
+/** JSON validation shared by model tool admission and the native object facade. */
+const windowId = z.string().min(1);
+const pixelDimension = z.number().int().positive().max(2 ** 32 - 1);
+const point = z.number().nonnegative();
+const normalizedPoint = z.number().int().min(0).max(999);
+const traversalLimit = z.number().min(1).multipleOf(1);
+const nativeTraversalLimits = z.object({
+	maxElements: z.number().int().min(1).max(1e4),
+	maxDepth: z.number().int().min(1).max(100)
+}).strict();
+const app = { appHandle: z.string().min(1) };
+const pointer = {
+	mouseButton: z.enum([
+		"left",
+		"right",
+		"middle"
+	]).optional(),
+	modifiers: z.array(z.enum([
+		"command",
+		"control",
+		"ctrl",
+		"option",
+		"alt",
+		"shift",
+		"win",
+		"fn"
+	])).optional()
+};
+const click = {
+	...pointer,
+	clickCount: z.union([z.literal(1), z.literal(2)]).optional(),
+	holdMs: z.number().int().nonnegative().optional().describe("Milliseconds between each mouse press and release; omitted for an ordinary click.")
+};
+const window = {
+	...app,
+	windowId
+};
+const jsonValue = z.json();
+/** Provider-issued element reference from an accessibility observation. */
+const elementId = z.string().min(1).describe("Opaque string defined by the platform provider, valid for at least the lifetime of one snapshot.");
+const snapshot = {
+	...app,
+	windowId: windowId.optional(),
+	snapshotId: z.string().min(1),
+	elementId
+};
+const coordinate = {
+	...window,
+	snapshotId: z.string().min(1).optional(),
+	x: point,
+	y: point
+};
+const absoluteCoordinate = {
+	...coordinate,
+	normalized: z.literal(false).optional().describe("Omitted or false uses pixels in the latest screenshot returned by this tool.")
+};
+const normalizedCoordinate = {
+	...coordinate,
+	normalized: z.literal(true).describe("Use integer thousandths of the window width and height, from 0 to 999."),
+	x: normalizedPoint,
+	y: normalizedPoint
+};
+const bounds = z.object({
+	x: z.number(),
+	y: z.number(),
+	width: z.number().nonnegative(),
+	height: z.number().nonnegative()
+});
+const operation = (method, params) => z.object({
+	method: z.literal(method),
+	params: z.object(params).strict()
+}).strict();
+const imageBase64 = z.string().min(1).refine((value) => Buffer$1.from(value, "base64").toString("base64") === value, { message: "Expected canonical base64 image data" });
+/** Shared motion instructions for the object API and raw tool schema. */
+const MOTION_DESCRIPTION = "Use signed 32-bit integers for [dx, dy]. Positive x moves right and positive y moves down. Using moveBy and normalized together is not supported.";
+/** Migration advice for programs and raw requests that used window thousandths. */
+const RELATIVE_REPLACEMENT = "Use normalized instead of relative for window coordinates";
+/** Validate a known motion request without matching displacements against position targets. */
+const MouseMotionRequest = operation("mouseMove", {
+	...window,
+	x: z.int32(),
+	y: z.int32(),
+	moveBy: z.literal(true).describe(MOTION_DESCRIPTION)
+});
+/** Element, window position or signed movement accepted by mouseMove. */
+const MouseMoveTargets = [
+	z.object(snapshot).strict(),
+	z.object(absoluteCoordinate).strict(),
+	z.object(normalizedCoordinate).strict(),
+	MouseMotionRequest.shape.params
+];
+const dragTargets = [z.object({
+	...window,
+	...pointer,
+	snapshotId: z.string().min(1).optional(),
+	normalized: z.literal(false).optional(),
+	fromX: point,
+	fromY: point,
+	toX: point,
+	toY: point
+}).strict(), z.object({
+	...window,
+	...pointer,
+	snapshotId: z.string().min(1).optional(),
+	normalized: normalizedCoordinate.normalized,
+	fromX: normalizedPoint,
+	fromY: normalizedPoint,
+	toX: normalizedPoint,
+	toY: normalizedPoint
+}).strict()];
+const systemInputOption = { useSystemInput: z.boolean().optional().describe("True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.") };
+const toggle = z.object({
+	...window,
+	mouseButton: pointer.mouseButton.unwrap(),
+	direction: z.enum(["down", "up"])
+}).strict();
+function requestSchema(input) {
+	return z.discriminatedUnion("method", [
+		operation("getCapabilities", {}),
+		operation("listApps", {}),
+		operation("findApps", { query: z.string().nullable() }),
+		operation("getApp", { selector: z.string().min(1), runningOnly: z.boolean().optional().describe("Select only if already running. Do not launch a stopped application.") }),
+		operation("launchApp", app),
+		operation("activate", app),
+		operation("show", {
+			...app,
+			windowId: windowId.optional()
+		}),
+		operation("listWindows", app),
+		operation("getState", {
+			...app,
+			windowId: windowId.optional(),
+			includeMenus: z.boolean().optional().describe("Expand menu contents; omitted or false shows menu-bar entries only."),
+			details: z.boolean().optional().describe("Include identifiers, global native bounds and complete action names."),
+			showDiff: z.boolean().optional().describe("Request changes since the previous comparable tree. Omit or pass false to request the full tree."),
+			maxElements: traversalLimit.optional().describe("Maximum nodes to visit on this read. Omission uses the provider setting."),
+			maxDepth: traversalLimit.optional().describe("Maximum depth to traverse on this read. Omission uses the provider setting.")
+		}),
+		operation("listActions", snapshot),
+		operation("getActionSchema", { action: z.string().min(1) }),
+		operation("performAction", {
+			...snapshot,
+			action: z.string().min(1),
+			argument: jsonValue.optional()
+		}),
+		operation("invoke", snapshot),
+		z.object({
+			method: z.literal("toggleMouse"),
+			params: toggle.extend(input)
+		}).strict(),
+		z.object({
+			method: z.literal("mouseMove"),
+			params: z.union(MouseMoveTargets.map((target) => target.extend(input)))
+		}).strict(),
+		z.object({
+			method: z.literal("click"),
+			params: z.union([
+				z.object({
+					...snapshot,
+					...click,
+					...input
+				}).strict(),
+				z.object({
+					...absoluteCoordinate,
+					...click,
+					...input
+				}).strict(),
+				z.object({
+					...normalizedCoordinate,
+					...click,
+					...input
+				}).strict()
+			])
+		}).strict(),
+		operation("setValue", {
+			...snapshot,
+			value: jsonValue
+		}),
+		operation("selectText", {
+			...snapshot,
+			text: z.string().min(1),
+			prefix: z.string().optional(),
+			suffix: z.string().optional(),
+			selectionType: z.enum([
+				"text",
+				"cursor_before",
+				"cursor_after"
+			]).optional()
+		}),
+		operation("typeText", {
+			...app,
+			windowId: windowId.optional(),
+			text: z.string()
+		}),
+		operation("paste", {
+			...app,
+			windowId: windowId.optional(),
+			text: z.string(),
+			format: z.enum(["text", "html"]).optional()
+		}),
+		operation("pressKey", {
+			...app,
+			...input,
+			windowId: windowId.optional(),
+			key: z.string().min(1),
+			modifiers: z.array(z.string()).optional()
+		}),
+		operation("sendKeyEvent", {
+			...app,
+			...input,
+			windowId: windowId.optional(),
+			key: z.string().min(1),
+			direction: z.enum(["down", "up"])
+		}),
+		z.object({
+			method: z.literal("scroll"),
+			params: z.union([z.object({
+				...absoluteCoordinate,
+				deltaLinesX: z.number().int().min(-10).max(10),
+				deltaLinesY: z.number().int().min(-10).max(10)
+			}).strict(), z.object({
+				...normalizedCoordinate,
+				deltaLinesX: z.number().int().min(-10).max(10),
+				deltaLinesY: z.number().int().min(-10).max(10)
+			}).strict()])
+		}).strict(),
+		z.object({
+			method: z.literal("drag"),
+			params: z.union(dragTargets.map((target) => target.extend(input)))
+		}).strict(),
+		operation("screenshot", window)
+	]);
+}
+/** Portable operations for providers without explicit system-input selection. */
+const Request = requestSchema({});
+/** Operations for providers supporting explicit system mouse input and keyboard modifiers. */
+const SystemInputRequest = requestSchema(systemInputOption);
+z.object({ windowId: windowId.optional() }).strict(), z.object({
+	durationMs: z.number().int().min(1).max(5e3),
+	steps: z.number().int().min(1).max(240)
+}).strict(), z.object({
+	maxClipboardBytes: z.number().int().min(1024),
+	pasteReadTimeoutMs: z.number().int().min(1).max(2 ** 31 - 1),
+	...nativeTraversalLimits.shape
+}).strict(), z.object({ maxAppMatches: z.number().int().min(1).max(1e3) }).strict();
+operation("permissionStatus", {}), operation("applicationIcons", { paths: z.array(z.string().min(1)) }), operation("requestPermission", { permission: z.enum(["accessibility", "screenRecording"]) }), operation("openPermissionSettings", { permission: z.enum(["accessibility", "screenRecording"]) }), operation("getHeldInputs", {}), operation("releaseHeldInputs", {});
+/** Application selection returned only after a successful app selection. */
+const AppResult = z.object({
+	appHandle: z.string().min(1).transform((value) => value),
+	name: z.string(),
+	bundleId: z.string().optional(),
+	running: z.boolean()
+});
+const processId = z.number().int().positive().max(2 ** 31 - 1);
+const appProcess = z.discriminatedUnion("isRunning", [z.object({
+	isRunning: z.literal(true),
+	pid: processId.optional()
+}), z.object({ isRunning: z.literal(false) })]);
+const appIdentity = z.string().min(1).nullable();
+z.array(z.intersection(z.union([appProcess, z.object({
+	isRunning: z.literal(true).default(true),
+	pid: processId
+})]), z.object({
+	id: z.string().min(1).optional(),
+	identity: appIdentity,
+	name: z.string(),
+	bundleId: z.string().optional()
+})));
+z.array(z.intersection(appProcess, z.object({
+	id: z.string().min(1),
+	identity: appIdentity,
+	displayName: z.string()
+})));
+/** Current windows and their global native bounds. */
+const WindowsResult = z.array(z.object({
+	windowId,
+	appName: z.string(),
+	title: z.string(),
+	bounds,
+	isOnScreen: z.boolean(),
+	onCurrentSpace: z.boolean().nullable()
+}));
+/** Observed state for the selected application or window. */
+const StateResult = z.object({
+	appHandle: z.string().min(1).transform((value) => value),
+	windowId: windowId.nullable(),
+	focusedWindowId: windowId.nullable().optional(),
+	snapshotId: z.string().min(1).transform((value) => value),
+	tree: z.string(),
+	windows: WindowsResult,
+	truncated: z.boolean(),
+	hasUnreadableElements: z.boolean().optional()
+});
+z.array(z.string());
+z.object({
+	type: z.literal("object"),
+	properties: z.object({ argument: z.record(z.string(), jsonValue) }).strict(),
+	required: z.union([z.tuple([]), z.tuple([z.literal("argument")])]),
+	additionalProperties: z.literal(false)
+}).strict().transform((schema) => schema);
+/** Original native PNG and platform window geometry before Host image preparation. */
+const NativeScreenshotResult = z.object({
+	mimeType: z.literal("image/png"),
+	data: imageBase64,
+	pixelWidth: pixelDimension,
+	pixelHeight: pixelDimension,
+	windowId,
+	bounds: bounds.extend({
+		width: z.number().positive(),
+		height: z.number().positive()
+	}),
+	coordinateSpace: z.enum(["window-points", "window-pixels"])
+});
+NativeScreenshotResult.extend({
+	mimeType: z.enum([
+		"image/png",
+		"image/jpeg",
+		"image/webp",
+		"image/gif"
+	]),
+	coordinateSpace: z.literal("screenshot-pixels")
+});
+z.object({
+	platform: z.string(),
+	permissions: z.object({
+		accessibility: z.boolean(),
+		screenRecording: z.boolean()
+	}),
+	/** Whether the provider supports application-level accessibility observations. */
+	appLevelAccessibility: z.boolean(),
+	/** Whether mouseMove, toggleMouse, click, drag, pressKey, and sendKeyEvent accept explicit system input. */
+	systemInput: z.boolean().default(false),
+	/** Scopes that support keyboard input. */
+	keyboard: z.array(z.enum(["app", "window"])),
+	sessionLocked: z.boolean().nullable(),
+	methods: z.array(z.string()),
+	coordinateSpace: z.literal("screenshot-pixels"),
+	browser: z.literal(false)
+});
+/** Native submission and independently verified target effect are separate observations. */
+const ActionResult = z.object({
+	dispatched: z.boolean(),
+	foregroundChanged: z.boolean().nullable().optional(),
+	effectStatus: z.enum(CUA_EFFECT_STATUSES).optional(),
+	next: z.enum(CUA_NEXT_VALUES).optional(),
+	note: z.string().optional()
+});
+ActionResult.extend({
+	hoverRoute: z.enum([
+		"accessibility",
+		"system-pointer",
+		"window-message"
+	]),
+	systemPointerMoved: z.boolean()
+});
+ActionResult.extend({
+	windowId: windowId.nullable(),
+	foregroundChanged: z.boolean().nullable()
+});
+/** Bounded native PNG thumbnail for human presentation, excluded from model results and saved grants. */
+const ApplicationIcon = z.string().max(65536).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/);
 //#endregion
 //#region lib/types/application-identity.js
 /** Permission-only application matching; native discovery identifiers remain opaque. */
@@ -2232,357 +2128,6 @@ var ApplicationAccess = class {
 	}
 };
 //#endregion
-//#region lib/types/protocol.js
-/** JSON validation shared by model tool admission and the native object facade. */
-const windowId = z.string().min(1);
-const pixelDimension = z.number().int().positive().max(2 ** 32 - 1);
-const point = z.number().nonnegative();
-const relativePoint = z.number().int().min(0).max(999);
-const traversalLimit = z.number().min(1).multipleOf(1);
-const nativeTraversalLimits = z.object({
-	maxElements: z.number().int().min(1).max(1e4),
-	maxDepth: z.number().int().min(1).max(100)
-}).strict();
-const app = { appHandle: z.string().min(1) };
-const pointer = {
-	mouseButton: z.enum([
-		"left",
-		"right",
-		"middle"
-	]).optional(),
-	modifiers: z.array(z.enum([
-		"command",
-		"control",
-		"ctrl",
-		"option",
-		"alt",
-		"shift",
-		"win",
-		"fn"
-	])).optional()
-};
-const click = {
-	...pointer,
-	clickCount: z.union([z.literal(1), z.literal(2)]).optional(),
-	holdMs: z.number().int().nonnegative().optional().describe("Milliseconds between each mouse press and release; omitted for an ordinary click.")
-};
-const window = {
-	...app,
-	windowId
-};
-const jsonValue = z.json();
-/** Provider-issued element reference from an accessibility observation. */
-const elementId = z.string().min(1).describe("Opaque string defined by the platform provider, valid for at least the lifetime of one snapshot.");
-const snapshot = {
-	...app,
-	windowId: windowId.optional(),
-	snapshotId: z.string().min(1),
-	elementId
-};
-const coordinate = {
-	...window,
-	snapshotId: z.string().min(1).optional(),
-	x: point,
-	y: point
-};
-const absoluteCoordinate = {
-	...coordinate,
-	relative: z.literal(false).optional().describe("Omitted or false uses pixels in the latest screenshot returned by this tool.")
-};
-const relativeCoordinate = {
-	...coordinate,
-	relative: z.literal(true).describe("Use integer thousandths of the window width and height, from 0 to 999."),
-	x: relativePoint,
-	y: relativePoint
-};
-const bounds = z.object({
-	x: z.number(),
-	y: z.number(),
-	width: z.number().nonnegative(),
-	height: z.number().nonnegative()
-});
-const operation = (method, params) => z.object({
-	method: z.literal(method),
-	params: z.object(params).strict()
-}).strict();
-const imageBase64 = z.string().min(1).refine((value) => Buffer$1.from(value, "base64").toString("base64") === value, { message: "Expected canonical base64 image data" });
-/** Shared hover target variants. Providers may add options without replacing a target or its coordinate mode. */
-const MouseMoveTargets = [
-	z.object(snapshot).strict(),
-	z.object(absoluteCoordinate).strict(),
-	z.object(relativeCoordinate).strict()
-];
-const dragTargets = [z.object({
-	...window,
-	...pointer,
-	snapshotId: z.string().min(1).optional(),
-	relative: z.literal(false).optional(),
-	fromX: point,
-	fromY: point,
-	toX: point,
-	toY: point
-}).strict(), z.object({
-	...window,
-	...pointer,
-	snapshotId: z.string().min(1).optional(),
-	relative: relativeCoordinate.relative,
-	fromX: relativePoint,
-	fromY: relativePoint,
-	toX: relativePoint,
-	toY: relativePoint
-}).strict()];
-const systemInputOption = { useSystemInput: z.boolean().optional().describe("True sends system keyboard or mouse input and presses any requested keyboard modifiers. Omitted or false uses the provider default.") };
-const toggle = z.object({
-	...window,
-	mouseButton: pointer.mouseButton.unwrap(),
-	direction: z.enum(["down", "up"])
-}).strict();
-function requestSchema(input) {
-	return z.discriminatedUnion("method", [
-		operation("getCapabilities", {}),
-		operation("listApps", {}),
-		operation("findApps", { query: z.string().nullable() }),
-		operation("getApp", { selector: z.string().min(1), runningOnly: z.boolean().optional().describe("Select only if already running. Do not launch a stopped application.") }),
-		operation("launchApp", app),
-		operation("activate", app),
-		operation("show", {
-			...app,
-			windowId: windowId.optional()
-		}),
-		operation("listWindows", app),
-		operation("getState", {
-			...app,
-			windowId: windowId.optional(),
-			includeMenus: z.boolean().optional().describe("Expand menu contents; omitted or false shows menu-bar entries only."),
-			details: z.boolean().optional().describe("Include identifiers, global native bounds and complete action names."),
-			showDiff: z.boolean().optional().describe("Request changes since the previous comparable tree. Omit or pass false to request the full tree."),
-			maxElements: traversalLimit.optional().describe("Maximum nodes to visit on this read. Omission uses the provider setting."),
-			maxDepth: traversalLimit.optional().describe("Maximum depth to traverse on this read. Omission uses the provider setting.")
-		}),
-		operation("listActions", snapshot),
-		operation("getActionSchema", { action: z.string().min(1) }),
-		operation("performAction", {
-			...snapshot,
-			action: z.string().min(1),
-			argument: jsonValue.optional()
-		}),
-		operation("invoke", snapshot),
-		z.object({
-			method: z.literal("toggleMouse"),
-			params: toggle.extend(input)
-		}).strict(),
-		z.object({
-			method: z.literal("mouseMove"),
-			params: z.union(MouseMoveTargets.map((target) => target.extend(input)))
-		}).strict(),
-		z.object({
-			method: z.literal("click"),
-			params: z.union([
-				z.object({
-					...snapshot,
-					...click,
-					...input
-				}).strict(),
-				z.object({
-					...absoluteCoordinate,
-					...click,
-					...input
-				}).strict(),
-				z.object({
-					...relativeCoordinate,
-					...click,
-					...input
-				}).strict()
-			])
-		}).strict(),
-		operation("setValue", {
-			...snapshot,
-			value: jsonValue
-		}),
-		operation("selectText", {
-			...snapshot,
-			text: z.string().min(1),
-			prefix: z.string().optional(),
-			suffix: z.string().optional(),
-			selectionType: z.enum([
-				"text",
-				"cursor_before",
-				"cursor_after"
-			]).optional()
-		}),
-		operation("typeText", {
-			...app,
-			windowId: windowId.optional(),
-			text: z.string()
-		}),
-		operation("paste", {
-			...app,
-			windowId: windowId.optional(),
-			text: z.string(),
-			format: z.enum(["text", "html"]).optional()
-		}),
-		operation("pressKey", {
-			...app,
-			...input,
-			windowId: windowId.optional(),
-			key: z.string().min(1),
-			modifiers: z.array(z.string()).optional()
-		}),
-		operation("sendKeyEvent", {
-			...app,
-			...input,
-			windowId: windowId.optional(),
-			key: z.string().min(1),
-			direction: z.enum(["down", "up"])
-		}),
-		z.object({
-			method: z.literal("scroll"),
-			params: z.union([z.object({
-				...absoluteCoordinate,
-				deltaLinesX: z.number().int().min(-10).max(10),
-				deltaLinesY: z.number().int().min(-10).max(10)
-			}).strict(), z.object({
-				...relativeCoordinate,
-				deltaLinesX: z.number().int().min(-10).max(10),
-				deltaLinesY: z.number().int().min(-10).max(10)
-			}).strict()])
-		}).strict(),
-		z.object({
-			method: z.literal("drag"),
-			params: z.union(dragTargets.map((target) => target.extend(input)))
-		}).strict(),
-		operation("screenshot", window)
-	]);
-}
-/** Portable operations for providers without explicit system-input selection. */
-const Request = requestSchema({});
-/** Operations for providers supporting explicit system mouse input and keyboard modifiers. */
-const SystemInputRequest = requestSchema(systemInputOption);
-z.object({
-	durationMs: z.number().int().min(1).max(5e3),
-	steps: z.number().int().min(1).max(240)
-}).strict(), z.object({
-	maxClipboardBytes: z.number().int().min(1024),
-	pasteReadTimeoutMs: z.number().int().min(1).max(2 ** 31 - 1),
-	...nativeTraversalLimits.shape
-}).strict(), z.object({ maxAppMatches: z.number().int().min(1).max(1e3) }).strict();
-operation("permissionStatus", {}), operation("applicationIcons", { paths: z.array(z.string().min(1)) }), operation("requestPermission", { permission: z.enum(["accessibility", "screenRecording"]) }), operation("openPermissionSettings", { permission: z.enum(["accessibility", "screenRecording"]) }), operation("getHeldInputs", {}), operation("releaseHeldInputs", {});
-/** Application selection returned only after a successful app selection. */
-const AppResult = z.object({
-	appHandle: z.string().min(1).transform((value) => value),
-	name: z.string(),
-	bundleId: z.string().optional(),
-	running: z.boolean()
-});
-const processId = z.number().int().positive().max(2 ** 31 - 1);
-const appProcess = z.discriminatedUnion("isRunning", [z.object({
-	isRunning: z.literal(true),
-	pid: processId.optional()
-}), z.object({ isRunning: z.literal(false) })]);
-const appIdentity = z.string().min(1).nullable();
-z.array(z.intersection(z.union([appProcess, z.object({
-	isRunning: z.literal(true).default(true),
-	pid: processId
-})]), z.object({
-	id: z.string().min(1).optional(),
-	identity: appIdentity,
-	name: z.string(),
-	bundleId: z.string().optional()
-})));
-z.array(z.intersection(appProcess, z.object({
-	id: z.string().min(1),
-	identity: appIdentity,
-	displayName: z.string()
-})));
-/** Current windows and their global native bounds. */
-const WindowsResult = z.array(z.object({
-	windowId,
-	appName: z.string(),
-	title: z.string(),
-	bounds,
-	isOnScreen: z.boolean(),
-	onCurrentSpace: z.boolean().nullable()
-}));
-/** Observed state for the selected application or window. */
-const StateResult = z.object({
-	appHandle: z.string().min(1).transform((value) => value),
-	windowId: windowId.nullable(),
-	focusedWindowId: windowId.nullable().optional(),
-	snapshotId: z.string().min(1).transform((value) => value),
-	tree: z.string(),
-	windows: WindowsResult,
-	truncated: z.boolean(),
-	hasUnreadableElements: z.boolean().optional()
-});
-z.array(z.string());
-z.object({
-	type: z.literal("object"),
-	properties: z.object({ argument: z.record(z.string(), jsonValue) }).strict(),
-	required: z.union([z.tuple([]), z.tuple([z.literal("argument")])]),
-	additionalProperties: z.literal(false)
-}).strict().transform((schema) => schema);
-/** Original native PNG and platform window geometry before Host image preparation. */
-const NativeScreenshotResult = z.object({
-	mimeType: z.literal("image/png"),
-	data: imageBase64,
-	pixelWidth: pixelDimension,
-	pixelHeight: pixelDimension,
-	windowId,
-	bounds: bounds.extend({
-		width: z.number().positive(),
-		height: z.number().positive()
-	}),
-	coordinateSpace: z.enum(["window-points", "window-pixels"])
-});
-NativeScreenshotResult.extend({
-	mimeType: z.enum([
-		"image/png",
-		"image/jpeg",
-		"image/webp",
-		"image/gif"
-	]),
-	coordinateSpace: z.literal("screenshot-pixels")
-});
-z.object({
-	platform: z.string(),
-	permissions: z.object({
-		accessibility: z.boolean(),
-		screenRecording: z.boolean()
-	}),
-	/** Whether the provider supports application-level accessibility observations. */
-	appLevelAccessibility: z.boolean(),
-	/** Whether mouseMove, toggleMouse, click, drag, pressKey, and sendKeyEvent accept explicit system input. */
-	systemInput: z.boolean().default(false),
-	/** Scopes that support keyboard input. */
-	keyboard: z.array(z.enum(["app", "window"])),
-	sessionLocked: z.boolean().nullable(),
-	methods: z.array(z.string()),
-	coordinateSpace: z.literal("screenshot-pixels"),
-	browser: z.literal(false)
-});
-/** Native submission and independently verified target effect are separate observations. */
-const ActionResult = z.object({
-	dispatched: z.boolean(),
-	foregroundChanged: z.boolean().nullable().optional(),
-	effectStatus: z.enum(CUA_EFFECT_STATUSES).optional(),
-	next: z.enum(CUA_NEXT_VALUES).optional(),
-	note: z.string().optional()
-});
-ActionResult.extend({
-	hoverRoute: z.enum([
-		"accessibility",
-		"system-pointer",
-		"window-message"
-	]),
-	systemPointerMoved: z.boolean()
-});
-ActionResult.extend({
-	windowId: windowId.nullable(),
-	foregroundChanged: z.boolean().nullable()
-});
-/** Bounded native PNG thumbnail for human presentation, excluded from model results and saved grants. */
-const ApplicationIcon = z.string().max(65536).regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/);
-//#endregion
 //#region lib/types/session-apps.js
 /** How long an application stays `running` after its latest qualifying operation while an operating Session is running. */
 const SESSION_APP_ACTIVE_MS = 6e4;
@@ -3341,6 +2886,7 @@ const CuaScreenshotTargetConfig = Schema.object({
 });
 /** Shared configuration fields extended by native platform providers. */
 const CuaConfigFields = {
+	simulateUserInput: Schema.boolean().default(false),
 	blockSystemInput: Schema.boolean(),
 	requireSystemInputApproval: Schema.boolean().default(true),
 	approvalTimeoutMs: Schema.union([Schema.number().step(1).min(1).max(2 ** 31 - 1), Schema.const(false)]).default(3e4),
@@ -3438,7 +2984,7 @@ function installCuaTools(ctx, config, tool, guidance, programGuidance, releaseIn
 		try {
 			if (typeof sharedRuntime.registerEnvironmentInitializer === "function") {
 				const removeInitializer = sharedRuntime.registerEnvironmentInitializer(
-					`globalThis.cua = (await import(${ptcBridgeUrl})).connectCua(() => tools.cua);`
+					`globalThis.cua = (await import(${ptcBridgeUrl})).connectCua(() => tools.cua, () => tools.computer_mouse);`
 				);
 				sharedPtcCuaInitializerArmed = true;
 				ctx.effect(() => removeInitializer, "cua.shared-ptc-initializer");
@@ -3466,7 +3012,7 @@ ${runtime.retainsState ? "Persistent" : "Per-call"} PTC initialization:
 
 \`\`\`ts
 var { connectCua } = await import(${ptcBridgeUrl});
-var cua = connectCua(() => tools.cua);
+var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 \`\`\``;
 		}
 	};
@@ -3698,18 +3244,19 @@ var CuaCoordinates = class {
 	parameters(request) {
 		const params = request.params;
 		const native = z.record(z.string(), z.json()).parse(params);
+		if ("moveBy" in params) return native;
 		if (!("x" in params) && !("fromX" in params)) return native;
 		const frame = this.applications.get(params.appHandle)?.get(params.windowId);
 		if (!frame || frame.width <= 0 || frame.height <= 0) throw new NativeError("STALE_SNAPSHOT", "Read fresh window state before coordinate input");
-		const relative = params.relative === true;
-		if (!relative && !frame.image) throw new NativeError("SCREENSHOT_REQUIRED", "Take a fresh screenshot before using absolute pixel coordinates");
+		const normalized = params.normalized === true;
+		if (!normalized && !frame.image) throw new NativeError("SCREENSHOT_REQUIRED", "Take a fresh screenshot before using absolute pixel coordinates");
 		const convert = (value, axis) => {
 			const pixels = frame.image?.[axis] ?? frame[axis];
-			if (relative) return Math.min(value / 1e3 * frame[axis], Math.max(0, frame[axis] - 1));
+			if (normalized) return Math.min(value / 1e3 * frame[axis], Math.max(0, frame[axis] - 1));
 			if (value >= pixels) throw new NativeError("INVALID_ARGUMENT", "Coordinate is outside the latest screenshot");
 			return value * frame[axis] / pixels;
 		};
-		delete native.relative;
+		delete native.normalized;
 		if ("x" in params) {
 			native.x = convert(params.x, "width");
 			native.y = convert(params.y, "height");
@@ -3765,6 +3312,7 @@ function observedWindowIds(observation) {
 //#endregion
 //#region lib/types/index.js
 /** Shared CUA tool execution, application consent, and object-runtime integration. */
+const DEFAULT_BLOCK_SYSTEM_INPUT = false;
 /** Validate shared configuration for native providers. */
 const CuaConfig = Schema.object(CuaConfigFields);
 function executionAgent(execution) {
@@ -3786,6 +3334,19 @@ function requestViolation(issue, base = []) {
 }
 /** Parse the tool request; refinements the parameter schema cannot express fail as argument errors. */
 function parseRequest(schema, args) {
+	if (args && typeof args === "object" && "method" in args && typeof args.method === "string" && [
+		"mouseMove",
+		"click",
+		"drag",
+		"scroll"
+	].includes(args.method) && "params" in args && args.params && typeof args.params === "object" && "relative" in args.params) {
+		const { relative, ...params } = args.params;
+		if (relative !== false && relative !== void 0) throw new ToolArgsError(["moveBy" in params && params.moveBy === true ? "params.relative: Omit relative for moveBy" : `params.relative: ${RELATIVE_REPLACEMENT}`]);
+		args = {
+			...args,
+			params
+		};
+	}
 	const parsed = schema.safeParse(args);
 	if (!parsed.success) throw new ToolArgsError(parsed.error.issues.map((issue) => requestViolation(issue)));
 	return parsed.data;
@@ -3876,14 +3437,16 @@ function resolveApprovalTimeoutMs(ctx, approvalTimeoutMs) {
 */
 function installCua(ctx, config, backend) {
 	const { helperPath } = backend;
+	if (config.simulateUserInput) ctx.logger.warn("CUA simulateUserInput is enabled for all sessions using this provider. Other connections to the same helper treat their actions as external input.");
 	const preference = ctx.get("cuaInputPreference");
-	const blocked = () => config.blockSystemInput ?? preference?.blocked.get() ?? true;
+	const blocked = () => config.blockSystemInput ?? preference?.blocked.get() ?? DEFAULT_BLOCK_SYSTEM_INPUT;
 	const approvalTimeoutMs = resolveApprovalTimeoutMs(ctx, config.approvalTimeoutMs);
 	const native = {
 		helperPath,
 		cwd: process.cwd(),
 		timeoutMs: config.timeoutMs,
 		axTimeoutMs: config.axTimeoutMs,
+		...config.simulateUserInput && { simulateUserInput: true },
 		connectTimeoutMs: config.connectTimeoutMs,
 		screenshotTimeoutMs: config.screenshotTimeoutMs,
 		maxRequestBytes: config.maxRequestBytes,
@@ -4108,7 +3671,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				signal.throwIfAborted();
 				const lane={owner,appHandle,windowId,binding,client,handle,signal,gate,participants,failed:false};
 				inputLanes.set(exec.parent,lane);
-				return {application:binding.identity.id,close:async()=>{
+				return {application:binding.identity.id,current:()=>!signal.aborted && !client.disposed && binding.current() && owner===clients.get(exec.agent)?.nativeClient,close:async()=>{
 					inputLanes.delete(exec.parent);
 					// An idle, healthy channel can be rebound to the same exact
 					// window binding on the next call. Anything revoked, replaced
@@ -4126,9 +3689,10 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 			}
 		}
 		/** Announce one operation and submit it to the native client; listener failures are only logged. */
-		const submit = async (execution, method, params, nativeParams, signal, useSystemInput, authorization, guardedRequest, selectedLaunch = false) => {
+		const submit = async (execution, method, params, nativeParams, signal, useSystemInput, authorization, guardedRequest, selectedLaunch = false, onReport) => {
 			const reportDisposition = (disposition, code) => {
 				if (!guardedRequest || !disposition) return;
+				onReport?.();
 				const blocked = disposition.phase === "not-dispatched" && isBlockedNativeDisposition(code);
 				try {
 					if (backend.nativeDisposition) backend.nativeDisposition(guardedRequest, blocked ? { ...disposition, blocked: true } : disposition, code);
@@ -4229,7 +3793,9 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				if (disposition?.phase === "unknown") throw new NativeError("NATIVE_OUTCOME_UNKNOWN",
 					"无法确认原生输入是否完成。"+describeDesktopNext({status:"uncertain"}));
 				const evidenceResult = reportCuaEffect(method, result, disposition, false);
-				if (!pointerPrepared && params.windowId && evidenceResult?.effectStatus === "dispatched_unverified" &&
+				// moveBy carries relative dx/dy, never absolute window coordinates: never project it
+				// into an absolute visualHint (system moveBy has no prepare pointer site).
+				if (!pointerPrepared && params.windowId && params.moveBy !== true && evidenceResult?.effectStatus === "dispatched_unverified" &&
 					/^(setValue|typeText|paste|pressKey|sendKeyEvent|selectText|performAction|invoke|click|scroll|mouseMove|toggleMouse|drag)$/.test(method) &&
 					params.direction !== "up") {
 					// Optional visual-only completion hint. Never forward text, keys or the accessible tree.
@@ -4268,7 +3834,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				finished.resolve(reported);
 			}
 		};
-		const callNative = async (request, execution, useSystemInput, followsPress = false, authorization) => {
+		const callNative = async (request, execution, useSystemInput, followsPress = false, authorization, onReport) => {
 			const { method, params: parsedParams } = request;
 			const params = execution.coordinates.parameters(request);
 			if (method === "getApp") delete params.runningOnly; // Host policy, not a native protocol field.
@@ -4298,7 +3864,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				steps: config.dragSteps
 			} : params;
 			const inputRoute = routedInputMethods.has(method) && !followsPress ? useSystemInput === true : void 0;
-			const requestNative = () => submit(execution, method, parsedParams, nativeParams, signal, inputRoute, authorization, request);
+			const requestNative = () => submit(execution, method, parsedParams, nativeParams, signal, inputRoute, authorization, request, false, onReport);
 			const confirmRead = (request.method === "getState" || request.method === "screenshot") && request.params.windowId ? backend.windowRead?.({
 				agent,
 				client,
@@ -4471,31 +4037,74 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					const followsPress = !!heldInputs && request.method === "toggleMouse" && request.params.direction === "up";
 					const route = followsPress ? void 0 : systemInputControl?.resolve(agent, "useSystemInput" in request.params && request.params.useSystemInput === true);
 					if (route?.prepare) coordinates.parameters(request);
-					const dispatch = async (signal, authorization) => {
+					const dispatch = async (signal, authorization, { implicitActivate = false } = {}) => {
 						const application = "appHandle" in request.params ? access.selectedApplication(nativeClient, request.params.appHandle) : void 0;
-						if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(request, {
-							agent,
-							signal,
-							...application ? { application } : {}
-						});
-						const result = await callNative(request, {
-							...execution,
-							agent,
-							signal,
-							nativeClient,
-							coordinates
-						}, route?.useSystemInput, followsPress, authorization);
-						signal.throwIfAborted();
-						if (typeof backend.afterDispatch === "function") {
-							const next = await backend.afterDispatch(request, result, {
+						let guarded = false;
+						let dispositionReported = false;
+						const onReport = () => { dispositionReported = true; };
+						const reportNotDispatched = (error) => {
+							if (!guarded || dispositionReported || typeof backend.nativeDisposition !== "function") return;
+							const code = error?.code;
+							const blocked = isBlockedNativeDisposition(code);
+							try {
+								backend.nativeDisposition(request, { phase: "not-dispatched", ...blocked ? { blocked: true } : {} }, code);
+							} catch { /* diagnostics only */ }
+						};
+						try {
+							if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(request, {
 								agent,
-								signal
+								signal,
+								...application ? { application } : {}
 							});
-							if (next !== void 0) return next;
+							guarded = true;
+							// Upstream restores target foreground right after system-input approval. Run the host
+							// guard first so read-only, emergency stop or high-risk denial never changes the
+							// foreground window, then perform activation through the normal audited submit path.
+							if (implicitActivate) {
+								coordinates.parameters(request);
+								const activation = { appHandle: request.params.appHandle };
+								if (request.method === "mouseMove" && "moveBy" in request.params) activation.windowId = request.params.windowId;
+								const activationRequest = { method: "activate", params: activation };
+								if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(activationRequest, {
+									agent,
+									signal,
+									...application ? { application } : {}
+								});
+								try {
+									await submit({ ...execution, agent, signal, nativeClient, coordinates }, "activate", activation, activation, signal, void 0, authorization, activationRequest);
+								} catch (error) {
+									if (!signal.aborted && error instanceof NativeError) {
+										if (error.code === "POINTER_OUTSIDE_WINDOW") throw error;
+										throw new NativeError("SYSTEM_INPUT_APPROVED", `The user approved system input for this session, so you may now use useSystemInput: true. No input was sent for this call because reactivating the target application failed (${error.message}). Check the failure and window state before retrying.`, { cause: error });
+									}
+									throw error;
+								}
+								signal.throwIfAborted();
+							}
+							const result = await callNative(request, {
+								...execution,
+								agent,
+								signal,
+								nativeClient,
+								coordinates
+							}, route?.useSystemInput, followsPress, authorization, onReport);
+							signal.throwIfAborted();
+							if (typeof backend.afterDispatch === "function") {
+								const next = await backend.afterDispatch(request, result, {
+									agent,
+									signal
+								});
+								if (next !== void 0) return next;
+							}
+							return result;
+						} catch (error) {
+							reportNotDispatched(error);
+							throw error;
 						}
-						return result;
 					};
-					return ("appHandle" in request.params ? access.run(nativeClient, request.params.appHandle, signal, dispatch, route?.prepare) : dispatch(signal)).finally(() => {
+					const targetAppHandle = "appHandle" in request.params ? request.params.appHandle : void 0;
+					const implicitActivate = Boolean(route?.prepare && targetAppHandle !== void 0 && backend.capabilities.methods.includes("activate"));
+					return (targetAppHandle !== void 0 ? access.run(nativeClient, targetAppHandle, signal, (authorized, authorization) => dispatch(authorized, authorization, { implicitActivate }), route?.prepare) : dispatch(signal)).finally(() => {
 						if (nativeClient.cleanupSettled) retire(agent, nativeClient);
 					});
 				})();
@@ -4515,7 +4124,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 /** Expose the switches through the standard profile configuration form. */
 const Config = Schema.object({
 	enabled: Schema.boolean().default(true).volatile(),
-	blockSystemInput: Schema.boolean().default(true).volatile(),
+	blockSystemInput: Schema.boolean().default(DEFAULT_BLOCK_SYSTEM_INPUT).volatile(),
 	blockPreview: Schema.boolean().default(false).volatile(),
 	blockAnimations: Schema.boolean().default(false).volatile()
 });
@@ -4557,4 +4166,3 @@ function apply(ctx, config) {
 	ctx.provide("cuaAnimationPreference", registerable("blockAnimations", "cua-animation"));
 }
 //#endregion
-export { Config, CuaAccess, CuaConfig, apply, installCua };

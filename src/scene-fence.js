@@ -1,11 +1,8 @@
-import { createHash } from 'node:crypto';
-
 const READS = new Set([
   'getCapabilities', 'listApps', 'findApps', 'getApp', 'listWindows',
   'getState', 'listActions', 'getActionSchema', 'screenshot', 'permissionStatus', 'applicationIcons', 'getHeldInputs',
 ]);
 const releaseInput = (method) => method === 'releaseHeldInputs';
-const digest = (value) => createHash('sha256').update(value).digest('hex');
 
 const caption = '当前操控窗口正有另一项操作在执行，本操作未派发；请等待前序操作结束后重试。';
 const changed = '操控已被中止或会话已停用。本批次已停止，未派发该操作。';
@@ -19,9 +16,12 @@ function physicalWindowKey(windowId) {
 }
 
 const BACKGROUND_WRITES = new Set([
-  'click', 'drag', 'scroll', 'mouseMove', 'pressKey', 'typeText', 'toggleMouse',
+  'click', 'drag', 'mouseMove', 'pressKey', 'typeText', 'toggleMouse',
   'sendKeyEvent', 'setValue', 'selectText', 'invoke', 'performAction',
 ]);
+// The Windows alpha.1 official scroll uses SendInput even without useSystemInput.
+// The gain pointer's window-message wheel reserves its own window lane in beginGainSceneWrite.
+if (process.platform !== 'win32') BACKGROUND_WRITES.add('scroll');
 const APP_SURFACE_WRITES = new Set(['pressKey', 'typeText', 'sendKeyEvent', 'setValue', 'selectText']);
 const appWideWrite = (method, params) => APP_SURFACE_WRITES.has(method)
   && (params?.windowId === undefined || params?.windowId === null || params?.windowId === '');
@@ -248,6 +248,3 @@ export function createSceneFence({
     finishProgram() {},
   };
 }
-
-// Keep digest import referenced only if needed by callers expecting crypto SHA-256 helper parity.
-void digest;

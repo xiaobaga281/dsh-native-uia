@@ -26,10 +26,13 @@ test('visual diagnostics accept bounded phase/counter/peak fields without record
   const m=createPerfMetrics({enabled:true});
   m.increment('wgcNoFreshFrames');m.increment('wgcNoFreshFrames',2);
   m.increment('wgcRestarts',Number.MAX_SAFE_INTEGER);m.increment('wgcRestarts',1);
-  m.increment('ocrRoiHits',-1);m.increment('sceneFullReads',Infinity);m.increment('id/123');
+  m.increment('ocrRoiHits',-1);m.increment('ocrRoiHits',Infinity);m.increment('id/123');
   m.highWater('ocrQueueHighWatermark',8);m.highWater('ocrQueueHighWatermark',3);
   m.highWater('ocrWorkerCount',3);m.highWater('id/123',2);
   m.add('wgc.ipc',10);m.add('ocr.crop',4,true);m.add('wait.confirm',5);m.add('id/123',5);
+  // The discarded scene-feedback route cannot emit its old diagnostics.
+  for (const key of ['sceneFullReads','sceneLightReads']) m.increment(key);
+  for (const phase of ['scene.observe','scene.validate','scene.invalidate']) m.add(phase,1);
   const out=m.snapshot();
   assert.deepEqual(out.counters,{wgcNoFreshFrames:3,wgcRestarts:Number.MAX_SAFE_INTEGER});
   assert.deepEqual(out.highWater,{ocrQueueHighWatermark:8});

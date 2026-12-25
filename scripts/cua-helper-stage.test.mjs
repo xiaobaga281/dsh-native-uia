@@ -85,20 +85,29 @@ async function main() {
     assert.equal(readFileSync(join(dirname(results[0]), lib), 'utf8'), 'bbbbbbbb');
     console.log('OK six independent cold-start processes converge on one complete generation');
 
-    const custom = join(v2.source, exeName);
-    for (const allowUnverifiedHelper of [undefined, false, 'true']) {
-      const helper = createHelperPreparation({ dataDir, helperPath: custom, allowUnverifiedHelper });
-      await assert.rejects(helper.prepare(), { code: 'CUA_HELPER_CUSTOM_DISABLED' });
-      assert.equal(helper.snapshot().verification, 'rejected');
+    // Retired external options must not influence the official bundled preparation.
+    // Use the independently staged, verified fixture generation, never the old supplied path.
+    for (const helperPath of [undefined, join(v2.source, exeName), v2.source, 'relative.exe', join(home, 'missing.exe')]) {
+      for (const allowUnverifiedHelper of [undefined, false, true, 'true']) {
+        let stages = 0;
+        const helper = createHelperPreparation({
+          dataDir, helperPath, allowUnverifiedHelper, platform: 'win32',
+          stage: async (dir) => { assert.equal(dir, dataDir); stages++; return repair2; },
+        });
+        assert.equal(await helper.prepare(), repair2, 'retired path must never become the launch target');
+        assert.equal(stages, 1);
+        assert.deepEqual(helper.snapshot(), { source: 'bundled', verification: 'verified' });
+        assert.deepEqual(helper.snapshot('official'), { source: 'none', verification: 'not-applicable' });
+      }
     }
-    const allowDevelopment = createHelperPreparation({ dataDir, helperPath: custom, allowUnverifiedHelper: true });
-    assert.equal(await allowDevelopment.prepare(), custom);
-    assert.equal(allowDevelopment.snapshot().source, 'custom');
-    assert.equal(allowDevelopment.snapshot().verification, 'unverified');
-    assert.deepEqual(allowDevelopment.snapshot('official'), { source: 'none', verification: 'not-applicable' });
-    const bad = createHelperPreparation({ dataDir, helperPath: v2.source, allowUnverifiedHelper: true });
-    await assert.rejects(bad.prepare(), { code: 'CUA_HELPER_CUSTOM_PATH' });
-    console.log('OK default/false/string opt-in reject custom; explicit dev override is never labelled verified');
+    const brokenPin = createHelperPreparation({
+      dataDir, helperPath: join(v2.source, exeName), allowUnverifiedHelper: true, platform: 'win32',
+      stage: async () => { throw Object.assign(new Error('bad pin'), { code: 'CUA_HELPER_INTEGRITY' }); },
+    });
+    await assert.rejects(brokenPin.prepare(), { code: 'CUA_HELPER_INTEGRITY' });
+    assert.equal(brokenPin.snapshot().source, 'bundled');
+    assert.equal(brokenPin.snapshot().verification, 'rejected', 'no unverified fallback on pin failure');
+    console.log('OK retired helper override options always use the bundled stage; damaged pin has no fallback');
 
     const large = fixture('big', '0.3.0-rc.3', Buffer.alloc(32 * 1024 * 1024, 21));
     const t0 = performance.now();

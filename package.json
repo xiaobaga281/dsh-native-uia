@@ -1,6 +1,6 @@
 {
   "name": "dsh-native-uia",
-  "version": "0.10.10",
+  "version": "1.0.0",
   "displayName": "御屏",
   "description": "Windows 通用电脑操控增强插件：以官方原生 CUA 为执行内核，扩展多路后台虚拟鼠标、跨应用并行填字、窗口与整屏截图、OCR 与标注、有界等待、独立弹窗，以及本地应用笔记与配方。保留官方 ui-cua 偏好服务；同一时间只启用一个操控提供者。",
   "type": "module",
@@ -25,6 +25,7 @@
     "screenshots.json",
     "cordis.patch.yml",
     "README.md",
+    "CHANGELOG.md",
     "PROJECT.md",
     "LICENSE"
   ],
@@ -65,26 +66,26 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/cordis": "~4.2.0 || ~4.2.1",
-    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-app-cast": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-atomic-write": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-brand": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-cua": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-cua-animations": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-error": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-frame-forwarding": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-native-command": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-ptc-runtime-node": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-storage-domain": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-tool-registry-ptc": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/dsh-user-questions": ">=0.3.0-rc.2 <0.4.0",
-    "@deepseek-ai/schemastery": "~3.20.0 || ~3.20.1"
+    "@deepseek-ai/cordis": "~4.2.0 || ~4.2.1 || ~4.2.2-alpha.3",
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-app-cast": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-atomic-write": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-brand": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-cua": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-cua-animations": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-error": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-frame-forwarding": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-native-command": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-ptc-runtime-node": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-storage-domain": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-tool-registry-ptc": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-user-questions": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/schemastery": "~3.20.0 || ~3.20.1 || ~3.20.2-alpha.3"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.2.1",
@@ -110,7 +111,7 @@
   },
   "engines": {
     "node": ">=22.0.0",
-    "dsh": ">=0.3.0-rc.2 <0.4.0"
+    "dsh": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0"
   },
   "scripts": {
     "check": "node scripts/verify.mjs",
@@ -125,6 +126,7 @@
     "uninstall-plugin": "node scripts/install.mjs remove",
     "status": "node scripts/install.mjs status",
     "test:compat": "node scripts/host-compat.test.mjs",
-    "test:grant": "node scripts/window-grant.test.mjs"
+    "test:grant": "node scripts/window-grant.test.mjs",
+    "test:native-client": "node scripts/native-client.test.mjs"
   }
 }

@@ -1,0 +1,93 @@
+PASS official settle compatible
+PASS private visual defer
+PASS defer clamp
+PASS defer negative
+PASS show hint bound pid and revision
+PASS show hint rejects missing pid
+PASS clear pending window pid optional
+PASS clear rejects zero pid
+PASS official pause message
+PASS official reduced motion
+PASS private appearance config
+PASS missing appearance compatible
+PASS ordinary clear cannot return
+PASS normal clear explicit visual intent
+PASS handoff ack parse exact identity
+PASS handoff missing revision rejected
+PASS handoff zero hwnd rejected
+PASS handoff zero pid rejected
+PASS unseen shell cannot retire
+PASS unknown frame cannot retire
+PASS last shell bounded visual deadline
+PASS handoff exact deadline 300ms and 380ms late rejection
+PASS hidden/minimized/invalid target cancels handoff
+PASS moved/resized target cancels handoff
+PASS DPI change cancels handoff
+PASS new owner cancels handoff
+PASS wrong owner PID HWND or old revision cannot hide new shell
+PASS only exact hide-return accepted
+PASS cancellation and late ack idempotent
+PASS different windows independently paused/running
+PASS mixed owners running dominates
+PASS all owners paused
+PASS one owner resume
+PASS release one holder preserves other
+PASS last window holder removed only
+PASS running expiry removes holder
+PASS fresh helper no prior holder
+PASS first-window presentation defer
+PASS stale presentation completion rejected
+PASS other owner presentation completion rejected
+PASS pause releases defer immediately
+PASS deferred owner left other remains
+PASS last holder clear cancels defer
+PASS visual deadline only
+PASS reduced motion bypass
+PASS hidden target visual gate cancelled
+PASS current revision reveal
+PASS forced snapshots monotonic revision
+PASS unbound commands cannot create target or fake return
+PASS unbound normal clear and hide-return cannot create visual
+PASS private configured inverse
+PASS invalid/missing default orb
+PASS missing config restores orb
+PASS wide official target fixed shell geometry
+PASS narrow shell short variant
+PASS short label breakpoint
+PASS no undersize or clipping
+PASS too much radius cannot fit
+PASS shell within host 1
+PASS physical DPI/bottom gap 1
+PASS shell within host 1.25
+PASS physical DPI/bottom gap 1.25
+PASS shell within host 1.5
+PASS physical DPI/bottom gap 1.5
+PASS shell within host 2
+PASS physical DPI/bottom gap 2
+PASS approved transition durations
+PASS reduced static stops timer
+PASS actual running mist richer and cooler than paused
+PASS hidden stops timer
+PASS visible running timer
+PASS visible running phase advances
+PASS paused freezes timer
+PASS paused motion phase held
+PASS resume continues phase
+PASS closed/hidden drains animated timer
+PASS inverse running blue accent
+PASS appearance changes only presentation, frozen phase
+PASS dark exact pixel round-trip after inverse
+PASS horizontal ink symmetry dark-running (L=16.00, R=16.00, d=0.00)
+PASS horizontal ink symmetry dark-paused (L=16.50, R=16.50, d=0.00)
+PASS horizontal ink symmetry inverse-running (L=16.00, R=16.00, d=0.00)
+PASS horizontal ink symmetry inverse-paused (L=16.00, R=16.50, d=0.50)
+PASS retired visual has no status or motion False
+PASS retired visual neutralizes active mist False
+PASS retired neutral material holds exactly False
+PASS new holder restores valid native state False
+PASS retired visual has no status or motion True
+PASS retired visual neutralizes active mist True
+PASS retired neutral material holds exactly True
+PASS new holder restores valid native state True
+BLUE_BALANCE=6.828515625 PAUSED=6.4677734375
+PASS_TOTAL=91

@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { safeDragFields } from '../audit.js';
 import { pointerDispatch } from '../dispatch-classification.js';
 import { PointerRegistry } from './registry.js';
-import { PointerHostClient } from './host-client.js';
+import { PointerHostClient, emitLog } from './host-client.js';
 import { POINTER_COLOR_COUNT } from './colors.js';
 import { authorizeVisionWindow } from '../toolkit/shared.js';
 import { beginGainSceneWrite } from '../scene-gain-mutation.js';
@@ -39,7 +39,7 @@ const DISABLED_ERROR = '多路虚拟鼠标未开启：请用户在御屏设置�
 const HOST_ERROR_TEXT = {
   POINTER_NOT_FOUND: '虚拟鼠标句柄已失效（pointerhost 可能重启过）；请重新 action:"create" 创建。',
   WINDOW_GONE: '目标窗口已关闭或句柄失效；请重新 create。',
-  OUT_OF_BOUNDS: '坐标超出目标窗口范围；请按窗口截图（包含标题栏，窗口左上角为原点）重新选点。',
+  OUT_OF_BOUNDS: '坐标超出目标范围；窗口本地坐标以原始 GetWindowRect 为原点，不能直接套用可见截图像素。',
   POST_FAILED: '窗口消息投递失败；目标窗口可能正在关闭或权限不同。',
   CANCELLED: '操作已被取消（可能已关闭指针或中止操控）。',
   WORKER_TIMEOUT: '该鼠标操作响应超时，已取消本项。',
@@ -54,16 +54,6 @@ const HOST_ERROR_TEXT = {
   PROTOCOL_MISMATCH: 'pointerhost 协议版本不匹配；请更新或重新构建 worker/bin/pointerhost.exe。',
   GUARD_UNAVAILABLE: '安全守卫（confirmPointerRisk）不可用，已拒绝执行。',
 };
-
-function emitLog(logger, level, message) {
-  try {
-    if (typeof logger === 'function') { logger(message, level); return; }
-    if (!logger || typeof logger !== 'object') return;
-    if (typeof logger[level] === 'function') { logger[level](message); return; }
-    if (typeof logger.log === 'function') { logger.log(message); return; }
-    if (typeof logger.warn === 'function') logger.warn(message);
-  } catch { /* logging must never break desktop control */ }
-}
 
 function windowKey(value) {
   if (value === undefined || value === null) return '';
@@ -88,6 +78,29 @@ function intArgOf(value, fallback, min, max) {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+const int32 = v => Number.isInteger(v) && v>=-2147483648 && v<=2147483647;
+function exactKeys(o, keys) {
+  return !!o && typeof o==='object' && !Array.isArray(o) &&
+    Object.keys(o).length===keys.length && keys.every(k=>Object.hasOwn(o,k));
+}
+function parseScreenPoint(point) {
+  if (!exactKeys(point,['x','y','windowBounds']) || !int32(point.x) || !int32(point.y)) return;
+  const b=point.windowBounds;
+  if (!exactKeys(b,['x','y','width','height']) || ![b.x,b.y,b.width,b.height,b.x+b.width,b.y+b.height].every(int32) ||
+      b.width<=0 || b.height<=0 || point.x<b.x || point.y<b.y || point.x>=b.x+b.width || point.y>=b.y+b.height) return;
+  return {x:point.x,y:point.y,frame:[b.x,b.y,b.x+b.width,b.y+b.height]};
+}
+function validWireRect(r) {
+  return Array.isArray(r) && r.length===4 && r.every(int32) && int32(r[2]-r[0]) && int32(r[3]-r[1]) && r[2]>r[0] && r[3]>r[1];
+}
+function screenPointLocal(point, info) {
+  if (!validWireRect(info?.rawRect) || !validWireRect(info?.frameRect) ||
+      !info.frameRect.every((v,i)=>v===point.frame[i]) ||
+      info.width!==info.rawRect[2]-info.rawRect[0] || info.height!==info.rawRect[3]-info.rawRect[1]) return;
+  const x=point.x-info.rawRect[0], y=point.y-info.rawRect[1];
+  if (x<0 || y<0 || x>=info.width || y>=info.height) return;
+  return {x,y,expectedRawRect:info.rawRect.slice(),expectedFrameRect:info.frameRect.slice()};
+}
 function parseGesture(act, args) {
   const validationError = (message) => Object.assign(new Error(message), { code: 'INVALID_ARGUMENT' });
   let x = null;
@@ -103,12 +116,16 @@ function parseGesture(act, args) {
   let deltaLinesX = 0;
   let deltaLinesY = 0;
   const modifiers = [];
-
-  if (act === 'move' || act === 'click' || act === 'scroll') {
+  let screenPoint;
+  if (args.screenPoint!==undefined) {
+    if (act!=='click' || args.x!==undefined || args.y!==undefined || !(screenPoint=parseScreenPoint(args.screenPoint)))
+      throw validationError('screenPoint 仅用于 click；传同窗的全局物理点与完整 windowBounds，不同时传 x/y。');
+  }
+  if (!screenPoint && (act === 'move' || act === 'click' || act === 'scroll')) {
     x = coordOf(args.x);
     y = coordOf(args.y);
     if (x === null || y === null) {
-      throw validationError(`${act} 需要数字 x、y（顶层窗口矩形内的物理像素，原点为窗口左上角）。`);
+      throw validationError(`${act} 需要数字 x、y（原始 GetWindowRect 内的物理像素，不是可见截图像素）。`);
     }
   }
   if (act === 'drag') {
@@ -134,6 +151,7 @@ function parseGesture(act, args) {
       if (n !== 1 && n !== 2) throw validationError('clickCount 只能是 1 或 2（默认 1）。');
       clickCount = n;
     }
+    if(screenPoint && clickCount!==1) throw validationError('screenPoint 只支持一次点击，双击仍使用原窗口本地坐标接口。');
     const h = intArgOf(args.holdMs, 40, 0, 5000);
     if (h === null) throw validationError('holdMs 必须是 0–5000 的整数（毫秒，默认 40）。');
     holdMs = h;
@@ -171,7 +189,7 @@ function parseGesture(act, args) {
     }
   }
 
-  return { x, y, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers };
+  return { x, y, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint };
 }
 
 function stripCodePrefix(message, code) {
@@ -285,6 +303,7 @@ export class PointerHub {
   #disposing = false;
   #reset = null;
   #operations = new Set();
+  #windowWriteOps = new Set();
   #lanes = new Map();
   #revoking = new Map();
   #cueGeneration = 0;
@@ -453,9 +472,9 @@ export class PointerHub {
 
   // ------------------------------------------------------------------ diagnostics
 
-  /** Number of pointer writes currently queued (guard / official wait / host request). */
+  /** Number of pointer or coordinated popup writes currently queued/in flight. */
   pendingCount() {
-    return this.#pendingWrites;
+    return this.#pendingWrites + this.#windowWriteOps.size;
   }
 
   /** Official cua in-flight count for one window, or the total when no windowId is given. */
@@ -591,8 +610,8 @@ export class PointerHub {
     return /^[+]?[0-9]+$/.test(value) ? BigInt(value).toString() : value;
   }
 
-  #enqueueWrite(op, run) {
-    const key = this.#windowIdentity(op.pointer.windowId);
+  #enqueueWindowLane(windowId, signal, run) {
+    const key = this.#windowIdentity(windowId);
     let lane = this.#lanes.get(key);
     if (!lane) { lane = { active: false, waiting: [] }; this.#lanes.set(key, lane); }
     if (lane.waiting.length >= MAX_WINDOW_WAITERS)
@@ -601,7 +620,7 @@ export class PointerHub {
       let timer;
       const releaseResources = () => {
         clearTimeout(timer);
-        op.signal.removeEventListener('abort', abort);
+        signal?.removeEventListener?.('abort', abort);
       };
       const remove = (error) => {
         const n = lane.waiting.indexOf(entry);
@@ -610,7 +629,7 @@ export class PointerHub {
         releaseResources();
         reject(error);
       };
-      const abort = () => remove(op.signal.reason);
+      const abort = () => remove(signal?.reason ?? this.#error('CANCELLED', '窗口操作已取消'));
       const entry = () => {
         releaseResources();
         lane.active = true;
@@ -623,10 +642,63 @@ export class PointerHub {
       };
       if (!lane.active) { entry(); return; }
       lane.waiting.push(entry);
-      if (op.signal.aborted) { abort(); return; }
-      op.signal.addEventListener('abort', abort, { once: true });
+      if (signal?.aborted) { abort(); return; }
+      signal?.addEventListener?.('abort', abort, { once: true });
       timer = setTimeout(() => remove(this.#error('WINDOW_QUEUE_TIMEOUT', '等待同一窗口的前序操作超时；本项未发送')), this.#queueMs);
     });
+  }
+
+  #enqueueWrite(op, run) {
+    return this.#enqueueWindowLane(op.pointer.windowId, op.signal, run);
+  }
+
+  /**
+   * Serialize an external same-window write (such as `computer_popup`) through the exact same
+   * per-HWND FIFO lane and official-CUA idle wait used by `computer_mouse`, without requiring
+   * `multiPointer` or starting `pointerhost.exe`.
+   */
+  async runWindowWrite(windowId, run, { signal, globalOfficial = false, timeoutMs = this.officialWaitMs } = {}) {
+    if (this.#disposed || this.#disposing) throw this.#error('CANCELLED', '窗口写入队列正在清理');
+    if (this.#halted()) throw this.#error('HALTED_BY_USER', '用户刚按下 Esc / 终止控制');
+    const controller = new AbortController();
+    const onAbort = () => {
+      const reason = signal?.reason;
+      controller.abort(typeof reason?.code === 'string' ? reason : this.#error('CANCELLED', '窗口操作已取消'));
+    };
+    signal?.addEventListener?.('abort', onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    this.#windowWriteOps.add(controller);
+    try {
+      return await this.#enqueueWindowLane(windowId, controller.signal, async () => {
+        if (controller.signal.aborted) throw controller.signal.reason ?? this.#error('CANCELLED', '窗口操作已取消');
+        if (this.#disposed || this.#disposing) throw this.#error('CANCELLED', '窗口写入队列正在清理');
+        if (this.#halted()) throw this.#error('HALTED_BY_USER', '用户刚按下 Esc / 终止控制');
+        const wait = await this.#waitOfficialIdle(
+          globalOfficial ? null : this.#windowIdentity(windowId),
+          controller.signal,
+          timeoutMs,
+          { global: globalOfficial },
+        );
+        if (wait === 'aborted') throw controller.signal.reason ?? this.#error('CANCELLED', '窗口操作已取消');
+        if (wait === 'halted') throw this.#error('HALTED_BY_USER', '用户刚按下 Esc / 终止控制');
+        if (wait !== 'idle') throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口有未完成的官方 cua 写操作，请稍后重试');
+        const assertOfficialIdle = () => {
+          if (controller.signal.aborted) throw controller.signal.reason ?? this.#error('CANCELLED', '窗口操作已取消');
+          if (this.#disposed || this.#disposing) throw this.#error('CANCELLED', '窗口写入队列正在清理');
+          if (this.#halted()) throw this.#error('HALTED_BY_USER', '用户刚按下 Esc / 终止控制');
+          if (this.officialPending(globalOfficial ? undefined : windowId) > 0) {
+            throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口出现新的官方 cua 写操作，本项未发送');
+          }
+        };
+        return await run({ signal: controller.signal, assertOfficialIdle });
+      });
+    } finally {
+      signal?.removeEventListener?.('abort', onAbort);
+      this.#windowWriteOps.delete(controller);
+      if (this.pendingCount() === 0) {
+        try { this.#onWriteIdle?.(); } catch (error) { this.#log('onWriteIdle 回调失败（忽略）：' + (error?.message ?? error), 'warn'); }
+      }
+    }
   }
 
   #retireDeadPointer(pointer, code) {
@@ -794,11 +866,11 @@ export class PointerHub {
     this.#notifyOfficial();
   }
 
-  async #waitOfficialIdle(windowId, signal, timeoutMs) {
-    const key = windowKey(windowId);
-    if (!key) return 'idle';
+  async #waitOfficialIdle(windowId, signal, timeoutMs, { global = false } = {}) {
+    const key = global ? '' : windowKey(windowId);
+    if (!global && !key) return 'idle';
     const deadline = Date.now() + timeoutMs;
-    while ((this.#official.get(key) ?? 0) > 0 || this.#officialGlobal > 0) {
+    while (global ? this.officialPending() > 0 : ((this.#official.get(key) ?? 0) > 0 || this.#officialGlobal > 0)) {
       if (signal?.aborted === true) return 'aborted';
       if (this.#halted()) return 'halted';
       const remaining = deadline - Date.now();
@@ -958,6 +1030,7 @@ export class PointerHub {
       if (!ACTIONS.has(act)) {
         return { ok: false, code: 'INVALID_ARGUMENT', error: `未知 action "${String(action ?? '')}"（支持 create / list / move / click / drag / close）。` };
       }
+      if (input.screenPoint!==undefined && act!=='click') return { ok:false, code:'INVALID_ARGUMENT', error:'screenPoint 仅用于单项 click。' };
       if (this.store?.multiPointer !== true) {
         return { ok: false, code: 'MULTI_POINTER_DISABLED', error: DISABLED_ERROR };
       }
@@ -1170,12 +1243,12 @@ export class PointerHub {
   }
 
   async #performWrite(act, args, execution, agentId, group = null) {
-    let operationId;
+    let operationId, auditArgs=args;
     const blocked = (code, error, extraPointer = null) => {
       this.#auditAction({
         agentId,
         action: act,
-        args,
+        args:auditArgs,
         pointer: extraPointer,
         decision: 'blocked',
         outcome: 'blocked',
@@ -1197,6 +1270,15 @@ export class PointerHub {
       );
     }
 
+    // An explicitly bound scroll must match this exact session-owned pointer before any handoff.
+    if (act === 'scroll' && (args.appHandle !== undefined || args.windowId !== undefined) &&
+        (typeof args.appHandle !== 'string' || args.appHandle !== pointer.appHandle ||
+         typeof args.windowId !== 'string' || args.windowId !== pointer.windowId))
+      return blocked('WINDOW_CHANGED', '滚轮目标与当前指针绑定的应用或窗口不一致', pointer);
+
+    if (args.screenPoint!==undefined && (group || args.appHandle!==pointer.appHandle || args.windowId!==pointer.windowId))
+      return blocked('WINDOW_CHANGED', 'screenPoint 必须绑定同一会话指针的应用和窗口，不能用于并行。', pointer);
+
     // Multi-pointer writes are always background window messages. A foreground/system-input
     // pointer mode owns the single real cursor and cannot host concurrent virtual mice, so the
     // write is refused instead of silently falling back to a different input route.
@@ -1210,7 +1292,7 @@ export class PointerHub {
 
     let params;
     try { params = parseGesture(act, args); } catch (e) { return blocked(e.code, e.message, pointer); }
-    const { x, y, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers } = params;
+    const { x:legacyX, y:legacyY, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint } = params;
 
     const op = this.#startOperation(agentId, execution?.signal, { pointer, group });
     operationId = op.operationId;
@@ -1250,14 +1332,21 @@ export class PointerHub {
           if (this.officialPending(pointer.windowId))
             throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口出现新的官方 cua 写操作，本项未发送');
         };
-        let title = pointer.windowTitle ?? '';
+        let title = pointer.windowTitle ?? '', x=legacyX, y=legacyY, screenGeometry=null;
+        if (screenPoint && this.host?.scopedCancellation!==true) return blocked('PROTOCOL_MISMATCH','助手未提供精确物理窗口矩形。',pointer);
         if (this.host instanceof PointerHostClient || this.host?.scopedCancellation === true) {
           if (this.host.scopedCancellation !== true)
             throw this.#error('PROTOCOL_MISMATCH', '当前 pointerhost 不支持单项取消和标题复核');
-          const info = await this.#hostRequest('pointer.inspect', { pointerId }, { timeoutMs: 2500, signal, beforeSend: assertDispatch, onlyRunning: true });
+          const info = await this.#hostRequest('pointer.inspect', { pointerId,...screenPoint && {screenGeometry:true} }, { timeoutMs: 2500, signal, beforeSend: assertDispatch, onlyRunning: true });
           if (typeof info?.windowTitle !== 'string') throw this.#error('PROTOCOL_MISMATCH', '助手未返回可信的窗口标题');
           title = info.windowTitle;
           pointer.windowTitle = title;
+          if (screenPoint) {
+            screenGeometry=screenPointLocal(screenPoint,info);
+            if (!screenGeometry) return blocked('WINDOW_CHANGED','屏幕点窗口物理矩形未验证或已变化，请重新读取同窗。',pointer);
+            ({x,y}=screenGeometry);
+            auditArgs={...args,x,y};
+          }
           if (group) {
             if (!Number.isInteger(info.width) || !Number.isInteger(info.height) || info.width <= 0 || info.height <= 0)
               throw this.#error('PROTOCOL_MISMATCH', '助手未返回可信的窗口尺寸，无法验证并行操作');
@@ -1328,6 +1417,7 @@ export class PointerHub {
         if (this.host?.scopedCancellation === true) {
           hostPayload.expectedTitle = title;
           hostPayload.animate = this.store?.winAnimOn !== false;
+          if (screenGeometry) {hostPayload.expectedRawRect=screenGeometry.expectedRawRect;hostPayload.expectedFrameRect=screenGeometry.expectedFrameRect;}
         }
         const timeoutMs = act === 'click'
           ? 7000 + clickCount * holdMs + (clickCount - 1) * 60
@@ -1395,7 +1485,7 @@ export class PointerHub {
           }
           const error = this.#hostMessage(code, requestError) + (response?.releasePosted === false ? ' 鼠标抬起未获确认。' : '');
           this.#auditAction({
-            agentId, action: act, args, pointer, decision: disposition.decision, outcome: disposition.outcome,
+            agentId, action: act, args:auditArgs, pointer, decision: disposition.decision, outcome: disposition.outcome,
             code, detail: error + (response?.releasePosted === true ? ' 已补发鼠标抬起。' : ''), operationId, response,
           });
           return { ok: false, code, error, outcome: disposition.outcome, posted: response?.posted === true,
@@ -1407,7 +1497,7 @@ export class PointerHub {
         pointer.lastOp = act;
         const messages = Number.isFinite(Number(response?.messages)) ? Number(response.messages) : 0;
         this.#auditAction({
-          agentId, action: act, args, pointer, decision: disposition.decision, outcome: disposition.outcome, operationId, response,
+          agentId, action: act, args:auditArgs, pointer, decision: disposition.decision, outcome: disposition.outcome, operationId, response,
           detail: 'pointer.' + act + ' posted=true messages=' + messages + ' at (' + position.x + ',' + position.y + ')',
         });
         return { ok: true, pointer, posted: true, messages, position, outcome: disposition.outcome, ...safeDragFields(act, response) };
@@ -1445,6 +1535,9 @@ export class PointerHub {
       : reason === 'read_only' ? 'READ_ONLY_MODE'
         : reason === 'esc' ? 'HALTED_BY_USER' : 'CANCELLED';
     this.#cancelOperations(() => true, code, '多路鼠标操作已中止（' + String(reason) + '）');
+    if (reason === 'esc' || reason === 'dispose') {
+      for (const ctrl of this.#windowWriteOps) ctrl.abort(this.#error(code, '窗口操作已中止（' + String(reason) + '）'));
+    }
     const removed = this.registry.clear();
     this.#pointerPending.clear();
     this.#overlaySlots.clear();

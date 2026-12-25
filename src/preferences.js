@@ -9,12 +9,16 @@
  *   contexts register lightweight local fallbacks via `ctx.provide(...)` and every consumer keeps
  *   working. `cuaInputPreference` is declared in `cordis.patch.yml` as a hard `inject`, so the
  *   plugin cannot load without it and its fallback only serves those same contexts.
+ * - DSH 0.4 changed the official `blockSystemInput` default from true to false. At startup the
+ *   saved 御屏 pointer mode therefore wins for the input policy (so a saved background mode is not
+ *   overwritten into foreground); once the embedded kernel takes ownership, reconcileInput()
+ *   writes that policy to the official preference. Runtime external edits still backfill 御屏.
  */
 export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
   const channels = {};
   const disposers = [];
 
-  function bindChannel(serviceName, configField, getBlocked, applyBlocked, registerable) {
+  function bindChannel(serviceName, configField, getBlocked, applyBlocked, { registerable = false, startup = 'host' } = {}) {
     const listeners = new Set();
     const consumers = new Set();
     const existing = optional(serviceName);
@@ -23,9 +27,13 @@ export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
         let blocked;
         try { blocked = existing.blocked?.get?.(); } catch { blocked = undefined; }
         if (typeof blocked !== 'boolean') return;
-        if (applyBlocked(blocked) && emit) {
-          try { hooks.onExternalChange?.(configField, blocked); } catch { /* 外部监听回调失败不影响主同步 */ }
+        if (emit) {
+          if (applyBlocked(blocked)) {
+            try { hooks.onExternalChange?.(configField, blocked); } catch { /* 外部监听回调失败不影响主同步 */ }
+          }
+          return;
         }
+        if (startup !== 'store') applyBlocked(blocked);
       };
       syncFromHost(false);
       if (typeof existing.onChange === 'function') {
@@ -64,7 +72,7 @@ export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
       if (blocked === true && store.pointerMode === 'foreground') return store.setPointerMode('background');
       return false;
     },
-    false,
+    { startup: 'store' },
   );
   bindChannel(
     'cuaPreviewPreference',
@@ -75,7 +83,7 @@ export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
       if (store.livePreview === next) return false;
       return store.setLivePreview(next);
     },
-    true,
+    { registerable: true },
   );
   bindChannel(
     'cuaAnimationPreference',
@@ -86,7 +94,7 @@ export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
       if (store.winAnimOn === next) return false;
       return store.setWinAnim(next);
     },
-    true,
+    { registerable: true },
   );
 
   async function editUiCua(patch) {
@@ -116,6 +124,24 @@ export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
     return editUiCua(patch);
   }
 
+  /** Align the official input switch with 御屏's saved mode before the embedded kernel mounts. */
+  async function reconcileInput() {
+    const ch = channels.blockSystemInput;
+    if (!ch) return 'unavailable';
+    const existing = optional('cuaInputPreference');
+    if (!existing) return 'unavailable';
+    let blocked;
+    try { blocked = existing.blocked?.get?.(); } catch { blocked = undefined; }
+    if (typeof blocked !== 'boolean') return 'unavailable';
+    const desired = ch.getBlocked();
+    if (blocked === desired) return 'aligned';
+    if (await editUiCua({ blockSystemInput: desired })) return 'updated';
+    // Unwritable official profile: mirror the live official value so the UI pointer mode and
+    // the kernel system-input policy never diverge.
+    ch.applyBlocked(blocked);
+    return 'mirrored';
+  }
+
   function available(configField) {
     const ch = channels[configField];
     if (!ch) return false;
@@ -133,6 +159,7 @@ export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
     notifyPreview: () => notify('blockPreview'),
     notifyAnim: () => notify('blockAnimations'),
     syncAll,
+    reconcileInput,
     gpuCastAvailable: () => available('blockPreview'),
     winAnimAvailable: () => available('blockAnimations'),
     dispose,

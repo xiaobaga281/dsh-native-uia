@@ -1,5 +1,5 @@
 /**
- * The overlay's public theming surface: two ambient palettes and four capsule shapes.
+ * The overlay's public theming surface: two ambient palettes and two capsule appearances.
  *
  * Colour lives here, not in the renderer and not in the panel: the panel draws names and swatches
  * from this list, the activity window sends the chosen palette with every overlay command, and the
@@ -30,27 +30,45 @@ export const THEMES = Object.freeze([
  *
  * This list is the panel's catalog, so it has to match the worker's style switch exactly: an id the
  * worker cannot build is a switch that silently does nothing, and an id missing here is a shape the
- * person cannot reach. All four are the same size (172×44 DIP) — a shape changes the shell's look,
+ * person cannot reach. Both are the same size (172×44 DIP) — a shape changes the shell's look,
  * never the silhouette.
  */
 export const STYLES = Object.freeze([
   // `orb` is the persisted style id (settings.json and the gates use it); the label says what is
   // actually drawn (the DSH whale cut out of a near-black shell).
   Object.freeze({ id: 'orb', name: '深黑', hint: '深黑壳，白鲸直接画在壳上' }),
-  Object.freeze({ id: 'wave', name: '声波', hint: '三根声波条' }),
-  Object.freeze({ id: 'mark', name: '标块', hint: '浅色圆角块 + 深鲸' }),
-  Object.freeze({ id: 'inverse', name: '反白', hint: '白壳黑字，浅色壁纸' }),
+  Object.freeze({ id: 'inverse', name: '反白', hint: '白壳墨鲸，乌云层次' }),
 ]);
 
 export const DEFAULT_THEME = 'brand';
 export const DEFAULT_STYLE = 'orb';
 
+export const TAKEOVER_MOTIONS = Object.freeze([
+  Object.freeze({ id: 'fade', name: '简洁渐隐', hint: '鲸鱼脱壳，顶壳渐隐与底壳渐显柔和交接' }),
+  Object.freeze({ id: 'droplet', name: '水滴形变', hint: '鲸鱼脱壳，顶部胶囊化为液滴飞抵受控窗口' }),
+]);
+export const DEFAULT_TAKEOVER_MOTION = 'fade';
+
+export function normalizeTakeoverMotion(id) {
+  return TAKEOVER_MOTIONS.some((m) => m.id === id) ? id : null;
+}
+
+export function takeoverMotionOf(id) {
+  return TAKEOVER_MOTIONS.find((m) => m.id === normalizeTakeoverMotion(id)) ?? TAKEOVER_MOTIONS[0];
+}
+
 export function themeOf(id) {
   return THEMES.find((t) => t.id === id) ?? THEMES[0];
 }
 
+// Legacy saved or explicitly selected wave/mark values resolve to the existing dark style.
+export function normalizeStyle(id) {
+  return STYLES.some((s) => s.id === id) ? id
+    : id === 'wave' || id === 'mark' ? DEFAULT_STYLE : null;
+}
+
 export function styleOf(id) {
-  return STYLES.find((s) => s.id === id) ?? STYLES[0];
+  return STYLES.find((s) => s.id === normalizeStyle(id)) ?? STYLES[0];
 }
 
 /** The exact five colours the indicator's Apply-Palette understands. */

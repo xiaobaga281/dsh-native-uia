@@ -52,7 +52,7 @@ export function currentGainProgram(ctx, agent, step) {
 
 export function currentGainBinding(ctx, name, agent, definition, execution) {
   try {
-    if (ctx.tools.registered(name, agent) !== definition || typeof ctx.tools.get !== 'function') return false;
+    if (lookupScopeRegistration(ctx, name, agent) !== definition || typeof ctx.tools?.get !== 'function') return false;
     const mounted = gainRootOf(ctx, agent), step = execution?.toolStep;
     const direct = ctx.tools.get(name, agent);
     if (direct === definition || mounted?.get(name, agent) === definition && fromOrigin(direct, definition)) {
@@ -60,4 +60,12 @@ export function currentGainBinding(ctx, name, agent, definition, execution) {
     }
     return currentGainProgram(ctx, agent, step)?.binding(name, agent, step) === definition;
   } catch { return false; }
+}
+
+// DSH 0.4 renamed ToolsService.registered to getRegistration; rc.4 exposes registered.
+export function lookupScopeRegistration(ctx, name, agent) {
+  const tools = ctx?.tools;
+  if (typeof tools?.getRegistration === 'function') return tools.getRegistration(name, agent);
+  if (typeof tools?.registered === 'function') return tools.registered(name, agent);
+  return undefined;
 }

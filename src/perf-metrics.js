@@ -8,10 +8,10 @@ const PHASES = new Set([
   'wgc.hash', 'wgc.png.encode', 'wgc.base64',
   'ocr.queue', 'ocr.decode', 'ocr.crop', 'ocr.recognize', 'ocr.merge',
   'wait.authorize', 'wait.poll', 'wait.detect', 'wait.confirm',
-  'scene.observe', 'scene.validate', 'scene.invalidate', 'pointer.queue', 'pointer.guard', 'pointer.dispatch',
+  'pointer.queue', 'pointer.guard', 'pointer.dispatch',
 ]);
 const COUNTERS = new Set(['wgcRestarts', 'wgcSessionHits', 'wgcSessionMisses', 'wgcNoFreshFrames',
-  'ocrRoiHits', 'ocrFullFallbacks', 'sceneFullReads', 'sceneLightReads', 'frameSingleFlightHits', 'ocrSingleFlightHits']);
+  'ocrRoiHits', 'ocrFullFallbacks', 'frameSingleFlightHits', 'ocrSingleFlightHits']);
 const PEAK_LIMITS = new Map([['ocrWorkerCount',2],['ocrQueueHighWatermark',64]]);
 const LIMITS_MS = Object.freeze([.025, .05, .1, .2, .35, .5, .75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24, 33,
   48, 66, 100, 150, 250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000]);

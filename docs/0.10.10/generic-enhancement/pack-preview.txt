@@ -1,1 +1,0 @@
-npm pack --dry-run --json (temporary cache): name=dsh-native-uia version=0.10.10 files=280 size=3361277 unpackedSize=8991356 includes docs/0.10.10/generic-enhancement=false (docs not packaged); includes src/toolkit/ocr-tools.js size=56727, src/vision-daemon.js size=71509, scripts/vision-deadline.test.mjs size=17442.

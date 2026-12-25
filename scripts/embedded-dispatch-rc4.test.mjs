@@ -17,7 +17,8 @@ if (!process.versions.electron) {
     }));
 } else {
   const base = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version, '0.3.0-rc.4');
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version;
   const requireHost = createRequire(pathToFileURL(path.join(archive, 'dsh', 'package.json')));
   const shared = new URL('../kernel/cua/lib/index.js', import.meta.url).href;
   const kernelRoot = new URL('../kernel/', import.meta.url).href;
@@ -82,6 +83,11 @@ if (!process.versions.electron) {
     const delivered = [];
     const outcomes = [];
     const submittedMethods = [];
+    const submittedEvents = [];
+    const guardCalls = [];
+    let guardImpl = null;
+    const approvalRequests = [];
+    const extraAgents = new Map();
 
     const nativeRequest = InertNative.prototype.request;
     InertNative.prototype.request = async function (method, _params, _signal, _id, _observe, assertDispatch, wire) {
@@ -121,7 +127,7 @@ if (!process.versions.electron) {
         if (method === 'activate' && refuseForeground) {
           const error = { code: 'FOREGROUND_DENIED', message: 'Windows refused foreground access' };
           wire.reply({ error });
-          throw Object.assign(new Error(error.message), { code: error.code });
+          throw new FixtureNativeError(error.code, error.message);
         }
         const result = { dispatched: true, windowId: target.windowId, foregroundChanged: method === 'activate' };
         wire?.reply({ result });
@@ -144,7 +150,7 @@ if (!process.versions.electron) {
           lane.value = _params.value;
           if (!failParallelWindow) {
             parallelFixture.writes.push(lane.windowId);
-            if (parallelFixture.writes.length === parallelFixture.length) parallelFixture.overlap.resolve();
+            if (parallelFixture.writes.length >= (parallelFixture.requiredHeads ?? parallelFixture.length)) parallelFixture.overlap.resolve();
             await parallelFixture.overlap.promise;
           }
           const result = { dispatched: true };
@@ -183,6 +189,12 @@ if (!process.versions.electron) {
         wire?.reply({ result });
         return result;
       }
+      if (method === 'mouseMove') {
+        wire?.enter(); assertDispatch?.(); wire?.request();
+        const result = { dispatched: true, hoverRoute: _params.useSystemInput ? 'system-pointer' : 'window-message', systemPointerMoved: _params.useSystemInput === true };
+        wire?.reply({ result });
+        return result;
+      }
       throw new Error('Unexpected input at synthetic native sink: ' + method);
     };
 
@@ -191,16 +203,23 @@ if (!process.versions.electron) {
     const agent = { id: 'synthetic', ctx, session: { header: { origin: 'synthetic' } } };
     const sceneLedger = createSceneMutationLedger();
     ctx.provide('yupingSceneLedger', sceneLedger);
-    ctx.on('cua/operation-submit', ({ method }) => submittedMethods.push(method));
+    ctx.on('cua/operation-submit', (ev) => { submittedMethods.push(ev.method); submittedEvents.push(ev); });
     ctx.provide('subprocess', { spawn() { throw Error('Native process forbidden'); } });
     ctx.provide('systemPrompt', { getSectionOrder: () => 0, section: () => () => {} });
-    ctx.provide('agents', { get: (id) => (id === agent.id ? agent : undefined), turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: null }) });
+    ctx.provide('agents', { get: (id) => (id === agent.id ? agent : (extraAgents.get(id) ?? undefined)), turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: null }) });
     ctx.provide('tools', {
       register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); },
       get: (name) => tools.get(name),
       registered: (name) => tools.get(name),
     });
-    ctx.provide('yupingGuard', async () => {});
+    ctx.provide('yupingGuard', async (request, exec) => { guardCalls.push(request.method); return guardImpl?.(request, exec); });
+    ctx.provide('userQuestions', {
+      async ask(req) {
+        approvalRequests.push(req);
+        const q = req.questions[0];
+        return { answers: [{ id: q.id, selected: [q.options[0].label] }] };
+      },
+    });
     ctx.provide('yupingNativeDisposition', (request, disposition, code) => outcomes.push({ request, disposition, code }));
 
     const init = async (plugin, config) => {
@@ -241,6 +260,26 @@ if (!process.versions.electron) {
     assert.equal((await appObj.waitForWindows(() => false, { timeoutMs: 0 })).matched, false);
     assert.equal((await winObj.waitForTree(({ tree }) => tree.includes('Status Ready'))).matched, true);
     assert.equal((await winObj.waitForTree(({ tree }) => tree.includes('Missing'), { timeoutMs: 40 })).matched, false);
+    // Through the real installed public tool, absence on an incomplete tree is not absence of the UI.
+    const lacksStatus=({tree,truncated,hasUnreadableElements,superseded,diffRequested}) =>
+      !truncated && !hasUnreadableElements && !superseded && !diffRequested && !tree.includes('Status Ready');
+    const waitStart=delivered.length, originalShape=shape;
+    try {
+      shape='- [42/100] Window "Fixture"';
+      nativeObservationFields={truncated:true,hasUnreadableElements:true};
+      const incomplete=await winObj.waitForTree(lacksStatus,{timeoutMs:0});
+      assert.equal(incomplete.matched,false);
+      assert.deepEqual(incomplete.value,{tree:shape,truncated:true,hasUnreadableElements:true,superseded:false,diffRequested:false});
+      assert.equal((await winObj.waitForTree(({tree})=>tree.includes('Window'),{timeoutMs:0})).matched,true);
+      nativeObservationFields={};
+      const full=await winObj.waitForTree(lacksStatus,{timeoutMs:0});
+      assert.equal(full.matched,true);
+      assert.equal(full.value.truncated,false);
+      assert.equal((await winObj.waitForTree(lacksStatus,{timeoutMs:0,showDiff:true})).matched,false);
+      assert.deepEqual(delivered.slice(waitStart),Array(4).fill('getState'));
+    } finally {shape=originalShape;nativeObservationFields={};}
+    console.log('PASS real mounted public CUA waitForTree: native incomplete-tree metadata, complete disappearance, diff request, positive partial match; read-only fixture.');
+
 
     // 2. Embedded parallelInput with 2 private channels + parkedInputChannels reuse + revocation cleanup (zero formProbe).
     {
@@ -302,7 +341,33 @@ if (!process.versions.electron) {
         const afterRebind = await run(true);
         assert.equal(afterRebind.ok, true, JSON.stringify(afterRebind));
         assert.equal(delivered.filter((m) => m === 'getApp').length, beforeRevoke + 1);
-        console.log('PASS installed rc.4 parallelInput: two private channels, parked reuse, error disposal, and selection rebind without formProbe.');
+        // Single official selected handle + distinct observed HWND. Native sink holds both
+        // first apps until they overlap: a shared-app or cross-app barrier mistake deadlocks.
+        const sibling={...rows[0],windowId:'319',elementId:'42/329',name:'Independent sibling',text:'third draft'};
+        rows.push(sibling);parallelFixture.requiredHeads=2;
+        await execute(direct,'getState',{appHandle:sibling.appHandle,windowId:sibling.windowId});
+        const reset=()=>{for(const row of rows)row.value='';parallelFixture.writes=[];parallelFixture.overlap=Promise.withResolvers();};
+        reset();
+        const guardedBefore=guardCalls.filter(m=>m==='setValue').length;
+        const sameBatch=await run(),writes=parallelFixture.writes.slice();
+        assert.equal(sameBatch.ok,true,JSON.stringify(sameBatch));
+        assert.deepEqual(writes.slice(0,2).sort(),['310','311']);
+        assert.equal(writes[2],'319','same-app sibling waits for first real lock+readback');
+        assert.deepEqual(rows.map(x=>x.value),rows.map(x=>x.text));
+        assert.ok(sameBatch.results.every(x=>x.status==='verified_value'));
+        assert.equal(guardCalls.filter(m=>m==='setValue').length-guardedBefore,3,'each private write guarded once on original host path');
+        reset();rows[2].value='occupied';
+        const noWrite=await run();assert.equal(noWrite.code,'INPUT_NOT_READY');
+        assert.equal(parallelFixture.writes.length,0,'all field preconditions must pass before the first write');
+        reset();
+        guardImpl=(req)=>{if(req.method==='setValue' && req.params.windowId===sibling.windowId)throw Object.assign(new Error('fixture decline'),{code:'USER_DENIED_HIGH_RISK'});};
+        let denied;try{denied=await run();}finally{guardImpl=null;}
+        assert.deepEqual(denied.results.map(x=>x.status),['verified_value','verified_value','not_dispatched']);
+        assert.equal(denied.results[2].code,'USER_DENIED_HIGH_RISK');
+        assert.deepEqual(parallelFixture.writes.slice().sort(),['310','311']);
+        assert.deepEqual(rows.map(x=>x.value),[rows[0].text,rows[1].text,'']);
+        console.log('PASS real mounted public computer_mouse + original per-app guard/lock, 2 same HWND owner + 1 other: '+writes.join(',')+'; busy=0 writes; late decline exactly 2 unaffected native drafts. Fixture-only sink, no desktop.');
+        console.log(`PASS installed ${hostVersion} parallelInput: two private channels, parked reuse, error disposal, and selection rebind without formProbe.`);
       } finally {
         disposeMouse.forEach((off) => off());
         parallelFixture = null;
@@ -338,6 +403,101 @@ if (!process.versions.electron) {
     nativeMode = 'adapter-no-evidence';
     await assert.rejects(execute(direct, 'pressKey', press), { code: 'NATIVE_OUTCOME_UNKNOWN' });
     assert.equal(outcomes.at(-1).disposition.phase, 'unknown');
+
+    // 3b. 0.4 system-input implicit activate runs after the guard, is audited, and moveBy has no bogus visualHint.
+    {
+      const { assertCurrentGuard } = await import('../src/guard.js');
+      const sysTarget = { ...target, useSystemInput: true };
+      const makeAgent = (id) => {
+        const a = { id, ctx, session: { header: { origin: 'synthetic' } } };
+        extraAgents.set(id, a);
+        return a;
+      };
+      const runAs = (who, method, params) => {
+        const callId = 'sys-' + method + '-' + Math.random().toString(36).slice(2);
+        return tools.get('cua').execute({ method, params }, { ...direct, callId, rootCallId: callId, agent: who, signal: new AbortController().signal });
+      };
+      const timeout = (ms, label) => new Promise((_, rej) => setTimeout(() => rej(new Error(label)), ms));
+      nativeMode = 'success';
+      running = true;
+
+      // Read-only and emergency-stop guards refuse BEFORE any implicit activate reaches native.
+      for (const [label, policy, code] of [
+        ['readOnly', { readOnly: true }, 'READ_ONLY_MODE'],
+        ['halt', { haltUntil: Date.now() + 60000 }, 'HALTED_BY_USER'],
+      ]) {
+        const who = makeAgent('sys-deny-' + label);
+        await runAs(who, 'getApp', { selector: 'fixture' });
+        guardImpl = (request) => assertCurrentGuard(request, policy);
+        const beforeDelivered = delivered.length;
+        const beforeSubmitted = submittedMethods.length;
+        const beforeApprovals = approvalRequests.length;
+        await assert.rejects(runAs(who, 'pressKey', { ...sysTarget, key: 'a' }), { code });
+        assert.equal(approvalRequests.length - beforeApprovals, 1, 'official system-input approval ran first');
+        assert.equal(approvalRequests.at(-1).questions[0].id, 'cua-system-input');
+        assert.deepEqual(delivered.slice(beforeDelivered), [], label + ' guard prevented implicit activate and input');
+        assert.deepEqual(submittedMethods.slice(beforeSubmitted), []);
+      }
+
+      // A guard awaiting confirmation blocks activate until it resolves; on success activate runs
+      // through submit (operation-submit + native disposition) before the requested input.
+      const orderAgent = makeAgent('sys-order');
+      await runAs(orderAgent, 'getApp', { selector: 'fixture' });
+      guardImpl = null;
+      const cardGate = Promise.withResolvers();
+      const guardEntered = Promise.withResolvers();
+      guardImpl = async (request) => {
+        if (request.method === 'pressKey') { guardEntered.resolve(); await cardGate.promise; }
+      };
+      guardCalls.length = 0;
+      const deliveredStart = delivered.length, submittedStart = submittedMethods.length, outcomeStart = outcomes.length;
+      const pending = runAs(orderAgent, 'pressKey', { ...sysTarget, key: 'b' });
+      await Promise.race([guardEntered.promise, timeout(3000, 'guard was not entered')]);
+      assert.deepEqual(delivered.slice(deliveredStart), [], 'implicit activate must wait for guard decision');
+      cardGate.resolve();
+      const orderResult = await Promise.race([pending, timeout(5000, 'system input call timed out')]);
+      assert.equal(orderResult.dispatched, true);
+      assert.deepEqual(guardCalls, ['pressKey', 'activate']);
+      assert.deepEqual(delivered.slice(deliveredStart), ['activate', 'pressKey']);
+      assert.deepEqual(submittedMethods.slice(submittedStart), ['activate', 'pressKey']);
+      const o = outcomes.slice(outcomeStart);
+      assert.deepEqual(o.map((x) => x.request.method), ['activate', 'pressKey']);
+      assert.equal(o[0].disposition.phase, 'terminal');
+      assert.equal(o[1].disposition.phase, 'terminal');
+
+      // Activation failure keeps the official SYSTEM_INPUT_APPROVED mapping, sends no input, and
+      // closes dispositions for both the activation and the already-guarded original request.
+      const failAgent = makeAgent('sys-activate-fail');
+      await runAs(failAgent, 'getApp', { selector: 'fixture' });
+      guardImpl = null;
+      refuseForeground = true;
+      const failDeliveredStart = delivered.length, failOutcomeStart = outcomes.length;
+      await assert.rejects(runAs(failAgent, 'pressKey', { ...sysTarget, key: 'c' }), (err) => err.code === 'SYSTEM_INPUT_APPROVED' && /approved system input for this session/i.test(err.message));
+      refuseForeground = false;
+      assert.deepEqual(delivered.slice(failDeliveredStart), ['activate']);
+      const failOutcomes = outcomes.slice(failOutcomeStart);
+      assert.equal(failOutcomes.length, 2);
+      assert.equal(failOutcomes[0].request.method, 'activate');
+      assert.equal(failOutcomes[0].code, 'FOREGROUND_DENIED');
+      assert.equal(failOutcomes[1].request.method, 'pressKey');
+      assert.equal(failOutcomes[1].disposition.phase, 'not-dispatched');
+      assert.equal(failOutcomes[1].code, 'SYSTEM_INPUT_APPROVED');
+
+      // moveBy is relative displacement, not an absolute window point: never emit a coordinate visualHint.
+      guardImpl = null;
+      for (const useSystemInput of [false, true]) {
+        const evStart = submittedEvents.length, moveDeliveredStart = delivered.length;
+        await runAs(orderAgent, 'mouseMove', { ...target, x: 17, y: -23, moveBy: true, useSystemInput });
+        const moveEvents = submittedEvents.slice(evStart).filter((e) => e.method === 'mouseMove');
+        assert.equal(moveEvents.length, 1);
+        const reported = await moveEvents[0].finished;
+        assert.equal(Object.hasOwn(reported, 'visualHint'), false, 'moveBy must not produce an absolute visualHint');
+        assert.deepEqual(delivered.slice(moveDeliveredStart), ['mouseMove'], 'moveBy uses the already-approved route without reactivation');
+      }
+      // Absolute (non-moveBy) visualHint logic is left intact when coordinates resolve cleanly.
+      assert.equal(typeof submittedEvents.at(-1).method, 'string');
+      console.log('PASS system-input guard-before-activate ordering, audited activate/failure closure and moveBy visualHint regression.');
+    }
 
     // 4. NativeClient wire receipt and abort behavior over PassThrough/Writable streams.
     InertNative.prototype.request = nativeRequest;
@@ -479,7 +639,7 @@ if (!process.versions.electron) {
       } finally { await transport.client.dispose(); }
     }
 
-    console.log('PASS installed rc.4 embedded dispatch: slimmed concurrent ledger, parked parallelInput, wire cancellation and native receipts.');
+    console.log(`PASS installed ${hostVersion} embedded dispatch: slimmed concurrent ledger, parked parallelInput, wire cancellation and native receipts.`);
   } finally {
     for (const fiber of mounted.reverse()) await fiber.dispose();
     hooks.deregister();

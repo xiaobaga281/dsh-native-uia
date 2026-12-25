@@ -1,0 +1,665 @@
+[
+  {
+    "archiveSha512Base64": "47gxeykGlqOAoyq92edecd2uaASXab64lQJMNAifQSYq7d9T4wmEMwsSk/AT402FSoMiOuHir+QXGGeV2o3BSA==",
+    "contentHash": "vUc9Npcs14QsyOD01tnv/m8sQUnGTGOw1BCmKcv77LBJY7OxhJ+zJF7UD/sCL3lYNFuqmQEVlkfS4Quif6FyYg==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "licenseUrl": {
+        "text": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"
+      },
+      "projectUrl": {
+        "text": "https://github.com/Microsoft/dotnet/tree/master/releases/reference-assemblies"
+      }
+    },
+    "package": "Microsoft.NETFramework.ReferenceAssemblies",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "1.0.3"
+  },
+  {
+    "archiveSha512Base64": "ovXTTUI4KsYvnZCxIZVgL2EeeAoL1N25dkE345eqFQt1watJoFZWvcJoV8s/uoVvb69Ysi+/DZUBsYna38wm5g==",
+    "contentHash": "7Q6tAh5ubKDoC7UNXdTkSktKdud1RexSkA2hfqkG6nBahFR8XYXgc4lZ6+yBzbBZJFxOdXn03DDJWRDQxDvYWQ==",
+    "metadata": {
+      "authors": {
+        "text": "Polyfill"
+      },
+      "copyright": {
+        "text": ""
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/SimonCropp/Polyfill"
+      }
+    },
+    "package": "Polyfill",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "12.0.0"
+  },
+  {
+    "archiveSha512Base64": "RI7vQM7i4Yt5tabZYePJqxU+J4Q2CC9C8svmnKbBJSiDEM7cGEFlP5LaaLk+IW24lD08WFwKYeydaEtwed808w==",
+    "contentHash": "FbU0El+EEjdpuIX4iDbeS7ki1uzpJPx8vbqOzEtqnl1GZeAGJfq+jCbxeJL2y0EPnUNk8dRnnqR2xnYXg9Tf+g==",
+    "metadata": {
+      "authors": {
+        "text": "Sergio Pedri"
+      },
+      "copyright": {
+        "text": "Copyright (c) 2023 Sergio Pedri"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/Sergio0694/PolySharp/"
+      },
+      "repository": {
+        "branch": "refs/heads/rel/1.15.0",
+        "commit": "02753db24d9685e54db06739eb63183d86eb5b62",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/Sergio0694/PolySharp/"
+      }
+    },
+    "package": "PolySharp",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "1.15.0"
+  },
+  {
+    "archiveSha512Base64": "G1tL+K1I4Ofj9yzqWyb8nlbxXAndgJncmPBgvdAwQcwPwA0WHG6KtjvfWtZ9YrnkmIWAE5+150dKUcdw+UnsRg==",
+    "contentHash": "kG6MwRvVAzYZyiGYddvC9vqL5FXJva0nGCW69oAsCmWh3zxipvz2QC78o+Z42wH8lSCI4E7vP4Hk9TvhcLmCwA==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://dot.net/"
+      },
+      "repository": {
+        "commit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/dotnet"
+      }
+    },
+    "package": "System.Text.Json",
+    "signatureVerified": {
+      "authorCertificateSha256": "9a1b131bee0605433056a4ea3815478a8e177961a968c6c0027c1093d1feb630",
+      "command": "dotnet nuget verify --all",
+      "exitCode": 0,
+      "repositoryCertificateSha256": "1f4b311d9acc115c8dc8018b5a49e00fce6da8e2855f9f014ca6f34570bc482d"
+    },
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "11.0.1"
+  },
+  {
+    "archiveSha512Base64": "Wb1ZYOu010RlqRqrmi/0mKYoVgHI3rIXSMBWtkwHQI6A2uJ7RTCVmF/ttZheGsex0y0A3ZNXgmlsZu0ygRfqGQ==",
+    "contentHash": "F/758/PioamTyLaVHY8qXK6lt1jKPDNa1VSRf/LGGhMYywVAAydK0xxhlGTrvfj3z+Amzk2fwliCNWTcvpD3Lw==",
+    "metadata": {
+      "authors": {
+        "text": "Amer Koleci"
+      },
+      "copyright": {
+        "text": "Copyright © Amer Koleci and Contributors"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "repository": {
+        "commit": "2feee0fc9c67a8335e8d2129c2654f3f00b58366",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/amerkoleci/Vortice.Windows"
+      }
+    },
+    "package": "Vortice.D3DCompiler",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "2.4.2"
+  },
+  {
+    "archiveSha512Base64": "HTOnTnoGk/Fgh7NLYO/go1QNWz/gODgBc5be+QdWcvbFuoAAWDgUL7453trQUB/MUvfnzwN7azEDwvO/PQ2pPw==",
+    "contentHash": "12gSlzzpPhs1TaF/0Zl8FK7pRkOBkMhsTaqyO3RrSLy5naLoHP7Yj78N7Mve0Gl9dTpv+AbammoA/qn+MXLAeA==",
+    "metadata": {
+      "authors": {
+        "text": "Amer Koleci"
+      },
+      "copyright": {
+        "text": "Copyright © Amer Koleci and Contributors"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "repository": {
+        "commit": "2feee0fc9c67a8335e8d2129c2654f3f00b58366",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/amerkoleci/Vortice.Windows"
+      }
+    },
+    "package": "Vortice.Direct3D12",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "2.4.2"
+  },
+  {
+    "archiveSha512Base64": "ep8gTH3hlAZ/VEeYP1I7cWTe/+29p5Sl+eWbl74CSAWmqvB83NBmZkGUcDSXZ2XQwjcOucSH0jEWTJ5gVP10CQ==",
+    "contentHash": "Osa6UQkXbcAwUCKOUHQrIA+BhHp3y49IccCEE2ZYLwYbvdpPkIbrafd71Ry1psNLBz4pc729bbX1Gkrz/XVjFw==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://dot.net/"
+      },
+      "repository": {
+        "commit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/dotnet"
+      }
+    },
+    "package": "Microsoft.Bcl.AsyncInterfaces",
+    "signatureVerified": {
+      "authorCertificateSha256": "9a1b131bee0605433056a4ea3815478a8e177961a968c6c0027c1093d1feb630",
+      "command": "dotnet nuget verify --all",
+      "exitCode": 0,
+      "repositoryCertificateSha256": "1f4b311d9acc115c8dc8018b5a49e00fce6da8e2855f9f014ca6f34570bc482d"
+    },
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "11.0.1"
+  },
+  {
+    "archiveSha512Base64": "UMESB/MTHGSZ1lc9M8CVHt7NupRLzQh2K1qRK5pMnNOETUx/4ZaGwhliM2XW93QIGKglIAzkV1sUwHmx9/xvPg==",
+    "contentHash": "MalY0Y/uM/LjXtHfX/26l2VtN4LDNZ2OE3aumNOHDLsT4fNYy2hiHXI4CXCqKpNUNm7iJ2brrc4J89UdaL56FA==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/corefx"
+      }
+    },
+    "package": "Microsoft.Bcl.HashCode",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "1.1.1"
+  },
+  {
+    "archiveSha512Base64": "XWKgyeNadNcTQaIVvQB8BrdCNrEar6fo/de1OdQRZ9HFy0jcBSaM8IV5q64ZampsSnC8AlTsACaGZUuoFw41RA==",
+    "contentHash": "zMk4D+9zyiEWByyQ7oPImPN/Jhpj166Ky0Nlla4eXlNL8hI/BtSJsgR8Inldd4NNpIAH3oh8yym0W2DrhXdSLQ==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "licenseUrl": {
+        "text": "https://github.com/Microsoft/dotnet/blob/master/LICENSE"
+      },
+      "projectUrl": {
+        "text": "https://github.com/Microsoft/dotnet/tree/master/releases/reference-assemblies"
+      }
+    },
+    "package": "Microsoft.NETFramework.ReferenceAssemblies.net48",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "1.0.3"
+  },
+  {
+    "archiveSha512Base64": "q0VDBYW37Y7Dn2RPwcwY1Ke4gQbwfQAIdot3bUnJD4CJhxQm4vamZVAUPYcULkLB/HXpiwKps/XPHmXaojVIJw==",
+    "contentHash": "H+Up2Er3ptWzcQ+CAO652fEsBLAmoXqKqtvc/6ycRV9XfLN2XJch0h8CwKQ3muD6eADPFf8Xp+nDQ8wDpcRDlg==",
+    "metadata": {
+      "authors": {
+        "text": "jkoritzinsky"
+      },
+      "copyright": {
+        "text": "(c) 2010-2017 Alexandre Mutel, 2017-2018 Jeremy Koritzinsky"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/SharpGenTools/SharpGenTools"
+      },
+      "repository": {
+        "commit": "461a942deb05c6f82489d11eccfb3c05b2d85def",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/SharpGenTools/SharpGenTools"
+      }
+    },
+    "package": "SharpGen.Runtime",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "2.0.0-beta.13"
+  },
+  {
+    "archiveSha512Base64": "xe8UQ2bEdVubp+qi+oIJe0uG+S5PJTW23F5XSbTb47wUqjPnpoW/u0cs1l2eYZisvcyGsf7g/582zWGAK1u1HA==",
+    "contentHash": "H22LsE3XTIOevf2TJgPgPnfYmjMlCtN+QYZVxzXlgTrgG2jHSTUTKZpIMPbKliLJGCEnDfX6yvBJvya0/xRTkA==",
+    "metadata": {
+      "authors": {
+        "text": "jkoritzinsky"
+      },
+      "copyright": {
+        "text": "(c) 2010-2017 Alexandre Mutel, 2017-2018 Jeremy Koritzinsky"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/SharpGenTools/SharpGenTools"
+      },
+      "repository": {
+        "commit": "461a942deb05c6f82489d11eccfb3c05b2d85def",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/SharpGenTools/SharpGenTools"
+      }
+    },
+    "package": "SharpGen.Runtime.COM",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "2.0.0-beta.13"
+  },
+  {
+    "archiveSha512Base64": "qve/dFwECwehSWlZmpkrrlIeATCvo/Hw2koyMrUVcDBy5gXAQrnwX8pHEoqgj8DgkrWuWW1DrQbFqoMbo+Fvrg==",
+    "contentHash": "N8GXpmiLMtljq7gwvyS+1QvKT/W2J8sNAvx+HVg4NGmsG/H+2k/y9QI23auLJRterrzCiDH+IWAw4V/GPwsMlw==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/maintenance-packages"
+      },
+      "repository": {
+        "commit": "6b84308c9ad012f53240d72c1d716d7e42546483",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/maintenance-packages"
+      }
+    },
+    "package": "System.Buffers",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "4.6.1"
+  },
+  {
+    "archiveSha512Base64": "/KqkzCQH6Bm/Igtn5++biNx2n2rsAael+0TYN7qOJmOYdcf0Zz2t1U3b0cQnor1s8CNRn8zYCey4yGgp++hKLA==",
+    "contentHash": "feMBVdqRSSusRELiA8eS5GTUUbo3nacQMsqlLteqQ1BLkHoW960jgcW8fSwYr483UWn2QL6cZfpp7FFqmvu1tw==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://dot.net/"
+      },
+      "repository": {
+        "commit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/dotnet"
+      }
+    },
+    "package": "System.IO.Pipelines",
+    "signatureVerified": {
+      "authorCertificateSha256": "9a1b131bee0605433056a4ea3815478a8e177961a968c6c0027c1093d1feb630",
+      "command": "dotnet nuget verify --all",
+      "exitCode": 0,
+      "repositoryCertificateSha256": "1f4b311d9acc115c8dc8018b5a49e00fce6da8e2855f9f014ca6f34570bc482d"
+    },
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "11.0.1"
+  },
+  {
+    "archiveSha512Base64": "NXcNYlWoXe5cz9sb8Huo6x2dCZVYkhwKtgE00n/MoI8V4ZI/7/t+EI5bOhQFlZfFjjqM8+U6prjU/aARt7H/tA==",
+    "contentHash": "qdcDOgnFZY40+Q9876JUHnlHu7bosOHX8XISRoH94fwk6hgaeQGSgfZd8srWRZNt5bV9ZW2TljcegDNxsf+96A==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/maintenance-packages"
+      },
+      "repository": {
+        "commit": "f62ca0009b038cab4725a720f386623a969d73ad",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/maintenance-packages"
+      }
+    },
+    "package": "System.Memory",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "4.6.3"
+  },
+  {
+    "archiveSha512Base64": "/rkvpUeUPlCY/2qYVQKiUsj5IKaXZcy2+SQAGAfemAdyEF5AgIgYOFNSTMWDXo09JWFX9HB+wV1yCyi2Mwi3TA==",
+    "contentHash": "sQxefTnhagrhoq2ReR0D/6K0zJcr9Hrd6kikeXsA1I8kOCboTavcUC4r7TSfpKFeE163uMuxZcyfO1mGO3EN8Q==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/maintenance-packages"
+      },
+      "repository": {
+        "commit": "6b84308c9ad012f53240d72c1d716d7e42546483",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/maintenance-packages"
+      }
+    },
+    "package": "System.Numerics.Vectors",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "4.6.1"
+  },
+  {
+    "archiveSha512Base64": "t2aXWJZBkAkRrTOnw31OBELKEVSDD5YvC3O5dXaHFsR66/nRTKm1y3Iq6NwFI5u5IlKrWYfdan66V+GKKkY8hQ==",
+    "contentHash": "2hBr6zdbIBTDE3EhK7NSVNdX58uTK6iHW/P/Axmm9sl1xoGSLqDvMtpecn226TNwHByFokYwJmt/aQQNlO5CRw==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/maintenance-packages"
+      },
+      "repository": {
+        "commit": "f62ca0009b038cab4725a720f386623a969d73ad",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/maintenance-packages"
+      }
+    },
+    "package": "System.Runtime.CompilerServices.Unsafe",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "6.1.2"
+  },
+  {
+    "archiveSha512Base64": "vqC86uKnp4OY/isThkCzfFkPSsqnZKiO+39zw+yO+nUZ40kRlkqHyi6W7GVw4VjjLryiG4bsDbU4CdD2hNxi/Q==",
+    "contentHash": "v392Ljqdp5GlxJocaEJ+h0md6vf/7aBhSAYki0rMXw4KzZDkhFT6QdVy8njfdrl8T5Xy48GDa0QB0UTgYYzG8g==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://dot.net/"
+      },
+      "repository": {
+        "commit": "d203efbcc95e6e682202de9bfe890a1bfd20a3f9",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/dotnet"
+      }
+    },
+    "package": "System.Text.Encodings.Web",
+    "signatureVerified": {
+      "authorCertificateSha256": "9a1b131bee0605433056a4ea3815478a8e177961a968c6c0027c1093d1feb630",
+      "command": "dotnet nuget verify --all",
+      "exitCode": 0,
+      "repositoryCertificateSha256": "1f4b311d9acc115c8dc8018b5a49e00fce6da8e2855f9f014ca6f34570bc482d"
+    },
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "11.0.1"
+  },
+  {
+    "archiveSha512Base64": "zWRHXIBnbfzQE1SamNoW9X5NjEcW/JNAtvVxGKd3bcg71wQVmoI3pDq+WUa2A+temXSNCm7707hmAFwwcYlK0A==",
+    "contentHash": "7sCiwilJLYbTZELaKnc7RecBBXWXA+xMLQWZKWawBxYjp6DBlSE3v9/UcvKBvr1vv2tTOhipiogM8rRmxlhrVA==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/maintenance-packages"
+      },
+      "repository": {
+        "commit": "f62ca0009b038cab4725a720f386623a969d73ad",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/maintenance-packages"
+      }
+    },
+    "package": "System.Threading.Tasks.Extensions",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "4.6.3"
+  },
+  {
+    "archiveSha512Base64": "sMfnKIAepEOav44iCUQAECVXLA1/TVNC37g+mxo690/BFiHzbuHPFvdyJ6MdED4CL7iq6N7kllbMUVi5/nWJiA==",
+    "contentHash": "yQgmjfFximrNm9LIV3mL6T5MzjeC+epeE5rl4hXxAlYmxby7RM1dPSkIKXk9HNkl6G54h2JHOmLD46+Pey+IRg==",
+    "metadata": {
+      "authors": {
+        "text": "Microsoft"
+      },
+      "copyright": {
+        "text": "© Microsoft Corporation. All rights reserved."
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/dotnet/maintenance-packages"
+      },
+      "repository": {
+        "commit": "84b081710c66cc560b77d4de38cee493c3a38e9d",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/dotnet/maintenance-packages"
+      }
+    },
+    "package": "System.ValueTuple",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "4.6.2"
+  },
+  {
+    "archiveSha512Base64": "8fXhTvP7MkYDCztyLdrX3f1d6YbUUoWjQhL8SybBqAc/93YYRiEM+UtfsuCFQBA0MBKppgt6KJMZmTkrw7Wp3g==",
+    "contentHash": "7QQvwhKbNyIP7ZLv6tx16fSThayDZUXwiEPb0ShsFQEzXgXokDVA0rdRoSqn3i+WNI+nu84uakn2lmqsCnaDyQ==",
+    "metadata": {
+      "authors": {
+        "text": "Amer Koleci"
+      },
+      "copyright": {
+        "text": "Copyright © Amer Koleci and Contributors"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "repository": {
+        "commit": "2feee0fc9c67a8335e8d2129c2654f3f00b58366",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/amerkoleci/Vortice.Windows"
+      }
+    },
+    "package": "Vortice.DirectX",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "2.4.2"
+  },
+  {
+    "archiveSha512Base64": "7yuMkCEBO6YjKsk/hS22ap2IR4Ks28HybQcOlZLim+Jz01cbfs8/arafGU3V2L7duPe4nwyUVBxawHA5LdiuCQ==",
+    "contentHash": "7RE288qH5HEwSUQhP0evhmzbOYLT/S37XRRyzwb0wTTIV/UhSrpJNM+8nzIP7TVPkFzTqRyr7VFLK0sxW6gxmA==",
+    "metadata": {
+      "authors": {
+        "text": "Amer Koleci"
+      },
+      "copyright": {
+        "text": "Copyright © Amer Koleci and Contributors"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "repository": {
+        "commit": "2feee0fc9c67a8335e8d2129c2654f3f00b58366",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/amerkoleci/Vortice.Windows"
+      }
+    },
+    "package": "Vortice.DXGI",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "2.4.2"
+  },
+  {
+    "archiveSha512Base64": "RyG0UUAoOEQF4hOjOxUqJ2B5TmLWL3B4NSSG1DY29CjIqBXRjQL0zcphaO9EiY2oXsVXYLJfJA8MB04+qXjw2w==",
+    "contentHash": "V2yJMl/QKceXEjYEnf2EWcNkUJI5/zE04cNUnawHbdR0wjMHv1dVTLf0IUJk0D0w29FrCWdQQK/n4L4vx0HeQA==",
+    "metadata": {
+      "authors": {
+        "text": "Amer Koleci and Contributors"
+      },
+      "copyright": {
+        "text": "Copyright © Amer Koleci and Contributors"
+      },
+      "license": {
+        "text": "MIT",
+        "type": "expression"
+      },
+      "licenseUrl": {
+        "text": "https://licenses.nuget.org/MIT"
+      },
+      "projectUrl": {
+        "text": "https://github.com/amerkoleci/Vortice.Mathematics"
+      },
+      "repository": {
+        "commit": "d5728c1c41b854cb75814005f16e9078c09a91d3",
+        "text": "",
+        "type": "git",
+        "url": "https://github.com/amerkoleci/Vortice.Mathematics"
+      }
+    },
+    "package": "Vortice.Mathematics",
+    "source": "https://api.nuget.org/v3/index.json",
+    "version": "1.4.25"
+  }
+]

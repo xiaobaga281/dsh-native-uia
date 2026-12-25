@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createSceneFence, createSceneMutationLedger } from '../src/scene-fence.js';
 
+import { beginGainSceneWrite } from '../src/scene-gain-mutation.js';
+
 const appA = 'a'.repeat(64), appB = 'b'.repeat(64);
 const target = (handleNumber, windowId) => ({ appHandle: 'h'.repeat(handleNumber), windowId, snapshotId: 's' + windowId, elementId: '42/' + windowId + '/1' });
 const a1 = target(1, '101'), a2 = target(2, '102'), b1 = target(3, '201');
@@ -86,6 +88,30 @@ test('gain-layer external writes share the same off-mode lanes', () => {
   assert(ledger.beginExternal(b1.windowId, { applicationId: appB }));
   first({});
   assert(ledger.beginExternal('102', { applicationId: appA }));
+});
+
+test('Windows official wheel reserves system-input lane in both directions; gain WM wheel remains scoped', { skip: process.platform !== 'win32' }, () => {
+  const { ledger, fence } = setup();
+  const officialWheel = () => begin(fence, 'scroll', { ...a1, useSystemInput:false }, appA, false).finish;
+  const otherApp = () => begin(fence, 'setValue', b1, appB).finish;
+  const wheel = (params, app) => beginGainSceneWrite({}, params.windowId, { applicationId:app }, ledger.beginExternal);
+  const otherWheel = () => wheel(b1, appB);
+  const explicitSystem = () => begin(fence, 'click', a1, appA, true).finish;
+  for (const [first, second] of [
+    [officialWheel, otherApp], [otherApp, officialWheel],
+    [officialWheel, otherWheel], [otherWheel, officialWheel], [explicitSystem, otherWheel],
+  ]) {
+    const finish = first();
+    assert.throws(second, {code:'SCENE_REOBSERVE'});
+    finish({});
+    second()({});
+  }
+  const a = wheel(a1, appA);
+  const b = otherApp();
+  b({});
+  const c = otherWheel();
+  c({});
+  a({});
 });
 
 test('emergency program stop still aborts in-flight off-mode writes at the wire', () => {

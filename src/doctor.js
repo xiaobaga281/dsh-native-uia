@@ -1,6 +1,6 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { hostRangeCoversTestedHosts, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { hostRangeCoversTestedHosts, versionSatisfiesRange, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
 import { resolveAnimatorExe } from './pointers/border-relay.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -20,13 +20,21 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   add('Node 版本', true, process.version);
   const declared = String(pkg.engines?.dsh ?? '').trim();
   const enginesOk = hostRangeCoversTestedHosts(declared);
-  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（覆盖 rc.2～rc.4；rc.2 自动补偿，rc.3/rc.4 及后续按能力探测）`);
+  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（校验 rc.2/3/4、0.4.0-alpha.1 及 0.4.x 稳定版；排除 0.5 预发行及正式版）`);
+  const peers = pkg.peerDependencies ?? {};
+  const peerEntries = Object.entries(peers).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'));
+  const dshPeersOk = peerEntries.length > 0 && peerEntries.every(([, range]) => range === declared && hostRangeCoversTestedHosts(range));
+  const sharedPeersOk = [['@deepseek-ai/cordis', ['4.2.0', '4.2.1', '4.2.2-alpha.3']], ['@deepseek-ai/schemastery', ['3.20.0', '3.20.1', '3.20.2-alpha.3']]]
+    .every(([name, versions]) => versions.every(v => [true, false].every(includePrerelease => versionSatisfiesRange(v, peers[name], { includePrerelease }))));
+  add('宿主依赖声明', dshPeersOk && sharedPeersOk, 'DSH peers 与 engines 一致；Cordis / Schemastery 检查旧版及 alpha.1 宿主基础依赖');
   const hostVersion = detectHostVersion(ctx);
   const uq = optional('userQuestions');
   const uqNative = hasNativeQuestionTimeout(uq);
   const uqShim = uq?.ask?.__yupingRc2Compat === true;
-  add('宿主版本探测', hostVersion !== undefined || uqNative || uqShim,
-    hostVersion ?? (uqNative || uqShim ? '由服务能力推断' : '未知（profileContext/DSH_INSTALL_DIR 不可用）'), true);
+  add('宿主版本探测', hostVersion !== undefined,
+    hostVersion ?? '未知（profileContext/DSH_INSTALL_DIR 不可用；服务探测不等于版本探测）', true);
+  add('宿主版本匹配', hostVersion !== undefined && versionSatisfiesRange(hostVersion, declared),
+    hostVersion === undefined ? '未探测到版本，无法核对兼容范围' : `${hostVersion} / ${declared}`, hostVersion === undefined);
   add('审批超时能力', uqNative || uqShim,
     uqNative ? '宿主原生 userQuestions.timeoutMs'
       : uqShim ? 'rc.2 补偿：增益层计时并自动撤回授权卡'

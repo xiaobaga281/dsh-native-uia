@@ -17,7 +17,8 @@ if (!process.versions.electron) {
   const nm = path.join(asar, 'dsh/node_modules');
   const req = createRequire(pathToFileURL(path.join(asar, 'dsh/package.json')));
   const base = name => path.join(nm, '@deepseek-ai', name);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(base('dsh-cua'), 'package.json'))).version, '0.3.0-rc.4');
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(base('dsh-cua'), 'package.json'))).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(base('dsh-cua'), 'package.json'))).version;
   const urls = Object.fromEntries(['cordis','cordis-plugin-loader','dsh-cua','dsh-cua/runtime-group','dsh-computer-use'].map(n=>{const k='@deepseek-ai/'+n;return [k,pathToFileURL(req.resolve(k)).href];}));
   registerHooks({ resolve(s,c,next) {
     if (urls[s]) return { shortCircuit: true, url: urls[s] };
@@ -315,5 +316,5 @@ if (!process.versions.electron) {
     }
     await loaderFiber.dispose();snapshot=undefined;
   }
-  console.log('PASS: rc.4 actual Cordis Loader/ui-cua/runtime-group/registry, two fresh hosts; install, both handoffs, disable/re-enable, uninstall, foreign release, startup failure, disposal race, registry/mount/companion/kernel deadlines, foreign registry ownership, manual restart guidance without forced release, late recovery, same-profile reload and dependency backoff. OS/transport providers use inert fixtures.');
+  console.log(`PASS: ${hostVersion} actual Cordis Loader/ui-cua/runtime-group/registry, two fresh hosts; install, both handoffs, disable/re-enable, uninstall, foreign release, startup failure, disposal race, registry/mount/companion/kernel deadlines, foreign registry ownership, manual restart guidance without forced release, late recovery, same-profile reload and dependency backoff. OS/transport providers use inert fixtures.`);
 }

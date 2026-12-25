@@ -1,0 +1,8 @@
+{"at":6685.7,"event":"PASS","name":"cold-static","hold":0,"multi":false,"flight":false,"style":"orb","returnRPCMs":139.4,"ackFromEndMs":205.6,"ackFromNativeMs":193.3,"completeMs":3346.7,"pendingBusiness":false}
+{"at":10209.2,"event":"PASS","name":"warm-static","hold":5000,"multi":false,"flight":false,"style":"orb","returnRPCMs":11.9,"ackFromEndMs":92.6,"ackFromNativeMs":89.4,"completeMs":3191.9,"pendingBusiness":false}
+{"at":13871.8,"event":"PASS","name":"warm-inverse","hold":0,"multi":false,"flight":false,"style":"inverse","returnRPCMs":56.9,"ackFromEndMs":108.9,"ackFromNativeMs":107.2,"completeMs":3263.9,"pendingBusiness":false}
+{"at":17486.7,"event":"PASS","name":"warm-multi","hold":5000,"multi":true,"flight":false,"style":"orb","returnRPCMs":7.9,"ackFromEndMs":70.1,"ackFromNativeMs":68.5,"completeMs":3199.4,"pendingBusiness":false}
+{"at":23628.9,"event":"PASS","name":"warm-outbound","hold":5000,"multi":false,"flight":true,"style":"orb","returnRPCMs":7.4,"ackFromEndMs":50.9,"ackFromNativeMs":49.4,"completeMs":3187.3,"pendingBusiness":false}
+{"at":24240.1,"event":"PASS_NEGATIVE","name":"delayed","stale":false,"state":"idle","withheldMs":280}
+{"at":32812.3,"event":"PASS","name":"cold-2","hold":5000,"multi":false,"flight":false,"style":"orb","returnRPCMs":26.6,"ackFromEndMs":213.9,"ackFromNativeMs":203,"completeMs":3249.8,"pendingBusiness":false}
+{"at":36666.4,"event":"PASS_NEGATIVE","name":"delayed-new-owner","stale":true,"state":"held","withheldMs":280}

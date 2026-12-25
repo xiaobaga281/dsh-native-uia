@@ -1,15 +1,10 @@
 import { normalizeRuleList } from './guard.js';
+import { DEFAULT_TAKEOVER_MOTION, normalizeStyle, normalizeTakeoverMotion } from './themes.js';
 
 const LIMITS = { steps: 200, log: 300 };
 
 function trim(list, max) {
   while (list.length > max) list.shift();
-}
-
-export function savedParallelPreference(saved) {
-  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return false;
-  return Object.hasOwn(saved, 'parallelWindows')
-    ? saved.parallelWindows === true : saved.multiPointer === true && saved.scenarioBatches === true;
 }
 
 export class Store {
@@ -31,6 +26,8 @@ export class Store {
   ringOn = process.env.DSH_INDICATOR_RING !== '0';
   pillOn = process.env.DSH_INDICATOR_PILL !== '0';
   mistOn = true;
+  showBrandSignature = false;
+  takeoverMotion = DEFAULT_TAKEOVER_MOTION;
   // Capture exclusion is opt-in: switching WDA_EXCLUDEFROMCAPTURE on makes the overlay briefly
   // disappear while DWM applies the new affinity, so it must not be enabled by default.
   captureExclude = process.env.DSH_INDICATOR_CAPTURE_EXCLUDE === '1';
@@ -99,8 +96,9 @@ export class Store {
   }
 
   setStyle(value) {
-    if (typeof value !== 'string' || value === '') return false;
-    this.styleId = value;
+    const id = normalizeStyle(value);
+    if (id === null) return false;
+    this.styleId = id;
     return true;
   }
 
@@ -119,6 +117,19 @@ export class Store {
   setMist(value) {
     if (typeof value !== 'boolean') return false;
     this.mistOn = value;
+    return true;
+  }
+
+  setBrandSignature(value) {
+    if (typeof value !== 'boolean') return false;
+    this.showBrandSignature = value;
+    return true;
+  }
+
+  setTakeoverMotion(value) {
+    const id = normalizeTakeoverMotion(value);
+    if (id === null) return false;
+    this.takeoverMotion = id;
     return true;
   }
 
@@ -159,6 +170,12 @@ export class Store {
       try { listener(value); } catch { /* The safety switch remains effective if an observer fails. */ }
     }
     return true;
+  }
+
+  /** The single visible preference enables or disables both capabilities. */
+  setPointerCapability(value) {
+    if (!this.setMultiPointer(value)) return false;
+    return this.setParallelWindows(value);
   }
 
   setParallelWindows(value) {
@@ -203,6 +220,8 @@ export class Store {
       ring: this.ringOn === true,
       pill: this.pillOn === true,
       mist: this.mistOn === true,
+      showBrandSignature: this.showBrandSignature === true,
+      takeoverMotion: this.takeoverMotion,
       captureExclude: this.captureExclude === true,
       livePreview: this.livePreview === true,
       winAnim: this.winAnimOn === true,

@@ -140,3 +140,99 @@ function makeEnv({ ttl = 60000 } = {}) {
   assert.ok(out.tree.includes('Saved'), 'OCR rows still enrich the sparse tree');
   console.log('PASS sparse-UIA enrichment revalidates a TTL-expired scoped frame by pixel hash');
 }
+
+// 9) rapid writes arriving while a prefetch is in flight serialize (max 1 in flight),
+//    collapse into at most 1 follow-up run, and only seed the newest run.
+{
+  const env = makeEnv();
+  const gates = [];
+  let active = 0, maxActive = 0, runSeq = 0;
+  const seeded = [];
+  env.vision.captureAndOcr = async (hwnd, opts) => {
+    const idx = ++runSeq;
+    active += 1;
+    maxActive = Math.max(maxActive, active);
+    const gate = Promise.withResolvers();
+    gates.push(gate);
+    await gate.promise;
+    active -= 1;
+    return { ok: true, cap: { ok: true, method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600, hash: 'a'.repeat(16) }, ocr: { ok: true, lines: [{ text: 'run-' + idx, x: 1, y: 1, w: 10, h: 10 }] } };
+  };
+  env.vision.seedScopedFrame = (_scope, _hwnd, payload) => { seeded.push(payload.ocr.lines[0].text); return true; };
+  const p = createPostWritePrefetch({ vision: env.vision, ctx: env.ctx, debounceMs: 5 });
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  await sleep(25);
+  assert.equal(gates.length, 1, 'first run started');
+  assert.equal(p.inflightCount(), 1);
+  // Burst 3 writes while run 1 is in flight.
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  await sleep(25);
+  assert.equal(gates.length, 1, 'follow-up must wait instead of running concurrently');
+  assert.equal(p.pendingCount(), 1, 'burst writes collapsed to 1 queued follow-up');
+  gates[0].resolve();
+  await sleep(25);
+  assert.equal(gates.length, 2, 'single follow-up run started after first settled');
+  assert.equal(maxActive, 1, 'at most 1 in-flight prefetch per window');
+  gates[1].resolve();
+  await sleep(25);
+  assert.deepEqual(seeded, ['run-2'], 'superseded first run must not seed stale result');
+  assert.equal(p.inflightCount(), 0);
+  assert.equal(p.pendingCount(), 0);
+  p.dispose();
+  console.log('PASS in-flight rapid writes coalesce into a single follow-up prefetch');
+}
+
+// 10) a newer write arriving during observationScope cancels the superseded run before captureAndOcr.
+{
+  const env = makeEnv();
+  const scopeGate = Promise.withResolvers();
+  let scopeCalls = 0;
+  const provider = {
+    authorizeObservationBinding: async () => {
+      scopeCalls += 1;
+      if (scopeCalls === 1) await scopeGate.promise;
+      return { identity: { id: 'b'.repeat(64), name: 'Fixture' }, binding: Symbol('g'), signal: new AbortController().signal, current: () => true };
+    },
+  };
+  env.ctx = {
+    get: (name) => (name === 'cuaAccess' ? provider : undefined),
+  };
+  const p = createPostWritePrefetch({ vision: env.vision, ctx: env.ctx, debounceMs: 5 });
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  await sleep(20);
+  assert.equal(scopeCalls, 1);
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  await sleep(20);
+  scopeGate.resolve();
+  await sleep(40);
+  assert.equal(env.calls.length, 1, 'superseded run must exit before captureAndOcr');
+  p.dispose();
+  console.log('PASS superseded prefetch exits before captureAndOcr');
+}
+
+// 11) dispose() while in flight clears queued follow-ups and blocks seeding.
+{
+  const env = makeEnv();
+  const gate = Promise.withResolvers();
+  let starts = 0;
+  env.vision.captureAndOcr = async () => {
+    starts += 1;
+    await gate.promise;
+    return { ok: true, cap: { ok: true, method: 'wgc', width: 800, height: 600, imageWidth: 800, imageHeight: 600 }, ocr: { ok: true, lines: [{ text: 'late' }] } };
+  };
+  const p = createPostWritePrefetch({ vision: env.vision, ctx: env.ctx, debounceMs: 5 });
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  await sleep(25);
+  p.schedule({ id: 'agent-1' }, 'h', '42');
+  await sleep(25);
+  assert.equal(p.pendingCount(), 1);
+  p.dispose();
+  assert.equal(p.pendingCount(), 0);
+  gate.resolve();
+  await sleep(30);
+  assert.equal(starts, 1, 'queued follow-up must not launch after dispose');
+  assert.equal(env.entries.size, 0, 'in-flight run must not seed after dispose');
+  console.log('PASS dispose during in-flight prefetch clears queue and blocks seed');
+}

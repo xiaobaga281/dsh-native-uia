@@ -1,4 +1,5 @@
 import { parallelInput, programInputTool } from '../parallel-input.js';
+import { lookupScopeRegistration } from '../host/preset-adapter.js';
 import { currentGainBinding } from '../host/preset-adapter.js';
 /**
  * `computer_mouse`: the single gain-layer tool for mult-pointer virtual mice.
@@ -83,7 +84,7 @@ export function formatMouseResult(action, result, grouped = false) {
   if (act === 'create') {
     return [
       `已创建虚拟鼠标：pointerId=${pointerId}，colorName=${colorName}，colorIndex=${String(pointer.colorIndex ?? '')}，windowId=${windowId}，appName=${String(pointer.appName ?? '')}。`,
-      '坐标 = 顶层窗口矩形内的物理像素（原点为窗口左上角，包含标题栏，1:1 窗口截图可直接读数）。接下来用该 pointerId 调用 action:"move"|"click"|"drag"|"scroll"；不需要时 action:"close"。',
+      '坐标 = 顶层窗口矩形内的物理像素（GetWindowRect 原点，包含不可见边框；不可直接套用可见截图像素）。接下来用该 pointerId 调用 action:"move"|"click"|"drag"|"scroll"；不需要时 action:"close"。',
     ].join('\n');
   }
 
@@ -100,7 +101,7 @@ export function formatMouseResult(action, result, grouped = false) {
   return lines.join('\n');
 }
 
-const MOUSE_DESCRIPTION = 'parallelInput: 2-4 distinct authorized applications, exact writable value control IDs and labels, no pointerId or send. By default the field must be empty; replace:true rewrites or clears (text:"") non-empty text. Text may be multiline; exact readback; unconfirmed values are briefly re-read, never rewritten. Inspect each result, never replay. For mouse gestures (move/click/drag/scroll) first create a pointer for an authorized window. PostMessage uses window-local physical pixels (including title bar); does NOT move the system cursor or steal foreground focus. MULTI_POINTER_DISABLED when off. Verify delivery.';
+const MOUSE_DESCRIPTION = 'parallelInput: 2-4 distinct authorized windows (different apps in parallel, same app sequentially), exact writable value control IDs and labels, no pointerId or send. By default the field must be empty; replace:true rewrites or clears (text:"") non-empty text. Text may be multiline; exact readback; unconfirmed values are briefly re-read, never rewritten. Inspect each result, never replay. For mouse gestures (move/click/drag/scroll) first create a pointer for an authorized window. PostMessage uses raw window-local physical pixels, not visible screenshot pixels. Explicit click screenPoint uses same-window global physical geometry. does NOT move the system cursor or request foreground focus; verify actual result. MULTI_POINTER_DISABLED when off. Verify delivery.';
 
 /**
  * Register `computer_mouse` on `ctx`; returns its disposers. Returns `[]` when no pointer hub
@@ -108,7 +109,7 @@ const MOUSE_DESCRIPTION = 'parallelInput: 2-4 distinct authorized applications, 
  */
 export function resolveInputTool(ctx,execution) {
   for (const name of ['cua','cua_run_code']) {
-    const tool=ctx.tools?.registered?.(name,execution.agent);
+    const tool=lookupScopeRegistration(ctx,name,execution.agent);
     if (tool && currentGainBinding(ctx,name,execution.agent,tool,execution))
       return name==='cua' ? tool : programInputTool(tool,execution.agent);
   }
@@ -130,11 +131,17 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
           ['replace',{...BOOL,description:'Explicitly replace non-empty text.'}],
         ]) } },
       actions: { type: 'array', items: PARALLEL_STEP, description: '2..4 distinct owned windows; cross-window switch required.' },
-      appHandle: { ...STR, description: 'create: same-agent app handle.' },
-      windowId: { ...STR, description: 'create: observed top-level HWND.' },
+      appHandle: { ...STR, description: 'create or explicit bound scroll/screenPoint click: same-agent app handle.' },
+      windowId: { ...STR, description: 'create or explicit bound scroll/screenPoint click: observed top-level HWND.' },
       pointerId: { ...STR, description: 'Session-owned pointer from create.' },
       x: { ...NUM, description: 'move/click/scroll x (physical px).' },
       y: { ...NUM, description: 'move/click/scroll y (physical px).' },
+      screenPoint: {type:'object', additionalProperties:false, description:'Single click only, same bound appHandle/windowId. Pass current revealListItem.screenPoint unchanged; omit x/y. Global physical point and observed window frame, verified then converted to raw window-local coordinates.', properties:{
+        x:{...INT,required:true}, y:{...INT,required:true},
+        windowBounds:{type:'object',required:true,additionalProperties:false,properties:{
+          x:{...INT,required:true},y:{...INT,required:true},width:{...INT,required:true},height:{...INT,required:true}
+        }}
+      }},
       fromX: { ...NUM, description: 'drag start x.' },
       fromY: { ...NUM, description: 'drag start y.' },
       toX: { ...NUM, description: 'drag end x.' },
@@ -157,6 +164,14 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
       }
       if(args?.inputs!==undefined) return '[INVALID_ARGUMENT] inputs requires parallelInput.';
       const r = await pointers.perform(args?.action, args ?? {}, execution);
+      if (args?.action === 'scroll' && (args.appHandle !== undefined || args.windowId !== undefined) ||
+          args?.action === 'click' && args.screenPoint!==undefined) {
+        const effectStatus = effectStatusForDispatch(r?.outcome);
+        const dispatched = r?.ok === true && r.posted === true && effectStatus === 'dispatched_unverified';
+        const pointer = dispatched ? r.pointer : args;
+        return JSON.stringify({ pointerId: pointer?.pointerId, appHandle: pointer?.appHandle, windowId: pointer?.windowId,
+          dispatched, effectStatus, ...(r?.code ? { code: r.code } : {}) });
+      }
       return formatMouseResult(args?.action, r);
     },
   })));

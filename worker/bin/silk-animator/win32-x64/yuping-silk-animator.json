@@ -1,0 +1,48 @@
+{
+  "exe": "dsh-cua-animator.exe",
+  "exeSha256": "8e6142a4c4f804b901b7709b7b050a850ea802d579b7b9e065b2a7e28b7fd648",
+  "files": {
+    "LICENSE": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
+    "Microsoft.Bcl.AsyncInterfaces.dll": "43137785829bcfd65fac031f1f7db4d7a6cdb872ae0202ed207913f6774a8bca",
+    "Microsoft.Bcl.HashCode.dll": "76b1260ce747a317e9b514433b89a81b038411fcabddc6f9c7dbabb0742d8b81",
+    "SharpGen.Runtime.COM.dll": "9c060f8b746a4f14168a0df30326683081b849e271993039b67ac9a6cfa800f4",
+    "SharpGen.Runtime.dll": "b3c90a9aea284bb2a002b6a4125d67709cbe87af195c1d1c424699fad485ebe7",
+    "System.Buffers.dll": "2d78d770c9cb997199154ae8c018b9f1d1efbc86729f7264dde6dbad2a12cac3",
+    "System.IO.Pipelines.dll": "6ee3866c537cf73d68967a9b648465816950522220703b1c8117a966453a374a",
+    "System.Memory.dll": "d5e8e4866f9cfa66f7765660f84b210198893e55335487afe5ebda342c0e913d",
+    "System.Numerics.Vectors.dll": "20c2fa81b8c70d651099d762954f285fd4f942e63b2d7217c145dab8d4b2f4c9",
+    "System.Runtime.CompilerServices.Unsafe.dll": "08cbd7278b66f1e68425a82d4b97181a4130d93e3dd91831407aba7212ccdacf",
+    "System.Text.Encodings.Web.dll": "60c7ccb7c0c39b391d1cfd15053cb0a83f7f5ac15d35df188cfadae5d46cc166",
+    "System.Text.Json.dll": "35161a3f03e5112304809de4603ac41182dcbd003a028518ce67d9ce6727c037",
+    "System.Threading.Tasks.Extensions.dll": "af4e13ef418fd89b432de20cd1dfb7fa10a7179c8dd049c9856316e50c5949ca",
+    "THIRD_PARTY_NOTICES.txt": "a54664edb73ed7b8802e126a55904172e42b60700675542558796704af0ee7d8",
+    "Vortice.D3DCompiler.dll": "d1b2cda60de0d251f5d418fc03395fce4cb7bf0c86fc2d24b06ae6d891f5ed4e",
+    "Vortice.DXGI.dll": "8696dcfc767f1459430b8eae992dc19ea082381eecbacc746274ab788c7558bd",
+    "Vortice.Direct3D12.dll": "706f25bccf311bb0bb5bd5a24fa7cdbe3085cf429ec6f06e1c517d3b62c22425",
+    "Vortice.DirectX.dll": "b1fb2528c1cd1f981e997287eff74d4ea75828637bd5b20393d19a7461b6c682",
+    "Vortice.Mathematics.dll": "0991938bf81512da3530ab26b860393a714d2cb74e897af258b4f9bb82bee7b2",
+    "dsh-cua-animator.exe": "8e6142a4c4f804b901b7709b7b050a850ea802d579b7b9e065b2a7e28b7fd648",
+    "dsh-cua-animator.exe.config": "1cf0d7e25aefb8355cb4df5faf1eab0f2c189cdb59ec99796efb5926ae91feae"
+  },
+  "format": "yuping-silk-animator-v1",
+  "platform": "win32-x64",
+  "runtimePayloadSha256": "bc5632c669ca6913512a6d5cdf336fdbd5e1ab5aadaf8d8c4fb79d60868aa68a",
+  "sdk": {
+    "archiveSha512": "0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282",
+    "metadata": "https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json",
+    "source": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip",
+    "version": "10.0.405"
+  },
+  "sourceManifestSha256": "b8f9daef0887573457ea71f28d59cabadedfaff62000c19dbe0c54d8bdfad5f8",
+  "sourceRoot": "worker/silk-animator-source",
+  "targetFramework": "net48",
+  "upstream": {
+    "asarSha256": "a04e4340e28146a6c893922849457fd9122cc4ca430cdff356de010cfadc2f0b",
+    "installedExeSha256": "1e5c3e8762386783c6831af255245230508c6baea56a50bbf2d6586b5c8e51cd",
+    "package": "@deepseek-ai/dsh-cua-animations",
+    "stockBuildExeSha256": "c7794fc1e1e2d0b76be205f0aa92222ce41b46b7bfb0709d26647fa08682eb07",
+    "stockSourceManifestSha256": "966e9a81d3d8679ed47abce211f146ef46a2af5f1a3396eba7f48f9704a5ed57",
+    "version": "0.4.0-alpha.1"
+  },
+  "version": "0.4.0-alpha.1-yuping.6"
+}

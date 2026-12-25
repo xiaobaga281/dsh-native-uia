@@ -1,0 +1,100 @@
+{
+  "schema": 1,
+  "upstream": "deepseek-ai/deepseek-harness",
+  "helper": {
+    "version": "0.4.0-alpha.1",
+    "manifestCommit": "30555dc7f7cc1e0e88573621ef7839e155cd7deb",
+    "sha256": "1e93c1433cf047d35d6a9e1a6652e670dbe9f089e4e0e3ffe661b58630a9c9c9",
+    "dpiManifest": "PerMonitorV2",
+    "cliMethodTokens": {
+      "WindowMousePoint": "060002BA",
+      "MouseClientPoint": "060002B8",
+      "ScreenToClient": "06000407",
+      "GetDpiForWindow": "060003F2",
+      "GetDpiForSystem": "060003F4",
+      "AtDpi": "06000D01"
+    }
+  },
+  "patchBase": {
+    "source": "https://cdn.jsdelivr.net/gh/deepseek-ai/deepseek-harness@master/packages/computer-use/cua-windows/native/entry/Input.cs",
+    "sha256": "f4ec826bcc60f88c5e120523006f6bcacc6b1cf64080b5dc1477288ae8fc09b9",
+    "exactReleaseSourceVerified": false
+  },
+  "historicalHost": {
+    "id": "official-dsh-session",
+    "percent": 150,
+    "item": "Beta",
+    "kind": "win.click(elementId)",
+    "observed": [
+      "Alpha",
+      "Alpha"
+    ],
+    "reportedGeometryIndependentRepro": {
+      "wanted": "R1",
+      "bounds": [
+        285,
+        362,
+        216,
+        12
+      ],
+      "received": [
+        48,
+        8
+      ],
+      "selected": "R0",
+      "coordinateClickReceived": [
+        48,
+        8
+      ]
+    }
+  },
+  "historicalProbe": {
+    "id": "isolated-form-separate-sender",
+    "timestampUTC": "2026-12-25T03:22:16Z",
+    "systemDpi": 144,
+    "recipientDpi": 96,
+    "item": "R1",
+    "rawClient": [
+      148,
+      22
+    ],
+    "itemBounds": [
+      315,
+      335,
+      296,
+      15
+    ],
+    "clickablePoint": [
+      462,
+      342
+    ],
+    "variants": [
+      {
+        "mode": "raw",
+        "posted": [
+          148,
+          22
+        ],
+        "received": [
+          99,
+          15
+        ],
+        "selected": "R1"
+      },
+      {
+        "mode": "scaled",
+        "posted": [
+          99,
+          15
+        ],
+        "received": [
+          66,
+          10
+        ],
+        "selected": "R0"
+      }
+    ]
+  },
+  "realMatrixThisRun": [],
+  "productRemediated": false
+}

@@ -15,7 +15,8 @@ const self = fileURLToPath(import.meta.url);
 async function test(archive) {
   const root = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
   const pkg = (p, entry = 'index.js') => import(pathToFileURL(path.join(root, p, 'lib', entry)).href);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'dsh-client-connection', 'package.json'), 'utf8')).version, '0.3.0-rc.4');
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(root, 'dsh-client-connection', 'package.json'), 'utf8')).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(root, 'dsh-client-connection', 'package.json'), 'utf8')).version;
   const { Context } = await pkg('cordis');
   const { WebServer } = await pkg('dsh-host-webserver');
   const hostPlugin = await pkg('dsh-client-connection');
@@ -30,10 +31,12 @@ async function test(archive) {
     const owner = ctx.connection.createPeer({ principal: { kind: 'owner' } });
     const guest = ctx.connection.createPeer({ principal: { kind: 'test-guest' } });
     let provider = 'embedded';
-    const helper = createHelperPreparation(label === 'B' ? {
-      helperPath: self, allowUnverifiedHelper: true,
-    } : { platform: 'win32', stage: async () => self });
-    await helper.prepare(); // no real executable or desktop access in this transport fixture
+    const helper = createHelperPreparation({ platform: 'win32', stage: async () => {
+      if (label === 'B') throw Object.assign(new Error('fixture invalid pin'), { code: 'CUA_HELPER_INTEGRITY' });
+      return self;
+    } });
+    if (label === 'B') await assert.rejects(helper.prepare(), { code: 'CUA_HELPER_INTEGRITY' });
+    else await helper.prepare(); // no real executable or desktop access in this transport fixture
     const protection = protectionFeed(() => ({ owner: provider, nativeHelper: helper.snapshot(provider) }), { heartbeat: 1200 });
     const performanceMetrics = createPerfMetrics({ enabled: label === 'A' });
     performanceMetrics?.add('audit.record', 2);
@@ -100,8 +103,8 @@ async function test(archive) {
     assert.deepEqual(moved.value.capabilities.nativeHelper,{source:'none',verification:'not-applicable'});
     const otherView = (await next(rb,sb.value.instanceId)).value.capabilities;
     assert.equal(otherView.owner,'embedded');
-    assert.equal(otherView.nativeHelper.source,'custom');
-    assert.equal(otherView.nativeHelper.verification,'unverified');
+    assert.equal(otherView.nativeHelper.source,'bundled');
+    assert.equal(otherView.nativeHelper.verification,'rejected');
     for (const caps of [view.value.capabilities,moved.value.capabilities,otherView]) {
       assert(!Object.hasOwn(caps.nativeHelper,'path'));
       assert(!JSON.stringify(caps.nativeHelper).includes(self));
@@ -132,7 +135,7 @@ async function test(archive) {
     await assert.rejects(ra('summary',{include:''}),/HTTP 404/);
     assert.equal((await rb('summary',{include:''})).value.instanceId,sb.value.instanceId);
     assert.deepEqual(a.commands,[{kind:'replacement'}]); assert.equal(b.commands.length,1);
-    return 'PASS installed rc.4: two independent host ports; authenticated owner-only reads/writes, scoped heavy data, no HTTP token leak, cross-instance writes and wrong credentials rejected, oversized input/guest/remote-authority denied, same-port rebind rejects old generation; disposed routes return 404 and B stays active.';
+    return `PASS installed ${hostVersion}: two independent host ports; authenticated owner-only reads/writes, scoped heavy data, no HTTP token leak, cross-instance writes and wrong credentials rejected, oversized input/guest/remote-authority denied, same-port rebind rejects old generation; disposed routes return 404 and B stays active.`;
   } finally { for (const f of fibers.reverse()) await f.dispose(); }
 }
 if (process.argv[2] === '--worker') console.log(await test(process.argv[3]));

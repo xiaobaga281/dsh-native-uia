@@ -232,6 +232,30 @@ await check('目录洁净：无旧版 PowerShell UIA worker 与废弃模块残�
   assert.deepEqual(found, [], `found legacy paths: ${found.join(', ')}`);
 });
 
+await check('唯一官方执行路线：旧无焦点与原生补丁实验已清理，无任意 helper 覆盖入口', () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+  assert(!pkg.files.includes('experiments'), 'experiments must stay excluded from the main npm package');
+  for (const p of [
+    'src/uia-no-focus.js',
+    'worker/uia-no-focus',
+    'worker/bin/uia-no-focus',
+    'scripts/uia-no-focus.test.mjs',
+    'experiments/uia-no-focus',
+  ]) assert(!existsSync(join(ROOT, p)), `retired no-focus path remains: ${p}`);
+  const runtimeSources = [
+    'src/index.js', 'src/state.js', 'client/client.js', 'kernel/cua-windows/lib/index.js',
+  ].map(p => readFileSync(join(ROOT, p), 'utf8')).join('\n');
+  assert(!/noFocusUia|no_focus_uia|prepareNoFocusRuntime|uia-no-focus/u.test(runtimeSources),
+    'main runtime and UI must not reference the retired no-focus capability');
+  assert(!/config\s*\.\s*(?:helperPath|allowUnverifiedHelper)\b/u.test(readFileSync(join(ROOT,'src/index.js'),'utf8')),
+    'external config must not choose the embedded native helper');
+  assert(!/allowUnverifiedHelper|CUA_HELPER_CUSTOM|return\s+helperPath\b/u.test(
+    readFileSync(join(ROOT,'src/cua-helper-stage.js'),'utf8')),
+    'bundled preparation must not offer an arbitrary helper launch path');
+  assert(!existsSync(join(ROOT, 'docs/1.0.0/general-capability-plan-20261225/native-dpi/upstream-window-mouse-point.patch')));
+  assert(!existsSync(join(ROOT, 'docs/1.0.0/general-capability-plan-20261225/native-dpi/verify.mjs')));
+});
+
 // 2. JS syntax across src/, kernel/, client/, scripts/
 const jsFiles = [
   ...walkFiles(join(ROOT, 'src'), '.js'),
@@ -323,6 +347,26 @@ await check('内嵌引导语清理（无 withScene / scene.next）且官方接�
   assert(indexSrc.includes('isYieldedToOtherProvider()'), 'cua/operation-submit must guard against official provider takeover');
   assert(indexSrc.includes('dsh-native-uia.embedded-runtime'), 'vision prewarm, indicator ping and escWatchdog must scope to yupingEmbeddedProvider');
   assert(indexSrc.includes("await activity.end({ reason: '御屏内核已让位' })"), 'yielding embedded provider must close indicator overlay');
+});
+
+await check('NativeClient 单一实现：主路径复用独立模块并保留传输回执与详细错误', () => {
+  const indexSrc = readFileSync(join(ROOT, 'kernel/cua/lib/index.js'), 'utf8');
+  const winSrc = readFileSync(join(ROOT, 'kernel/cua-windows/lib/index.js'), 'utf8');
+  const clientSrc = readFileSync(join(ROOT, 'kernel/cua/lib/native-client.js'), 'utf8');
+  assert(indexSrc.includes('import { NativeClient, NativeError } from "./native-client.js";'), 'kernel index must import the shared NativeClient/NativeError');
+  assert(winSrc.includes('import { NativeClient, NativeError } from "../../cua/lib/native-client.js";'), 'windows kernel must import the shared NativeClient/NativeError');
+  assert(!/\b(?:NativeClient|NativeError)\s*=\s*class\b/.test(indexSrc), 'kernel index must not keep an inline NativeClient/NativeError class');
+  assert(!indexSrc.includes('function connectionFailure('), 'kernel index must not keep an inline connectionFailure');
+  for (const needle of ['wire?.enter()', 'wire?.request()', 'active.wire?.prepare(frame.wait)', 'active.wire?.dispatch()', 'active.wire?.reply(reply)']) {
+    assert(clientSrc.includes(needle), `shared NativeClient lost main-path receipt hook: ${needle}`);
+  }
+  assert(clientSrc.includes('function connectionFailureDetailed'), 'shared NativeClient must retain detailed transport errors');
+  const clientCode = clientSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:\\])\/\/[^\n]*/g, '$1');
+  const rawFailureCalls = [...clientCode.matchAll(/(?<!Detailed)\bconnectionFailure\(/g)].length;
+  assert.equal(rawFailureCalls, 2, 'only connectionFailure itself and its detailed wrapper may call the raw helper');
+  execFileSync(process.execPath, [join(ROOT, 'scripts/native-client.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
 });
 
 await check('高危守卫（beforeDispatch/yupingGuard）与稀疏树自动OCR（afterDispatch/yupingEnrich）已接入内核', () => {
@@ -469,8 +513,11 @@ await check('增益层独立弹窗工具结构：computer_popup 注册、官方 
   const prompt = readFileSync(join(ROOT, 'src/toolkit/prompt.js'), 'utf8');
   assert(prompt.includes('computer_popup('), 'system prompt must advertise computer_popup');
   const popupSrc = readFileSync(join(ROOT, 'src/toolkit/popup-tools.js'), 'utf8');
+  const hubSrc = readFileSync(join(ROOT, 'src/pointers/hub.js'), 'utf8');
   // The gain-layer tool must never import the embedded kernel or patch it at runtime.
   assert(!/from ['"]\.\.\/\.\.\/kernel|from ['"]\.\.\/kernel/.test(popupSrc), 'computer_popup must not import kernel modules');
+  assert(popupSrc.includes('pointers?.runWindowWrite'), 'computer_popup writes must coordinate through PointerHub.runWindowWrite');
+  assert(hubSrc.includes('runWindowWrite(') && hubSrc.includes('#enqueueWindowLane('), 'PointerHub must expose shared runWindowWrite on #enqueueWindowLane');
   // The resident helper is what keeps list/click at ~1-2 ms instead of ~35 ms of cold start per
   // call, so the daemon path and its Node client are part of the contract, not an optimisation.
   assert(readFileSync(join(ROOT, 'src/line-daemon.js'), 'utf8').includes('class PopupDaemon'),
@@ -997,10 +1044,12 @@ await check('Dashboard 端口短暂占用后自动重试（DSH 快速重启场�
   }
 });
 
-// 7b. engines.dsh is widened to every 0.3.x host below 0.4.0 (the compat layer still covers rc.2).
-await check('engines.dsh 放开到 >=0.3.0-rc.2 <0.4.0，peerDependencies 不使用通配符', () => {
+// 7b. engines.dsh covers every 0.3.x host plus the 0.4 line (including the new alpha baseline; the compat layer still covers rc.2).
+await check('engines.dsh 兼容已知 rc/alpha 宿主，排除 0.5 线；peerDependencies 不使用通配符', async () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  assert.equal(pkg.engines?.dsh, '>=0.3.0-rc.2 <0.4.0', 'engines.dsh must declare the rc.2..<0.4.0 range');
+  const {SUPPORTED_HOST_RANGE,hostRangeCoversTestedHosts}=await import('../src/host-compat.js');
+  assert.equal(pkg.engines?.dsh, SUPPORTED_HOST_RANGE);
+  assert(hostRangeCoversTestedHosts(pkg.engines.dsh));
   const peers = Object.entries(pkg.peerDependencies ?? {});
   assert(peers.length > 0, 'peerDependencies missing');
   const wildcard = peers.filter(([, range]) => typeof range !== 'string' || range.trim() === '' || range.trim() === '*');
@@ -1181,8 +1230,11 @@ await check('工具行为：等待可中止、轮询超时钳制、成功/命中
     let frames = ['same'];
     let lineQueue = [[{ text: 'Loading', x: 80, y: 90, w: 60, h: 20, cx: 100, cy: 100 }]];
     let seq = 0;
-    const vision = {
-      frameVersion: () => '0:0',
+    // Use the production scoped commit and frame generation; only native frame/OCR inputs are synthetic.
+    const vision = new VisionDaemon({cacheTtlMs:3000});
+    const invalidate = vision.invalidateCache.bind(vision);
+    vision.invalidateCache = hwnd => { invalidated.push(hwnd); invalidate(hwnd); };
+    Object.assign(vision, {
       captureWindowFresh: async (hwnd, opts) => {
         opts.beforeSend();
         captureCalls.push({ hwnd, ...opts });
@@ -1197,12 +1249,7 @@ await check('工具行为：等待可中止、轮询超时钳制、成功/命中
         const lines = lineQueue.length > 1 ? lineQueue.shift() : lineQueue[0];
         return { ok: true, lines, ms: 1 };
       },
-      invalidateCache: (hwnd) => { invalidated.push(hwnd); },
-      seedCache: (hwnd, { replace }) => {
-        if (replace) invalidated.push(hwnd);
-        return true;
-      },
-    };
+    });
     const windowApp={id:'a'.repeat(64),name:'Fixture',executablePath:'C:/fixture.exe'}, binding=Symbol(),signal=new AbortController().signal;
     const allow=(s,h,w)=>s==='s1'&&h==='h'&&w==='42';
     const provider={authorizeWindowRead:async(...a)=>allow(...a)?windowApp:undefined,
@@ -1245,6 +1292,8 @@ await check('工具行为：等待可中止、轮询超时钳制、成功/命中
       }, execution);
       assert(found.includes('新帧已识别到文字 "Done"'), `text wait must succeed: ${found}`);
       assert.deepEqual(invalidated, [42], 'text wait success must invalidate the cached frame');
+      assert.equal(vision.scopedFrames.get(binding)?.scope.current(), true, 'successful wait must seed the committed, live scope');
+      assert.equal(vision.sparseCache.size, 0, 'bound waits cannot duplicate OCR into the global compatibility cache');
       assert(captureCalls.length === 1 && captureCalls[0].timeoutMs <= 500 && captureCalls[0].timeoutMs > 0, 'text wait capture timeout clamp');
       assert(ocrCalls.length === 1 && ocrCalls[0].timeoutMs <= 500 && ocrCalls[0].timeoutMs > 0, 'text wait OCR timeout clamp');
 
@@ -1283,6 +1332,8 @@ await check('工具行为：等待可中止、轮询超时钳制、成功/命中
       assert(pollElapsed >= 85, `waitText should honour pollMs=100 (slept ${pollElapsed}ms)`);
       assert(pollElapsed < 350, `waitText pollMs=100 must not use the legacy 400ms interval (took ${pollElapsed}ms)`);
       assert.deepEqual(invalidated, [42], 'waitText hit must invalidate the cached frame');
+      assert.equal(vision.scopedFrames.get(binding)?.scope.current(),true,'parse waitText must publish the committed scope');
+      assert.equal(vision.sparseCache.size,0);
 
       // 5) computer_parse(waitText) abort mid-sleep.
       reset();
@@ -1319,6 +1370,7 @@ await check('工具行为：等待可中止、轮询超时钳制、成功/命中
       assert.deepEqual(invalidated, [], 'a timed-out waitText must not invalidate the cache');
     } finally {
       dispose();
+      vision.dispose();
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
@@ -1630,79 +1682,127 @@ await check('同窗连续多步执行开关：默认开启、布尔严格、sett
   assert(clientSrc.includes('运行时安全守卫与授权检查仍照常生效'), 'turning off prompt advice does not change runtime protection');
 });
 
-await check('官方偏好双向同步：启动读官方、外部变更回填 store 且自触发不环路', async () => {
+await check('官方偏好双向同步：0.4 默认 false 不覆盖御屏保存模式，接管前对齐且运行期外部变更回填', async () => {
   const { createPreferenceBridge } = await import('../src/preferences.js');
-  const store = new Store();
-  let uiCuaConfig = { blockSystemInput: false, blockPreview: true, blockAnimations: true };
-  const hostListeners = new Map();
-  const edits = [];
-  const externalEvents = [];
-  const setHostField = (field, val) => {
-    if (uiCuaConfig[field] === val) return;
-    uiCuaConfig = { ...uiCuaConfig, [field]: val };
-    for (const fn of [...(hostListeners.get(field) ?? [])]) fn();
+  const makeFixture = (hostCfg, savedMode) => {
+    let cfg = { blockSystemInput: true, blockPreview: true, blockAnimations: true, ...hostCfg };
+    let failEdits = false;
+    const listeners = new Map();
+    const edits = [];
+    const events = [];
+    const setField = (field, val) => {
+      if (cfg[field] === val) return;
+      cfg = { ...cfg, [field]: val };
+      for (const fn of [...(listeners.get(field) ?? [])]) fn();
+    };
+    const makeSvc = (field) => ({
+      blocked: { get: () => cfg[field] },
+      onChange(fn) {
+        const set = listeners.get(field) ?? new Set();
+        set.add(fn);
+        listeners.set(field, set);
+        return () => set.delete(fn);
+      },
+    });
+    const store = new Store();
+    if (savedMode) store.setPointerMode(savedMode);
+    const editor = {
+      entries: () => [{ options: { id: 'ui-cua' } }],
+      async edit(_entry, updater) {
+        if (failEdits) throw new Error('profile patch is read-only');
+        const prev = cfg;
+        const next = updater(prev);
+        edits.push({ ...next });
+        for (const [field, val] of Object.entries(next)) {
+          if (field in prev && prev[field] !== val) setField(field, val);
+        }
+      },
+    };
+    const services = {
+      cuaInputPreference: makeSvc('blockSystemInput'),
+      cuaPreviewPreference: makeSvc('blockPreview'),
+      cuaAnimationPreference: makeSvc('blockAnimations'),
+      configEditor: editor,
+    };
+    const prefs = createPreferenceBridge({}, store, (name) => services[name], {
+      onExternalChange: (field, blocked) => events.push([field, blocked]),
+    });
+    return {
+      store, prefs, edits, events, listeners, setField,
+      get cfg() { return cfg; },
+      setFailEdits(v) { failEdits = v; },
+      dispose() { prefs.dispose(); },
+    };
   };
-  const makeSvc = (field) => ({
-    blocked: { get: () => uiCuaConfig[field] },
-    onChange(fn) {
-      const set = hostListeners.get(field) ?? new Set();
-      set.add(fn);
-      hostListeners.set(field, set);
-      return () => set.delete(fn);
-    },
-  });
-  const editor = {
-    entries: () => [{ options: { id: 'ui-cua' } }],
-    async edit(_entry, updater) {
-      const prev = uiCuaConfig;
-      const next = updater(prev);
-      edits.push({ ...next });
-      for (const [field, val] of Object.entries(next)) {
-        if (field in prev && prev[field] !== val) setHostField(field, val);
-      }
-    },
-  };
-  const services = {
-    cuaInputPreference: makeSvc('blockSystemInput'),
-    cuaPreviewPreference: makeSvc('blockPreview'),
-    cuaAnimationPreference: makeSvc('blockAnimations'),
-    configEditor: editor,
-  };
-  const prefs = createPreferenceBridge({}, store, (name) => services[name], {
-    onExternalChange: (field, blocked) => externalEvents.push([field, blocked]),
-  });
-  assert.equal(edits.length, 0, 'startup must align from host without rewriting official config');
-  assert.deepEqual(externalEvents, [], 'startup alignment must not emit external change side effects');
-  assert.equal(store.pointerMode, 'foreground');
-  assert.equal(store.livePreview, false);
-  assert.equal(store.winAnimOn, false);
 
-  setHostField('blockSystemInput', true);
-  setHostField('blockPreview', false);
-  setHostField('blockAnimations', false);
-  assert.equal(store.pointerMode, 'background');
-  assert.equal(store.livePreview, true);
-  assert.equal(store.winAnimOn, true);
-  assert.deepEqual(externalEvents, [
-    ['blockSystemInput', true],
+  // 0.4 defaults blockSystemInput to false. Startup must keep 御屏's saved background mode.
+  const a = makeFixture({ blockSystemInput: false, blockPreview: true, blockAnimations: true }, 'background');
+  assert.equal(a.edits.length, 0, 'startup must not rewrite official config before kernel ownership');
+  assert.deepEqual(a.events, [], 'startup must not emit external change side effects');
+  assert.equal(a.store.pointerMode, 'background', 'official 0.4 default false must not overwrite saved background mode');
+  assert.equal(a.store.livePreview, false);
+  assert.equal(a.store.winAnimOn, false);
+
+  // Only once the embedded kernel is about to mount do we align the official switch to saved mode.
+  assert.equal(await a.prefs.reconcileInput(), 'updated');
+  assert.equal(a.cfg.blockSystemInput, true, 'saved background mode writes official blockSystemInput=true');
+  assert.equal(a.store.pointerMode, 'background', 'reconcile write-back must not loop into pointerMode change');
+  assert.equal(a.edits.length, 1);
+  assert.deepEqual(a.events, []);
+  assert.equal(await a.prefs.reconcileInput(), 'aligned');
+  assert.equal(a.edits.length, 1, 'already-aligned reconcile performs no further profile edits');
+
+  // Runtime external changes from official settings still backfill 御屏 bidirectionally.
+  a.setField('blockSystemInput', false);
+  a.setField('blockPreview', false);
+  a.setField('blockAnimations', false);
+  assert.equal(a.store.pointerMode, 'foreground');
+  assert.equal(a.store.livePreview, true);
+  assert.equal(a.store.winAnimOn, true);
+  assert.deepEqual(a.events, [
+    ['blockSystemInput', false],
     ['blockPreview', false],
     ['blockAnimations', false],
   ]);
 
-  externalEvents.length = 0;
-  store.setPointerMode('foreground');
-  prefs.notifyInput();
-  store.setLivePreview(false);
-  prefs.notifyPreview();
-  store.setWinAnim(false);
-  prefs.notifyAnim();
+  // Store-initiated changes still write official config without looping back.
+  a.events.length = 0;
+  a.store.setPointerMode('background');
+  a.prefs.notifyInput();
+  a.store.setLivePreview(false);
+  a.prefs.notifyPreview();
+  a.store.setWinAnim(false);
+  a.prefs.notifyAnim();
   await new Promise((r) => setTimeout(r, 10));
-  assert.equal(edits.length, 3);
-  assert.deepEqual(uiCuaConfig, { blockSystemInput: false, blockPreview: true, blockAnimations: true });
-  assert.deepEqual(externalEvents, [], 'store-initiated edits must not loop back into onExternalChange');
+  assert.equal(a.edits.length, 4, 'one startup reconcile plus three store-initiated edits');
+  assert.deepEqual(a.cfg, { blockSystemInput: true, blockPreview: true, blockAnimations: true });
+  assert.deepEqual(a.events, [], 'store-initiated edits must not loop back into onExternalChange');
+  a.dispose();
+  for (const set of a.listeners.values()) assert.equal(set.size, 0, 'dispose must clean all host preference listeners');
 
-  prefs.dispose();
-  for (const set of hostListeners.values()) assert.equal(set.size, 0, 'dispose must clean all host preference listeners');
+  // Saved foreground mode also wins over host true at startup and is written back on reconcile.
+  const b = makeFixture({ blockSystemInput: true }, 'foreground');
+  assert.equal(b.store.pointerMode, 'foreground');
+  assert.equal(b.edits.length, 0);
+  assert.equal(await b.prefs.reconcileInput(), 'updated');
+  assert.equal(b.cfg.blockSystemInput, false);
+  assert.equal(b.store.pointerMode, 'foreground');
+  b.dispose();
+
+  // If the official profile cannot be written, mirror host value so UI and kernel never diverge.
+  const c = makeFixture({ blockSystemInput: false }, 'background');
+  c.setFailEdits(true);
+  assert.equal(await c.prefs.reconcileInput(), 'mirrored');
+  assert.equal(c.store.pointerMode, 'foreground');
+  c.dispose();
+
+  const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
+  assert(/prefs\.reconcileInput\(\)[\s\S]*return \{ agentPreset/.test(indexSrc),
+    'embedded kernel config callback must reconcile the official input preference before returning kernel config');
+  assert(indexSrc.includes('simulateUserInput: z.boolean().default(false)'));
+  assert(!indexSrc.includes('simulateUserInput: z.boolean().default(false).volatile()'), 'official simulation config is startup-only');
+  assert(indexSrc.includes('simulateUserInput: config.simulateUserInput === true'));
+  assert(!indexSrc.includes('blockSystemInput: config.simulateUserInput'), 'simulation flag must not control permission');
 });
 
 await check('slug 去重：notes/recipes 共用 src/slug.js，去 .exe、64/72 截断与空输入拒绝逐项保持旧语义', async () => {
@@ -1780,15 +1880,37 @@ await check('设置面板使用当前宿主的认证 RPC，不使用固定端口
 
 await check('详情页两个面板按需取数：ConfigPanel 轻量、RecipeNotesPanel 请求 notes/recipes', () => {
   const s = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
-  const start = s.indexOf('function ConfigPanel(connection)'), row = s.indexOf('function RecipeNotesPanel(connection)');
+  const start = s.indexOf('function ConfigPanel(connection, onOpenRecipes)'), row = s.indexOf('function RecipeNotesPanel(connection)');
   assert(start > 0 && row > start);
   assert(s.includes("const includeKey = summaryIncludeKeys(options?.include).join(',');"));
   assert(s.includes('}, [connection, includeKey]);'));
-  assert(s.includes("callHost(connection, 'summary', { include: includeKey })"));
+  assert(s.includes("callHost(connection, 'summary', { include: includeKey }, controller.signal)"));
+  assert(s.includes('SUMMARY_TIMEOUT_MS') && s.includes('Promise.race(['), 'summary polling must have a bounded watchdog retry');
   assert(s.slice(start, row).includes('useSummary(connection);'));
   assert(!/summary\?\.(?:notes|recipes)/.test(s.slice(start, row)));
   assert(s.slice(row).includes("useSummary(connection, { include: ['notes', 'recipes'] })"));
   assert(s.slice(row).includes('summary?.recipes') && s.slice(row).includes('summary?.notes'));
+});
+
+await check('详情页实际渲染：健康状态无重复黄卡、异常诊断和单一配方管理入口', () => {
+  const result = execFileSync(process.execPath, [join(ROOT, 'scripts/capture-exclude.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  assert(result.includes('healthy detail cards removed, exceptions and single-view recipe navigation verified'));
+  assert(result.includes('in-page appearance controls, explicit opt-in signature and local-only phase preview verified'));
+});
+
+await check('外观设置不再触发真实屏幕试播：实际RPC、真实租约/收尾/恢复和活动中即时重绘', () => {
+  const run = (file) => execFileSync(process.execPath, [join(ROOT, file)], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  const rpc = run('scripts/dispatch-safety.test.mjs');
+  assert(rpc.includes('PASS six appearance RPCs save without idle screen preview'));
+  assert(rpc.includes('PASS genuine activity repaints six settings in place'));
+  assert(rpc.includes('PASS explicit brand opt-in survives real apply/remount with isolated profile'));
+  assert(rpc.includes('PASS getState observationScope deduplicated and gated on vision tools'));
+  const lease = run('scripts/check-lease.mjs');
+  assert(lease.includes('停止及空闲时外观更新不点亮'));
 });
 
 await check('详情页两面板共用请求反馈脚手架：usePanelFeedback / PanelFeedback 各定义一次，两个面板都使用且不再各写横幅', () => {
@@ -1818,7 +1940,7 @@ await check('详情页两面板共用请求反馈脚手架：usePanelFeedback / 
   assert.equal((src.match(/未生效：\$\{failed\}/g) ?? []).length, 1, '「未生效：」横幅模板不得在面板内重复');
   assert.equal((src.match(/className: 'dsh-uia-ok'/g) ?? []).length, 1, 'dsh-uia-ok 横幅模板不得在面板内重复');
 
-  const configAt = src.indexOf('function ConfigPanel(connection)');
+  const configAt = src.indexOf('function ConfigPanel(connection, onOpenRecipes)');
   const rowAt = src.indexOf('function RecipeNotesPanel(connection)');
   assert(configAt > 0 && rowAt > configAt, 'unexpected panel order');
   const configBody = src.slice(configAt, rowAt);
@@ -2099,6 +2221,14 @@ await check('computer_screen 行为：全局像素/相对坐标换算、query �
       rmSync(dataDir, { recursive: true, force: true });
     }
   });
+});
+
+await check('共享 JSON 行传输：长分片、UTF-8、重入、代际隔离与现有缓冲边界', () => {
+  const result=execFileSync(process.execPath, ['--test', join(ROOT, 'scripts/line-process.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  const count=result.match(/LineProcess transport checks: (\d+)\/(\d+)/);
+  assert(count && count[1]===count[2] && Number(count[1])>=13, 'all transport contracts must execute');
 });
 
 await check('整屏截图常驻助手结构：ps1 增加 -Daemon 行协议，vision-daemon 有常驻 client 与一次性回退', () => {
@@ -2429,6 +2559,21 @@ await check('写入后按需预取：官方写入成功派发即预约同授权�
   assert(indexSrc.includes('postWritePrefetch.schedule(exec?.agent, op.base.params?.appHandle, op.base.windowId);'), 'a dispatched write must schedule the prefetch');
   assert(indexSrc.includes('if (hasVisionTools(exec?.agent))'), 'prefetch schedule must be gated on loaded vision tools');
   assert(indexSrc.includes('if (!hasVisionTools(exec.agent)) return result;'), 'auto-OCR enrichment must be gated on loaded vision tools');
+  const guardAt = indexSrc.indexOf("ctx.provide('yupingGuard'");
+  const enrichAt = indexSrc.indexOf("ctx.provide('yupingEnrich'");
+  assert(guardAt > 0 && enrichAt > guardAt, 'yupingGuard and yupingEnrich must be registered');
+  const guardBody = indexSrc.slice(guardAt, enrichAt);
+  const guardGate = guardBody.indexOf('hasVisionTools(exec?.agent)');
+  const guardScope = guardBody.indexOf('observationScope(');
+  assert(guardGate > 0 && guardScope > guardGate, 'guard must gate the pre-read observation binding on vision tools');
+  assert(guardBody.includes('binding,') && guardBody.includes('observedVersions.set(request, {'), 'guard must record the pre-read observation binding');
+  const enrichBody = indexSrc.slice(enrichAt, indexSrc.indexOf('return result; // Preserve the raw official result', enrichAt));
+  const gateIdx = enrichBody.indexOf('if (!hasVisionTools(exec.agent)) return result;');
+  const rememberIdx = enrichBody.indexOf('registry.rememberState');
+  const scopeIdx = enrichBody.indexOf('observationScope(');
+  assert(gateIdx > 0 && rememberIdx > gateIdx, 'yupingEnrich must gate and check the stored binding before stateCache');
+  assert(scopeIdx > rememberIdx, 'enrich must reuse the pre-read binding; observationScope is only for post-OCR confirm');
+  assert(enrichBody.includes('observation?.binding') && enrichBody.includes('bound.current()'), 'enrich must reject a rebound observation before caching');
   assert(indexSrc.includes('const officialExecByRequest = new WeakMap();'), 'the guard execution must be remembered per request');
   assert(indexSrc.includes('postWritePrefetch.dispose();'), 'plugin disposal must cancel pending prefetches');
   const prefSrc = readFileSync(join(ROOT, 'src/vision-prefetch.js'), 'utf8');
@@ -2438,6 +2583,11 @@ await check('写入后按需预取：官方写入成功派发即预约同授权�
   assert(prefSrc.includes('vision.frameVersion(hwnd) !== scope.version'), 'a changed frame version must discard the seed');
   assert(prefSrc.includes('observationScope(ctx, vision, { agent }'), 'the prefetch must resolve the live observation scope');
   assert(prefSrc.includes('DSH_NATIVE_UIA_PREFETCH !== \'0\''), 'the prefetch must have an explicit kill switch');
+  const daemonSrc = readFileSync(join(ROOT, 'src/vision-daemon.js'), 'utf8');
+  assert(!daemonSrc.includes('if (canShareScoped && !signal)'), 'signal-bearing scoped reads must participate in refcounted scopedInflight');
+  execFileSync(process.execPath, [join(ROOT, 'scripts/vision-prefetch.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
 });
 
 // 8b. Multi-pointer switch: opt-in, strictly boolean, persisted and wired end to end.
@@ -2472,15 +2622,21 @@ await check('多路虚拟鼠标开关：默认关闭、布尔严格、settings �
   const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
   assert(/multiPointer: store\.multiPointer === true/.test(indexSrc), 'saveSettings must write multiPointer to settings.json');
   assert(/typeof saved\.multiPointer === 'boolean'/.test(indexSrc), 'loadSettings must read multiPointer only as a boolean');
-  assert(/store\.setMultiPointer\(saved\.multiPointer\)/.test(indexSrc), 'a saved multiPointer must reach the store');
-  assert(/store\.setParallelWindows\(saved\.multiPointer\)/.test(indexSrc), 'merged switch must sync parallelWindows from multiPointer on load');
+  assert(/store\.setPointerCapability\(saved\.multiPointer\)/.test(indexSrc), 'load uses the same unified pointer capability as the visible switch');
+  assert.equal(store.setPointerCapability(true),true);
+  assert.equal(store.summary().parallelWindows,true);
+  assert.equal(store.setPointerCapability('false'),false);
+  assert.equal(store.summary().multiPointer,true);
+  assert.equal(store.summary().parallelWindows,true);
+  assert.equal(store.setPointerCapability(false),true);
+  assert.equal(store.summary().multiPointer,false);
+  assert.equal(store.summary().parallelWindows,false);
   assert(indexSrc.includes("kind === 'multi_pointer'"), 'missing the multi_pointer /api/action kind');
   const actionAt = indexSrc.indexOf("kind === 'multi_pointer'");
   const nextKindAt = indexSrc.indexOf('if (kind === ', actionAt);
   const actionBranch = indexSrc.slice(actionAt, nextKindAt < 0 ? undefined : nextKindAt);
   assert(/typeof body\?\.multiPointer !== 'boolean'/.test(actionBranch), 'the multi_pointer action must reject a non-boolean');
-  assert(actionBranch.includes('store.setMultiPointer(body.multiPointer)'), 'the multi_pointer action must reach the store');
-  assert(actionBranch.includes('store.setParallelWindows(body.multiPointer)'), 'the multi_pointer action must sync parallelWindows');
+  assert(actionBranch.includes('store.setPointerCapability(body.multiPointer)'), 'the multi_pointer action uses the unified capability setter');
   assert(actionBranch.includes('pointers.stopParallel()'), 'turning off multi_pointer must stop parallel pointers');
   assert(actionBranch.includes('saveSettings();'), 'the multi_pointer action must persist the choice to settings.json');
   assert(/await pointers\.abortAll\('disabled'\)/.test(actionBranch), 'turning multi-pointer off must abort every pending pointer write');
@@ -2489,7 +2645,8 @@ await check('多路虚拟鼠标开关：默认关闭、布尔严格、settings �
   // Wiring: hub + border relay, abort paths, settle accounting and disposal.
   for (const needle of [
     "from './pointers/hub.js'", "from './pointers/border-relay.js'",
-    'new PointerHub(ctx', 'new BorderRelay({ ctx, store, logger, exePath: borderAnimatorPath })',
+    'const animatorRuntime = resolveBorderAnimator({ dataDir })', 'const borderAnimatorPath = animatorRuntime.exePath',
+    'new PointerHub(ctx, {', 'new BorderRelay({ ctx, store, logger, ...animatorRuntime,',
     'pointers.attach()', 'relay.attach()',
     'await pointers.dispose()', 'await kernelLifecycle.dispose()', 'await relay.dispose()',
     'pointers.pendingCount()', 'onWriteStart', 'onWriteEnd',
@@ -2497,6 +2654,8 @@ await check('多路虚拟鼠标开关：默认关闭、布尔严格、settings �
     "pointers.abortAll('esc')", "pointers.abortAll('read_only')",
     "fileURLToPath(new URL('../worker/bin/pointerhost.exe', import.meta.url))",
   ]) assert(indexSrc.includes(needle), `src/index.js missing multi-pointer wiring: ${needle}`);
+  assert(/new PointerHub\(ctx, \{\s*borderAnimatorPath,/.test(indexSrc), 'PointerHub must use the exact same animator path selected once for BorderRelay');
+  assert.equal([...indexSrc.matchAll(/resolveBorderAnimator\(/g)].length, 1, 'choose one animator runtime before either visual consumer is built');
   const regAt = indexSrc.indexOf('registerYupingTools(ctx, {');
   const regEnd = indexSrc.indexOf('});', regAt);
   assert(regAt >= 0 && indexSrc.slice(regAt, regEnd).includes('pointers,'), 'registerYupingTools deps must receive the PointerHub as pointers');
@@ -2734,7 +2893,7 @@ await check('computer_mouse 工具注册：deps.pointers 存在时注册并转�
       assert.equal(tool.parameters.y?.type, 'number', 'y must be a number parameter');
       assert.equal(tool.timeoutMs, 30000, 'computer_mouse must allow up to 5s hold/drag with a 30s tool timeout');
       assert(tool.description.includes('PostMessage'), 'description must explain real background PostMessage input');
-      assert(tool.description.toLowerCase().includes('does not move the system cursor or steal foreground focus'), 'description must not claim to move the system cursor');
+      assert(tool.description.toLowerCase().includes('does not move the system cursor or request foreground focus') && tool.description.toLowerCase().includes('verify actual result'), 'description must state no system-cursor/foreground request and require effect readback, not guarantee provider behavior');
       assert(tool.description.includes('MULTI_POINTER_DISABLED'), 'description must mention the switch-off error code');
       assert(tool.description.includes('window-local physical pixels'), 'description must define the coordinate space');
       assert(!/WPF|动画已实现|system cursor is moved/i.test(tool.description), 'description must not overclaim WPF/animation/system-cursor behavior');
@@ -2793,53 +2952,113 @@ await check('computer_mouse 工具注册：deps.pointers 存在时注册并转�
 });
 
 // Border relay remains a local visual adapter and does not replace the official module declaration.
-await check('边框增益只发 settle/clear/configure，不绘制第二支官方指针', () => {
+await check('窗口边框和胶囊增益只派发视觉命令，不绘制第二支官方指针', () => {
   const relaySrc = readFileSync(join(ROOT, 'src/pointers/border-relay.js'), 'utf8');
   for (const method of ['settle', 'clear', 'configure']) {
     assert(new RegExp(`method:\\s*'${method}'`).test(relaySrc), `BorderRelay must send ${method}`);
   }
   assert(!/method:\s*['"]point['"]/.test(relaySrc), 'BorderRelay must never send point (all pointers are drawn by pointerhost)');
   assert(!relaySrc.includes("'watch'"), 'BorderRelay must not subscribe to the official animator watch cursor');
-  assert(relaySrc.includes('dsh-cua-animator.exe'), 'BorderRelay must target the official animator executable');
-  assert(relaySrc.includes('app.asar.unpacked'), 'BorderRelay must resolve the unpacked animator in a packaged Desktop');
+  assert(relaySrc.includes('dsh-cua-animator.exe'), 'both private MIT derivative and official fallback retain the animator executable identity');
+  assert(relaySrc.includes('app.asar.unpacked'), 'BorderRelay must retain the unpacked official fallback in a packaged Desktop');
+});
+
+await check('状态胶囊：边框协议、逐窗生命周期与异步视觉事件保持原关停预算', () => {
+  for (const file of ['border-relay.test.mjs','silk-return.test.mjs','worker-shutdown-budget.test.mjs','silk-runtime.test.mjs','capsule-appearance.test.mjs']) {
+    execFileSync(process.execPath,[join(ROOT,'scripts',file)],{
+      cwd:ROOT,encoding:'utf8',windowsHide:true,timeout:30000,
+    });
+  }
+});
+
+await check('胶囊连续形变离屏：双主题、不同刷新率和 DPI、源回路径及真实材质', () => {
+  if (process.platform !== 'win32') return;
+  execFileSync('powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-STA','-NonInteractive','-File',join(ROOT,'scripts/silk-motion.test.ps1')],{cwd:ROOT,encoding:'utf8',windowsHide:true,timeout:60000});
+  const signature = execFileSync('powershell.exe', ['-NoProfile','-ExecutionPolicy','Bypass','-STA','-NonInteractive','-File',join(ROOT,'scripts/signature-motion.test.ps1')],{cwd:ROOT,encoding:'utf8',windowsHide:true,timeout:60000});
+  assert(signature.includes('TOTAL ASSERTS 43'), 'real signature geometry, disabled mode and lifecycle fixture must pass');
 });
 
 // An explicit host path upgrades this from portable checks to RC.4 registration acceptance.
+await check('ToolsService 查询接口兼容：0.4 getRegistration 与 rc.4 registered 下均可解析增益绑定、CUA 与提示', async () => {
+  const { lookupScopeRegistration, currentGainBinding } = await import('../src/host/preset-adapter.js');
+  const { resolveInputTool } = await import('../src/toolkit/pointer-tools.js');
+  const { registerYupingPrompt } = await import('../src/toolkit/prompt.js');
+  const toolDef = { name: 'cua', execute() {} };
+  const agent = { id: 'compat-agent', session: { id: 'compat-session' } };
+  for (const style of ['getRegistration', 'registered']) {
+    const calls = [];
+    const tools = {
+      get: (name) => (name === 'cua' ? toolDef : undefined),
+      selectBaseRoot: () => ({ get: (name) => (name === 'cua' ? toolDef : undefined) }),
+      [style]: (name, who) => { calls.push([name, who]); return name === 'cua' ? toolDef : undefined; },
+    };
+    const ctx = { tools };
+    assert.equal(lookupScopeRegistration(ctx, 'cua', agent), toolDef);
+    assert.ok(calls.length >= 1 && calls.every((c) => c[0] === 'cua' && c[1] === agent));
+    assert.equal(currentGainBinding(ctx, 'cua', agent, toolDef, { agent }), true);
+    assert.equal(resolveInputTool(ctx, { agent }), toolDef);
+  }
+  for (const style of ['getRegistration', 'registered']) {
+    const findDef = { name: 'computer_find', execute() {} };
+    const tools = {
+      [style]: (name) => (name === 'computer_find' ? findDef : undefined),
+      get: (name) => (name === 'computer_find' ? findDef : undefined),
+      selectBaseRoot: () => ({ get: (name) => (name === 'computer_find' ? findDef : undefined) }),
+    };
+    let promptSection = null;
+    registerYupingPrompt({ systemPrompt: { section: (sec) => { promptSection = sec; return () => {}; } }, tools }, {
+      store: { multiPointer: false, parallelWindows: false },
+      toolVisibility: () => ({ names: new Set(['computer_find', 'computer_wait', 'computer_use_capability']), pointerAvailable: true }),
+    });
+    assert.match(promptSection.text({ scope: agent }), /computer_find\(\{appHandle/, 'prompt advertises bound tools on ' + style);
+  }
+  const emptyTools = { getRegistration: () => undefined, get: () => undefined };
+  assert.equal(currentGainBinding({ tools: emptyTools }, 'cua', agent, toolDef, { agent }), false, '0.4 tools present but missing binding must not pass');
+  assert.equal(lookupScopeRegistration({}, 'cua', agent), undefined);
+  assert.equal(resolveInputTool({ tools: emptyTools }, { agent }), null);
+});
+
 if (process.env.DSH_UIA_QA_ASAR) {
-  await check('五种 DSH rc.4 预设：区分原始 CUA 提示注册和最终可见上下文', () => {
+  const expectedHostVersions = ['0.3.0-rc.4', '0.4.0-alpha.1'];
+  await check('宿主包预设投影（0.3.0-rc.4 / 0.4.0-alpha.1）：区分原始 CUA 提示注册和最终可见上下文', () => {
     execFileSync(process.execPath, [join(ROOT, 'scripts/kernel-context-rc4.test.mjs'), process.env.DSH_UIA_QA_ASAR], {
       cwd: ROOT, encoding: 'utf8', timeout: 25_000,
     });
   });
-  await check('原版 DSH 0.3.0-rc.4：真实参数编译与 9 个增益工具注册', async () => {
+  await check('宿主包真实参数编译与 9 个增益工具注册（0.3.0-rc.4 / 0.4.0-alpha.1）', async () => {
     const { runInstalledSchemaRegression } = await import('./pointer-schema-rc4.test.mjs');
     const result = runInstalledSchemaRegression(process.env.DSH_UIA_QA_ASAR);
-    assert.match(result, /^PASS DSH 0\.3\.0-rc\.4:/);
+    assert.match(result, /^PASS DSH ([0-9]+\.[0-9]+\.[0-9]+[^:]+):/, 'report host version in PASS output');
+    assert(expectedHostVersions.includes(RegExp.$1), 'unexpected host version: ' + RegExp.$1);
   });
-  await check('原版 DSH 0.3.0-rc.4：cua 的参数 schema 在 PTC SDK 中不再退化为 unknown', () => {
+  await check('宿主包 cua 参数 schema 在 PTC SDK 中不退化为 unknown', () => {
     const result = execFileSync(process.execPath, [join(ROOT, 'scripts/cua-ptc-schema-rc4.test.mjs'), process.env.DSH_UIA_QA_ASAR], {
       cwd: ROOT, encoding: 'utf8', timeout: 90_000,
     });
     assert.match(result, /^PASS cua PTC schema:/m);
   });
-  await check('原版 DSH 0.3.0-rc.4：安装、停用及卸载配置合成', async () => {
+  await check('宿主包安装、停用及卸载配置合成（0.3.0-rc.4 / 0.4.0-alpha.1）', async () => {
     const { runHostCompositionRegression } = await import('./host-config-rc4.test.mjs');
     const result = runHostCompositionRegression(process.env.DSH_UIA_QA_ASAR);
-    assert.match(result, /^PASS DSH RC\.4 Include:/);
-    assert.match(result, /PASS DSH RC\.4 PluginManager:/);
+    assert.match(result, /^PASS DSH ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) Include:/);
+    assert(expectedHostVersions.includes(RegExp.$1), 'unexpected host version: ' + RegExp.$1);
+    assert.match(result, /PASS DSH [0-9]+\.[0-9]+\.[0-9]+[^\s]* PluginManager:/);
   });
   for (const [test, label, match] of [
-    ['kernel-lifecycle-rc4.test.mjs', '原版 RC.4 Loader：官方与御屏内核往返、接管和停用', /^PASS: rc\.4 actual Cordis Loader/],
-    ['kernel-guard-rc4.test.mjs', '原版 RC.4：内嵌窗口授权重验及内嵌守卫失效拒绝派发', /^PASS rc\.4 actual gain window authorization:[\s\S]*^PASS rc\.4 embedded Windows provider:/m],
-    ['embedded-dispatch-rc4.test.mjs', '原版 RC.4：瘦身内嵌派发、并行通道复用与原生线缆取消回执', /^PASS installed rc\.4 parallelInput:[\s\S]*^PASS installed rc\.4 embedded dispatch:/m],
-    ['scene-ledger-host-rc4.test.mjs', '原版 RC.4：同一宿主重挂不解除隔离状态，独立实例隔离', /^PASS real rc\.4 roots:/],
-    ['dashboard-rpc-rc4.test.mjs', '原版 RC.4 RPC：认证、实例隔离及同端口重启', /^PASS installed rc\.4:/],
+    ['kernel-lifecycle-rc4.test.mjs', '宿主包 Loader：官方与御屏内核往返、接管和停用', /^PASS: ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) actual Cordis Loader/],
+    ['kernel-guard-rc4.test.mjs', '宿主包守卫：内嵌窗口授权重验及内嵌守卫失效拒绝派发', /^PASS ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) actual gain window authorization:[\s\S]*^PASS \1 embedded Windows provider:/m],
+    ['embedded-dispatch-rc4.test.mjs', '宿主包内嵌派发：并发账本、并行通道复用、原生线缆回执与系统输入守卫顺序', /^PASS installed ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) parallelInput:[\s\S]*^PASS installed \1 embedded dispatch:/m],
+    ['scene-ledger-host-rc4.test.mjs', '宿主包场景账本：同一宿主重挂不解除隔离状态，独立实例隔离', /^PASS real ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) roots:/],
+    ['dashboard-rpc-rc4.test.mjs', '宿主包 Dashboard RPC：认证、实例隔离及同端口重启', /^PASS installed ([0-9]+\.[0-9]+\.[0-9]+[^\s]*):/],
   ]) {
     await check(label, () => {
       const out = execFileSync(process.execPath, [join(ROOT, 'scripts', test)], {
         cwd: ROOT, encoding: 'utf8', timeout: 50000, windowsHide: true,
       });
-      assert.match(out.trim(), match);
+      const trimmed = out.trim();
+      assert.match(trimmed, match);
+      const m = trimmed.match(match);
+      assert(expectedHostVersions.includes(m[1]), test + ' must report a verified host version, got ' + m[1]);
     });
   }
 
@@ -2862,7 +3081,7 @@ await check('御屏插件详情页保护范围：实际所有权、事件通知�
 });
 
 await check('Virtual list reveal and rich-edit result semantics (PTC bridge regressions)', () => {
-  execFileSync(process.execPath, ['--test', ...['virtual-list.test.mjs', 'rich-edit.test.mjs']
+  execFileSync(process.execPath, ['--test', ...['virtual-list.test.mjs', 'rich-edit.test.mjs', 'virtual-list-edge-correction.test.mjs', 'selection-outcome.test.mjs', 'virtual-list-selection-observation.test.mjs']
     .map(file => join(ROOT, 'scripts', file))], { cwd: ROOT, encoding: 'utf8', timeout: 60_000 });
 });
 
@@ -2950,6 +3169,12 @@ await check('内嵌原生工件的固定发布清单：逐文件 SHA-256', () =>
     cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 20000,
   });
   assert.match(result, /packaged native files:/);
+});
+
+await check('官方原生部署：清单核验、旧覆盖字段无害忽略与原取消语义', () => {
+  execFileSync(process.execPath, [join(ROOT,'scripts/cua-helper-stage.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 90_000,
+  });
 });
 
 // Release-only: npm can package a local untracked file that a clean clone would not have.

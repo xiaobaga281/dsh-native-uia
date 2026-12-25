@@ -1,6 +1,6 @@
 // Production apply() wiring with an isolated temp profile and mocked native transport.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +13,7 @@ process.env.USERPROFILE = dataDir;
 process.env.HOME = dataDir;
 writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ readOnly: false, winAnim: false }));
 const stubs = {
-  '@deepseek-ai/schemastery': 'const chain = { default: () => chain, description: () => chain }; export default { object: () => chain, union: () => chain, const: () => chain };',
+  '@deepseek-ai/schemastery': 'const chain = { default: () => chain, description: () => chain }; export default { boolean: () => chain, object: () => chain, union: () => chain, const: () => chain };',
   '@deepseek-ai/dsh-tools': 'export function defineTool(def) { return def; }',
   '@deepseek-ai/dsh-user-questions': 'export class UserQuestionError extends Error {}',
   '../kernel/computer-use/lib/index.js': 'export default {}',
@@ -35,12 +35,22 @@ try {
   const { apply } = await import('../src/index.js');
   const { CuaWorker } = await import('../src/worker-client.js');
   const { Dashboard } = await import('../src/dashboard.js');
+  const { paletteOf } = await import('../src/themes.js');
   const { VisionDaemon } = await import('../src/vision-daemon.js');
   const { BorderRelay } = await import('../src/pointers/border-relay.js');
   const { PointerHub } = await import('../src/pointers/hub.js');
   const { confirmPointerRisk } = await import('../src/guard.js');
   let dashboard;
-  CuaWorker.prototype.call = async () => ({ screens: [] });
+  const indicatorCalls = [];
+  let failNextVisual = false;
+  CuaWorker.prototype.call = async (cmd, args) => {
+    indicatorCalls.push({ cmd, args });
+    if (failNextVisual && cmd === 'phase') {
+      failNextVisual = false;
+      throw new Error('synthetic indicator failure');
+    }
+    return { screens: [] };
+  };
   VisionDaemon.prototype.prewarm = () => {};
   BorderRelay.prototype.attach = () => {};
   Dashboard.prototype.listen = async function () { dashboard = this; };
@@ -84,6 +94,51 @@ try {
   assert(dashboard && registry?.get('computer_use_capability'));
   assert.equal(registry.get('computer_popup'), undefined, 'desktop gain is not exposed before explicit activation');
   const action = (body) => dashboard.commands.action(body);
+  const settings = () => JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
+  assert.equal(dashboard.store.summary().showBrandSignature, false, 'old profile defaults to no signature');
+  assert.equal(dashboard.store.summary().takeoverMotion, 'fade', 'old profile defaults to clean fade motion');
+  const appearanceCases = [
+    [{ kind: 'theme', theme: 'graphite' }, 'theme', 'graphite'],
+    [{ kind: 'style', style: 'inverse' }, 'style', 'inverse'],
+    [{ kind: 'ring', ring: false }, 'ring', false],
+    [{ kind: 'pill', pill: false }, 'pill', false],
+    [{ kind: 'mist', mist: false }, 'mist', false],
+    [{ kind: 'brandSignature', showBrandSignature: true }, 'showBrandSignature', true],
+    [{ kind: 'brandSignature', showBrandSignature: false }, 'showBrandSignature', false],
+    [{ kind: 'takeoverMotion', takeoverMotion: 'droplet' }, 'takeoverMotion', 'droplet'],
+    [{ kind: 'takeoverMotion', takeoverMotion: 'fade' }, 'takeoverMotion', 'fade'],
+  ];
+  const idleCalls = indicatorCalls.length;
+  for (const [body, field, value] of appearanceCases) {
+    assert.deepEqual(await action(body), { ok: true, [field]: value });
+    assert.equal(settings()[field], value);
+    assert.equal(dashboard.store.summary()[field], value);
+    assert.equal(indicatorCalls.length, idleCalls, 'idle appearance action must not create a desktop demonstration');
+    assert.equal(dashboard.store.running, false);
+  }
+  // Exercise retired values through the actual settings RPC, not only Store.normalizeStyle().
+  for (const style of ['mark', 'wave']) {
+    assert.deepEqual(await action({ kind: 'style', style }), { ok: true, style: 'orb' });
+    assert.equal(settings().style, 'orb');
+  }
+  const savedAppearance = settings();
+  for (const body of [
+    { kind: 'style', style: 'invalid' }, { kind: 'theme', theme: 'invalid' },
+    { kind: 'ring', ring: 'false' }, { kind: 'pill', pill: 0 }, { kind: 'mist', mist: null }, { kind: 'brandSignature', showBrandSignature: 'true' },
+    { kind: 'takeoverMotion', takeoverMotion: 'invalid' }, { kind: 'takeoverMotion', takeoverMotion: 1 },
+  ]) {
+    assert.equal((await action(body)).ok, false);
+    assert.deepEqual(settings(), savedAppearance);
+  }
+  assert.equal(indicatorCalls.length, idleCalls);
+  // GPU app-cast is a separate host preference; removal of screen demos must not remove it.
+  assert.equal((await action({ kind: 'preview', livePreview: false })).ok, true);
+  assert.equal(settings().livePreview, false);
+  assert.equal(provided.get('cuaPreviewPreference').blocked.get(), true);
+  assert.equal((await action({ kind: 'preview', livePreview: true })).ok, true);
+  assert.equal(provided.get('cuaPreviewPreference').blocked.get(), false);
+  assert.equal(indicatorCalls.length, idleCalls);
+  console.log('PASS six appearance RPCs save without idle screen preview; legacy styles, invalid settings and GPU app-cast retained');
   const guard = provided.get('yupingGuard');
   const enrich = provided.get('yupingEnrich');
   const app = { id: 'synthetic-app', name: 'Fixture Form' };
@@ -181,6 +236,161 @@ try {
   assert.equal(audit[1].decision, 'unknown');
   assert.equal(new Set(audit.map((row) => row.operationId)).size, 3);
 
+  // Prior production cua/operation-submit claimed a genuine overlay. Its appearance
+  // updates still repaint that same activity, never create a second show/acting lifetime.
+  assert.equal(dashboard.store.running, true);
+  const activeCases = [
+    [{ kind: 'theme', theme: 'brand' }, 'theme', 'brand'],
+    [{ kind: 'style', style: 'inverse' }, 'style', 'inverse'],
+    [{ kind: 'ring', ring: true }, 'ring', true],
+    [{ kind: 'pill', pill: true }, 'pill', true],
+    [{ kind: 'mist', mist: true }, 'mist', true],
+    [{ kind: 'brandSignature', showBrandSignature: true }, 'showBrandSignature', true],
+    [{ kind: 'brandSignature', showBrandSignature: false }, 'showBrandSignature', false],
+    [{ kind: 'takeoverMotion', takeoverMotion: 'droplet' }, 'takeoverMotion', 'droplet'],
+    [{ kind: 'takeoverMotion', takeoverMotion: 'fade' }, 'takeoverMotion', 'fade'],
+  ];
+  for (const [body, field, value] of activeCases) {
+    const before = indicatorCalls.length;
+    assert.deepEqual(await action(body), { ok: true, [field]: value });
+    assert.equal(settings()[field], value);
+    const calls = indicatorCalls.slice(before);
+    assert.deepEqual(calls.map(c => c.cmd), ['phase']);
+    assert.equal(calls[0].args.phase, 'acting');
+    if (field === 'theme') assert.deepEqual(calls[0].args.palette, paletteOf(value));
+    else assert.equal(calls[0].args[field], value);
+  }
+  const beforeFailure = indicatorCalls.length;
+  failNextVisual = true;
+  assert.deepEqual(await action({ kind: 'style', style: 'orb' }), { ok: true, style: 'orb' });
+  assert.equal(settings().style, 'orb');
+  assert.deepEqual(indicatorCalls.slice(beforeFailure).map(c=>c.cmd), ['phase']);
+  assert.equal(dashboard.store.running, true, 'renderer failure cannot replace genuine activity with a demo');
+  console.log('PASS genuine activity repaints six settings in place; visual refresh failure never synthesizes another show');
+
+  // getState observationScope deduplication and hasVisionTools gating on real apply() wiring.
+  const origCaptureAndOcr = VisionDaemon.prototype.captureAndOcr;
+  let bindingCalls = 0;
+  let ocrCalls = 0;
+  let allowBinding = true;
+  let revokeOnCall = 0;
+  let bindingController = new AbortController();
+  const bindingSymbol = Symbol('obs-binding');
+  let bindingValue = bindingSymbol;
+  let onCapture = null;
+  services.cuaAccess.authorizeWindowRead = async () => (allowBinding ? app : undefined);
+  services.cuaAccess.authorizeObservationBinding = async () => {
+    bindingCalls += 1;
+    if (revokeOnCall && bindingCalls === revokeOnCall) {
+      allowBinding = false;
+      return undefined;
+    }
+    if (!allowBinding || bindingController.signal.aborted) return undefined;
+    const issued = bindingValue;
+    return {
+      identity: app,
+      binding: issued,
+      signal: bindingController.signal,
+      current: () => allowBinding && bindingValue === issued && !bindingController.signal.aborted,
+    };
+  };
+  VisionDaemon.prototype.captureAndOcr = async () => {
+    ocrCalls += 1;
+    await onCapture?.();
+    return {
+      ok: true,
+      cap: { method: 'wgc', width: 400, height: 300, imageWidth: 400, imageHeight: 300, ms: 5 },
+      ocr: { lines: [{ text: 'Submit', x: 10, y: 10, w: 60, h: 20, cx: 40, cy: 20 }], ms: 5 },
+    };
+  };
+  const notifyCuaAccess = async () => {
+    for (const fn of listeners.get('internal/service') ?? []) fn('cuaAccess');
+    await setImmediate();
+  };
+  try {
+    await notifyCuaAccess();
+    const obsAgent = { id: 'obs-agent', session: { id: 'obs-sess' } };
+    const obsExec = { agent: obsAgent, application: app, signal: new AbortController().signal };
+    const stateReq = () => ({ method: 'getState', params: { windowId: '23', appHandle: 'synthetic-handle' } });
+    const sparseResult = { windowId: '23', tree: 'Window\nButton' };
+    const denseResult = { windowId: '23', tree: 'L1\nL2\nL3\nL4\nL5\nL6' };
+
+    // 1. Agent without vision tools skips observationScope and auto-OCR completely.
+    const noVisionReq = stateReq();
+    await guard(noVisionReq, obsExec);
+    assert.equal(await enrich(noVisionReq, sparseResult, obsExec), sparseResult);
+    assert.equal(bindingCalls, 0);
+    assert.equal(ocrCalls, 0);
+
+    // 2. Load vision tools via the real capability entry.
+    await registry.get('computer_use_capability', obsAgent).execute({ group: 'base', mode: 'add' }, obsExec);
+    assert(registry.get('computer_find', obsAgent), 'computer_find must be visible after enabling base group');
+
+    // 3. Dense getState authorizes once before native read and skips OCR.
+    bindingCalls = 0; ocrCalls = 0;
+    const denseReq = stateReq();
+    await guard(denseReq, obsExec);
+    assert.equal(bindingCalls, 1, 'guard must capture the binding before native read');
+    assert.equal(await enrich(denseReq, denseResult, obsExec), denseResult);
+    assert.equal(bindingCalls, 1);
+    assert.equal(ocrCalls, 0);
+
+    // 4. Sparse getState calls observationScope twice (pre-read + post-OCR confirm) and enriches.
+    bindingCalls = 0; ocrCalls = 0;
+    const sparseReq = stateReq();
+    await guard(sparseReq, obsExec);
+    assert.equal(bindingCalls, 1);
+    const enriched = await enrich(sparseReq, sparseResult, obsExec);
+    assert.equal(bindingCalls, 2);
+    assert.equal(ocrCalls, 1);
+    assert(enriched.tree.includes('[YuPing Auto-OCR Fallback'), 'sparse tree must receive OCR fallback');
+
+    // 5. Write invalidation between guard and enrich discards stale observation without OCR.
+    bindingCalls = 0; ocrCalls = 0;
+    const staleReq = stateReq();
+    await guard(staleReq, obsExec);
+    const writeReq = request();
+    await guard(writeReq, obsExec);
+    provided.get('yupingNativeDisposition')(writeReq, { phase: 'terminal', posted: true });
+    assert.equal(await enrich(staleReq, sparseResult, obsExec), sparseResult);
+    assert.equal(bindingCalls, 1, 'only the pre-read guard authorization occurred');
+    assert.equal(ocrCalls, 0);
+
+    // 6. Revocation discovered during post-OCR confirm prevents publishing enriched tree.
+    bindingCalls = 0; ocrCalls = 0; allowBinding = true; revokeOnCall = 2;
+    const revokedReq = stateReq();
+    await guard(revokedReq, obsExec);
+    const unenriched = await enrich(revokedReq, sparseResult, obsExec);
+    assert.equal(ocrCalls, 1);
+    assert.equal(bindingCalls, 2);
+    assert(!unenriched.tree.includes('[YuPing Auto-OCR Fallback'), 'revoked confirm must not publish OCR fallback');
+
+    // 7. Guardless yupingEnrich call without recorded observation watermark skips authorization and OCR.
+    bindingCalls = 0; ocrCalls = 0; allowBinding = true; revokeOnCall = 0;
+    bindingController = new AbortController();
+    assert.equal(await enrich(stateReq(), sparseResult, obsExec), sparseResult);
+    assert.equal(bindingCalls, 0);
+    assert.equal(ocrCalls, 0);
+
+    // 8. A replaced binding between the pre-read guard and enrich must invalidate the old tree,
+    //    even though frameVersion was not changed and the caller signal is still live.
+    bindingCalls = 0; ocrCalls = 0; allowBinding = true; bindingController = new AbortController();
+    bindingValue = Symbol('obs-binding-a');
+    const reboundReq = stateReq();
+    await guard(reboundReq, obsExec);
+    assert.equal(bindingCalls, 1);
+    bindingValue = Symbol('obs-binding-b');
+    assert.equal(await enrich(reboundReq, sparseResult, obsExec), sparseResult);
+    assert.equal(bindingCalls, 1, 'enrich must compare the pre-read binding, not re-authorize past it');
+    assert.equal(ocrCalls, 0, 'a rebound observation must not trigger OCR or enter stateCache');
+    console.log('PASS getState observationScope deduplicated and gated on vision tools');
+  } finally {
+    VisionDaemon.prototype.captureAndOcr = origCaptureAndOcr;
+    delete services.cuaAccess.authorizeWindowRead;
+    delete services.cuaAccess.authorizeObservationBinding;
+    await notifyCuaAccess();
+  }
+
   // Yielding to official CUA must mute cua/operation-submit completely (no step/busy/target takeover).
   const yieldedService = { entry: { options: { id: 'ui-cua', name: '@deepseek-ai/dsh-cua' }, fiber: { effectiveConfig: { enabled: { get: () => true } } } } };
   services.cuaInputPreference = yieldedService;
@@ -190,6 +400,17 @@ try {
   emit('cua/operation-submit', { sessionId: 'official-agent', method: 'click', target: { appId: 'o', appName: 'Official', windowId: '99' }, finished: Promise.resolve({}) });
   assert.equal(dashboard.store.steps.length, stepsBeforeYield, 'official CUA operations must not pollute御屏 overlay steps when yielded');
   console.log('PASS actual apply pipeline: dispatched false, unknown native settlement, confirmed dispatch, and yield silence');
+
+  // The explicit opt-in is persisted across plugin-provider remount, not reset by defaults.
+  assert.deepEqual(await action({ kind: 'brandSignature', showBrandSignature: true }), { ok: true, showBrandSignature: true });
+  assert.deepEqual(await action({ kind: 'takeoverMotion', takeoverMotion: 'droplet' }), { ok: true, takeoverMotion: 'droplet' });
+  await dispose();
+  dispose = undefined;
+  delete services.cuaInputPreference; listeners.clear(); provided.clear();
+  dispose = await apply(ctx, { dataDir })();
+  assert.equal(dashboard.store.summary().showBrandSignature, true, 'explicit saved opt-in survives provider remount');
+  assert.equal(dashboard.store.summary().takeoverMotion, 'droplet', 'explicit saved droplet motion survives provider remount');
+  console.log('PASS explicit brand opt-in survives real apply/remount with isolated profile');
 } finally {
   await dispose?.();
   hook.deregister();

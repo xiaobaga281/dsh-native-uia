@@ -18,7 +18,8 @@ if (!process.versions.electron) {
     [self, archive], { env: {...process.env,ELECTRON_RUN_AS_NODE:'1'}, windowsHide:true, encoding:'utf8', timeout:25000 }));
 } else {
   const base = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
-  assert.equal(JSON.parse(fs.readFileSync(path.join(base,'dsh-cua','package.json'),'utf8')).version,'0.3.0-rc.4');
+  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(base,'dsh-cua','package.json'),'utf8')).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  const hostVersion = JSON.parse(fs.readFileSync(path.join(base,'dsh-cua','package.json'),'utf8')).version;
   const requireHost = createRequire(pathToFileURL(path.join(archive,'dsh','package.json')));
   const shared = new URL('../kernel/cua/lib/index.js', import.meta.url).href;
   const local = new URL('../kernel/', import.meta.url).href;
@@ -42,7 +43,7 @@ if (!process.versions.electron) {
     let caller = {id:'consent-fixture',session:{header:{origin:'fixture'}}}, choice = '允许本次操作';
     const cards = [], questions = Object.create(UserQuestionService.prototype);
     Object.defineProperties(questions, {
-      ctx: {value:{get:()=>({get:()=>caller})}},
+      ctx: {value:{get:()=>({get:()=>caller}), events:{dispatch:()=>[]}, logger:{warn(){}}}},
       dispatch: {value:async request=>{ cards.push(request.questions[0]); return {answers:[{selected:[choice]}]}; }},
     });
     const localCtx = {get:()=>questions}, ask = (agent, c=localCtx) =>
@@ -68,7 +69,7 @@ if (!process.versions.electron) {
     await assert.rejects(confirmHighRisk(localCtx,{method:'sendKeyEvent',params:{key:'Shift',direction:'down'}},{}),
       {code:'GUARD_SESSION_REQUIRED'});
     await confirmHighRisk(localCtx,{method:'releaseHeldInputs',params:{}},{});
-    console.log('PASS installed rc.4 high-risk consent: actual ask, scoped session decisions, exact live caller, anonymous one-shot and cleanup; no input.');
+    console.log(`PASS installed ${hostVersion} high-risk consent: actual ask, scoped session decisions, exact live caller, anonymous one-shot and cleanup; no input.`);
     const { Context } = await import(pathToFileURL(path.join(base,'cordis','lib','index.js')).href);
     const { default: Registry } = await import(pathToFileURL(path.join(base,'dsh-computer-use','lib','index.js')).href);
     const embedded = await import('../kernel/cua-windows/lib/index.js');
@@ -255,9 +256,9 @@ if (!process.versions.electron) {
     const legacy = authorizeVisionWindow({get:()=>oldProvider},{appHandle:'fixture',windowId:'100'},{agent,signal:legacySignal.signal});
     legacySignal.abort(); legacyReply.resolve(app);
     assert.equal((await legacy).ok,false);
-    console.log('PASS rc.4 actual gain window authorization: allow; window unbind/reobserve; session and agent replacement; cancel; revoke and helper replacement; legacy three-argument compatibility.');
+    console.log(`PASS ${hostVersion} actual gain window authorization: allow; window unbind/reobserve; session and agent replacement; cancel; revoke and helper replacement; legacy three-argument compatibility.`);
 
-    console.log('PASS rc.4 embedded Windows provider: guard is a strong dependency; real cua tool blocks stale explicit input and implicit launch; provider withdraws cleanly, no native helper or real input.');
+    console.log(`PASS ${hostVersion} embedded Windows provider: guard is a strong dependency; real cua tool blocks stale explicit input and implicit launch; provider withdraws cleanly, no native helper or real input.`);
   } finally {
     for (const fiber of mounted.reverse()) await fiber.dispose();
     hook.deregister();
