@@ -1,5 +1,5 @@
 import { normalizeRuleList } from './guard.js';
-import { DEFAULT_TAKEOVER_MOTION, normalizeStyle, normalizeTakeoverMotion } from './themes.js';
+import { DEFAULT_BRAND_SIGNATURE_FONT, DEFAULT_TAKEOVER_MOTION, normalizeBrandSignatureFont, normalizeStyle, normalizeTakeoverMotion } from './themes.js';
 
 const LIMITS = { steps: 200, log: 300 };
 
@@ -27,6 +27,7 @@ export class Store {
   pillOn = process.env.DSH_INDICATOR_PILL !== '0';
   mistOn = true;
   showBrandSignature = false;
+  brandSignatureFont = DEFAULT_BRAND_SIGNATURE_FONT;
   takeoverMotion = DEFAULT_TAKEOVER_MOTION;
   // Capture exclusion is opt-in: switching WDA_EXCLUDEFROMCAPTURE on makes the overlay briefly
   // disappear while DWM applies the new affinity, so it must not be enabled by default.
@@ -126,6 +127,13 @@ export class Store {
     return true;
   }
 
+  setBrandSignatureFont(value) {
+    const id = normalizeBrandSignatureFont(value);
+    if (id === null) return false;
+    this.brandSignatureFont = id;
+    return true;
+  }
+
   setTakeoverMotion(value) {
     const id = normalizeTakeoverMotion(value);
     if (id === null) return false;
@@ -221,6 +229,7 @@ export class Store {
       pill: this.pillOn === true,
       mist: this.mistOn === true,
       showBrandSignature: this.showBrandSignature === true,
+      brandSignatureFont: this.brandSignatureFont,
       takeoverMotion: this.takeoverMotion,
       captureExclude: this.captureExclude === true,
       livePreview: this.livePreview === true,

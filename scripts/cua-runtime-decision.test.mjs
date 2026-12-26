@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
 import { CUA_NEXT, decideDesktopNext as next, classifyDispatch } from '../src/dispatch-classification.js';
-import { INVOKE_UNVERIFIED_NOTE, reportCuaEffect as action } from '../src/cua-action-outcome.js';
+import { CUA_EFFECT_STATUSES, INVOKE_UNVERIFIED_NOTE, reportCuaEffect as action } from '../src/cua-action-outcome.js';
 import { describeCuaDiscovery as catalog } from '../src/cua-discovery.js';
 import { COMMON_GUIDANCE,withSystemInputGuidance } from '../kernel/cua/lib/guidance.js';
 
@@ -81,9 +82,13 @@ assert.match(COMMON_GUIDANCE,/'autoDown'\/'autoUp'/);
 assert.match(COMMON_GUIDANCE,/official scroll uses the system pointer; no useSystemInput argument/);
 const indexSource=readFileSync(new URL('../kernel/cua/lib/index.js',import.meta.url),'utf8');
 const skill=readFileSync(new URL('../kernel/cua/assets/computer-use.md',import.meta.url),'utf8');
+// DSH spill-policy (default maxInlineTokens=12500) elides the middle of oversized tool
+// results. Keep the full skill plus its API guidance/render wrapper under the inline limit.
+const skillInlineTokens=Math.ceil((skill.length+COMMON_GUIDANCE.length+6100+120)/4)+8;
+assert.ok(skillInlineTokens<=12400,`skill plus API guidance would be elided by DSH spill-policy: ~${skillInlineTokens} tokens`);
 assert.match(indexSource,/registerEnvironmentInitializer\([\s\S]*?connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
 assert.match(indexSource,/var cua = connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
-assert.match(indexSource,/owner\.ptcRuntime\.registerEnvironmentInitializer\([^\r\n]*connectCua\(\(\) => tools\.cua\)/);
+assert.match(indexSource,/const initializerSource = \[`globalThis\.cua = \(await import\(\$\{programBridgeUrl\}\)\)\.connectCua\(\(\) => tools\.cua\);`,[\s\S]*?owner\.ptcRuntime\.registerEnvironmentInitializer\(initializerSource\)/);
 assert.match(skill,/connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
 assert.match(skill,/Dedicated `cua_run_code` has no gain resolver/);
 assert.doesNotMatch(skill,/has no preinstalled `cua` global|connectCua\(\(\) => tools\.cua\)/);
@@ -145,9 +150,78 @@ assert.deepEqual(discoveryRequests.at(-1),{method:'getApp',params:{selector:cand
 for(const [selector,error] of [[candidate.displayName,notFound],['denied-id',accessDenied]]) {
   const old=discoveryRequests.length;
   await assert.rejects(discovery.getApp(selector,{runningOnly:true}),actual=>actual===error);
-  assert.deepEqual(discoveryRequests.slice(old).map(r=>r.method),['getCapabilities','getApp'],'no retry, fallback, launch, or guessed selector');
+  assert.deepEqual(discoveryRequests.slice(old).map(r=>r.method),['getApp'],'no retry, fallback, launch, or guessed selector');
   assert.equal(discoveryRequests.at(-1).params.selector,selector);
 }
 assert.match(COMMON_GUIDANCE,/APP_NOT_FOUND: refresh discovery/);
 assert.match(skill,/APP_NOT_FOUND means refresh discovery, not guess/);
+
+// Execute the shipped examples, not separate copies. No desktop or native input.
+const examples = [...skill.matchAll(/```js\r?\n([\s\S]*?)\r?\n```/g)].map(m=>m[1]);
+assert.equal(examples.length,4,'Exercise every skill example when adding or removing one');
+const run = (index,scope,tail='')=>runInNewContext('(async()=>{\n'+examples[index]+'\n'+tail+'\n})()',scope,{timeout:1000});
+const calls=[];
+const row={id:'catalog-selector'};
+const windowId='1234';
+const sample={windowId,appName:'Fixture',title:'Settings',bounds:{x:0,y:0,width:400,height:200},
+  isOnScreen:true,onCurrentSpace:true};
+const cua=connectCua(()=>async ({method,params})=>{
+  calls.push(method);
+  if(method==='getCapabilities')return capabilities;
+  if(method==='getApp'){
+    assert.deepEqual(params,{selector:row.id,runningOnly:true});
+    return {appHandle:'granted-handle',name:'Fixture',running:true};
+  }
+  if(method==='listWindows')return [sample];
+  if(method==='getState'){
+    assert.equal(params.details,true);
+    return {...params,tree:'fixture tree',windows:[sample],snapshotId:'fixture',truncated:false};
+  }
+  assert.fail('Unexpected call from read example: '+method);
+});
+const observed=await run(0,{cua,row,windowId},'return {target,app,tree}');
+assert.equal(observed.target.appHandle,'granted-handle');
+assert.equal(observed.target.windowId,windowId);
+assert.equal(observed.tree,'fixture tree');
+await assert.rejects(run(0,{cua,row,windowId:'999'}),/Refresh windows/);
+assert.equal(calls.filter(m=>m==='getState').length,1);
+// A delayed/ambiguous receipt must not trigger another write or even report a match.
+for(const [effectStatus,foregroundChanged,reads] of [
+  [undefined,false,0],['unknown',false,0],['partial_unverified',false,0],['not_dispatched',false,0],
+  ['dispatched_unverified',true,0],['dispatched_unverified',false,1],['verified_effect',false,1]
+]){
+  let writes=0,checks=0,result;
+  const win={
+    async setValue(id,value){
+      assert.equal(id,'42/8');assert.equal(value,'intended');writes++;
+      return {effectStatus,foregroundChanged,dispatched:effectStatus!=='not_dispatched'};
+    },
+    async waitForTree(predicate,options){
+      checks++;
+      assert.equal(options.details,true);
+      assert.equal(predicate({tree:'field',truncated:true}),false);
+      assert.equal(predicate({tree:'field',hasUnreadableElements:true}),false);
+      assert.equal(predicate({tree:'other'}),false);
+      return {matched:predicate({tree:'field'})};
+    },
+  };
+  await run(1,{win,id:'42/8',intendedValue:'intended',matchesField:t=>t==='field',inspect:v=>{result=v;}});
+  assert.equal(writes,1);
+  assert.equal(checks,reads);
+  assert.equal(result.matched,reads ? true : undefined);
+}
+const shown=[];
+await run(2,{app:observed.app,expectedTitle:sample.title,inspect:value=>shown.push(value)});
+assert.equal(shown[0].windowId,windowId);
+await run(2,{app:{async waitForWindows(predicate){
+  const value=[sample,{...sample,windowId:'999'}];
+  return {matched:predicate(value),value};
+}},expectedTitle:sample.title,inspect:value=>shown.push(value)});
+assert.equal(shown[1].matched,false,'ambiguous dialog must not be selected');
+assert.equal(shown[1].windowCount,2);
+assert.match(invokeUnverified.note,/unchanged view alone does not prove failure/i);
+for (const status of [...CUA_EFFECT_STATUSES,CUA_NEXT.inspectWithoutReplay])
+  assert(skill.includes(status),'missing outcome guidance: '+status);
+assert(skill.includes('FOREGROUND_DENIED'),'missing FOREGROUND_DENIED guidance');
+assert(skill.includes('Popup/picker/menu'),'missing popup/picker/menu routing guidance');
 console.log('PASS shared desktop next, native receipt/effect separation, conservative discovery and strict read-only query compatibility');

@@ -1,4 +1,4 @@
-import { createSceneMutationLedger } from '../scene-fence.js';
+import { createSceneMutationLedger, SCENE_LEDGER_REVISION } from '../scene-fence.js';
 
 // Compatibility boundary for the rc.4 Cordis Loader. Unsupported/ambiguous shapes never
 // grant ownership. These internals are deliberately kept out of the supervisor.
@@ -32,15 +32,37 @@ function hostIdentity(ctx) {
 }
 
 const SCENE_LEDGERS = Symbol.for('dsh-native-uia.host-scene-ledgers.v1');
+function canRetireSceneLedger(ledger) {
+  if (!ledger) return true;
+  if (ledger.revision === SCENE_LEDGER_REVISION) return false;
+  // A module reload can retain a lexically closed legacy implementation. It is safe to replace
+  // only when that implementation proves that no uncertain native ending remains. A pending
+  // ledger stays in force even if that temporarily preserves slower legacy lane behavior.
+  try {
+    const status = ledger.recoveryStatus?.();
+    if (status?.state !== 'clear' || status?.pendingCount !== 0) return false;
+    if (typeof ledger.isBusy === 'function') return ledger.isBusy() === false;
+    // Pre-revision ledgers expose no isBusy(). A synchronous global reservation proves
+    // all lanes idle without dispatching input. The old implementation rejects it if busy.
+    const probe = ledger.begin?.(undefined, undefined, { global: true, needsProof: true });
+    return probe?.finish?.() === true;
+  } catch {
+    return false;
+  }
+}
 /** Do not let a fresh Cordis plugin fiber or renewed helper silently clear old uncertainty. */
 export function sceneLedgerForHost(ctx) {
   const host = hostIdentity(ctx);
   // Module URLs can change on reinstall in the same process. Use the exact Cordis root as a weak
   // key; an unsupported host cannot prove separate roots and uses a conservative process fallback.
   const ledgers = globalThis[SCENE_LEDGERS] ??= { byRoot: new WeakMap(), unknown: null };
-  if (!host) return ledgers.unknown ??= createSceneMutationLedger({ mode: 'off' });
+  if (!host) {
+    if (canRetireSceneLedger(ledgers.unknown))
+      ledgers.unknown = createSceneMutationLedger({ mode: 'off' });
+    return ledgers.unknown;
+  }
   let ledger = ledgers.byRoot.get(host.root);
-  if (!ledger) {
+  if (canRetireSceneLedger(ledger)) {
     ledger = createSceneMutationLedger({ mode: 'off' });
     ledgers.byRoot.set(host.root, ledger);
   }

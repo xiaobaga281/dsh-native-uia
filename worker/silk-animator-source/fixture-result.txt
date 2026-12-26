@@ -65,11 +65,14 @@ PASS physical DPI/bottom gap 1.5
 PASS shell within host 2
 PASS physical DPI/bottom gap 2
 PASS approved transition durations
+PASS GPU mist removes per-frame WriteableBitmap texture
+PASS 60fps timer interval
 PASS reduced static stops timer
 PASS actual running mist richer and cooler than paused
 PASS hidden stops timer
 PASS visible running timer
 PASS visible running phase advances
+PASS steady-state running never dirties DropShadowEffect color
 PASS paused freezes timer
 PASS paused motion phase held
 PASS resume continues phase
@@ -78,7 +81,7 @@ PASS inverse running blue accent
 PASS appearance changes only presentation, frozen phase
 PASS dark exact pixel round-trip after inverse
 PASS horizontal ink symmetry dark-running (L=16.00, R=16.00, d=0.00)
-PASS horizontal ink symmetry dark-paused (L=16.50, R=16.50, d=0.00)
+PASS horizontal ink symmetry dark-paused (L=16.00, R=16.50, d=0.50)
 PASS horizontal ink symmetry inverse-running (L=16.00, R=16.00, d=0.00)
 PASS horizontal ink symmetry inverse-paused (L=16.00, R=16.50, d=0.50)
 PASS retired visual has no status or motion False
@@ -89,5 +92,5 @@ PASS retired visual has no status or motion True
 PASS retired visual neutralizes active mist True
 PASS retired neutral material holds exactly True
 PASS new holder restores valid native state True
-BLUE_BALANCE=6.828515625 PAUSED=6.4677734375
-PASS_TOTAL=91
+BLUE_BALANCE=7.837109375 PAUSED=6.49921875
+PASS_TOTAL=94

@@ -272,9 +272,10 @@ internal sealed class WindowFeedback
                     var shell = RegionOf(WindowHint.ShellBounds(r, Scale, pillBox));
                     if (Deferred.Deadline == 0 && EnsureHint() is { } hint && HintSource != null)
                     {
+                        bool wasHidden = !Win32.IsWindowVisible(HintSource.Handle);
                         hint.SetAppearance(inverse);
                         hint.SetState(HintState.Text, HintState.ShortText, HintState.Paused, variant, animated);
-                        hint.Layout(pillBox.Width, animated, playEntrance: false);
+                        hint.Layout(pillBox.Width, animated, playEntrance: animated && wasHidden);
                         hint.Opacity = 1;
                         var hintRect = WindowHint.HostBounds(r, Scale, pillBox);
                         PlaceAbove(HintSource.Handle, Border.Handle, top, hintRect, ref previousHintRect);
@@ -282,6 +283,13 @@ internal sealed class WindowFeedback
                     else HideHint();
                     Record = record with { Rect = shell, Anchor = new Anchor(shell.X + shell.Width / 2.0, shell.Y + shell.Height / 2.0),
                         Visible = HintSource != null && Win32.IsWindowVisible(HintSource.Handle) };
+                }
+                else if (lit.Stage == Stage.Fading && !returning && animated && Hint != null && HintSource != null
+                    && Win32.IsWindowVisible(HintSource.Handle))
+                {
+                    double fadeAlpha = Math.Max(0, (lit.Opacity - 0.55) / 0.45);
+                    if (fadeAlpha <= 0.01) HideHint();
+                    else Hint.SetCrossFadeOut(fadeAlpha);
                 }
                 else if (!returning) HideHint();
             }

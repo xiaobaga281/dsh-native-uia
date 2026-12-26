@@ -314,6 +314,7 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
   try {
     assert(env.tool, 'computer_popup not registered');
     const list = await env.tool.execute({ action: 'list', appHandle: 'h', windowId: '854186' }, env.execution);
+    assert.match(list,/pointerMode=background.*窗口消息/);
     assert(list.includes('同进程窗口'), `list output should mark popups: ${list}`);
     assert(list.includes('5310158') && list.includes('854186'), 'list should show popup and anchor');
     assert(list.includes('可作 popupWindowId'), 'list should teach popupWindowId');
@@ -335,6 +336,7 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
     const env2 = makeEnv({ runner: captureRunner });
     try {
       const cap = await env2.tool.execute({ action: 'capture', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', maxDim: 500, includeImage:true }, env2.execution);
+      assert.match(cap,/pointerMode=background.*窗口消息/);
       assert(cap.includes('弹窗截图'), `capture output: ${cap}`);
       assert(env2.calls.ocrFile, 'OCR should have been called');
       assert.equal(env2.calls.ocrFile.opts.upscale, 2);
@@ -360,6 +362,9 @@ await test('行为：list → capture → click 全链路（授权、OCR 缩放�
       // Pointer mode foreground: same call must request the real system mouse branch (matching official CUA).
       const fgEnv = makeEnv({ pointerMode: 'foreground' });
       try {
+        const fgList = await fgEnv.tool.execute({action:'list',appHandle:'h',windowId:'854186'},fgEnv.execution);
+        assert.match(fgList,/pointerMode=foreground.*真实系统鼠标/);
+        assert.equal(fgEnv.calls.runner.some(c=>c[0]==='click-bound'),false);
         const fgOut = await fgEnv.tool.execute({ action: 'click', appHandle: 'h', windowId: '854186', popupWindowId: '5310158', x: 170, y: 123 }, fgEnv.execution);
         const fgCall = fgEnv.calls.runner.find((c) => c[0] === 'click-bound');
       assert.deepEqual(fgCall, ['click-bound', '5310158', '170', '123', '1', 'system', BINDING], `foreground helper click args: ${JSON.stringify(fgCall)}`);
@@ -530,6 +535,24 @@ await test('原生绑定：捕获前拒绝错目标、捕获中身份变化丢�
       {encoding:'utf8',windowsHide:true,timeout:15000});
     const out = execFileSync(exe, [], {encoding:'utf8',windowsHide:true,timeout:5000});
     assert.match(out, /PASS popup bound capture: 7 headless scenarios/);
+  } finally {
+    if (existsSync(exe)) rmSync(exe);
+    rmdirSync(dir);
+  }
+});
+
+await test('原生子表面：同进程可见 child HWND 可枚举、捕获、消息悬停点击，几何变化后绑定失效（离屏）', async () => {
+  if (process.platform !== 'win32') return;
+  const fw = join(process.env.WINDIR, 'Microsoft.NET/Framework64/v4.0.30319');
+  const dir = mkdtempSync(join(tmpdir(), 'yuping-popup-child-'));
+  const exe = join(dir, 'fixture.exe');
+  try {
+    execFileSync(join(fw, 'csc.exe'), ['/nologo', '/optimize+', '/target:exe', '/main:PopupChildSurfaceEntry', '/out:' + exe,
+      '/reference:' + join(fw, 'System.Drawing.dll'), '/reference:' + join(fw, 'System.Windows.Forms.dll'),
+      join(ROOT, 'worker/bin/popup.cs'), join(ROOT, 'scripts/popup-child-surface.test.cs')],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 });
+    const out = execFileSync(exe, [], { encoding: 'utf8', windowsHide: true, timeout: 20000 });
+    assert.match(out, /PASS popup child surface: listed, captured, message move\/click delivered, stale geometry refused\./);
   } finally {
     if (existsSync(exe)) rmSync(exe);
     rmdirSync(dir);
@@ -1227,6 +1250,77 @@ await test('popup confirmation and queued cancellation follow the shared lane si
     env.dispose();
     rmSync(env.dataDir, { recursive: true, force: true });
   }
+});
+
+hook.deregister();
+await test('generic child surfaces: same-process visible child HWND is listed, bound, captured and operated through computer_popup', async () => {
+  const child = { hwnd: '5310199', title: '', class: 'SyntheticRenderSurface', rect: { x: 900, y: 480, w: 360, h: 420 }, client: { x: 900, y: 480, w: 360, h: 420 }, dpi: 144, owner: '0', surface: 'child', parent: '854186', root: '854186' };
+  const listing = { ...LISTING, windows: [...LISTING.windows, child] };
+  const seen = [];
+  const env = makeEnv({ runner: async (args) => {
+    seen.push(args);
+    if (args[0] === 'list') return listing;
+    if (args[0] === 'capture-bound') return { ok: true, width: 360, height: 420, imageWidth: 360, imageHeight: 420, scale: 1, origin: { x: 900, y: 480 }, dpi: 144, source: 'printwindow', clippedByAncestors: true, pngBase64: PNG_B64 };
+    if (args[0] === 'click-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), count: 1, button: 'left', closed: false };
+    if (args[0] === 'move-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), messages: 1 };
+    if (args[0] === 'scroll-bound') return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), messages: 2 };
+    return { ok: false, error: 'unexpected' };
+  } });
+  try {
+    const base = { appHandle: 'h', windowId: '854186' };
+    const list = await env.tool.execute({ ...base, action: 'list' }, env.execution);
+    assert.match(list, /可见顶层窗口 3 个，内嵌子表面 1 个/);
+    assert(list.includes('hwnd=5310199（内嵌子表面，可作 popupWindowId）'), list);
+    assert(list.includes('parent=854186 root=854186'), list);
+    const hidden = await env.tool.execute({ ...base, action: 'list', includeChildren: false }, env.execution);
+    assert(!hidden.includes('5310199') && !hidden.includes('内嵌子表面'), hidden);
+    const full = await env.tool.execute({ ...base, action: 'list', detail: 'full' }, env.execution);
+    assert(full.includes('hwnd=5310199（内嵌子表面') && full.includes('可见内嵌子表面'), full);
+    const binding = popupTargetBinding(child, listing.pid);
+    const cap = await env.tool.execute({ ...base, action: 'capture', popupWindowId: child.hwnd, ocr: false }, env.execution);
+    assert.match(cap, /弹窗截图（hwnd=5310199/);
+    assert(cap.includes('PrintWindow') && cap.includes('父窗口裁剪'), cap);
+    assert.deepEqual(seen.filter((x) => x[0] === 'capture-bound').pop(), ['capture-bound', child.hwnd, '1440', String(listing.pid), binding]);
+    const click = await env.tool.execute({ ...base, action: 'click', popupWindowId: child.hwnd, x: 20, y: 30, waitClose: false }, env.execution);
+    assert.match(click, /已向弹窗 hwnd=5310199/);
+    assert.deepEqual(seen.filter((x) => x[0] === 'click-bound').pop().slice(0, 7), ['click-bound', child.hwnd, '20', '30', '1', 'message', binding]);
+    const move = await env.tool.execute({ ...base, action: 'move', popupWindowId: child.hwnd, x: 20, y: 30, hoverMs: 10 }, env.execution);
+    assert.match(move, /已停留 10ms/, move);
+    assert.deepEqual(seen.filter((x) => x[0] === 'move-bound').pop(), ['move-bound', child.hwnd, '20', '30', 'message', binding]);
+    assert.equal(env.calls.audits.at(-1).params.hoverMs, 10);
+    const scroll = await env.tool.execute({ ...base, action: 'scroll', popupWindowId: child.hwnd, x: 20, y: 30, deltaLinesY: -3 }, env.execution);
+    assert.match(scroll, /已向弹窗 hwnd=5310199/);
+    const bad = await env.tool.execute({ ...base, action: 'click', popupWindowId: child.hwnd, x: 20, y: 30, hoverMs: 10 }, env.execution);
+    assert(bad.includes('hoverMs 仅用于 move'), bad);
+    const badMs = await env.tool.execute({ ...base, action: 'move', popupWindowId: child.hwnd, x: 20, y: 30, hoverMs: 5001 }, env.execution);
+    assert(badMs.includes('hoverMs 仅用于 move'), badMs);
+    const formatted = formatPopupWindowLine(child, '854186', true);
+    assert(formatted.includes('内嵌子表面') && formatted.includes('parent=854186'), formatted);
+    assert.equal(choosePanelPopup(listing.windows, child.hwnd, '854186').ok, true, 'child surface is selectable by exact HWND');
+    assert.equal(choosePanelPopup(listing.windows, '854186', '854186').ok, false, 'anchor is still rejected');
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
+});
+
+await test('popup hoverMs dwell is bounded and cancellable after the move was dispatched', async () => {
+  const entered = Promise.withResolvers();
+  const env = makeEnv({ runner: async (args) => {
+    if (args[0] === 'list') return LISTING;
+    if (args[0] === 'move-bound') { entered.resolve(); return { ok: true, hwnd: args[1], x: Number(args[2]), y: Number(args[3]), messages: 1 }; }
+    return { ok: false, error: 'unexpected' };
+  } });
+  try {
+    const controller = new AbortController();
+    const execution = { ...env.execution, signal: controller.signal };
+    const started = Date.now();
+    const pending = env.tool.execute({ appHandle: 'h', windowId: '854186', action: 'move', popupWindowId: '5310158', x: 5, y: 6, hoverMs: 400 }, execution);
+    await entered.promise;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    controller.abort();
+    const out = await pending;
+    assert(Date.now() - started < 300, 'hover dwell must stop promptly when the execution is aborted');
+    assert(out.includes('已请求停留 400ms，但等待被取消') && out.includes('发送悬停移动'), out);
+    assert.equal(env.calls.audits.at(-1).params.hoverMs, 400);
+  } finally { env.dispose(); rmSync(env.dataDir, { recursive: true, force: true }); }
 });
 
 hook.deregister();

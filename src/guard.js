@@ -184,11 +184,12 @@ function classifyCuaRisks(request, {
     ? String(params.text ?? params.value ?? '') : '';
   if (DESTRUCTIVE_TEXT.test(typed)) risks.push(confirm('command', typed.slice(0, 60)));
   const keywordText = [typed, windowTitle].join(' ').toLowerCase();
-  for (const kw of normalizeRuleList(customKeywords)) {
+  const keywordRules = Array.isArray(customKeywords) && customKeywords.length === 0 ? [] : normalizeRuleList(customKeywords);
+  for (const kw of keywordRules) {
     if (keywordText.includes(kw)) risks.push({ ...confirm('custom_keyword', kw), grantKey: 'custom_keyword:' + kw });
   }
 
-  const appRules = normalizeRuleList(customApps);
+  const appRules = Array.isArray(customApps) && customApps.length === 0 ? [] : normalizeRuleList(customApps);
   if (appRules.length > 0) {
     // Fall back to the last target only when the kernel supplies no request-local identity.
     const appCandidates = application && typeof application === 'object'

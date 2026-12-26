@@ -2,6 +2,7 @@
 // Installed-rc.4 regression for cua's generated PTC SDK argument type.
 // Run: node scripts/cua-ptc-schema-rc4.test.mjs <resources/app.asar>
 // Or set DSH_UIA_QA_ASAR. It uses the installed zod/DSH type renderer and no model/native action.
+import { findHost } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -10,7 +11,7 @@ import {createRequire, registerHooks} from 'node:module';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
-const archive = path.resolve(process.argv[2] || process.env.DSH_UIA_QA_ASAR || 'D:/DSH/resources/app.asar');
+const archive = path.resolve(process.argv[2] || findHost());
 
 if (!process.versions.electron) {
   const exe = path.resolve(archive, '..', '..', 'DeepSeek Harness.exe');

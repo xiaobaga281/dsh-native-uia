@@ -75,15 +75,17 @@ export function prunePopupCaptures(dir, keep = POPUP_KEEP) {
  * the window must have been observed through an authorized CUA operation, and consent must still
  * be valid when OCR/Set-of-Mark runs.
  */
-export async function authorizeVisionWindow(ctx, args, execution) {
+export async function authorizeVisionWindow(ctx, args, execution, { watchBinding = false } = {}) {
   const appHandle = String(args.appHandle ?? '').trim();
   const windowId = String(args.windowId ?? '').trim();
   if (!appHandle) {
     return { ok: false, error: '缺少 appHandle：请先在同一会话调用 cua 的 getApp 获得应用句柄，再传入已观察的 windowId。' };
   }
   const cuaAccess = typeof ctx.get === 'function' ? ctx.get('cuaAccess') : undefined;
-  if (!cuaAccess || typeof cuaAccess.authorizeWindowRead !== 'function') {
-    return { ok: false, error: '当前宿主没有可用的 cuaAccess 授权服务，无法进行后台 OCR/标注。' };
+  const hasBindingApi = watchBinding && typeof cuaAccess?.authorizeObservationBinding === 'function';
+  const authorize = hasBindingApi ? cuaAccess.authorizeObservationBinding : cuaAccess?.authorizeWindowRead;
+  if (typeof authorize !== 'function') {
+    return { ok: false, error: '当前 CUA 提供者无法核验所需的窗口授权。' };
   }
   const agent = execution?.agent;
   if (!agent || !agent.id) {
@@ -92,16 +94,23 @@ export async function authorizeVisionWindow(ctx, args, execution) {
   const signal = execution?.signal;
   const cancelled = () => ({ ok: false, error: '窗口读取请求已取消。' });
   if (signal?.aborted) return cancelled();
-  let identity;
+  let identity, binding;
   try {
-    identity = await cuaAccess.authorizeWindowRead(agent.id, appHandle, windowId, signal);
-    if (serviceIdentity(ctx.get('cuaAccess')) !== serviceIdentity(cuaAccess)) identity = undefined;
+    const authorized = await authorize.call(cuaAccess, agent.id, appHandle, windowId, signal);
+    if (!hasBindingApi && serviceIdentity(ctx.get('cuaAccess')) === serviceIdentity(cuaAccess)) identity = authorized;
+    else if (hasBindingApi && authorized?.signal && typeof authorized.current === 'function') {
+      const current = () => !authorized.signal.aborted && serviceIdentity(ctx.get('cuaAccess')) === serviceIdentity(cuaAccess) && authorized.current();
+      if (current()) {
+        identity = authorized.identity;
+        binding = { signal: authorized.signal, current };
+      }
+    }
   } catch {
     identity = undefined;
   }
   if (signal?.aborted) return cancelled();
   if (!identity) {
-    return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，再用 getState/listWindows/screenshot 观察此 windowId；授权撤销后也会失效。' };
+    return { ok: false, error: '未获准读取该窗口：需要同一会话先通过 cua getApp 授权该应用，再用 app.getWindows() 或该窗口的树、截图观察此 windowId；授权撤销后也会失效。' };
   }
   const appName = String(identity.name ?? '');
   // Some Windows selections expose the process image only as iconPath. Fresh capture
@@ -118,7 +127,7 @@ export async function authorizeVisionWindow(ctx, args, execution) {
     name: appName,
     ...(executablePath ? { executablePath } : {}),
   };
-  return { ok: true, appHandle, windowId, appName, application };
+  return { ok: true, appHandle, windowId, appName, application, ...(binding && { binding }) };
 }
 
 /** The binding is consulted again at a helper's synchronous send boundary. */

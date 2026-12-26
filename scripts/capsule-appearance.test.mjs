@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
-import {STYLES, THEMES, TAKEOVER_MOTIONS, DEFAULT_TAKEOVER_MOTION, styleOf, normalizeStyle, normalizeTakeoverMotion, takeoverMotionOf} from '../src/themes.js';
+import {STYLES, THEMES, TAKEOVER_MOTIONS, DEFAULT_TAKEOVER_MOTION, BRAND_SIGNATURE_FONTS, DEFAULT_BRAND_SIGNATURE_FONT, styleOf, normalizeStyle, normalizeTakeoverMotion, takeoverMotionOf, normalizeBrandSignatureFont, brandSignatureFontOf} from '../src/themes.js';
 import {Store} from '../src/state.js';
 
 test('only deep black and inverse capsule are offered; ambient themes retained',()=>{
@@ -36,6 +36,28 @@ test('takeoverMotion defaults to fade and preserves droplet as selectable option
   assert.equal(store.summary().takeoverMotion,'droplet');
   assert.equal(store.setTakeoverMotion('fade'),true);
   assert.equal(store.takeoverMotion,'fade');
+});
+test('brandSignatureFont defaults to gabriola and exposes 4 presets in order',()=>{
+  assert.deepEqual(BRAND_SIGNATURE_FONTS.map(f=>[f.id,f.name]),[
+    ['gabriola','羽翎花体'],
+    ['palatino-italic','典藏斜衬'],
+    ['minimal-sans','极简铭标'],
+    ['segoe-script','银毫手写'],
+  ]);
+  assert.equal(DEFAULT_BRAND_SIGNATURE_FONT,'gabriola');
+  assert.equal(normalizeBrandSignatureFont('gabriola'),'gabriola');
+  assert.equal(normalizeBrandSignatureFont('palatino-italic'),'palatino-italic');
+  assert.equal(normalizeBrandSignatureFont('minimal-sans'),'minimal-sans');
+  assert.equal(normalizeBrandSignatureFont('segoe-script'),'segoe-script');
+  assert.equal(normalizeBrandSignatureFont('ink-free'),null);
+  assert.equal(brandSignatureFontOf('invalid').id,'gabriola');
+  const store=new Store();
+  assert.equal(store.brandSignatureFont,'gabriola');
+  assert.equal(store.summary().brandSignatureFont,'gabriola');
+  assert.equal(store.setBrandSignatureFont('invalid'),false);
+  assert.equal(store.brandSignatureFont,'gabriola');
+  assert.equal(store.setBrandSignatureFont('minimal-sans'),true);
+  assert.equal(store.summary().brandSignatureFont,'minimal-sans');
 });
 test('actual client preview retains both shell states and uses dark storm clouds only for inverse',()=>{
   const src=readFileSync(fileURLToPath(new URL('../client/client.js',import.meta.url)),'utf8');

@@ -62,6 +62,8 @@ class PopupTool {
   [DllImport("user32.dll")] static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint flags);
+  [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr GetParent(IntPtr h);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
   // Default Windows timer resolution is 15.6 ms, so Thread.Sleep(8) actually sleeps ~16 ms and a
   // short "did the panel close?" poll would cost ~95 ms instead of ~48 ms. Raising the resolution
@@ -79,6 +81,7 @@ class PopupTool {
   const uint WM_MBUTTONUP = 0x0208;
   const uint WM_MOUSEWHEEL = 0x020A;
   const uint WM_MOUSEHWHEEL = 0x020E;
+  const uint BM_CLICK = 0x00F5;
   const int WHEEL_DELTA = 120;
   const uint CWP_SKIPINVISIBLE = 0x0001;
   const uint CWP_SKIPDISABLED = 0x0002;
@@ -126,6 +129,40 @@ class PopupTool {
     catch { try { SetProcessDPIAware(); } catch { } }
   }
 
+  static IntPtr RootWindow(IntPtr h) {
+    if (h == IntPtr.Zero) return IntPtr.Zero;
+    IntPtr root = GetAncestor(h, 2);
+    return root == IntPtr.Zero ? IntPtr.Zero : root;
+  }
+
+  /** True when h is ancestor itself or a child/descendant of it. Never follows top-level owner links. */
+  static bool IsSameOrDescendant(IntPtr h, IntPtr ancestor) {
+    if (h == IntPtr.Zero || ancestor == IntPtr.Zero) return false;
+    for (int i = 0; i < 64; i++) {
+      if (h == ancestor) return true;
+      if (h == RootWindow(h)) return false;
+      h = GetAncestor(h, 1);
+      if (h == IntPtr.Zero) return false;
+    }
+    return false;
+  }
+
+  /** True when a child surface is partly or fully clipped by any ancestor's client area. */
+  static bool IsClippedByAncestors(IntPtr h, POINT origin, int w, int ht) {
+    IntPtr root = RootWindow(h);
+    if (root == IntPtr.Zero || h == root) return false;
+    int left = origin.X, top = origin.Y, right = origin.X + w, bottom = origin.Y + ht;
+    for (IntPtr cur = GetAncestor(h, 1); cur != IntPtr.Zero; cur = GetAncestor(cur, 1)) {
+      RECT cr; POINT co = new POINT();
+      if (!GetClientRect(cur, out cr) || !ClientToScreen(cur, ref co)) return true;
+      left = Math.Max(left, co.X); top = Math.Max(top, co.Y);
+      right = Math.Min(right, co.X + cr.Right); bottom = Math.Min(bottom, co.Y + cr.Bottom);
+      if (right <= left || bottom <= top) return true;
+      if (cur == root) break;
+    }
+    return left != origin.X || top != origin.Y || right != origin.X + w || bottom != origin.Y + ht;
+  }
+
   // An empty title is legitimate; a failed/truncated title read cannot identify a write target.
   static bool ReadLabels(IntPtr h, out string klass, out string title) {
     klass = title = null;
@@ -145,7 +182,8 @@ class PopupTool {
   static bool BoundTarget(IntPtr h, int pid, string binding) {
     RECT cr; POINT origin = new POINT();
     string klass, title;
-    if (!IsWindow(h) || !IsWindowVisible(h) || GetAncestor(h, 2) != h || pid <= 0 || PidOf(h) != pid
+    IntPtr root = RootWindow(h);
+    if (!IsWindow(h) || !IsWindowVisible(h) || root == IntPtr.Zero || (root != h && PidOf(root) != pid) || pid <= 0 || PidOf(h) != pid
         || !GetClientRect(h, out cr) || !ClientToScreen(h, ref origin) || !ReadLabels(h, out klass, out title)) return false;
     string state = string.Join(((char)0).ToString(), new string[] {
       N(h.ToInt64()), N(pid), klass, title, N(origin.X), N(origin.Y), N(cr.Right - cr.Left), N(cr.Bottom - cr.Top)
@@ -162,25 +200,60 @@ class PopupTool {
     int pid = PidOf(anchor);
     if (pid <= 0) return Err("anchor has no process", "NO_WINDOW");
     var items = new List<string>();
+    var tops = new List<IntPtr>();
+    var seen = new HashSet<long>();
     EnumWindows((h, l) => {
-      if (PidOf(h) != pid || !IsWindowVisible(h)) return true;
+      if (PidOf(h) != pid || !IsWindowVisible(h) || !seen.Add(h.ToInt64())) return true;
       RECT wr, cr;
-      if (!GetWindowRect(h, out wr)) return true;
       POINT co = new POINT(); string cn, tx;
-      if (!GetClientRect(h, out cr) || !ClientToScreen(h, ref co) || !ReadLabels(h, out cn, out tx) || PidOf(h) != pid) return true;
-      uint dpi = 96;
-      try { dpi = GetDpiForWindow(h); } catch { }
-      if (dpi == 0) dpi = 96;
-      items.Add(
-        "{\"hwnd\":\"" + h.ToInt64() + "\"," +
-        "\"title\":\"" + J(tx) + "\"," +
-        "\"class\":\"" + J(cn) + "\"," +
-        "\"rect\":{\"x\":" + wr.Left + ",\"y\":" + wr.Top + ",\"w\":" + (wr.Right - wr.Left) + ",\"h\":" + (wr.Bottom - wr.Top) + "}," +
-        "\"client\":{\"x\":" + co.X + ",\"y\":" + co.Y + ",\"w\":" + (cr.Right - cr.Left) + ",\"h\":" + (cr.Bottom - cr.Top) + "}," +
-        "\"dpi\":" + dpi + ",\"owner\":\"" + GetWindow(h, 4).ToInt64() + "\"}");
+      if (!GetWindowRect(h, out wr) || !GetClientRect(h, out cr) || !ClientToScreen(h, ref co)
+          || !ReadLabels(h, out cn, out tx) || PidOf(h) != pid || RootWindow(h) != h) return true;
+      tops.Add(h);
+      items.Add(ItemJson(h, cn, tx, wr, cr, co, DpiOf(h), "top", IntPtr.Zero, h));
       return true;
     }, IntPtr.Zero);
+    // Also expose visible child windows (for example self-drawn render surfaces or in-window
+    // overlays) of those same-process top-level windows. Generic HWND structure only: no class
+    // name, title, or app-specific filter. Bound the list by client area so classic dialogs with
+    // many small controls do not drown the result.
+    var children = new List<KeyValuePair<long, string>>();
+    var childSeen = new HashSet<long>();
+    foreach (IntPtr top in tops) {
+      IntPtr expectedRoot = top;
+      EnumChildWindows(top, (c, l) => {
+        if (c == IntPtr.Zero || PidOf(c) != pid || !IsWindowVisible(c) || RootWindow(c) != expectedRoot) return true;
+        if (seen.Contains(c.ToInt64()) || !childSeen.Add(c.ToInt64())) return true;
+        RECT wr, cr; POINT co = new POINT(); string cn, tx;
+        if (!GetWindowRect(c, out wr) || !GetClientRect(c, out cr) || !ClientToScreen(c, ref co)
+            || !ReadLabels(c, out cn, out tx) || PidOf(c) != pid) return true;
+        int cw = cr.Right - cr.Left, ch = cr.Bottom - cr.Top;
+        if (cw <= 0 || ch <= 0) return true;
+        string json = ItemJson(c, cn, tx, wr, cr, co, DpiOf(c), "child", GetAncestor(c, 1), expectedRoot);
+        children.Add(new KeyValuePair<long, string>((long)cw * ch, json));
+        return true;
+      }, IntPtr.Zero);
+    }
+    children.Sort((a, b) => b.Key.CompareTo(a.Key));
+    const int MaxChildSurfaces = 24;
+    for (int i = 0; i < children.Count && i < MaxChildSurfaces; i++) items.Add(children[i].Value);
     return "{\"ok\":true,\"pid\":" + pid + ",\"anchor\":\"" + anchor.ToInt64() + "\",\"windows\":[" + string.Join(",", items.ToArray()) + "]}";
+  }
+
+  static uint DpiOf(IntPtr h) {
+    uint dpi = 96;
+    try { dpi = GetDpiForWindow(h); } catch { }
+    return dpi == 0 ? 96 : dpi;
+  }
+
+  static string ItemJson(IntPtr h, string cn, string tx, RECT wr, RECT cr, POINT co, uint dpi,
+      string surface, IntPtr parent, IntPtr root) {
+    return "{\"hwnd\":\"" + h.ToInt64() + "\"," +
+      "\"title\":\"" + J(tx) + "\"," +
+      "\"class\":\"" + J(cn) + "\"," +
+      "\"rect\":{\"x\":" + wr.Left + ",\"y\":" + wr.Top + ",\"w\":" + (wr.Right - wr.Left) + ",\"h\":" + (wr.Bottom - wr.Top) + "}," +
+      "\"client\":{\"x\":" + co.X + ",\"y\":" + co.Y + ",\"w\":" + (cr.Right - cr.Left) + ",\"h\":" + (cr.Bottom - cr.Top) + "}," +
+      "\"dpi\":" + dpi + ",\"owner\":\"" + GetWindow(h, 4).ToInt64() + "\"," +
+      "\"surface\":\"" + surface + "\",\"parent\":\"" + parent.ToInt64() + "\",\"root\":\"" + root.ToInt64() + "\"}";
   }
 
   static string Capture(string rawHwnd, int maxDim) {
@@ -193,6 +266,7 @@ class PopupTool {
     if (w <= 0 || ht <= 0) return Err("popup client area is empty", "GEOMETRY");
     POINT o = new POINT();
     ClientToScreen(h, ref o);
+    bool childSurface = RootWindow(h) != h;
     if (maxDim < 256) maxDim = 256;
     if (maxDim > 7680) maxDim = 7680;
     try {
@@ -203,7 +277,9 @@ class PopupTool {
         //     the window itself so foreign windows never leak into the OCR coordinates.
         // PrintWindow costs ~3x more on large windows, so it is not used when it is not needed.
         bool covered = IsCoveredOrOffscreen(h, o, w, ht);
-        string source = covered && TryPrintWindow(h, full, w, ht) ? "printwindow" : "screen";
+        // Child surfaces are rendered through PrintWindow first so a parent/sibling clip cannot
+        // leak foreign pixels into the crop; top-level popups keep the cheaper occlusion-only path.
+        string source = (covered || childSurface) && TryPrintWindow(h, full, w, ht) ? "printwindow" : "screen";
         if (source == "screen") {
           using (var g = Graphics.FromImage(full)) {
             g.CopyFromScreen(o.X, o.Y, 0, 0, new Size(w, ht), CopyPixelOperation.SourceCopy);
@@ -213,6 +289,7 @@ class PopupTool {
         // past the virtual desktop comes back partly blank. Report that instead of letting the model
         // trust clipped pixels as if they were the whole panel.
         bool clipped = ExtendsBeyondDesktop(o, w, ht);
+        bool clippedByAncestors = IsClippedByAncestors(h, o, w, ht);
         bool uncovered = !covered && !IsCoveredOrOffscreen(h, o, w, ht);
         int tw = w, th = ht;
         double k = Math.Min(1.0, (double)maxDim / Math.Max(w, ht));
@@ -241,6 +318,7 @@ class PopupTool {
           ",\"origin\":{\"x\":" + o.X + ",\"y\":" + o.Y + "},\"dpi\":" + dpi +
           ",\"source\":\"" + source + "\"" +
           ",\"clipped\":" + (clipped ? "true" : "false") +
+          ",\"clippedByAncestors\":" + (clippedByAncestors ? "true" : "false") +
           ",\"uncovered\":" + (uncovered ? "true" : "false") +
           ",\"pngBase64\":\"" + Convert.ToBase64String(png) + "\"}";
       }
@@ -297,8 +375,7 @@ class PopupTool {
       pt.Y = origin.Y + (ht * fy[i]) / 3;
       IntPtr at = WindowFromPoint(pt);
       if (at == IntPtr.Zero) return true;
-      IntPtr root = GetAncestor(at, 2);
-      if (root != h) return true;
+      if (!IsSameOrDescendant(at, h)) return true;
     }
     return false;
   }
@@ -351,6 +428,16 @@ class PopupTool {
     return new IntPtr((long)(uint)((delta & 0xFFFF) << 16));
   }
 
+  // WinForms/native push buttons can acknowledge posted mouse messages without raising Click.
+  // BM_CLICK invokes the already hit-tested control itself and does not foreground its window.
+  static bool IsStandardButton(IntPtr h) {
+    var name = new StringBuilder(256);
+    if (GetClassName(h, name, name.Capacity) <= 0) return false;
+    string cls = name.ToString();
+    return string.Equals(cls, "Button", StringComparison.OrdinalIgnoreCase)
+      || cls.IndexOf(".BUTTON.", StringComparison.OrdinalIgnoreCase) >= 0;
+  }
+
   static IntPtr HitPopupChild(IntPtr top, int gx, int gy, out IntPtr clientLp) {
     IntPtr cur = top;
     POINT pt = new POINT { X = gx, Y = gy };
@@ -358,7 +445,7 @@ class PopupTool {
     for (int i = 0; i < 32; i++) {
       IntPtr child = ChildWindowFromPointEx(cur, pt, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
       if (child == IntPtr.Zero || child == cur) break;
-      if (GetAncestor(child, 2) != top) break;
+      if (!IsSameOrDescendant(child, top)) break;
       cur = child;
       pt = new POINT { X = gx, Y = gy };
       ScreenToClient(cur, ref pt);
@@ -482,15 +569,17 @@ class PopupTool {
 
   static bool PopupForeground(IntPtr h, IntPtr anchor, int pid) {
     IntPtr fg = GetForegroundWindow();
-    return fg == h || (anchor != IntPtr.Zero && anchor != h && fg == anchor &&
-      IsWindowVisible(anchor) && GetAncestor(anchor, 2) == anchor && PidOf(anchor) == pid);
+    IntPtr root = RootWindow(h);
+    if (root != IntPtr.Zero && PidOf(root) == pid && (fg == h || fg == root)) return true;
+    return anchor != IntPtr.Zero && anchor != h && fg == anchor &&
+      IsWindowVisible(anchor) && RootWindow(anchor) == anchor && PidOf(anchor) == pid;
   }
 
   static bool StillForegroundPoint(IntPtr h, IntPtr anchor, int pid, int x, int y, int gx, int gy, bool checkCursor, string binding) {
     if (!PopupForeground(h, anchor, pid) || !SamePopupPoint(h, pid, x, y, gx, gy, binding)) return false;
     POINT point = new POINT { X = gx, Y = gy };
     IntPtr hit = WindowFromPoint(point);
-    if (hit != h && (hit == IntPtr.Zero || GetAncestor(hit, 2) != h)) return false;
+    if (hit == IntPtr.Zero || !IsSameOrDescendant(hit, h)) return false;
     POINT cursor;
     if (checkCursor && (!GetCursorPos(out cursor) || cursor.X != gx || cursor.Y != gy)) return false;
     return PopupForeground(h, anchor, pid);
@@ -560,10 +649,14 @@ class PopupTool {
       if (!(anchor == IntPtr.Zero ? SamePopupPoint(topPopup, pid, x, y, gx, gy, binding) : StillForegroundPoint(topPopup, anchor, pid, x, y, gx, gy, false, binding))) return Err("弹窗身份或位置已变化。", "TARGET_CHANGED");
       h = HitPopupChild(topPopup, gx, gy, out lp);
       if (!PostMessage(h, WM_MOUSEMOVE, IntPtr.Zero, lp)) return Err("未能投递鼠标移动。", "POST_FAILED");
+      bool buttonActivation = button == "left" && count == 1 && IsStandardButton(h);
       for (int i = 0; i < count; i++) {
         if (!(anchor == IntPtr.Zero ? SamePopupPoint(topPopup, pid, x, y, gx, gy, binding) : StillForegroundPoint(topPopup, anchor, pid, x, y, gx, gy, false, binding)))
           return ClickFailure("弹窗身份或位置已变化，已停止后续点击。", "TARGET_CHANGED", completed, null);
-        if (button == "left") {
+        if (buttonActivation) {
+          if (!PostMessage(h, BM_CLICK, IntPtr.Zero, IntPtr.Zero))
+            return ClickFailure("未能投递按钮激活消息。", "POST_FAILED", completed, null);
+        } else if (button == "left") {
           if (!PostMessage(h, WM_LBUTTONDOWN, new IntPtr(1), lp))
             return ClickFailure("未能投递鼠标按下。", "POST_FAILED", completed, null);
           if (!PostMessage(h, WM_LBUTTONUP, IntPtr.Zero, lp)) {
@@ -604,7 +697,7 @@ class PopupTool {
   }
 
   /** One JSON line per protocol line; unknown/bad lines answer with an ARGS error and keep going. */
-  static string Handle(string line) {
+  internal static string Handle(string line) {
     string[] parts = line.Split('|');
     string cmd = parts[0].Trim().ToUpperInvariant();
     if (cmd == "LIST" && parts.Length >= 2) return ListWindows(parts[1].Trim());

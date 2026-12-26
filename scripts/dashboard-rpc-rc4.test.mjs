@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Exercise the installed rc.4 Cordis, WebServer, authentication, and Client/Host RPC.
 // Two disposable owner/guest verifier fixtures; no DSH profiles, native input or windows.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -15,7 +16,7 @@ const self = fileURLToPath(import.meta.url);
 async function test(archive) {
   const root = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
   const pkg = (p, entry = 'index.js') => import(pathToFileURL(path.join(root, p, 'lib', entry)).href);
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(root, 'dsh-client-connection', 'package.json'), 'utf8')).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(JSON.parse(fs.readFileSync(path.join(root, 'dsh-client-connection', 'package.json'), 'utf8')).version);
   const hostVersion = JSON.parse(fs.readFileSync(path.join(root, 'dsh-client-connection', 'package.json'), 'utf8')).version;
   const { Context } = await pkg('cordis');
   const { WebServer } = await pkg('dsh-host-webserver');
@@ -140,7 +141,7 @@ async function test(archive) {
 }
 if (process.argv[2] === '--worker') console.log(await test(process.argv[3]));
 else {
-  const archive = fs.realpathSync(process.argv[2] || process.env.DSH_UIA_QA_ASAR || 'D:/DSH/resources/app.asar');
+  const archive = fs.realpathSync(process.argv[2] || findHost());
   console.log(execFileSync(path.resolve(archive,'..','..','DeepSeek Harness.exe'),[self,'--worker',archive],{
     env:{...process.env,ELECTRON_RUN_AS_NODE:'1'}, windowsHide:true, encoding:'utf8', timeout:30000 }).trim());
 }

@@ -96,6 +96,7 @@ try {
   const action = (body) => dashboard.commands.action(body);
   const settings = () => JSON.parse(readFileSync(join(dataDir, 'settings.json'), 'utf8'));
   assert.equal(dashboard.store.summary().showBrandSignature, false, 'old profile defaults to no signature');
+  assert.equal(dashboard.store.summary().brandSignatureFont, 'gabriola', 'old profile defaults to gabriola font');
   assert.equal(dashboard.store.summary().takeoverMotion, 'fade', 'old profile defaults to clean fade motion');
   const appearanceCases = [
     [{ kind: 'theme', theme: 'graphite' }, 'theme', 'graphite'],
@@ -105,6 +106,10 @@ try {
     [{ kind: 'mist', mist: false }, 'mist', false],
     [{ kind: 'brandSignature', showBrandSignature: true }, 'showBrandSignature', true],
     [{ kind: 'brandSignature', showBrandSignature: false }, 'showBrandSignature', false],
+    [{ kind: 'brandSignatureFont', brandSignatureFont: 'palatino-italic' }, 'brandSignatureFont', 'palatino-italic'],
+    [{ kind: 'brandSignatureFont', brandSignatureFont: 'minimal-sans' }, 'brandSignatureFont', 'minimal-sans'],
+    [{ kind: 'brandSignatureFont', brandSignatureFont: 'segoe-script' }, 'brandSignatureFont', 'segoe-script'],
+    [{ kind: 'brandSignatureFont', brandSignatureFont: 'gabriola' }, 'brandSignatureFont', 'gabriola'],
     [{ kind: 'takeoverMotion', takeoverMotion: 'droplet' }, 'takeoverMotion', 'droplet'],
     [{ kind: 'takeoverMotion', takeoverMotion: 'fade' }, 'takeoverMotion', 'fade'],
   ];
@@ -125,6 +130,7 @@ try {
   for (const body of [
     { kind: 'style', style: 'invalid' }, { kind: 'theme', theme: 'invalid' },
     { kind: 'ring', ring: 'false' }, { kind: 'pill', pill: 0 }, { kind: 'mist', mist: null }, { kind: 'brandSignature', showBrandSignature: 'true' },
+    { kind: 'brandSignatureFont', brandSignatureFont: 'ink-free' }, { kind: 'brandSignatureFont', brandSignatureFont: 42 },
     { kind: 'takeoverMotion', takeoverMotion: 'invalid' }, { kind: 'takeoverMotion', takeoverMotion: 1 },
   ]) {
     assert.equal((await action(body)).ok, false);
@@ -247,6 +253,8 @@ try {
     [{ kind: 'mist', mist: true }, 'mist', true],
     [{ kind: 'brandSignature', showBrandSignature: true }, 'showBrandSignature', true],
     [{ kind: 'brandSignature', showBrandSignature: false }, 'showBrandSignature', false],
+    [{ kind: 'brandSignatureFont', brandSignatureFont: 'minimal-sans' }, 'brandSignatureFont', 'minimal-sans'],
+    [{ kind: 'brandSignatureFont', brandSignatureFont: 'gabriola' }, 'brandSignatureFont', 'gabriola'],
     [{ kind: 'takeoverMotion', takeoverMotion: 'droplet' }, 'takeoverMotion', 'droplet'],
     [{ kind: 'takeoverMotion', takeoverMotion: 'fade' }, 'takeoverMotion', 'fade'],
   ];
@@ -403,12 +411,14 @@ try {
 
   // The explicit opt-in is persisted across plugin-provider remount, not reset by defaults.
   assert.deepEqual(await action({ kind: 'brandSignature', showBrandSignature: true }), { ok: true, showBrandSignature: true });
+  assert.deepEqual(await action({ kind: 'brandSignatureFont', brandSignatureFont: 'minimal-sans' }), { ok: true, brandSignatureFont: 'minimal-sans' });
   assert.deepEqual(await action({ kind: 'takeoverMotion', takeoverMotion: 'droplet' }), { ok: true, takeoverMotion: 'droplet' });
   await dispose();
   dispose = undefined;
   delete services.cuaInputPreference; listeners.clear(); provided.clear();
   dispose = await apply(ctx, { dataDir })();
   assert.equal(dashboard.store.summary().showBrandSignature, true, 'explicit saved opt-in survives provider remount');
+  assert.equal(dashboard.store.summary().brandSignatureFont, 'minimal-sans', 'explicit saved signature font survives provider remount');
   assert.equal(dashboard.store.summary().takeoverMotion, 'droplet', 'explicit saved droplet motion survives provider remount');
   console.log('PASS explicit brand opt-in survives real apply/remount with isolated profile');
 } finally {

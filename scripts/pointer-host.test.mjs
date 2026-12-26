@@ -64,15 +64,18 @@ function waitExit(proc, timeoutMs) {
 // 临时窗口
 // ---------------------------------------------------------------------------
 class WinWindow {
-  constructor(title, x, y, w, h, tag) {
+  constructor(title, x, y, w, h, tag, { hover = false, dpiUnaware = false } = {}) {
     this.title = title; this.tag = tag;
     this.logPath = path.join(TMP, tag + '.log');
     this.infoPath = path.join(TMP, tag + '.info.json');
     this.stopPath = path.join(TMP, tag + '.stop');
+    this.titlePath = path.join(TMP, tag + '.title');
     this.stderr = '';
     this.proc = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', ...policyArgs, '-File', WINDOW_SCRIPT,
       '-Title', title, '-LogPath', this.logPath, '-InfoPath', this.infoPath, '-StopFile', this.stopPath,
-      '-X', String(x), '-Y', String(y), '-Width', String(w), '-Height', String(h)], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      '-X', String(x), '-Y', String(y), '-Width', String(w), '-Height', String(h),
+      ...(hover ? ['-HoverFixture', '-TitleFile', this.titlePath] : []), ...(dpiUnaware ? ['-DpiUnaware'] : [])],
+    { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     this.proc.stderr.setEncoding('utf8');
     this.proc.stderr.on('data', (d) => { this.stderr = (this.stderr + d).slice(-4000); });
     this.info = null;
@@ -97,7 +100,7 @@ class WinWindow {
   }
 }
 
-const WM = { MOVE: 0x0200, LDOWN: 0x0201, LUP: 0x0202, LDBLCLK: 0x0203, RDOWN: 0x0204, RUP: 0x0205, RDBLCLK: 0x0206, MDOWN: 0x0207, MUP: 0x0208, MDBLCLK: 0x0209 };
+const WM = { MOVE: 0x0200, LDOWN: 0x0201, LUP: 0x0202, LDBLCLK: 0x0203, RDOWN: 0x0204, RUP: 0x0205, RDBLCLK: 0x0206, MDOWN: 0x0207, MUP: 0x0208, MDBLCLK: 0x0209, HOVER: 0x02A1 };
 function parseLog(text) {
   const out = [];
   for (const line of text.split(/\r?\n/)) {
@@ -115,10 +118,12 @@ function parseLog(text) {
 const msgs = (log, since = 0) => log.slice(since).filter((e) => e.kind === 'msg');
 // WinForms fires Button.Click on its UI thread after the posted up message; the log write can
 // land later than the helper's reply, so poll briefly instead of asserting after a fixed sleep.
-async function waitEvent(w, type, detail, timeoutMs = 1500) {
+async function waitEventSince(w, since, type, detail, timeoutMs = 1500) {
   const t0 = Date.now();
   for (;;) {
-    if (w.readLog().some((e) => e.kind === 'event' && e.type === type && e.detail === detail)) return true;
+    const match = w.readLog().slice(since).find(e => e.kind === 'event' && e.type === type &&
+      (detail === undefined || e.detail === detail));
+    if (match) return match;
     if (Date.now() - t0 > timeoutMs) return false;
     await sleep(20);
   }
@@ -323,7 +328,7 @@ try {
   console.log('pointerhost.exe sha256: ' + sha256(BUILT_EXE) + ' (' + fs.statSync(BUILT_EXE).size + ' bytes)');
 
   // 两个真实 WinForms 窗口（上下错开，都在 2560x1600 屏幕内）
-  const A = await new WinWindow('PH-Test-A', 120, 90, 640, 400, 'A').ready();
+  const A = await new WinWindow('PH-Test-A', 120, 90, 640, 400, 'A', { hover: true }).ready();
   windows.push(A);
   const B = await new WinWindow('PH-Test-B', 900, 520, 640, 400, 'B').ready();
   windows.push(B);
@@ -374,11 +379,11 @@ try {
     await gated.ok('pointer.create', { pointerId: 'async', hwnd: A.info.hwnd, colorIndex: 1 });
     eq(overlays(await inspector.query(gated.proc.pid)).length, 0, 'gate 关闭：绘制尚未发生');
     const timings = [];
-    for (const [op, payload, control, message] of [
-      ['click', { x: A_btn.x, y: A_btn.y, holdMs: 0 }, 'btnClick', WM.LDOWN],
-      ['move', { x: A_btn.x, y: A_btn.y }, 'btnClick', WM.MOVE],
-      ['scroll', { x: A_btn.x, y: A_btn.y, deltaLinesY: 1 }, 'btnClick', 0x020A],
-      ['drag', { fromX: A_txt.x - 30, fromY: A_txt.y, toX: A_txt.x + 30, toY: A_txt.y, durationMs: 60 }, 'txtInput', WM.LDOWN],
+    for (const [op, payload, control, message, eventType] of [
+      ['click', { x: A_btn.x, y: A_btn.y, holdMs: 0 }, 'btnClick', null, 'click'],
+      ['move', { x: A_btn.x, y: A_btn.y }, 'btnClick', WM.MOVE, null],
+      ['scroll', { x: A_btn.x, y: A_btn.y, deltaLinesY: 1 }, 'btnClick', 0x020A, null],
+      ['drag', { fromX: A_txt.x - 30, fromY: A_txt.y, toX: A_txt.x + 30, toY: A_txt.y, durationMs: 60 }, 'txtInput', WM.LDOWN, null],
     ]) {
       const before = A.readLog().length, sent = Date.now(), begun = performance.now();
       const reply = await gated.ok('pointer.' + op, { pointerId: 'async', ...payload }, 2500);
@@ -387,10 +392,12 @@ try {
       let received;
       const until = Date.now() + 1500;
       do {
-        received = A.readLog().slice(before).find(e => e.kind === 'msg' && e.control === control && e.msg === message);
+        received = A.readLog().slice(before).find(e => eventType
+          ? e.kind === 'event' && e.type === eventType && e.detail === control
+          : e.kind === 'msg' && e.control === control && e.msg === message);
         if (!received) await sleep(5);
       } while (!received && Date.now() < until);
-      ok(received, op + ' 被真实 WinForms 控件的 WndProc 收到，而非仅 posted=true');
+      ok(received, op + (eventType ? ' 真正触发 WinForms 控件业务事件' : ' 被真实 WinForms 控件的 WndProc 收到，而非仅 posted=true'));
       ok(!fs.existsSync(release), op + ' 的输入与 ack 不等待 Dispatcher 恢复');
       eq(overlays(await inspector.query(gated.proc.pid)).length, 0, op + ' 输入已处理、绘制仍不可用');
       timings.push({ op, receivedMs: Math.round((received.t - sent) * 100) / 100, ackMs: Math.round(ackMs * 100) / 100 });
@@ -405,14 +412,14 @@ try {
       let seen = [];
       const limit = performance.now()+750;
       do {
-        seen = msgs(A.readLog(), bookmark).filter(e => e.control === 'btnClick' && [WM.LDOWN,WM.LUP].includes(e.msg));
-        if (seen.length < 2) await sleep(5);
-      } while (seen.length < 2 && performance.now() < limit);
-      ok(r.posted && seen.length===2 && seen[0].msg===WM.LDOWN && seen[1].msg===WM.LUP, '禁动画且WPF阻塞仍严格收到一次down/up');
+        seen = A.readLog().slice(bookmark).filter(e => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick');
+        if (seen.length < 1) await sleep(5);
+      } while (seen.length < 1 && performance.now() < limit);
+      ok(r.posted && seen.length===1, '禁动画且WPF阻塞仍严格触发一次 Click');
     }
     const offSorted=[...offGateMs].sort((a,b)=>a-b);
     ok(offSorted[3]<80 && !fs.existsSync(release), '关动画后不支付120ms视觉等待预算，且不依赖恢复绘制');
-    console.log('    WPF gate closed, animation off actual paired receipts=7; ms P50/P95: ' + offSorted[3].toFixed(1)+'/'+offSorted[6].toFixed(1));
+    console.log('    WPF gate closed, animation off actual Click receipts=7; ms P50/P95: ' + offSorted[3].toFixed(1)+'/'+offSorted[6].toFixed(1));
 
     console.log('    WPF gate closed, real input timings (ms): ' + JSON.stringify(timings));
     fs.writeFileSync(release, 'resume');
@@ -429,20 +436,19 @@ try {
 
     const holdRequestId = gated.nextId;
     const holdLogStart = A.readLog().length;
+    let holdSettled = false;
     const pendingHold = gated.req('pointer.click', { pointerId: 'async', x: A_btn.x, y: A_btn.y, holdMs: 5000 }, 7000);
-    const waitNewEvent = async (type, detail, timeoutMs = 1500) => {
-      const until = Date.now() + timeoutMs;
-      do {
-        if (A.readLog().slice(holdLogStart).some(e => e.kind === 'event' && e.type === type && e.detail === detail)) return true;
-        await sleep(10);
-      } while (Date.now() < until);
-      return false;
-    };
-    ok(await waitNewEvent('down', 'btnClick'), '长按测试真实按下后再取消');
+    pendingHold.then(() => { holdSettled = true; });
+    ok(await waitEventSince(A, holdLogStart, 'press', 'btnClick'), '真实接收端进入长按保持态');
+    ok(!holdSettled, '长按测试在保持阶段仍未结算');
+    ok(!A.readLog().slice(holdLogStart).some(e => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick'),
+      '长按取消前不提前触发 Click');
     await gated.ok('pointer.cancel', { requestId: holdRequestId }, 2500);
     const cancelledHold = await pendingHold;
     ok(cancelledHold.ok === false && cancelledHold.code === 'CANCELLED', '取消长按返回 CANCELLED');
-    ok(await waitNewEvent('up', 'btnClick'), '取消长按仍补发真实 UP');
+    ok(await waitEventSince(A, holdLogStart, 'release', 'btnClick'), '真实接收端已清除保持态');
+    ok(!A.readLog().slice(holdLogStart).some(e => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick'),
+      '取消长按清除保持态且不触发 Click');
     let overlayCleared = false;
     const clearDeadline = Date.now() + 2000;
     do {
@@ -478,6 +484,7 @@ try {
     ok(rawR.ok === false && rawR.code === 'INVALID_ARGUMENT', '非法 JSON → INVALID_ARGUMENT (id 0)');
     const h = await host.req('hello', { protocol: 1 });
     ok(h.ok === true && h.protocol === 1 && h.pid === hostPid, 'hello → {ok:true, protocol:1, pid:child pid}');
+    ok(h.parallelBatch === true, 'hello 声明 parallelBatch 能力');
     await host.err('hello', { protocol: 2 }, 'INVALID_ARGUMENT');
     await host.err('no.such.op', {}, 'UNKNOWN_OP');
     await host.err('pointer.create', { pointerId: 'bad', hwnd: '1', colorIndex: 0 }, 'WINDOW_GONE');
@@ -512,21 +519,20 @@ try {
     let before = A.readLog().length;
     let c = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 130 });
     ok(c.posted === true && c.messages === 3 && c.x === A_btn.x && c.y === A_btn.y, 'click 响应 {posted:true,messages:3,x,y}');
-    await waitEvent(A, 'down', 'btnClick');
-    await waitEvent(A, 'up', 'btnClick');
-    await sleep(120);
+    ok(await waitEventSince(A, before, 'click', 'btnClick'), '标准按钮真正触发 Click 业务事件，而非只收到鼠标消息');
     let logA = A.readLog();
     let mm = msgs(logA, before);
-    const core = interact(mm);
-    eq(msgNames(core), 'btnClick:201,btnClick:202', 'click 的按钮消息序列到命中子窗口 btnClick（move 另查）');
-    eq(core.map((x) => x.wparam).join(','), '1,0', 'click wParam: down MK_LBUTTON(1) / up 0');
-    eq(core[0].x, core[1].x, 'down/up 的 lParam 相同');
-    ok(mm.some((e) => e.control === 'btnClick' && e.msg === WM.MOVE && e.wparam === 0 && e.x === core[0].x && e.y === core[0].y), 'click 前有同坐标的 WM_MOUSEMOVE(wParam=0)');
-    ok(mm.filter((e) => e.msg >= 0x0201 && e.msg <= 0x0209).every((e) => e.control === 'btnClick'), 'click 的按钮消息全部发给 btnClick 子窗口（未发到顶层窗口）');
-    const downUp = core[1].t - core[0].t;
-    ok(downUp >= 115 && downUp < 700, 'holdMs=130 的 down→up 间隔合理 (' + downUp.toFixed(0) + 'ms)');
-    const downUpA = logA.slice(before).filter((e) => e.kind === 'event' && e.detail === 'btnClick');
-    ok(downUpA.some((e) => e.type === 'down') && downUpA.some((e) => e.type === 'up'), 'btnClick 控件处理了 MouseDown/MouseUp（控件确实收到点击）');
+    const moved = mm.find((e) => e.control === 'btnClick' && e.msg === WM.MOVE && e.wparam === 0);
+    const activated = logA.slice(before).find((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick');
+    ok(moved && moved.x === Math.floor(A.info.controls.btnClick.w / 2)
+      && moved.y === Math.floor(A.info.controls.btnClick.h / 2),
+      'Click 前向命中子窗口中心发送了 WM_MOUSEMOVE(wParam=0)');
+    eq(mm.filter((e) => e.msg >= 0x0201 && e.msg <= 0x0209).length, 0,
+      '标准按钮使用无焦点 BM_SETSTATE/BM_CLICK 路径，不伪装成物理鼠标 down/up 已触发');
+    ok(activated && activated.t - moved.t >= 115 && activated.t - moved.t < 700,
+      'holdMs=130 的可见按住阶段结束才触发 Click (' + (activated.t - moved.t).toFixed(0) + 'ms)');
+    eq(logA.slice(before).filter((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick').length, 1,
+      '一次 click 只产生一次业务 Click');
     await sleep(150);
     logA = A.readLog();
 
@@ -585,11 +591,10 @@ try {
     ok(move.t - start < 300, '热长距 move 不能再被旧版整段慢行程扣留 (' + (move.t - start).toFixed(1) + 'ms)');
     offset = A.readLog().length; start = Date.now();
     const click = await host.ok('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 0 }, 5000);
-    const received = await capture(offset, rows => rows.some(e => e.msg === WM.LUP && e.control === 'btnClick'));
-    const down = received.filter(e => e.msg === WM.LDOWN && e.control === 'btnClick');
-    const up = received.filter(e => e.msg === WM.LUP && e.control === 'btnClick');
-    ok(click.posted === true && down.length === 1 && up.length === 1 && down[0].t <= up[0].t, '目标按钮恰好收到一对有序真实 down/up');
-    ok(down[0].t - start < 300, '热长距真实 WM_LBUTTONDOWN 不必等待旧版慢行程 (' + (down[0].t - start).toFixed(1) + 'ms)');
+    ok(await waitEventSince(A, offset, 'click', 'btnClick'), '热长距点击真正触发目标按钮 Click');
+    const clicks = A.readLog().slice(offset).filter(e => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick');
+    ok(click.posted === true && clicks.length === 1, '目标按钮业务 Click 恰好发生一次');
+    ok(clicks[0].t - start < 300, '热长距 Click 不必等待旧版慢行程 (' + (clicks[0].t - start).toFixed(1) + 'ms)');
     stepDone('热长距 move / click 原生收件', t0);
   }
 
@@ -597,7 +602,7 @@ try {
   // ---- T3: 两窗口并发（各自 holdMs=300，时间差 <100ms） ------------------
   {
     const t0 = performance.now(); stepStart('两窗口并发 click（holdMs=300，响应差 <100ms）');
-    const markA = A.logText().length, markB = B.logText().length;
+    const markA = A.readLog().length, markB = B.readLog().length;
     const start = performance.now();
     const pa = host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 300 }).then((r) => ({ r, at: performance.now() }));
     const pb = host.req('pointer.click', { pointerId: 'pB', x: B_btn.x, y: B_btn.y, holdMs: 300 }).then((r) => ({ r, at: performance.now() }));
@@ -608,16 +613,82 @@ try {
     const total = Math.max(a.at, b.at) - start;
     ok(dt < 100, 'A/B hold=300 响应时间差 <100ms（实际 ' + dt.toFixed(1) + 'ms）');
     ok(total < 520, '总耗时接近 300ms 而不是串行 600ms（实际 ' + total.toFixed(1) + 'ms）');
-    await waitEvent(A, 'down', 'btnClick');
-    await waitEvent(B, 'down', 'btnClick');
-    await waitEvent(A, 'up', 'btnClick');
-    await waitEvent(B, 'up', 'btnClick');
-    await sleep(150);
-    const la = parseLog(A.logText().slice(markA)), lb = parseLog(B.logText().slice(markB));
-    ok(la.some((e) => e.kind === 'event' && e.type === 'down' && e.detail === 'btnClick'), 'A 控件收到真实点击（MouseDown）');
-    ok(lb.some((e) => e.kind === 'event' && e.type === 'down' && e.detail === 'btnClick'), 'B 控件收到真实点击（MouseDown）');
+    ok(await waitEventSince(A, markA, 'click', 'btnClick'), 'A 控件真实触发 Click');
+    ok(await waitEventSince(B, markB, 'click', 'btnClick'), 'B 控件真实触发 Click');
+    const la = A.readLog().slice(markA), lb = B.readLog().slice(markB);
+    ok(la.filter((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick').length === 1,
+      'A 的并发 click 只触发一次业务 Click');
+    ok(lb.filter((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick').length === 1,
+      'B 的并发 click 只触发一次业务 Click');
     console.log('    并发：A 完成于 ' + (a.at - start).toFixed(1) + 'ms，B 完成于 ' + (b.at - start).toFixed(1) + 'ms，差 ' + dt.toFixed(1) + 'ms');
     stepDone('两窗口并发 click（holdMs=300，响应差 <100ms）', t0);
+  }
+
+  // ---- T3b: 同组 cohort 同帧同步投递与整组预检 -----------------------------
+  {
+    const t0 = performance.now(); stepStart('cohort 同步投递与整组预检（任一失败零派发）');
+    const markA = A.readLog().length, markB = B.readLog().length;
+    const cid = 'cohort-' + Date.now();
+    const start = performance.now();
+    const [ra, rb] = await Promise.all([
+      host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, animate: true, holdMs: 40, cohortId: cid, cohortSize: 2 }),
+      host.req('pointer.click', { pointerId: 'pB', x: B_btn.x, y: B_btn.y, animate: true, holdMs: 40, cohortId: cid, cohortSize: 2 }),
+    ]);
+    const total = performance.now() - start;
+    ok(ra.ok && rb.ok && ra.messages === 3 && rb.messages === 3, 'cohort 两窗均返回 3 条消息回执');
+    ok(await waitEventSince(A, markA, 'click', 'btnClick') &&
+      await waitEventSince(B, markB, 'click', 'btnClick'), 'cohort 两窗均触发真实 Click');
+    const da = A.readLog().slice(markA).find((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick');
+    const db = B.readLog().slice(markB).find((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick');
+    ok(da && db, 'cohort 两窗均留下唯一 Click 业务证据');
+    const skew = Math.abs(da.t - db.t);
+    ok(skew <= 8, 'cohort 两窗 Click 时间差 <=8ms（实际 ' + skew + 'ms）');
+    ok(total < 180, 'cohort 两窗整批回执 <180ms（实际 ' + total.toFixed(1) + 'ms）');
+
+    const markBadA = A.readLog().length, markBadB = B.readLog().length;
+    const badId = 'cohort-bad-' + Date.now();
+    const [ba, bb] = await Promise.all([
+      host.req('pointer.click', { pointerId: 'pA', x: A.info.rect.w + 50, y: A_btn.y, cohortId: badId, cohortSize: 2 }),
+      host.req('pointer.click', { pointerId: 'pB', x: B_btn.x, y: B_btn.y, cohortId: badId, cohortSize: 2 }),
+    ]);
+    ok(!ba.ok && ba.code === 'OUT_OF_BOUNDS', '越界项返回 OUT_OF_BOUNDS');
+    ok(!bb.ok && bb.code === 'PARALLEL_NOT_STARTED', '同组健康窗返回 PARALLEL_NOT_STARTED');
+    await sleep(120);
+    eq(A.readLog().length, markBadA, '整组预检失败时越界窗零消息');
+    eq(B.readLog().length, markBadB, '整组预检失败时健康窗零消息');
+    // A missing member must never turn a guarded batch into a standalone click.
+    const partial = { cohortId: 'missing-' + Date.now(), cohortSize: 2, animate: false };
+    for (const [pointerId, point] of [['pA', A_btn], ['pB', B_btn]]) {
+      const refused = await host.err('pointer.click', { ...partial, pointerId, ...point }, 'PARALLEL_NOT_STARTED');
+      ok(refused.posted === false && refused.messages === 0, '缺席及迟到成员不派发');
+    }
+    await host.err('pointer.move', { pointerId: 'pA', ...A_btn, cohortSize: 2 }, 'PARALLEL_NOT_STARTED');
+    await sleep(80);
+    eq(A.readLog().length, markBadA, '缺席组 A 零消息');
+    eq(B.readLog().length, markBadB, '迟到组 B 零消息');
+    const mixed = { cohortId: 'mixed-' + Date.now(), cohortSize: 2, animate: false };
+    const short = host.req('pointer.click', { ...mixed, pointerId: 'pA', ...A_btn, holdMs: 0 });
+    const long = host.req('pointer.click', { ...mixed, pointerId: 'pB', ...B_btn, holdMs: 550 });
+    ok(await waitEventSince(A, markBadA, 'click', 'btnClick', 350), '短按不等待另一窗口长按结束');
+    ok(!B.readLog().slice(markBadB).some(e => e.type === 'click'), '长按不会被短按提前释放');
+    ok((await short).ok && (await long).ok && await waitEventSince(B, markBadB, 'click', 'btnClick'), '不同保持时间各自生效');
+    // Change the receiver without moving or renaming its top-level window.
+    for (const parallel of [false, true]) {
+      const before = A.readLog().length;
+      const opts = parallel ? { cohortId: 'changed-' + Date.now(), cohortSize: 2 } : {};
+      const req = host.req('pointer.click', { ...opts, pointerId: 'pA', ...A_btn, holdMs: 550, animate: false });
+      const peer = parallel && host.req('pointer.move', { ...opts, pointerId: 'pB', ...B_btn, animate: false });
+      for (let i = 0; i < 40 && !msgs(A.readLog(), before).some(e => e.control === 'btnClick'); i++) await sleep(5);
+      fs.writeFileSync(A.titlePath, '#hideButton');
+      ok(await waitEventSince(A, before, 'fixture', 'hidden'), '保持期间已隐藏原按钮');
+      const result = await req;
+      ok(!result.ok && result.code === 'WINDOW_CHANGED' && result.releasePosted, '目标已变化时只清理保持态');
+      if (peer) ok((await peer).ok, '已派发的同组移动保留独立回执');
+      fs.writeFileSync(A.titlePath, '#showButton');
+      ok(await waitEventSince(A, before, 'fixture', 'shown'), '原按钮已恢复');
+      ok(!A.readLog().slice(before).some(e => e.type === 'click'), '目标变化不触发业务 Click');
+    }
+    stepDone('cohort 同步投递与整组预检（任一失败零派发）', t0);
   }
 
   // ---- T4: 同窗口 FIFO 不交错 -------------------------------------------
@@ -631,20 +702,20 @@ try {
     const [r1, r2] = await Promise.all([q1, q2]);
     ok(r1.ok && r2.ok && r1.messages === 3 && r2.messages === 3, '同窗口两次 click 都成功');
     eq(order.join(','), 'pA,pC', '先入队的 pA 先响应（FIFO）');
-    await sleep(200);
+    ok(await waitEventSince(A, before, 'click', 'btnClick') &&
+      await waitEventSince(A, before, 'check', 'false'), 'FIFO 两次操作都产生真实业务结果');
+    await sleep(80);
     const mm = msgs(A.readLog(), before);
-    const core = interact(mm);
-    eq(msgNames(core), 'btnClick:201,btnClick:202,chkState:201,chkState:202', 'A 的 down/up 全部早于 C 的 down/up（不交错；move 另查）');
-    ok(core[1].t <= core[2].t + 1, 'pA 的 up 不晚于 pC 的第一条按钮消息');
-    ok(core[2].t - core[0].t >= 200, 'pC 在 pA 的 hold 结束后才发（间隔 ' + (core[2].t - core[0].t).toFixed(0) + 'ms）');
+    const acts = A.readLog().slice(before).filter((e) => e.kind === 'event');
+    const buttonAct = acts.find((e) => e.type === 'click' && e.detail === 'btnClick');
+    const checkAct = acts.find((e) => e.type === 'check' && e.detail === 'false');
+    ok(buttonAct && checkAct && buttonAct.t <= checkAct.t, '按钮业务点击早于后续复选框切换，两次操作不交错');
+    ok(checkAct.t - buttonAct.t >= 40, 'pC 在 pA 的 hold 阶段结束后才切换（间隔 ' + (checkAct.t - buttonAct.t).toFixed(0) + 'ms）');
     ok(mm.some((e) => e.control === 'chkState' && e.msg === WM.MOVE && e.wparam === 0), 'chkState 收到 click 的 move');
     ok(mm.some((e) => e.control === 'btnClick' && e.msg === WM.MOVE && e.wparam === 0), 'btnClick 收到 click 的 move');
-    // Posted down/up reliably reaches the control's WndProc and its MouseDown/MouseUp handlers,
-    // but WinForms' internal CheckState/Button press machine does not always transition for
-    // background messages. Assert the deterministic control-level handlers instead of CheckedChanged.
-    const ev = A.readLog().slice(before).filter((e) => e.kind === 'event' && e.detail === 'chkState');
-    ok(ev.some((e) => e.type === 'down'), 'chkState 收到 MouseDown（真实控件处理了点击）');
-    ok(ev.filter((e) => e.type === 'click' || e.type === 'check').length <= 1, 'chkState 状态变化事件至多一次');
+    eq(acts.filter((e) => e.type === 'check' && e.detail === 'chkState').length, 0, '复选框事件详情保持真实状态值');
+    eq(acts.filter((e) => e.type === 'check' && e.detail === 'false').length, 1,
+      '后台虚拟鼠标将复选框从选中切换为未选，且只切换一次');
     stepDone('同窗口两指针 FIFO（A hold=220 先到，C hold=50 后到，不交错）', t0);
   }
 
@@ -680,14 +751,15 @@ try {
 
   // ---- T6: pointer.close 取消在途并补 up ---------------------------------
   {
-    const t0 = performance.now(); stepStart('pointer.close 取消在途 click 并补 up（不卡死栈）');
+    const t0 = performance.now(); stepStart('pointer.close 取消标准按钮长按且不触发 Click（不卡死栈）');
     const before = A.readLog().length;
+    let settled = false;
     const pend = host.req('pointer.click', { pointerId: 'pA', x: A_btn.x, y: A_btn.y, holdMs: 3000 });
-    const downDeadline = Date.now() + 2000;
-    let mm = msgs(A.readLog(), before);
-    while (!interact(mm).some((x) => x.msg === WM.LDOWN) && Date.now() < downDeadline) { await sleep(20); mm = msgs(A.readLog(), before); }
-    ok(interact(mm).some((x) => x.msg === WM.LDOWN), '已发出 down（在途）');
-    ok(!interact(mm).some((x) => x.msg === WM.LUP), '尚未发 up');
+    pend.then(() => { settled = true; });
+    await sleep(350);
+    ok(!settled, 'holdMs=3000 的请求仍在按键保持阶段');
+    ok(!A.readLog().slice(before).some((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick'),
+      '保持阶段尚未触发 Click');
     const tClose = performance.now();
     const cr = await host.req('pointer.close', { pointerId: 'pA' });
     ok(cr.ok === true, 'pointer.close → {ok:true}');
@@ -696,36 +768,36 @@ try {
     const closeLatency = performance.now() - tClose;
     ok(closeLatency < 1500, 'cancel 不是等 holdMs 结束（close→CANCELLED 用时 ' + closeLatency.toFixed(0) + 'ms）');
     await sleep(120);
-    mm = msgs(A.readLog(), before);
-    const c2 = interact(mm);
-    eq(msgNames(c2), 'btnClick:201,btnClick:202', '被取消的 click 补发了一条 up（按钮消息仅 down/up）');
-    ok(c2[1].t - c2[0].t < 1500, 'down→up 被取消提前（' + (c2[1].t - c2[0].t).toFixed(0) + 'ms）');
+    eq(A.readLog().slice(before).filter((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick').length, 0,
+      '取消后按键状态被清除，目标按钮未触发 Click');
     await host.err('pointer.move', { pointerId: 'pA', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
     const cr2 = await host.req('pointer.close', { pointerId: 'pA' });
     ok(cr2.ok === true, 'pointer.close 幂等 → ok');
-    stepDone('pointer.close 取消在途 click 并补 up（不卡死栈）', t0);
+    stepDone('pointer.close 取消标准按钮长按且不触发 Click（不卡死栈）', t0);
   }
 
   // ---- T7: clearAll 取消在途+排队、补 up、清理、可重新 create -----------
   {
-    const t0 = performance.now(); stepStart('clearAll 取消在途+排队、补 up、移除 overlay、清空指针、可重新 create');
+    const t0 = performance.now(); stepStart('clearAll 取消标准按钮长按与排队、禁止 Click、清理并可重新 create');
     const before = A.readLog().length;
+    let firstSettled = false;
     const pend1 = host.req('pointer.click', { pointerId: 'pC', x: A_btn.x, y: A_btn.y, holdMs: 3000 });
-    const downDeadline7 = Date.now() + 2000;
-    let mm7 = msgs(A.readLog(), before);
-    while (!interact(mm7).some((x) => x.msg === WM.LDOWN) && Date.now() < downDeadline7) { await sleep(20); mm7 = msgs(A.readLog(), before); }
+    pend1.then(() => { firstSettled = true; });
+    await sleep(300);
+    ok(!firstSettled, '在途标准按钮仍处于保持阶段');
     const pend2 = host.req('pointer.click', { pointerId: 'pC', x: A_chk.x, y: A_chk.y, holdMs: 100 });
     await sleep(60);
-    let mm = msgs(A.readLog(), before);
-    ok(interact(mm).length === 1 && interact(mm)[0].msg === WM.LDOWN, '在途 click 已 down，第二条 click 仍在排队（只看到 down + move）');
+    const phases = () => A.readLog().slice(before).filter(e => e.kind === 'event')
+      .map(e => e.type + ':' + e.detail).join(',');
+    eq(phases(), 'press:btnClick', '在途按钮仅进入保持态，第二条 click 仍在同一窗口队列等待');
     const ca = await host.req('clearAll');
     ok(ca.ok === true, 'clearAll → {ok:true}');
     const [r1, r2] = await Promise.all([pend1, pend2]);
     ok(r1.ok === false && r1.code === 'CANCELLED', '在途 click → CANCELLED');
     ok(r2.ok === false && r2.code === 'CANCELLED', '排队 click → CANCELLED');
     await sleep(150);
-    mm = msgs(A.readLog(), before);
-    eq(msgNames(interact(mm)), 'btnClick:201,btnClick:202', 'clearAll 后仅补一条 up，排队作业未发送任何按钮消息');
+    eq(phases(), 'press:btnClick,release:btnClick',
+      'clearAll 后保持态已释放，在途和排队 click 均未触发业务动作');
     await host.err('pointer.move', { pointerId: 'pC', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
     await host.err('pointer.move', { pointerId: 'pB', x: 10, y: 10 }, 'POINTER_NOT_FOUND');
     let insp = await inspector.query(hostPid);
@@ -735,13 +807,14 @@ try {
     const before2 = A.readLog().length;
     let c = await host.ok('pointer.click', { pointerId: 'pD', x: A_btn.x, y: A_btn.y, holdMs: 30 });
     ok(c.messages === 3, 'clearAll 后重新 create 再 click 正常');
-    await sleep(150);
-    ok(msgs(A.readLog(), before2).length === 3, '重新 create 后 click 发出 3 条消息');
+    ok(await waitEventSince(A, before2, 'click', 'btnClick'), '重新 create 后 Click 真正生效一次');
+    eq(A.readLog().slice(before2).filter((e) => e.kind === 'event' && e.type === 'click' && e.detail === 'btnClick').length, 1,
+      '重新 create 后没有重复触发 Click');
     await host.ok('pointer.close', { pointerId: 'pD' });
     await sleep(250);
     insp = await inspector.query(hostPid);
     eq(overlays(insp).length, 0, 'pointer.close 后 overlay 窗口被销毁');
-    stepDone('clearAll 取消在途+排队、补 up、移除 overlay、清空指针、可重新 create', t0);
+    stepDone('clearAll 取消标准按钮长按与排队、禁止 Click、清理并可重新 create', t0);
   }
 
   // ---- T8: overlay.cue 只画不发输入 + overlay 窗口属性 + 穿透 + 焦点 ---
@@ -853,6 +926,104 @@ try {
     stepDone('慢测：overlay.settle 后 30s 停留 → 1s 淡出', t0);
   } else {
     console.log('…… [跳过] 30s 停留 + 1s 淡出（设 POINTERHOST_TEST_SLOW=1 可自动验证）');
+  }
+
+  {
+    const started = performance.now();
+    stepStart('真实悬停弹窗与停留期间取消');
+    const unaware = new WinWindow('PH-Test-Unaware', 520, 590, 400, 350, 'hover-unaware', { hover: true, dpiUnaware: true });
+    windows.push(unaware);
+    await unaware.ready();
+    eq(unaware.info.dpi, 96, 'DPI-unaware 夹具以 96 DPI 接收消息');
+    const foreground = (await inspector.query(0)).foreground;
+    const hoverRows = (window, offset) => msgs(window.readLog(), offset).filter(event => event.control === 'btnHover');
+    const waitForMove = async (window, offset) => {
+      const deadline = performance.now() + 750;
+      do {
+        if (hoverRows(window, offset).some(event => event.msg === WM.MOVE)) return;
+        await sleep(10);
+      } while (performance.now() < deadline);
+      throw new Error('悬停前未收到移动');
+    };
+    try {
+      for (const [window, pointerId] of [[A, 'hover-a'], [unaware, 'hover-unaware']])
+        await host.ok('pointer.create', { hwnd: window.info.hwnd, pointerId, colorIndex: 1 });
+      const base = { pointerId: 'hover-a', ...A.controlPoint('btnHover'), expectedTitle: A.title, animate: false };
+      let offset = A.readLog().length;
+      const move = await host.ok('pointer.move', base);
+      eq(move.messages, 1, '普通 move 只投递一次移动');
+      await waitForMove(A, offset);
+      await sleep(450);
+      eq(hoverRows(A, offset).filter(event => event.msg === WM.HOVER).length, 0, '普通 move 无延时悬停');
+      ok(!A.readLog().some(event => event.type === 'hover-popup'), '单独移动无法打开夹具的悬停弹窗');
+      await host.err('pointer.move', { ...base, hoverMs: 5001 }, 'INVALID_ARGUMENT');
+
+      offset = A.readLog().length;
+      const requestId = host.nextId;
+      const cancelled = host.req('pointer.move', { ...base, hoverMs: 1000 });
+      await waitForMove(A, offset);
+      eq((await host.ok('pointer.cancel', { requestId })).found, true, '在停留期间取消');
+      const cancelReply = await cancelled;
+      eq(cancelReply.code, 'CANCELLED', '悬停及时响应取消');
+      eq(cancelReply.messages, 1, '准确报告已投递的移动');
+      eq(hoverRows(A, offset).filter(event => event.msg === WM.HOVER).length, 0, '取消后未收到悬停消息');
+
+      offset = A.readLog().length;
+      const changed = host.req('pointer.move', { ...base, hoverMs: 550 });
+      await waitForMove(A, offset);
+      fs.writeFileSync(A.titlePath, 'PH-Test-Moved', 'utf8');
+      ok(await waitEventSince(A, offset, 'title', 'PH-Test-Moved'), '接收窗口已在停留时改变标题');
+      const stale = await changed;
+      eq(stale.code, 'WINDOW_CHANGED', '旧目标停止在移动阶段');
+      eq(stale.messages, 1, '目标变化后没有悬停或改投');
+      eq(hoverRows(A, offset).filter(event => event.msg === WM.HOVER).length, 0, '目标变化后无悬停消息');
+      fs.writeFileSync(A.titlePath, A.title, 'utf8');
+      ok(await waitEventSince(A, offset, 'title', A.title), '夹具标题已复原');
+
+      const duration = 400;
+      const lastA = A.readLog().length, lastUnaware = unaware.readLog().length;
+      const nativeGeometry = await host.req('pointer.inspect', { pointerId: base.pointerId, screenGeometry: true });
+      let checkedGeometry = {};
+      if (nativeGeometry.ok) {
+        const { x, y, w, h } = A.info.rect;
+        eq(JSON.stringify(nativeGeometry.rawRect), JSON.stringify([x, y, x + w, y + h]), '原始物理框与独立夹具一致');
+        eq(JSON.stringify(nativeGeometry.frameRect), JSON.stringify(A.info.frame), 'DWM 框与独立夹具一致');
+        checkedGeometry = { expectedRawRect: nativeGeometry.rawRect, expectedFrameRect: nativeGeometry.frameRect };
+      } else {
+        eq(nativeGeometry.code, 'WINDOW_CHANGED', '不可验证的隔离桌面 DWM 框已拒绝');
+        console.log('    隔离桌面无法核实 DWM 边框，本场仅实测窗口本地悬停。');
+      }
+      const [aware, scaled] = await Promise.all([
+        host.ok('pointer.move', { ...base, hoverMs: duration, animate: true, ...checkedGeometry }),
+        host.ok('pointer.move', { pointerId: 'hover-unaware', ...unaware.controlPoint('btnHover'), hoverMs: duration, animate: false }),
+      ]);
+      for (const [window, receipt, from] of [[A, aware, lastA], [unaware, scaled, lastUnaware]]) {
+        eq(receipt.messages, 2, '完整悬停投递两条消息');
+        eq(receipt.hoverPosted, true, '明确确认悬停消息已投递');
+        ok(await waitEventSince(window, from, 'hover', 'btnHover'), '真实控件 MouseHover 已触发');
+        // MouseHover precedes Form.Shown. Wait for this trial's actual handle before enumerating.
+        const popup = (await waitEventSince(window, from, 'hover-popup'))?.detail;
+        const receiver = (await inspector.query(window.info.pid)).windows;
+        ok(popup && receiver.some(item => item.hwnd === popup && item.visible), '独立枚举确认同进程弹窗实际可见');
+        const rows = hoverRows(window, from);
+        const input = rows.filter(event => event.msg === WM.MOVE || event.msg === WM.HOVER);
+        eq(input.length, 2, '目标仅收到一条移动和一条悬停');
+        eq(input[0].msg, WM.MOVE, '先移动');
+        eq(input[1].msg, WM.HOVER, '停留后悬停');
+        eq(input[1].x, input[0].x, '两条消息使用同一客户区 X');
+        eq(input[1].y, input[0].y, '两条消息使用同一客户区 Y');
+        eq(input[1].wparam, 0, '悬停没有鼠标按键');
+        ok(rows.every(event => event.msg === WM.MOVE || event.msg === WM.HOVER), '悬停不投递点击或滚轮');
+        ok(input[1].t - input[0].t >= duration - 25, '独立接收日志确认保留了停留时间');
+        console.log(`    hover dpi=${window.info.dpi} delayMs=${(input[1].t - input[0].t).toFixed(1)} client=${input[1].x},${input[1].y}`);
+      }
+      ok(hoverRows(unaware, lastUnaware)[0].t < hoverRows(A, lastA).at(-1).t &&
+        hoverRows(A, lastA)[0].t < hoverRows(unaware, lastUnaware).at(-1).t, '两窗停留重叠执行');
+      eq((await inspector.query(0)).foreground, foreground, '悬停弹窗未改变前台');
+    } finally {
+      for (const pointerId of ['hover-a', 'hover-unaware']) await host.req('pointer.close', { pointerId }).catch(() => {});
+    }
+    stepDone('悬停业务回执、双窗并行与中止已验证', started);
   }
 
   // ---- T10: shutdown 与 stdin 关闭 ---------------------------------------

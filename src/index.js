@@ -13,7 +13,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ComputerUseRegistry from '../kernel/computer-use/lib/index.js';
 import * as cuaWindows from '../kernel/cua-windows/lib/index.js';
-import { THEMES, STYLES, TAKEOVER_MOTIONS, DEFAULT_THEME, DEFAULT_STYLE, DEFAULT_TAKEOVER_MOTION, themeOf, styleOf, takeoverMotionOf, paletteOf } from './themes.js';
+import { THEMES, STYLES, TAKEOVER_MOTIONS, BRAND_SIGNATURE_FONTS, DEFAULT_THEME, DEFAULT_STYLE, DEFAULT_TAKEOVER_MOTION, DEFAULT_BRAND_SIGNATURE_FONT, themeOf, styleOf, takeoverMotionOf, brandSignatureFontOf, paletteOf } from './themes.js';
 import { Store } from './state.js';
 import { SessionRegistry } from './session-registry.js';
 import { OBSERVE_METHODS, POLICY, assertCurrentGuard, confirmHighRisk, clearSessionApprovals } from './guard.js';
@@ -25,6 +25,7 @@ import { registerYupingTools } from './yuping-tools.js';
 import { createPreferenceBridge } from './preferences.js';
 import { AppNotes } from './notes.js';
 import { RecipeLibrary } from './recipes.js';
+import { createMemoryHintTracker } from './memory-hint.js';
 import { AuditLog } from './audit.js';
 import { createPerfMetrics } from './perf-metrics.js';
 import { buildDoctorReport } from './doctor.js';
@@ -39,6 +40,8 @@ import { createPostWritePrefetch } from './vision-prefetch.js';
 
 export const name = 'dsh-native-uia';
 export const Config = z.object({
+  progressiveDisclosure: z.boolean().default(true)
+    .description('按需加载官方 CUA 能力说明，关闭后使用内核的完整声明。'),
   simulateUserInput: z.boolean().default(false)
     .description('官方 CUA 测试选项：将本提供者所有会话的输入视作模拟用户输入，供两个独立 Harness 进程测试输入干扰；日常使用关闭，不改变系统输入授权。'),
   ocrConcurrency: z.union([z.const('auto'), z.const(1), z.const(2)]).default('auto')
@@ -118,6 +121,7 @@ export function apply(ctx, config = {}) {
         pill: store.pillOn === true,
         mist: store.mistOn === true,
         showBrandSignature: store.showBrandSignature === true,
+        brandSignatureFont: store.brandSignatureFont,
         takeoverMotion: store.takeoverMotion,
         captureExclude: store.captureExclude === true,
         livePreview: store.livePreview === true,
@@ -143,6 +147,7 @@ export function apply(ctx, config = {}) {
     if (saved && typeof saved.pill === 'boolean') store.pillOn = saved.pill;
     if (saved && typeof saved.mist === 'boolean') store.mistOn = saved.mist;
     if (saved && typeof saved.showBrandSignature === 'boolean') store.setBrandSignature(saved.showBrandSignature);
+    if (saved) store.setBrandSignatureFont(saved.brandSignatureFont);
     if (saved) store.setTakeoverMotion(saved.takeoverMotion);
     if (saved && typeof saved.captureExclude === 'boolean') store.captureExclude = saved.captureExclude;
     if (saved && typeof saved.livePreview === 'boolean') store.livePreview = saved.livePreview;
@@ -204,6 +209,7 @@ export function apply(ctx, config = {}) {
     resolvePill: () => store.pillOn !== false,
     resolveMist: () => store.mistOn !== false,
     resolveBrandSignature: () => store.showBrandSignature === true,
+    resolveBrandSignatureFont: () => store.brandSignatureFont,
     resolveTakeoverMotion: () => store.takeoverMotion,
     resolveCaptureExclude: () => store.captureExclude === true,
     resolveReducedMotion: () => store.winAnimOn !== true,
@@ -222,6 +228,7 @@ export function apply(ctx, config = {}) {
   const vision = new VisionDaemon({ ocrConcurrency: config.ocrConcurrency, metrics: perfMetrics });
   const notes = new AppNotes(dataDir);
   const recipes = new RecipeLibrary(dataDir);
+  const memoryHints = createMemoryHintTracker({ notes, recipes, enabled: () => store.readOnly !== true });
   const audit = new AuditLog(dataDir, { metrics: perfMetrics });
   const appIconCache = {};
 
@@ -397,14 +404,18 @@ export function apply(ctx, config = {}) {
       const getCurrentPolicy = currentWriteGuard(exec?.agent, auditBase.application?.id);
       officialExecByRequest.set(request, exec);
       try {
-        await confirmHighRisk(ctx, request, {
-          agent: exec?.agent,
-          signal: exec?.signal,
-          logger,
-          getCurrentPolicy,
-          targetApp: registry.sessionTargets.get(String(exec?.agent?.id ?? ''))?.appName ?? store.target?.appName ?? '',
-          application: exec?.application ?? null,
-        });
+        // Pure observations cannot classify as risky; only releaseHeldInputs mutates the
+        // held-modifier ledger inside confirmHighRisk. Avoid its async loop on every read.
+        if (!isObserve || method === 'releaseHeldInputs') {
+          await confirmHighRisk(ctx, request, {
+            agent: exec?.agent,
+            signal: exec?.signal,
+            logger,
+            getCurrentPolicy,
+            targetApp: registry.sessionTargets.get(String(exec?.agent?.id ?? ''))?.appName ?? store.target?.appName ?? '',
+            application: exec?.application ?? null,
+          });
+        }
         assertCurrentGuard(request, { ...getCurrentPolicy(), signal: exec?.signal, logger });
         if (!isObserve) {
           invalidateVisualState(auditBase.windowId);
@@ -414,6 +425,9 @@ export function apply(ctx, config = {}) {
             ? await observationScope(ctx, vision, exec, request.params) : null;
           observedVersions.set(request, {
             binding,
+            appId: typeof exec?.application?.id === 'string' ? exec.application.id : '',
+            appName: typeof exec?.application?.name === 'string' ? exec.application.name : '',
+            appPath: typeof exec?.application?.executablePath === 'string' ? exec.application.executablePath : '',
             frame: auditBase.windowId ? vision.frameVersion(auditBase.windowId) : undefined,
             mutation: vision.mutationVersion,
           });
@@ -437,22 +451,34 @@ export function apply(ctx, config = {}) {
         ? observation.frame === vision.frameVersion(windowId)
         : observation.mutation === vision.mutationVersion);
       if (!current) return result; // Do not cache or mix a stale UIA tree with post-write OCR.
+      const withMemoryHint = (value) => {
+        const exeBase = observation?.appPath ? String(observation.appPath).split(/[\\/]/).pop().replace(/\.exe$/iu, '') : '';
+        return memoryHints.decorate(value, {
+          agentId: exec?.agent?.id,
+          windowId: String(result?.windowId ?? windowId ?? ''),
+          appName: observation?.appName,
+          appId: observation?.appId || (typeof exec?.application?.id === 'string' ? exec.application.id : ''),
+          aliases: exeBase ? [exeBase] : [],
+        });
+      };
       if (request?.method === 'getState'
         && request?.params?.showDiff !== true
         && result?.truncated !== true
         && exec?.agent?.id) {
-        if (!hasVisionTools(exec.agent)) return result;
-        if (!observation?.binding || !windowId || exec.signal?.aborted) return result;
+        if (!hasVisionTools(exec.agent)) return withMemoryHint(result); // skip auto-OCR when vision tools are not loaded
+        if (!observation?.binding || !windowId || exec.signal?.aborted) return withMemoryHint(result);
         // The binding was issued before the native read. A replacement selection inside that
         // window must invalidate this result even when the frame version itself did not move.
         const bound = observation.binding;
-        if (!bound.current() || bound.version !== observation.frame || String(result?.windowId ?? windowId) !== bound.window) return result;
+        if (!bound.current() || bound.version !== observation.frame || String(result?.windowId ?? windowId) !== bound.window) return withMemoryHint(result);
         registry.rememberState(exec.agent.id, request, result, bound);
         const valid = () => !exec.signal?.aborted && bound.current() && bound.version === observation.frame;
-        return enrichSparseState(vision, request, result, { logger, current: valid, scope: bound,
+        const enriched = await enrichSparseState(vision, request, result, { logger, current: valid, scope: bound,
+          signal: exec.signal,
           confirm: async () => valid() && sameScope(bound, await observationScope(ctx, vision, exec, request.params)) });
+        return withMemoryHint(enriched);
       }
-      return result; // Preserve the raw official result when the window binding is not provable.
+      return withMemoryHint(result); // Preserve raw tree content; memory hint only adds one bracketed line.
     });
   }
 
@@ -499,6 +525,7 @@ export function apply(ctx, config = {}) {
       }
       signal?.throwIfAborted();
       return { agentPreset: config.agentPreset ?? 'ptc', offerSkill: config.offerSkill ?? true,
+        progressiveDisclosure: config.progressiveDisclosure !== false,
         simulateUserInput: config.simulateUserInput === true,
         ...(helperPath ? { helperPath } : {}) };
     },
@@ -726,6 +753,14 @@ export function apply(ctx, config = {}) {
         logger(`鲸鱼品牌署名${store.showBrandSignature ? '已开启' : '已关闭'}`);
         return { ok: true, showBrandSignature: store.showBrandSignature };
       }
+      if (kind === 'brandSignatureFont') {
+        const id = String(body?.brandSignatureFont ?? '');
+        if (!store.setBrandSignatureFont(id)) return { ok: false, error: `未知品牌署名字体 "${id}"` };
+        saveSettings();
+        await activity.refresh();
+        logger(`品牌署名字体已切换为 ${brandSignatureFontOf(store.brandSignatureFont).name}`);
+        return { ok: true, brandSignatureFont: store.brandSignatureFont };
+      }
       if (kind === 'takeoverMotion') {
         const id = String(body?.takeoverMotion ?? '');
         if (!store.setTakeoverMotion(id)) return { ok: false, error: `未知接管动效 "${id}"` };
@@ -865,17 +900,17 @@ export function apply(ctx, config = {}) {
         return { ok: true, app: r.app, aliases: r.aliases, note: r.note, kind: r.kind, count: r.count };
       }
       if (kind === 'note_feedback') {
-        const r = notes.feedback(body?.app, body?.index, body?.outcome, { aliases: body?.aliases });
+        const r = notes.feedback(body?.app, body?.index, body?.outcome, { aliases: body?.aliases, noteId: body?.noteId });
         if (!r.ok) return { ok: false, error: r.error };
         logger(`已更新应用笔记反馈：${r.app} #${r.index} (${r.item?.stale ? 'stale' : 'helpful'})`);
         return { ok: true, app: r.app, index: r.index, item: r.item };
       }
       if (kind === 'delete_note') {
         const app = String(body?.app ?? '').trim();
-        const idx = body?.index === undefined || body?.index === null ? undefined : Number(body.index);
-        const r = notes.remove(app, idx, { aliases: body?.aliases });
+        const idx = body?.index;
+        const r = notes.remove(app, idx, { aliases: body?.aliases, noteId: body?.noteId, clearAll: body?.clearAll === true });
         if (!r.ok) return { ok: false, error: r.error };
-        logger(`已删除应用笔记：${app}${idx !== undefined ? ` #${idx}` : '（全部）'}`);
+        logger(`已删除应用笔记：${app}${body?.noteId ? '（单条）' : idx !== undefined ? ` #${idx}` : '（全部）'}`);
         return { ok: true, count: r.count };
       }
       if (kind === 'save_recipe') {
@@ -999,9 +1034,11 @@ export function apply(ctx, config = {}) {
       themes: THEMES,
       styles: STYLES,
       takeoverMotions: TAKEOVER_MOTIONS,
+      brandSignatureFonts: BRAND_SIGNATURE_FONTS,
       defaultTheme: DEFAULT_THEME,
       defaultStyle: DEFAULT_STYLE,
       defaultTakeoverMotion: DEFAULT_TAKEOVER_MOTION,
+      defaultBrandSignatureFont: DEFAULT_BRAND_SIGNATURE_FONT,
     }),
     summaryExtra: async (include = new Set()) => {
       const wanted = include instanceof Set ? include : new Set();

@@ -32,7 +32,7 @@ export async function enrichSparseState(vision, request, result, {
   minNodes = 5,
   maxLines = 12,
   enabled = process.env.DSH_NATIVE_UIA_AUTO_OCR !== '0',
-  logger,
+  logger, signal,
   current, confirm, scope,
 } = {}) {
   if (enabled !== true) return result;
@@ -47,8 +47,12 @@ export async function enrichSparseState(vision, request, result, {
 
   try {
     if (current && !current()) return result;
+    const valid = () => scope ? (!scope.signal?.aborted && scope.current() && (!current || current())) : (!current || current());
+    const beforeSend = () => {
+      if (!valid()) throw Object.assign(new Error('window grant changed'), { code: 'CANCELLED' });
+    };
     const hit = await readScopedFrame(vision, scope, hwnd, { lang: 'auto', ...findOcrOptions() }, {
-      timeoutMs: 4000, ocrTimeoutMs: 6000, io: { beforeSend() { if ((current && !current()) || !scope.current()) throw Object.assign(new Error('window grant changed'), { code: 'CANCELLED' }); } },
+      timeoutMs: 4000, ocrTimeoutMs: 6000, io: { beforeSend },
     });
     let res = hit ?? await vision.captureAndOcr(hwnd, {
       ...findOcrOptions(),
@@ -57,10 +61,11 @@ export async function enrichSparseState(vision, request, result, {
       ocrTimeoutMs: 6000,
       useCache: true,
       revalidate: !current,
-      ...(scope ? { scope, needPng: false } : {}),
-      ...(current ? {privateRead:true,useCache:false} : {}),
+      ...(signal ? { signal } : {}),
+      ...(scope ? { scope, needPng: false, beforeSend } : {}),
+      ...(!scope && current ? { privateRead: true, useCache: false } : {}),
     });
-    if (!res.ok || (current && !current()) || (confirm && !await confirm()) || (current && !current())) return result;
+    if (!res.ok || !valid() || (confirm && !await confirm()) || !valid()) return result;
     if (res.recheck) { res=res.recheck(); if (!res?.ok) return result; }
     if (scope && !res.cached) vision.seedScopedFrame?.(scope, hwnd, { lang: 'auto', cap: res.cap, ocr: res.ocr, ...findOcrOptions(), keepImage: false });
     const { cap, ocr, cached } = res;

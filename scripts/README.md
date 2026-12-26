@@ -1,6 +1,10 @@
 # 脚本索引
 
-`scripts/` 放御屏的验收、测试、安装与夹具。统一入口在根目录：`npm run check` → `node scripts/verify.mjs`。脚本默认从仓库根目录运行；部分需要 Windows、真实桌面授权，或把 `DSH_UIA_QA_ASAR` 指向 DSH 0.3.0-rc.4 / 0.4.0-alpha.1 的 `app.asar`。
+`scripts/` 放御屏的验收、测试、安装与夹具。统一入口在根目录：`npm run check` → `node scripts/verify.mjs`。脚本默认从仓库根目录运行；`qa-host.mjs` 优先采用参数或 `DSH_UIA_QA_ASAR`，其次使用 `DSH_INSTALL_DIR`、当前 Electron 或运行中的 DSH、Windows 卸载注册信息，最后检查常规安装目录。多份候选需显式选择。无宿主时总验收标明跳过，`pointer-e2e.test.mjs` 可设 `DSH_UIA_QA_REAL_TOOLS=1` 强制真实编译器。
+
+`node scripts/artifact-report.mjs` 只读报告内核版本、视觉清单、离屏记录、指针限制、动效、字体与文件摘要。它不会重写发布校验值。
+
+上传前在源码仓库设置 `DSH_UIA_REQUIRE_TRACKED=1` 并运行 `npm run check`，检查新增文件及 Git 换行转换。另在专用测试窗运行 `node scripts/pointer-host.test.mjs` 和 `node scripts/pointer-e2e.test.mjs`，后者设置 `DSH_UIA_QA_REAL_TOOLS=1`。核实各窗 Click 次数、混合长短按、未到齐的并行组、撤权和取消。安装包可在解压后不带 Git 检查选项独立跑 `npm run check`。
 
 ## 主要入口
 
@@ -14,17 +18,21 @@
 
 ## 其余文件
 
+- 技能维护：`cua-runtime-decision.test.mjs` 用对象桥和隔离夹具验证窗口选择、写后复核、对话框歧义与回执。安装包回归 `pointer-schema-rc4.test.mjs` 对照技能分组表和注册工具，执行跨窗输入示例并走 PTC 派发；`kernel-alpha2-compat.test.mjs` 核对按需加载的正文完整且只出现一次。
 - 核心、宿主与内核：`*-rc4.test.mjs`、`host-compat.test.mjs`、`cua-helper-stage.test.mjs`、`cua-runtime-decision.test.mjs`、`scene-*.test.mjs`、`install-uninstall.test.mjs`、`worker-shutdown-budget.test.mjs`（退出时子进程关闭预算、并发关闭请求合并与不重复拉起回归）。
 - 详情页 UI：`capture-exclude.test.mjs` 使用实际客户端组件加合成宿主连接，验证保护/异常与配置、配方笔记入口和按需订阅切换，不读取用户正文。
 - 纯视觉状态及外观：`border-relay.test.mjs`、`silk-return.test.mjs`（正常末窗、静态接续、晚回执、急停、减动效与重建的视觉-only交接）、`silk-runtime.test.mjs`、`capsule-appearance.test.mjs`、`silk-motion.test.ps1`（Windows/WPF 离屏连续形变、几何与颜色验证）、`signature-motion.test.ps1`（真实字形、四 DPI 与双主题、关闭/早停/减动效）；私有运行清单及两项目锁/实际DLL产品版本；不创建目标窗口或执行输入）。
 - 内核传输：`native-client.test.mjs` 用纯 Node 内存流验证单一 `NativeClient` 的详细底层传输错误与 `wire` / `assertDispatch` 回执钩子。
 - 输入、指针与并发：`parallel-input*.test.mjs`、`pointer-*.test.mjs`、`window-grant.test.mjs`、`protection-scope.test.mjs`、`dispatch-safety.test.mjs`。
+- 悬停弹窗用 `python scripts/run-pointer-isolated.py <node.exe绝对路径> host` 在独立桌面验收。真实 WinForms 控件的事件日志与独立窗口枚举同时验证消息顺序、坐标、停留、弹窗可见、双窗并行、取消及标题变化。安装包编译和授权撤销另外覆盖在 `pointer-schema-rc4.test.mjs` 与 `pointer-hub.test.mjs`。
 - 共享 JSON 行传输：`line-process.test.mjs`（UTF-8、长响应分片、行序/重入、代际与缓冲旧边界；不启动真实输入窗口）。
 - 观察、等待与截图：`vision-*.test.mjs`、`hash-wait.test.mjs`、`wait-region-private.test.mjs`、`image-return.test.mjs`、`observation-output.test.mjs`、`wgc-*.test.mjs`。
-- 弹窗、编辑与列表：`popup.test.mjs`、`rich-edit.test.mjs`、`virtual-list.test.mjs`、`virtual-list-edge-correction.test.mjs`（自适应 native 露边动作与观察身份负控）、`selection-outcome.test.mjs`（现有选择动作和合成业务回执）、`virtual-list-selection-observation.test.mjs`（同一稳定列表观察的明确选择状态、无额外派发及缺失字段兼容）。
+- 弹窗、编辑与列表：`popup.test.mjs`、`rich-edit.test.mjs`、`virtual-list.test.mjs`、`virtual-list-edge-correction.test.mjs`（自适应 native 露边动作与观察身份负控）、`selection-outcome.test.mjs`（现有选择动作和合成业务回执）、`virtual-list-selection-observation.test.mjs`（同一稳定列表观察的明确选择状态、无额外派发及缺失字段兼容）。`popup-child-surface.test.cs` 与生产弹窗助手一起编译，离屏 WinForms 父窗/子表面夹具验证子 HWND 枚举、PrintWindow 捕获、消息悬停点击与几何变化后的绑定拒绝。
 - 提示词与成本：`token-budget.test.mjs`、`token-prompt-memory.test.mjs`、`perf-metrics.test.mjs`、`audit-log.test.mjs`。
+- 宿主侧速度基准与权限快读回归：`perf-chain-bench.mjs`（控件树解析/序列化与文件锁争抢微基准）、`perf-permission-trace.mjs`（真实内嵌 provider 与宿主 DomainFacility，原生请求使用替身，分别计数应用锁、域打开次数与派发耗时）、`permission-store-fast-read.test.mjs`（真实 `DomainFacility`/`JsonStorageBackend`，验证 profile 与存储根分离、持有写锁时仍能快读、首次迁移、文件头校验、排队取消与超时、OCR 期间跨进程撤权拒绝返回原树；接入 `verify.mjs`）。
 - 原生 helper 源与夹具：`*.test.cs`、`*.test.ps1`、`pointer-host-window.ps1`、`pointer-layer-private.py`、`run-pointer-isolated.py`、`tool-catalog-fixture.mjs`、`cua-helper-manifest.mjs`。
+- 并行操控复核：`parallel-input-generic.test.mjs` 增加单次独立回读耗时 450 ms 仍确认且不重写的回归；`pointer-host.test.mjs` 验证 `hello.parallelBatch`、cohort 同帧投递、越界整组预检零投递，以及标准 WinForms 按钮真正产生唯一 `Click`、取消/clearAll 不误点。设 `POINTERHOST_TEST_SLOW=1` 可加测指针停留与淡出，断言数随测试选项及隔离桌面的 DWM 能力变化。`pointer-hub.test.mjs` 验证支持批量能力时跳过重复 `pointer.inspect` 且对双击/拖拽保留原路径。`scene-ledger-host-rc4.test.mjs` 另在真实 DSH Cordis 上验证旧版清零账本升级、pending 账本保留和独立 root 隔离。
 
 开发仓库（非 npm 分发）另有[官方 DPI 历史根因证据](../docs/1.0.0/general-capability-plan-20261225/native-dpi/README.md)与 [WinForms 接收夹具](../docs/1.0.0/general-capability-plan-20261225/dpi-fixture/README.md)：从根目录执行 `node --test docs/1.0.0/general-capability-plan-20261225/dpi-fixture/check-receiver.test.mjs`；人工日志正负对照不等于实机，真实窗口流程需单独获准。夹具不属于安装包运行依赖，不隐式并入安装包门禁。无焦点/独立 COM 实验及原生补丁候选的旧运行脚本已退役删除。
 
-`*.test.mjs` 多数可用 `node scripts/<文件名>` 单独运行；依赖 Windows 原生 helper、真实窗口或本机 rc.4 / 0.4.0-alpha.1 安装包的用例，按文件头说明和 `DSH_UIA_QA_ASAR` 环境要求执行。当前候选的版本与验收见 [1.0.0 记录](../docs/1.0.0/README.md)；历史各轮按[文档索引](../docs/README.md)查阅。
+`*.test.mjs` 多数可用 `node scripts/<文件名>` 单独运行；依赖 Windows 原生 helper、真实窗口或本机受支持的 DSH 安装包的用例，按文件头说明和 `DSH_UIA_QA_ASAR` 环境要求执行。当前候选的版本与验收见 [1.0.0 记录](../docs/1.0.0/README.md)；历史各轮按[文档索引](../docs/README.md)查阅。

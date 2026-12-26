@@ -15,6 +15,7 @@
  *
  * Run: npm run check
  */
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -307,18 +308,30 @@ await check('内置 kernel/ 保留四份上游 MIT LICENSE 与核心资源', () 
 
 await check('UPSTREAM.md 记录当前内嵌来源与本地改动', () => {
   const doc = readFileSync(join(ROOT, 'kernel/UPSTREAM.md'), 'utf8');
-  for (const file of ['kernel/cua/lib/index.js','kernel/cua/lib/bridge.js','kernel/cua/lib/guidance.js','kernel/cua/lib/ptc-schema.js','kernel/cua/lib/native-client.js','kernel/cua-windows/lib/index.js','kernel/cua/assets/computer-use.md'])
+  for (const file of ['kernel/cua/lib/index.js','kernel/cua/lib/bridge.js','kernel/cua/lib/guidance.js','kernel/cua/lib/ptc-schema.js','kernel/cua/lib/native-build.js','kernel/cua/lib/native-client.js','kernel/cua-windows/lib/index.js','kernel/cua/assets/computer-use.md'])
     assert(doc.includes(file), `UPSTREAM.md missing ${file}`);
   const entries = [...doc.matchAll(/^- `(kernel\/[^`]+)` — /gm)].map(match => match[1]);
-  assert.equal(new Set(entries).size, 7, 'UPSTREAM.md source list count drifted');
-  assert.equal(entries.length, 7, 'UPSTREAM.md source entries must be unique');
+  assert.equal(new Set(entries).size, 8, 'UPSTREAM.md source list count drifted');
+  assert.equal(entries.length, 8, 'UPSTREAM.md source entries must be unique');
   assert(doc.includes('cua-helper.json') && doc.includes('SHA-256'), 'UPSTREAM.md must identify the native distribution baseline');
+});
+
+await check('分发清单、离屏记录与实际指针上限一致', async () => {
+  await import('./artifact-report.mjs');
+});
+
+await check('技能示例与真实对象桥：窗口身份、歧义处理、回执与恢复', () => {
+  execFileSync(process.execPath, [join(ROOT, 'scripts/cua-runtime-decision.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 15000,
+  });
 });
 
 await check('技能文本符合御屏通用扩展标准', () => {
   const skill = readFileSync(join(ROOT, 'kernel/cua/assets/computer-use.md'), 'utf8');
   for (const text of ['# YuPing — Acting on the user’s computer','extends only generic capabilities','adds no app-specific branches and no extra scene-safety layer','computer_use_capability','cua_run_code','computer_parse','computer_annotate','computer_find','computer_wait','computer_screen','computer_popup','computer_note','computer_recipe','parallelInput','parallel'])
     assert(skill.includes(text), `skill missing current guideline: ${text}`);
+  for (const token of ['pointerMode: background','TARGET_CHANGED','POINTER_LIMIT','COLOR_EXHAUSTED','MULTI_POINTER_DISABLED','PARALLEL_WINDOWS_DISABLED','target_unsettled','incomplete_tree'])
+    assert(skill.includes(token), 'missing skill constraint: ' + token);
   for (const stale of ['场景栅栏模式','微信','Weixin','scene.next'])
     assert(!skill.includes(stale), `skill still contains retired guideline: ${stale}`);
   assert(!/[\u3400-\u9fff]/u.test(skill.replaceAll('御屏','')), 'the shipped computer-use skill must be written in English');
@@ -327,6 +340,7 @@ await check('技能文本符合御屏通用扩展标准', () => {
 await check('预编译原生二进制齐全（dsh-cua-windows.exe / wgc.exe / ocr.exe / popup.exe / pointerhost.exe）', () => {
   for (const p of [
     'kernel/cua-windows/native/bin/win-x64/dsh-cua-windows.exe',
+    'kernel/cua-windows/native/bin/win-x64/dsh-app-cast-helper.exe',
     'worker/bin/wgc.exe',
     'worker/bin/ocr.exe',
     'worker/bin/popup.exe',
@@ -528,7 +542,7 @@ await check('增益层独立弹窗工具结构：computer_popup 注册、官方 
   assert(toolsSrc.includes('popupFailure') && toolsSrc.includes('clickEffect'),
     'computer_popup must report actionable failures and the observed click effect');
   const helperSrc = readFileSync(join(ROOT, 'worker/bin/popup.cs'), 'utf8');
-  for (const needle of ['EnumWindows', 'GetClientRect', 'CopyFromScreen', 'PostMessage', 'WM_MOUSEMOVE', 'SetCursorPos', 'StillForegroundPoint', 'SendInput', 'CLICK_BOUND', 'CAP_BOUND', 'CaptureBound', 'RunDaemon', 'IsCoveredOrOffscreen']) {
+  for (const needle of ['EnumWindows', 'EnumChildWindows', 'GetClientRect', 'CopyFromScreen', 'PostMessage', 'WM_MOUSEMOVE', 'SetCursorPos', 'StillForegroundPoint', 'IsSameOrDescendant', 'SendInput', 'CLICK_BOUND', 'CAP_BOUND', 'CaptureBound', 'RunDaemon', 'IsCoveredOrOffscreen']) {
     assert(helperSrc.includes(needle), `popup.cs missing primitive: ${needle}`);
   }
   const boundCapture = helperSrc.slice(helperSrc.indexOf('internal static string CaptureBound('), helperSrc.indexOf('static bool TryPrintWindow('));
@@ -540,7 +554,7 @@ await check('增益层独立弹窗工具结构：computer_popup 注册、官方 
   const pointCheck=clickImpl.indexOf('StillForegroundPoint(h, anchor, pid, x, y, gx, gy, true, binding)');
   const pairedSend=clickImpl.indexOf('SendInput(2, new INPUT[] { down, up }');
   assert(pointCheck>=0 && pairedSend>pointCheck && helperSrc.includes('WindowFromPoint(point)')
-    && helperSrc.includes('GetAncestor(hit, 2) != h') && !helperSrc.includes('SetForegroundWindow'),
+    && helperSrc.includes('IsSameOrDescendant(hit, h)') && !helperSrc.includes('SetForegroundWindow'),
     'foreground input requires exact popup hit and paired down/up and must not activate another window');
   assert(!/SendInput|SetCursorPos|mouse_event/.test(messageImpl)
     && messageImpl.includes('if (!PostMessage(h, WM_LBUTTONDOWN')
@@ -550,8 +564,10 @@ await check('增益层独立弹窗工具结构：computer_popup 注册、官方 
   assert(!/SendMessage\(\s*h,\s*WM_LBUTTONDOWN/.test(helperSrc),
     'message-mode clicks must use PostMessage, not blocking SendMessage');
   // PrintWindow costs ~3x on large windows; it must stay an occlusion fallback, not the default.
-  assert(/covered\s*&&\s*TryPrintWindow/.test(helperSrc),
+  assert(/\(covered \|\| childSurface\) && TryPrintWindow/.test(helperSrc),
     'capture must only pay for PrintWindow when the popup is actually covered');
+  assert(helperSrc.includes('IsClippedByAncestors') && helperSrc.includes('surface') && helperSrc.includes('MaxChildSurfaces'),
+    'popup helper must expose bounded visible child surfaces and report ancestor clipping');
   // Build scripts and helper source ship alongside the precompiled binary.
   for (const p of ['worker/bin/popup.cs', 'worker/bin/build-popup.ps1', 'worker/bin/popup.exe']) {
     assert(existsSync(join(ROOT, p)), `missing popup helper file: ${p}`);
@@ -2003,13 +2019,15 @@ await check('保留官方 ui-cua 偏好服务；仅切换操控运行时', () =>
   assert(src.includes('offerSkill: config.offerSkill ?? true'), 'upstream computer-use skill must stay on by default');
 });
 
-await check('开发验证固定到 rc.4；宿主共享依赖仍通过 peerDependencies 提供', () => {
+await check('开发依赖为一致的确切版本且符合宿主共享依赖范围', async () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
-  for (const name of Object.keys(pkg.peerDependencies)) {
-    assert.equal(typeof pkg.devDependencies?.[name], 'string', 'missing dev pin: ' + name);
-    if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(pkg.devDependencies[name], '0.3.0-rc.4');
+  const { versionSatisfiesRange } = await import('../src/host-compat.js');
+  const baseline = checkHostVersion(pkg.devDependencies['@deepseek-ai/dsh-cua']);
+  for (const [name, range] of Object.entries(pkg.peerDependencies)) {
+    const pin = pkg.devDependencies[name];
+    assert(versionSatisfiesRange(pin, range, {includePrerelease:false}), 'invalid dev pin: ' + name);
+    if (name.startsWith('@deepseek-ai/dsh-')) assert.equal(pin, baseline, name);
   }
-  assert.equal(pkg.devDependencies['@deepseek-ai/cordis'], '4.2.1');
 });
 
 await check('CUA 截图目标可异步解析：内核必须 await target(attachment) 再交给附件存储', () => {
@@ -2558,7 +2576,7 @@ await check('写入后按需预取：官方写入成功派发即预约同授权�
   assert(indexSrc.includes('const postWritePrefetch = createPostWritePrefetch({ vision, ctx, shouldRun: (agent) => hasVisionTools(agent) });'), 'index.js must create the prefetch with vision+ctx gated on vision tools');
   assert(indexSrc.includes('postWritePrefetch.schedule(exec?.agent, op.base.params?.appHandle, op.base.windowId);'), 'a dispatched write must schedule the prefetch');
   assert(indexSrc.includes('if (hasVisionTools(exec?.agent))'), 'prefetch schedule must be gated on loaded vision tools');
-  assert(indexSrc.includes('if (!hasVisionTools(exec.agent)) return result;'), 'auto-OCR enrichment must be gated on loaded vision tools');
+  assert(indexSrc.includes('if (!hasVisionTools(exec.agent)) return withMemoryHint(result); // skip auto-OCR when vision tools are not loaded'), 'auto-OCR enrichment must be gated on loaded vision tools while memory hints stay lightweight');
   const guardAt = indexSrc.indexOf("ctx.provide('yupingGuard'");
   const enrichAt = indexSrc.indexOf("ctx.provide('yupingEnrich'");
   assert(guardAt > 0 && enrichAt > guardAt, 'yupingGuard and yupingEnrich must be registered');
@@ -2567,8 +2585,8 @@ await check('写入后按需预取：官方写入成功派发即预约同授权�
   const guardScope = guardBody.indexOf('observationScope(');
   assert(guardGate > 0 && guardScope > guardGate, 'guard must gate the pre-read observation binding on vision tools');
   assert(guardBody.includes('binding,') && guardBody.includes('observedVersions.set(request, {'), 'guard must record the pre-read observation binding');
-  const enrichBody = indexSrc.slice(enrichAt, indexSrc.indexOf('return result; // Preserve the raw official result', enrichAt));
-  const gateIdx = enrichBody.indexOf('if (!hasVisionTools(exec.agent)) return result;');
+  const enrichBody = indexSrc.slice(enrichAt, indexSrc.indexOf('return withMemoryHint(result); // Preserve raw tree content', enrichAt));
+  const gateIdx = enrichBody.indexOf('if (!hasVisionTools(exec.agent)) return withMemoryHint(result); // skip auto-OCR when vision tools are not loaded');
   const rememberIdx = enrichBody.indexOf('registry.rememberState');
   const scopeIdx = enrichBody.indexOf('observationScope(');
   assert(gateIdx > 0 && rememberIdx > gateIdx, 'yupingEnrich must gate and check the stored binding before stateCache');
@@ -2851,8 +2869,10 @@ await check('多路鼠标守卫与审计：classifyPointerRequest / confirmPoint
 
 // 8d. Scoped memory only, opt-in and bounded; this tests the tools' backing stores with synthetic data.
 await check('本地记忆检索：精确应用、相关性、预算、无代码或跨应用泄漏', async () => {
-  const { memorySearchChecks } = await import('./token-prompt-memory.test.mjs');
+  const { memorySearchChecks, memoryToolChecks, toolVisibilityChecks } = await import('./token-prompt-memory.test.mjs');
   memorySearchChecks();
+  await memoryToolChecks();
+  await toolVisibilityChecks();
 });
 
 // 8e. computer_mouse registration: present with a wired hub, skipped for legacy mocks without pointers.
@@ -3018,18 +3038,34 @@ await check('ToolsService 查询接口兼容：0.4 getRegistration 与 rc.4 regi
   assert.equal(resolveInputTool({ tools: emptyTools }, { agent }), null);
 });
 
-if (process.env.DSH_UIA_QA_ASAR) {
-  const expectedHostVersions = ['0.3.0-rc.4', '0.4.0-alpha.1'];
-  await check('宿主包预设投影（0.3.0-rc.4 / 0.4.0-alpha.1）：区分原始 CUA 提示注册和最终可见上下文', () => {
+const qaArchive = findHost(undefined, { optional: true });
+if (qaArchive) {
+  process.env.DSH_UIA_QA_ASAR = qaArchive;
+  let testedVersion;
+  function verifyVersion(version) {
+    checkHostVersion(version);
+    if (!testedVersion) console.log('    DSH ' + (testedVersion = version) + ' / ' + qaArchive);
+    assert.equal(version, testedVersion, 'mixed DSH package versions');
+  }
+  await check('宿主包能力兼容性：cuaAppCastHelperPath、ptcConfiguration、progressiveDisclosure 与 cuaPrograms.registerExtension', () => {
+    const out = execFileSync(process.execPath, [join(ROOT, 'scripts/kernel-alpha2-compat.test.mjs'), process.env.DSH_UIA_QA_ASAR], {
+      cwd: ROOT, encoding: 'utf8', timeout: 30_000, windowsHide: true,
+    });
+    const m = out.match(/^PASS kernel alpha\.2 compat \(([0-9]+\.[0-9]+\.[0-9]+[^)]*)\):/m);
+    assert(m, 'unexpected kernel-alpha2-compat output: ' + out);
+    verifyVersion(m[1]);
+  });
+  await check('宿主包预设投影：区分原始 CUA 提示注册和最终可见上下文', () => {
     execFileSync(process.execPath, [join(ROOT, 'scripts/kernel-context-rc4.test.mjs'), process.env.DSH_UIA_QA_ASAR], {
       cwd: ROOT, encoding: 'utf8', timeout: 25_000,
     });
   });
-  await check('宿主包真实参数编译与 9 个增益工具注册（0.3.0-rc.4 / 0.4.0-alpha.1）', async () => {
+  await check('宿主包真实参数编译与 9 个增益工具注册', async () => {
     const { runInstalledSchemaRegression } = await import('./pointer-schema-rc4.test.mjs');
     const result = runInstalledSchemaRegression(process.env.DSH_UIA_QA_ASAR);
-    assert.match(result, /^PASS DSH ([0-9]+\.[0-9]+\.[0-9]+[^:]+):/, 'report host version in PASS output');
-    assert(expectedHostVersions.includes(RegExp.$1), 'unexpected host version: ' + RegExp.$1);
+    const match = result.match(/^PASS DSH ([0-9]+\.[0-9]+\.[0-9]+[^:]*):/);
+    assert(match, result);
+    verifyVersion(match[1]);
   });
   await check('宿主包 cua 参数 schema 在 PTC SDK 中不退化为 unknown', () => {
     const result = execFileSync(process.execPath, [join(ROOT, 'scripts/cua-ptc-schema-rc4.test.mjs'), process.env.DSH_UIA_QA_ASAR], {
@@ -3037,11 +3073,12 @@ if (process.env.DSH_UIA_QA_ASAR) {
     });
     assert.match(result, /^PASS cua PTC schema:/m);
   });
-  await check('宿主包安装、停用及卸载配置合成（0.3.0-rc.4 / 0.4.0-alpha.1）', async () => {
+  await check('宿主包安装、停用及卸载配置合成', async () => {
     const { runHostCompositionRegression } = await import('./host-config-rc4.test.mjs');
     const result = runHostCompositionRegression(process.env.DSH_UIA_QA_ASAR);
-    assert.match(result, /^PASS DSH ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) Include:/);
-    assert(expectedHostVersions.includes(RegExp.$1), 'unexpected host version: ' + RegExp.$1);
+    const match = result.match(/^PASS DSH ([0-9]+\.[0-9]+\.[0-9]+[^\s]*) Include:/);
+    assert(match, result);
+    verifyVersion(match[1]);
     assert.match(result, /PASS DSH [0-9]+\.[0-9]+\.[0-9]+[^\s]* PluginManager:/);
   });
   for (const [test, label, match] of [
@@ -3058,12 +3095,18 @@ if (process.env.DSH_UIA_QA_ASAR) {
       const trimmed = out.trim();
       assert.match(trimmed, match);
       const m = trimmed.match(match);
-      assert(expectedHostVersions.includes(m[1]), test + ' must report a verified host version, got ' + m[1]);
+      verifyVersion(m[1]);
     });
   }
+  await check('宿主包权限读取：无锁快照、真实存储根与外部撤销即时可见', () => {
+    const out = execFileSync(process.execPath, [join(ROOT, 'scripts/permission-store-fast-read.test.mjs')], {
+      cwd: ROOT, encoding: 'utf8', timeout: 50000, windowsHide: true,
+    });
+    assert.match(out, /^PASS lock-free permission reads use the real storage root/m);
+  });
 
 } else {
-  console.log('  ⏭ 未配置 DSH_UIA_QA_ASAR：未运行真实 DSH 编译/注册、配置合成、生命周期和设置连接门禁。');
+  console.log('  ⏭ 未探测到 DSH，亦未配置 DSH_UIA_QA_ASAR：未运行真实 DSH 编译/注册、配置合成、生命周期和设置连接门禁。');
 }
 
 await check('弹窗截图：目标绑定、原生前后复核、协议兼容和无图失败回归', () => {
@@ -3185,6 +3228,14 @@ if (process.env.DSH_UIA_REQUIRE_TRACKED === '1') {
     }).split('\0').filter((item) => /^(?:src|client|kernel|worker|scripts|locale|market|docs)\//u.test(item)
       || ['package.json', 'cordis.patch.yml', 'README.md'].includes(item));
     assert.deepEqual(pending, [], '正式发布前请审查并将这些新文件纳入 Git：' + pending.join(', '));
+    // A working-tree digest alone misses text conversion when the market installs from Git.
+    const git = args => execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+    const pinned = git(['ls-files', '-z', '--', 'kernel/cua-windows/native/bin', 'worker/bin/silk-animator',
+      'worker/silk-animator-source/native']).split('\0').filter(Boolean);
+    assert.ok(pinned.length > 0);
+    const checkout = git(['hash-object', '--', ...pinned]).trim().split(/\r?\n/);
+    const disk = git(['hash-object', '--no-filters', '--', ...pinned]).trim().split(/\r?\n/);
+    assert.deepEqual(pinned.filter((_, i) => checkout[i] !== disk[i]), [], 'Git 会改写已固定校验值的文件');
   });
 }
 

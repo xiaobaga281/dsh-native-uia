@@ -2,6 +2,7 @@
 // Actual packaged rc.4 Context, Loader, ui-cua, ComputerUseGroup and ComputerUseRegistry.
 // The native providers and renderer transports are harmless counters; no native helper,
 // desktop, persistent profile, RPC listener, input, or external service is opened.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createRequire, registerHooks } from 'node:module';
 const self = fileURLToPath(import.meta.url);
-const asar = path.resolve(process.env.DSH_UIA_QA_ASAR || 'D:/DSH/resources/app.asar');
+const asar = path.resolve(findHost());
 if (!process.versions.electron) {
   process.stdout.write(execFileSync(path.join(path.dirname(path.dirname(asar)), 'DeepSeek Harness.exe'),
     [self], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, windowsHide: true, encoding: 'utf8', timeout: 40000 }));
@@ -17,7 +18,7 @@ if (!process.versions.electron) {
   const nm = path.join(asar, 'dsh/node_modules');
   const req = createRequire(pathToFileURL(path.join(asar, 'dsh/package.json')));
   const base = name => path.join(nm, '@deepseek-ai', name);
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(base('dsh-cua'), 'package.json'))).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(JSON.parse(fs.readFileSync(path.join(base('dsh-cua'), 'package.json'))).version);
   const hostVersion = JSON.parse(fs.readFileSync(path.join(base('dsh-cua'), 'package.json'))).version;
   const urls = Object.fromEntries(['cordis','cordis-plugin-loader','dsh-cua','dsh-cua/runtime-group','dsh-computer-use'].map(n=>{const k='@deepseek-ai/'+n;return [k,pathToFileURL(req.resolve(k)).href];}));
   registerHooks({ resolve(s,c,next) {

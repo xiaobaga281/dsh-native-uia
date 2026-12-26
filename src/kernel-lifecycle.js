@@ -206,7 +206,7 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
     if(service?.providerName!==undefined){set('conflict','其他提供者正在使用操控内核',service.providerName,'other');return;}
     const frames=host.sharedFrameState();
     if(frames==='pending'){set('waiting','等待宿主共享画面转发服务就绪');return;}
-    const occupied=()=>['appCast','cuaAccess',...(frames==='shared'?[]:['frameForwarding'])].find(n=>ctx.get(n,false));
+    const occupied=()=>['appCast','cuaAccess','cuaAppCastHelperPath',...(frames==='shared'?[]:['frameForwarding'])].find(n=>ctx.get(n,false));
     const blocker=occupied();
     if(blocker){
       set('waiting','等待现有操控或投屏服务释放（'+blocker+'）');return;
@@ -299,7 +299,7 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
   }));
   offs.push(ctx.on('internal/service',name=>{
     if(deps.has(name)) {retryAt=0;schedule(true);}
-    else if(['computerUse','cuaEnabled','cuaInputPreference','frameForwarding','appCast','cuaAccess'].includes(name)) {
+    else if(['computerUse','cuaEnabled','cuaInputPreference','frameForwarding','appCast','cuaAccess','cuaAppCastHelperPath'].includes(name)) {
       if(preparation && host.officialEnabled()!==false)preparation.abort();
       schedule(true);
     }

@@ -1,6 +1,8 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostRangeCoversTestedHosts, versionSatisfiesRange, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { bundledHelperVersion } from './cua-helper-stage.js';
 import { resolveAnimatorExe } from './pointers/border-relay.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -20,13 +22,26 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   add('Node 版本', true, process.version);
   const declared = String(pkg.engines?.dsh ?? '').trim();
   const enginesOk = hostRangeCoversTestedHosts(declared);
-  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}（校验 rc.2/3/4、0.4.0-alpha.1 及 0.4.x 稳定版；排除 0.5 预发行及正式版）`);
+  add('宿主兼容声明', enginesOk, `engines.dsh=${declared || '未声明'}`);
   const peers = pkg.peerDependencies ?? {};
   const peerEntries = Object.entries(peers).filter(([name]) => name.startsWith('@deepseek-ai/dsh-'));
   const dshPeersOk = peerEntries.length > 0 && peerEntries.every(([, range]) => range === declared && hostRangeCoversTestedHosts(range));
-  const sharedPeersOk = [['@deepseek-ai/cordis', ['4.2.0', '4.2.1', '4.2.2-alpha.3']], ['@deepseek-ai/schemastery', ['3.20.0', '3.20.1', '3.20.2-alpha.3']]]
-    .every(([name, versions]) => versions.every(v => [true, false].every(includePrerelease => versionSatisfiesRange(v, peers[name], { includePrerelease }))));
-  add('宿主依赖声明', dshPeersOk && sharedPeersOk, 'DSH peers 与 engines 一致；Cordis / Schemastery 检查旧版及 alpha.1 宿主基础依赖');
+  const shared = ['@deepseek-ai/cordis', '@deepseek-ai/schemastery'];
+  const sharedPeersOk = shared.every(name => peers[name]?.trim() && peers[name] !== '*');
+  add('宿主依赖声明', dshPeersOk && sharedPeersOk, '核对 DSH 与基础依赖的声明范围');
+  let anchor;
+  try { anchor = ctx?.get?.('profileContext')?.installAnchor; } catch { /* optional */ }
+  anchor ||= process.env.DSH_INSTALL_DIR;
+  for (const name of shared) {
+    let version;
+    try {
+      const root = basename(anchor) === 'package.json' ? dirname(anchor) : anchor;
+      version = JSON.parse(readFileSync(join(root, 'node_modules', name, 'package.json'), 'utf8')).version;
+    } catch { /* no readable package metadata */ }
+    add(name, !!version && versionSatisfiesRange(version, peers[name]), (version || '未探测到') + ' / ' + peers[name], !version);
+  }
+  const bundled = bundledHelperVersion();
+  add('随包操控内核', !!bundled, bundled || '未找到当前架构的版本清单');
   const hostVersion = detectHostVersion(ctx);
   const uq = optional('userQuestions');
   const uqNative = hasNativeQuestionTimeout(uq);
@@ -46,7 +61,8 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
     ['独立弹窗助手', 'worker/bin/popup.exe'],
     ['多路虚拟鼠标助手', 'worker/bin/pointerhost.exe'],
     ['桌面指示层脚本', 'worker/indicator-server.ps1'],
-    ['Windows CUA helper', 'kernel/cua-windows/native/bin/win-x64/dsh-cua-windows.exe'],
+    ['Windows CUA helper', `kernel/cua-windows/native/bin/win-${process.arch}/dsh-cua-windows.exe`],
+    ['实时预览采集助手', `kernel/cua-windows/native/bin/win-${process.arch}/dsh-app-cast-helper.exe`],
   ];
   for (const [label, relative] of required) {
     const file = `${ROOT}/${relative}`;
@@ -84,6 +100,17 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   // letting it fail silently; `cordis.patch.yml` already declares it as a hard inject.
   add('系统输入偏好服务', typeof inputPreference?.blocked?.get === 'function',
     'cuaInputPreference（缺失会静默关闭审批超时并禁止系统键鼠）', true);
+  let castStatus = '未注册';
+  let castReady = false;
+  try {
+    const path = optional('cuaAppCastHelperPath');
+    if (path != null) {
+      castReady = typeof path === 'string' && isAbsolute(path) &&
+        basename(path).toLowerCase() === 'dsh-app-cast-helper.exe' && statSync(path).isFile();
+      castStatus = castReady ? '已注册，文件存在' : '注册路径无效';
+    }
+  } catch { castStatus = '服务或文件不可访问'; }
+  add('实时预览助手服务', castReady, 'cuaAppCastHelperPath（' + castStatus + '）', true);
   add('实时预览可用', prefs?.gpuCastAvailable?.() === true, 'app-cast（可选）', true);
   add('窗口动效可用', prefs?.winAnimAvailable?.() === true, 'cua-animations（可选）', true);
   add('官方边框动画助手', Boolean(resolveAnimatorExe()), 'dsh-cua-animator.exe（可选）', true);

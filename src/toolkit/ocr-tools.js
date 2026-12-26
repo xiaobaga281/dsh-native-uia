@@ -556,7 +556,7 @@ export function registerOcrTools(ctx, {
       const rectInfo = cap.rect ? `，物理区域=(${cap.rect.x},${cap.rect.y},${cap.rect.w}x${cap.rect.h})` : '';
       const qInfo = q ? `，筛选 "${args.query}" 命中 ${matchedCount}/${ocr.lines.length} 行` : `，识别 ${ocr.lines.length} 行`;
       const head = `窗口 ${hwnd} 后台 ${cap.method.toUpperCase()}+OCR 解析：尺寸 ${cap.width}x${cap.height}${rectInfo}${regionLabel(region)}${qInfo}${matchedCount > rows.length ? `（展示 ${rows.length}/${matchedCount} 行，offset=${offset}；按 query 或 offset 继续）` : ''}，耗时 ${elapsed}ms${cacheTag}`;
-      const tip = detail !== 'full' ? '窗口 px / rel 0..999；非官方截图坐标。' : '提示：px=(x,y) 为窗口内相对像素坐标，rel=(rx,ry) 为 0..999 千分比坐标；先通过官方 CUA 观察同一窗口，再用 await win.click([rx, ry], { normalized: true })。WGC 像素不能直接混用官方缩放截图坐标。';
+      const tip = detail !== 'full' ? '窗口 px / rel 0..999；非官方截图坐标。' : '提示：px=(x,y) 为窗口内相对像素坐标，rel=(rx,ry) 为 0..999 千分比坐标；先用同窗最新截图确认唯一目标与位置，再用 await win.click([rx, ry], { normalized: true })。WGC 像素不能直接混用官方缩放截图坐标。';
       store.step({label:`OCR 解析 ${rows.length} 行`,kind:'ocr',status:'passed',ms:elapsed}); finishVisualObservation(activity, visualDone, current);
       if (current && !region && !res.cached) vision.seedScopedFrame?.(current, hwnd, { lang, cap, ocr, maxDim: windowOptions.maxDim, upscale, keepImage: wantImage });
       const ref=history.remember(current,cap,ocr.lines,{region,query:q,start:observationStarted});
@@ -775,13 +775,13 @@ export function registerOcrTools(ctx, {
         lines.push(`UIA 快照命中 ${uiaHits.length} 行（${Math.max(0, Math.round((Date.now() - cached.ts) / 1000))} 秒前，来自本会话最近一次 getState，仅供参考；执行前刷新当前窗口控件树）：`);
         for (const hit of uiaHits) lines.push(`  - ${hit.line.slice(0, 240)}`);
       } else if (detail !== 'full') {
-        lines.push(region ? '区域匹配仅计 OCR；历史 UIA 无可靠区域坐标。' : 'UIA：无可用匹配；元素操作前刷新 getState。');
+        lines.push(region ? '区域匹配仅计 OCR；历史 UIA 无可靠区域坐标。' : 'UIA：无可用匹配；元素操作前用 win.getAccessibilityTree() 刷新。');
       } else if (!captureOptions.useCache) {
         lines.push('UIA 快照：fresh:true 不使用历史控件树；如需元素操作，请先通过官方 CUA 刷新同一窗口的控件树。');
       } else if (uiaFresh) {
         lines.push('UIA 快照：本会话最近一次 getState 未命中此文字。');
       } else {
-        lines.push('UIA 快照：本会话尚无最近 getState 命中；如需 UIA 元素操作，请先调用 cua getState。');
+        lines.push('UIA 快照：本会话尚无最近 getState 命中；请先调用 win.getAccessibilityTree() 观察同窗控件。');
       }
       lines.push(hits.wordMode
         ? `OCR 命中 ${hits.matchedCount} 处（词框或行级候选${hits.matchedCount > limit ? `，仅展示前 ${limit} 处` : ''}）：`

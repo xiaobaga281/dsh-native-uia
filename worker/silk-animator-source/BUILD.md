@@ -20,7 +20,7 @@ Windows x64、.NET Framework 4.8、C# 14.0，使用官方 portable .NET SDK 10.0
 
 ## 证据与限制
 
-实际官方原样源码34/34哈希复核、SDK SHA512 校验、原始锁22个依赖逐一核元数据contentHash、原签名nupkg原始SHA512及源URL，本次私有补丁仅更换正式构建的EXE及四个升级DLL（另14个非EXE运行载荷与原样构建字节同）。fixture-result.txt为61/61实际离屏/合成通过记录；不等于真实用户窗口验收或物理渲染上屏同步。x64之外未在此机验证新私有助手，采用原有官方回退。
+实际官方原样源码34/34哈希复核、SDK SHA512 校验、原始锁22个依赖逐一核元数据contentHash、原签名nupkg原始SHA512及源URL，本次私有补丁仅更换正式构建的EXE及四个升级DLL（另14个非EXE运行载荷与原样构建字节同）。最新离屏/合成记录见 fixture-result.txt 的 PASS_TOTAL，运行 node scripts/artifact-report.mjs 从仓库根目录核对；不等于真实用户窗口验收或物理渲染上屏同步。x64之外未在此机验证新私有助手，采用原有官方回退。
 
 安全补丁：原厂 System.Text.Json 11.0.0 的两项 NU1903 警告（GHSA-jhxf-6qff-p2jg / CVE-2026-128145；GHSA-mr7c-36pq-2g89 / CVE-2026-136570）均对应微软修补版11.0.1。用户授权仅私有视觉助手升级 System.Text.Json 至11.0.1，满足其锁定最低要求的三项传递依赖 Microsoft.Bcl.AsyncInterfaces、System.IO.Pipelines、System.Text.Encodings.Web 同步11.0.1；其余18项锁内容完全不变，四个新nuget包官方作者/仓库签名都验证通过。两项目官方源 restore 和 locked publish 都未报告NU警告，dotnet list package --vulnerable --include-transitive 的机器可读报告无漏洞条目。具体锁差异和证据见 dependency-security.patch 与 build-evidence.json。原厂已安装动画helper、御屏仍按上游原样嵌入的CUA输入helper可能仍含11.0.0，本次未修改它们；不是所有运行时均无风险的宣称。
 
@@ -49,3 +49,7 @@ The final 300 ms guard is a hard maximum, not a fixed wait: a matching first-mat
 ## Private visual revision `0.4.0-alpha.1-yuping.6` — optical left/right icon symmetry
 
 `WindowHint.cs` left-aligns `runIcon`/`pauseIcon` inside a tightened `iconSlot` (`16.5 DIP` full / `12 DIP` compact), shifts the `Glyph(true)` pause bars optically flush at `x = 0.25 DIP` (matching the pointer arrow edge), and tightens `row.Margin` from `16` to `15 DIP` (`1 DIP` border + `15 DIP` margin = `16 DIP` symmetric inset on both sides). Offline locked rebuild with cached portable `.NET SDK 10.0.405` (`RestoreLockedMode=true`, `NuGetAudit=false`, all 18 NuGet DLLs and `packages.lock.json` untouched) passes `91/91` `SilkFixture` assertions (`fixture-result.txt`), including 200% DPI horizontal ink symmetry (`dark-running`: `L=16.00/R=16.00`, `dark-paused`: `L=16.50/R=16.50`, `inverse-running`: `L=16.00/R=16.00`, `inverse-paused`: `L=16.00/R=16.50`).
+
+## Private visual revision `0.4.0-alpha.1-yuping.7` — 60fps GPU mist layers & cross-window relay
+
+`WindowHint.cs` replaces the 30fps per-frame CPU pixel loop and `WriteableBitmap.WritePixels` upload with pre-baked frozen `256×20` `IndSmoke` tile brushes scrolled via shared GPU `TranslateTransform` layers at 60fps (`timer.Interval = 1000/60`), only updates `DropShadowEffect.Color` when the computed color changes, adds transition-only icon micro-bounce (steady/static scale strictly `1.0`), and exposes `SetCrossFadeOut`. `WindowFeedback.cs` enables pixel-locked subtle rise entrance when showing a hidden hint and smoothly cross-fades outgoing hints during `Stage.Fading`. Offline locked rebuild with cached portable `.NET SDK 10.0.405` (`RestoreLockedMode=true`, `NuGetAudit=false`, all 18 NuGet DLLs and `packages.lock.json` untouched) passes `94/94` `SilkFixture` assertions (`fixture-result.txt`).

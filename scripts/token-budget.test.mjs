@@ -31,11 +31,15 @@ function render(names, store) {
 // hundred above the measured English prompt) while UTF-8 bytes stay within the
 // original ceilings. Byte/character counts are reproducible context proxies, not a
 // provider tokenizer.
+// 2026-12-26: the popup prompt intentionally gained the generic child-surface and
+// hoverMs workflow (list the surface, dwell only to reveal overlays, re-list, keep
+// coordinates per surface). Rebaselined to the next hundred above measured text rather
+// than dropping that guidance; the fixed ceilings still guard against unbounded growth.
 const BASELINE = {
-  full: { utf16: 2100, utf8: 2400 },
-  parallel: { utf16: 2500, utf8: 2700 },
-  noBatches: { utf16: 2000, utf8: 2000 },
-  noPointer: { utf16: 1800, utf8: 2100 },
+  full: { utf16: 2200, utf8: 2400 },
+  parallel: { utf16: 2600, utf8: 2700 },
+  noBatches: { utf16: 2100, utf8: 2100 },
+  noPointer: { utf16: 2000, utf8: 2100 },
   findOnly: { utf16: 900, utf8: 1300 },
 };
 

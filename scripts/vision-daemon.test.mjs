@@ -11,6 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { VisionDaemon } from '../src/vision-daemon.js';
+import { enrichSparseState } from '../src/vision-enrich.js';
+import { createPostWritePrefetch } from '../src/vision-prefetch.js';
 import { popupDispatch } from '../src/dispatch-classification.js';
 import { OCR_SECONDARY_IDLE_MS, resolveOcrWorkerPolicy } from '../src/ocr-pool-policy.js';
 import { LineDaemon, resolveRuntimeExe } from '../src/line-daemon.js';
@@ -126,6 +128,43 @@ await testCase('window capture APIs reject fractional and out-of-range HWND befo
     assert.equal(calls.ocr.length, 0, 'invalid HWNDs must never reach OCR');
     assert.equal(v.inflight.size, 0, 'invalid HWNDs must not allocate flight state');
   } finally { v.dispose(); }
+});
+
+await testCase('post-write prefetch and sparse-UIA OCR share one in-flight capture and recognition', async () => {
+  const vision = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const controller = new AbortController();
+  const binding = Symbol('prefetch-scope');
+  const identity = { id: 'a'.repeat(64), name: 'Fixture', executablePath: 'C:\\Fixture\\fixture.exe' };
+  const provider = {
+    authorizeObservationBinding: async () => ({ identity, binding, signal: controller.signal, current: () => !controller.signal.aborted }),
+  };
+  const ctx = { get: (name) => name === 'cuaAccess' ? provider : undefined };
+  const agent = { id: 'agent-1' };
+  const prefetch = createPostWritePrefetch({ vision, ctx, debounceMs: 5 });
+  try {
+    const calls = instrument(vision, { wgcDelayMs: 35, ocrDelayMs: 25 });
+    prefetch.schedule(agent, 'handle', '101');
+    await waitFor(() => calls.wgc.length === 1, 'prefetch capture in flight');
+    const version = vision.frameVersion(101);
+    const scope = {
+      binding, window: '101', version, signal: controller.signal,
+      grantCurrent: () => !controller.signal.aborted, current: () => !controller.signal.aborted,
+      identity, agent, provider, app: identity.id, handle: 'handle',
+    };
+    const [enriched] = await Promise.all([
+      enrichSparseState(vision, { method: 'getState', params: { windowId: '101' } },
+        { tree: 'Pane', windowId: '101', truncated: false },
+        { scope, current: () => !controller.signal.aborted, signal: controller.signal }),
+      waitFor(() => prefetch.inflightCount() === 0, 'prefetch settled'),
+    ]);
+    assert.equal(calls.wgc.length, 1, 'one capture serves both the prefetch and the sparse tree');
+    assert.equal(calls.ocr.length, 1, 'one OCR pass serves both callers');
+    assert.match(enriched.tree, /Auto-OCR Fallback/);
+    assert.match(enriched.tree, /text-png-101-1440/);
+  } finally {
+    prefetch.dispose();
+    vision.dispose();
+  }
 });
 
 await testCase('并发 3 个相同参数 captureAndOcr(useCache:false)：一次 wgc.call + 一次 ocr.call，结果一致且独立', async () => {

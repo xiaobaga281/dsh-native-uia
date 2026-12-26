@@ -1120,7 +1120,7 @@ console.log('✅ 4. confirmHighRisk：允许放行、拒绝拦停、无服务拦
     // Both views must agree on every session-level field (they now share one builder).
     for (const key of [
       'running', 'busy', 'killed', 'readOnly', 'customKeywords', 'customApps', 'indicatorScreens',
-      'pointerMode', 'theme', 'style', 'ring', 'pill', 'mist', 'showBrandSignature', 'captureExclude', 'livePreview', 'winAnim', 'target',
+      'pointerMode', 'theme', 'style', 'ring', 'pill', 'mist', 'showBrandSignature', 'brandSignatureFont', 'takeoverMotion', 'captureExclude', 'livePreview', 'winAnim', 'target',
     ]) {
       assert.deepEqual(snap.session[key], sum[key], `summary() and snapshot().session drifted on "${key}"`);
     }

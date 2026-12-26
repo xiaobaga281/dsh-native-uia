@@ -49,6 +49,22 @@ export const TAKEOVER_MOTIONS = Object.freeze([
 ]);
 export const DEFAULT_TAKEOVER_MOTION = 'fade';
 
+export const BRAND_SIGNATURE_FONTS = Object.freeze([
+  Object.freeze({ id: 'gabriola', name: '羽翎花体', hint: 'Gabriola 细锋花体，修长轻盈的钢笔手签质感（默认）' }),
+  Object.freeze({ id: 'palatino-italic', name: '典藏斜衬', hint: 'Palatino Linotype 斜体衬线，柔墨浮现、克制书卷感' }),
+  Object.freeze({ id: 'minimal-sans', name: '极简铭标', hint: 'Segoe UI Light 细体标题大小写，轻光掠现、工业极简风' }),
+  Object.freeze({ id: 'segoe-script', name: '银毫手写', hint: 'Segoe Script 原款 22 笔顺写遮罩，温润手写签名' }),
+]);
+export const DEFAULT_BRAND_SIGNATURE_FONT = 'gabriola';
+
+export function normalizeBrandSignatureFont(id) {
+  return BRAND_SIGNATURE_FONTS.some((f) => f.id === id) ? id : null;
+}
+
+export function brandSignatureFontOf(id) {
+  return BRAND_SIGNATURE_FONTS.find((f) => f.id === normalizeBrandSignatureFont(id)) ?? BRAND_SIGNATURE_FONTS[0];
+}
+
 export function normalizeTakeoverMotion(id) {
   return TAKEOVER_MOTIONS.some((m) => m.id === id) ? id : null;
 }

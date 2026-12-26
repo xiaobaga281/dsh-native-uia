@@ -146,6 +146,30 @@ export function relevance(query, haystack, { tags = [], kind = '' } = {}) {
   const sWords = new Set(s.match(TOKEN_RE) || []);
   const tWords = new Set(tagText.match(TOKEN_RE) || []);
   let best = s.includes(q) ? 100 : (tagText && tagText.includes(q) ? 80 : 0);
+  // Natural-language queries like "怎么发图片" should match notes mentioning "发送图片",
+  // and long Han phrases should also match partial keywords rather than returning zero.
+  if (best === 0) {
+    let matchedTerms = 0;
+    for (const word of qWords) {
+      if (ASCII_WORD_RE.test(word)) {
+        if (word.length >= 3 && (sWords.has(word) || s.includes(word) || tagText.includes(word))) matchedTerms += 2;
+      } else if (HAN_ONLY_RE.test(word)) {
+        const chars = Array.from(word);
+        const pieces = new Set();
+        for (let len = Math.min(4, chars.length); len >= 2; len -= 1) {
+          for (let i = 0; i + len <= chars.length; i += 1) {
+            const p = chars.slice(i, i + len).join('');
+            if (s.includes(p) || tagText.includes(p)) pieces.add(p);
+          }
+        }
+        if (pieces.size) {
+          const longest = Math.max(...[...pieces].map((p) => p.length));
+          matchedTerms += longest >= 2 ? longest : 1;
+        }
+      }
+    }
+    if (matchedTerms >= 2) best = Math.min(60, matchedTerms * 4);
+  }
 
   for (const word of qWords) {
     if (ASCII_WORD_RE.test(word) && word.length <= 2 ? sWords.has(word) : s.includes(word)) best += 12;

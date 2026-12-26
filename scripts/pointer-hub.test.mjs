@@ -1220,7 +1220,7 @@ await test('registerPointerTools registers one computer_mouse defineTool with th
   assert.deepEqual(tool.parameters.button.enum, ['left', 'right', 'middle']);
   for (const key of ['appHandle', 'windowId', 'pointerId']) assert.equal(tool.parameters[key].type, 'string', key);
   assert.match(tool.description, /PostMessage/);
-  assert.match(tool.description, /does NOT move the system cursor or request foreground focus/);
+  assert.match(tool.description, /does not move the system cursor or request foreground focus/i);
   assert.match(tool.description, /window-local physical pixels/);
   assert.match(tool.description, /MULTI_POINTER_DISABLED/);
   assert.match(tool.description, /create/);
@@ -1786,6 +1786,46 @@ await test('single visible pointer/parallel preference persists; old flags canno
   }
 });
 
+await test('batch-capable host cohorts simple parallel click/move and keeps inspect fallback for other gestures', async () => {
+  const host = new FakeHost();
+  host.parallelBatch = true;
+  host.scopedCancellation = true;
+  host.onRequest = async (op) => op === 'pointer.inspect' ? { ok: true, windowTitle: 'Fixture', width: 200, height: 100 } : undefined;
+  const h = makeHub({ host });
+  try {
+    const a = await makePointer(h, '1001'), b = await makePointer(h, '1002');
+    const r = await h.hub.perform('parallel', { actions: [a, b].map(p => ({ action: 'click', ...press(p) })) }, exec());
+    assert.ok(r.results.every(x => x.ok), JSON.stringify(r));
+    assert.equal(host.ops('pointer.inspect').length, 0);
+    const clicks = host.ops('pointer.click');
+    assert.equal(clicks.length, 2);
+    assert.ok(clicks[0].payload.cohortId && clicks[0].payload.cohortId === clicks[1].payload.cohortId);
+    assert.equal(clicks[0].payload.cohortSize, 2);
+
+    host.calls.length = 0;
+    const mixed = await h.hub.perform('parallel', { actions: [
+      { action: 'move', pointerId: a.pointerId, x: 1, y: 2 },
+      { action: 'click', ...press(b), holdMs: 5000 },
+    ] }, exec());
+    assert.ok(mixed.results.every(x => x.ok), JSON.stringify(mixed));
+    assert.equal(host.ops('pointer.move')[0].opts.timeoutMs, 12000, 'short lane waits for the whole native batch receipt');
+    assert.equal(host.ops('pointer.click')[0].payload.holdMs, 5000);
+
+    host.calls.length = 0;
+    const dbl = await h.hub.perform('parallel', { actions: [{ action: 'click', ...press(a), clickCount: 2 }, { action: 'click', ...press(b) }] }, exec());
+    assert.ok(Array.isArray(dbl.results), 'missing results: ' + JSON.stringify(dbl));
+    assert.ok(dbl.results.every(x => x.ok), JSON.stringify(dbl));
+    assert.equal(host.ops('pointer.inspect').length, 2);
+    assert.ok(host.ops('pointer.click').every(c => c.payload.cohortId === undefined));
+
+    host.calls.length = 0;
+    const drag = await h.hub.perform('parallel', { actions: [a, b].map(p => ({ action: 'drag', pointerId: p.pointerId, fromX: 1, fromY: 1, toX: 2, toY: 2 })) }, exec());
+    assert.ok(drag.results.every(x => x.ok), JSON.stringify(drag));
+    assert.equal(host.ops('pointer.inspect').length, 2);
+    assert.ok(host.ops('pointer.drag').every(c => c.payload.cohortId === undefined));
+  } finally { await h.hub.dispose(); }
+});
+
 await test('revoking cross-window consent during the final grant cancels the whole group without disabling single writes', async () => {
   const gate = deferred(), entered = deferred();
   let count = 0, inGroup = false;
@@ -1860,7 +1900,7 @@ await test('gain mutation receipt encloses native write and settles on the exact
   assert.equal(h.host.ops('pointer.click').length, 1);
 });
 
-await test('registered gain write shares concurrent lane coordination for same HWND/app while unrelated app stays concurrent', async () => {
+await test('registered gain write coordinates per HWND while sibling HWNDs of same app and other apps stay concurrent', async () => {
   const { createSceneMutationLedger, createSceneFence } = await import('../src/scene-fence.js');
   const ledger = createSceneMutationLedger(), fence = createSceneFence({ ledger });
   const currentApp = 'a'.repeat(64), otherApp = 'b'.repeat(64);
@@ -1881,7 +1921,7 @@ await test('registered gain write shares concurrent lane coordination for same H
   try {
     assert.ok(await waitFor(() => h.host.ops('pointer.click').length === 1));
     assert.throws(same.write, { code: 'SCENE_REOBSERVE' }, 'in-flight gain write holds same-HWND lane');
-    assert.throws(sibling.write, { code: 'SCENE_REOBSERVE' }, 'in-flight gain write holds same-app lane');
+    assert.equal(sibling.write().finish(completed), true, 'sibling HWND of the same app proceeds concurrently');
     assert.equal(other.write().finish(completed), true, 'an unrelated app proceeds concurrently');
   } finally { pending.resolve(); }
   const receipt = await gain;
@@ -1979,9 +2019,9 @@ await test('WINDOW_GONE drops the stale native binding without cycling the live 
   const a = await makePointer(h, '1001');
   const b = await makePointer(h, '1002');
   host.onRequest = (op, payload) => {
-    if (op !== 'pointer.inspect') return;
+    if (op !== 'pointer.inspect' && op !== 'pointer.click') return;
     if (payload.pointerId === a.pointerId) throw Object.assign(new Error('fixture gone'), { code: 'WINDOW_GONE' });
-    return { ok: true, windowTitle: 'Fixture B', width: 200, height: 100 };
+    return { ok: true, windowTitle: 'Fixture B', width: 200, height: 100, posted: true, messages: 3 };
   };
   assert.equal((await h.hub.perform('click', press(a), exec())).code, 'WINDOW_GONE');
   const [cleanup] = host.ops('pointer.close');
@@ -2255,6 +2295,151 @@ await test('scroll: validates deltas, dispatches pointer.scroll, and composes in
   assert.equal(noMod.ok, true);
   assert.equal(Object.hasOwn(h.host.ops('pointer.click').at(-1).payload, 'modifiers'), false);
   await h.hub.dispose();
+});
+await test('hover is opt-in, reuses the authorized window, and requires the two-message receipt', async () => {
+  const host = new FakeHost();
+  host.scopedCancellation = true;
+  const fixture = makeHub({ host });
+  try {
+    const pointer = await makePointer(fixture, '1001');
+    const sibling = await makePointer(fixture, '1002');
+    const controller = new AbortController();
+    let reads = 0;
+    fixture.ctx.cuaAccess.authorizeObservationBinding = async (_agent, app, window) => {
+      assert.equal(app, pointer.appHandle);
+      assert.ok(['1001', '1002'].includes(window));
+      reads++;
+      return { identity: IDENTITY, signal: controller.signal, current: () => !controller.signal.aborted };
+    };
+    const raw = [-300, 30, 100, 330], frame = [-290, 30, 90, 320];
+    const hostInspect = { ok: true, windowTitle: 'Fixture', rawRect: raw, frameRect: frame, width: 400, height: 300 };
+    let hoverReply = { ok: true, posted: true, messages: 2, hoverPosted: true };
+    host.onRequest = async (operation, payload) => operation === 'pointer.inspect' ? hostInspect
+      : operation === 'pointer.move' && payload.hoverMs !== undefined ? hoverReply : undefined;
+    let tool;
+    registerPointerTools(fixture.ctx, { pointers: fixture.hub }, definition => { tool = definition; return () => {}; });
+    const plain = { action: 'move', pointerId: pointer.pointerId, x: 12, y: 30 };
+    const hold = { ...plain, hoverMs: 400 };
+    assert.match(await tool.execute(plain, exec()), /messages=1/);
+    assert.equal(reads, 2, 'ordinary move also rechecks persistent access after the guard');
+    for (const invalidDuration of [0, -1, 5001, 1.5, '400', null])
+      assert.match(await tool.execute({ ...plain, hoverMs: invalidDuration }, exec()), /INVALID_ARGUMENT/);
+    assert.match(await tool.execute({ ...hold, action: 'click' }, exec()), /INVALID_ARGUMENT/);
+    assert.match(await tool.execute(hold, exec()), /PROTOCOL_MISMATCH/);
+    assert.equal(host.ops('pointer.move').length, 1);
+
+    host.hoverDwell = true;
+    assert.match(await tool.execute(hold, exec()), /hoverPosted=true/);
+    assert.equal(host.ops('pointer.move').at(-1).payload.hoverMs, 400);
+    assert.equal(fixture.audit.entries.at(-1).params.hoverMs, 400);
+    const point = {
+      action: 'move', hoverMs: 400, pointerId: pointer.pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId,
+      screenPoint: { x: -270, y: 76, windowBounds: { x: -290, y: 30, width: 380, height: 290 } },
+    };
+    const result = JSON.parse(await tool.execute(point, exec()));
+    assert.equal(result.hoverPosted, true);
+    assert.equal(result.effectStatus, 'dispatched_unverified');
+    const payload = host.ops('pointer.move').at(-1).payload;
+    assert.deepEqual([payload.x, payload.y, payload.expectedRawRect, payload.expectedFrameRect], [30, 46, raw, frame]);
+    const beforeMismatch = host.ops('pointer.move').length;
+    assert.equal(JSON.parse(await tool.execute({ ...point, windowId: sibling.windowId }, exec())).code, 'WINDOW_CHANGED');
+    assert.equal(host.ops('pointer.move').length, beforeMismatch);
+    const batch = await fixture.hub.perform('parallel', { actions: [hold, { ...hold, pointerId: sibling.pointerId }] }, exec());
+    assert.deepEqual(batch.results.map(result => result.hoverPosted), [true, true]);
+
+    hoverReply = { ok: true, posted: true, messages: 1 };
+    const partial = await fixture.hub.perform('move', hold, exec());
+    assert.equal(partial.ok, false);
+    assert.equal(partial.outcome, 'partial');
+    assert.equal(partial.hoverPosted, undefined);
+    assert.equal(fixture.audit.entries.at(-1).outcome, 'partial');
+  } finally { await fixture.hub.dispose(); }
+});
+
+await test('live binding lease checks revocation synchronously and ignores ordinary window title changes', async () => {
+  const host = new FakeHost();
+  host.scopedCancellation = true;
+  host.hoverDwell = true;
+  const leaseController = new AbortController();
+  let leaseReads = 0;
+  let title = 'Untitled - Notepad';
+  const fixture = makeHub({ host });
+  fixture.ctx.cuaAccess.authorizeObservationBinding = async () => {
+    leaseReads++;
+    return { identity: IDENTITY, signal: leaseController.signal, current: () => !leaseController.signal.aborted };
+  };
+  host.onRequest = async (operation, payload) => {
+    if (operation === 'pointer.inspect') return { ok: true, windowTitle: title, width: 200, height: 100 };
+    if (operation === 'pointer.click') {
+      assert.equal(payload.expectedTitle, undefined, 'no title freeze for ordinary clicks');
+      title = '*Modified - Notepad';
+      return { ok: true, posted: true, messages: 3 };
+    }
+  };
+  try {
+    const pointer = await makePointer(fixture, '1001');
+    const readsAfterCreate = leaseReads;
+    assert.equal((await fixture.hub.perform('click', press(pointer), exec())).ok, true);
+    assert.equal((await fixture.hub.perform('click', press(pointer), exec())).ok, true, 'title edit after click 1 does not block click 2');
+    assert.equal(leaseReads, readsAfterCreate + 4, 'initial grant and final persistent check per click');
+    assert.equal(host.ops('pointer.inspect').length, 0, 'ordinary clicks skip the inspect IPC round trip');
+
+    leaseController.abort();
+    const denied = await fixture.hub.perform('click', press(pointer), exec());
+    assert.equal(denied.code, 'NOT_AUTHORIZED');
+    assert.equal(host.ops('pointer.click').length, 2, 'revoked binding blocks before native send');
+  } finally { await fixture.hub.dispose(); }
+});
+
+await test('external denial during confirmation blocks dispatch even when the local binding stays current', async () => {
+  const host = new FakeHost();
+  host.scopedCancellation = true;
+  let denied = false;
+  const h = makeHub({ host, customKeywords: ['restricted'], userQuestions: {
+    ask: async () => { denied = true; return { answers: [{ selected: ['允许本次操作'] }] }; },
+  } });
+  try {
+    const pointer = await makePointer(h, '1001');
+    const signal = new AbortController().signal;
+    h.ctx.cuaAccess.authorizeObservationBinding = async () => denied ? null : { identity: IDENTITY, signal, current: () => true };
+    host.onRequest = async op => op === 'pointer.inspect' ? { ok: true, windowTitle: 'Restricted' } : undefined;
+    assert.equal((await h.hub.perform('click', press(pointer), exec())).code, 'NOT_AUTHORIZED');
+    assert.equal(denied, true);
+    assert.equal(host.ops('pointer.click').length, 0);
+  } finally { await h.hub.dispose(); }
+});
+
+await test('revoking the official window binding cancels a dwell while the move receipt is preserved', async () => {
+  const host = new FakeHost();
+  host.hoverDwell = true;
+  const fixture = makeHub({ host });
+  const controller = new AbortController();
+  const entered = deferred();
+  try {
+    const pointer = await makePointer(fixture, '1001');
+    fixture.ctx.cuaAccess.authorizeObservationBinding = async () => ({
+      identity: IDENTITY, signal: controller.signal, current: () => !controller.signal.aborted,
+    });
+    host.onRequest = async (operation, payload, options) => {
+      if (operation !== 'pointer.move') return;
+      const reply = new Promise((resolve, reject) => options.signal.addEventListener('abort', () => {
+        reject(Object.assign(new Error('native dwell cancelled'), { code: 'CANCELLED', response: { posted: true, messages: 1 } }));
+      }, { once: true }));
+      assert.equal(payload.hoverMs, 500);
+      entered.resolve();
+      return reply;
+    };
+    const hovering = fixture.hub.perform('move', { pointerId: pointer.pointerId, x: 12, y: 30, hoverMs: 500 }, exec());
+    try {
+      assert.ok(await waitFor(() => host.ops('pointer.move').length === 1), 'native move began');
+      await entered.promise;
+    } finally { controller.abort(); }
+    const result = await hovering;
+    assert.equal(result.code, 'CANCELLED');
+    assert.equal(result.outcome, 'partial');
+    assert.equal(result.posted, true);
+    assert.equal(host.ops('pointer.move').length, 1);
+  } finally { await fixture.hub.dispose(); }
 });
 
 await test('explicit bound scroll returns a structured receipt; wrong app/window/agent, revocation and incomplete native send never authorize another route', async () => {

@@ -37,6 +37,8 @@ export class PointerHostClient {
   #onLost;
   #primeNext = false;
   #scopedCancellation = false;
+  #hoverDwell = false;
+  #parallelBatch = false;
   #recovering = null;
 
   #child = null;
@@ -72,6 +74,8 @@ export class PointerHostClient {
   }
 
   get scopedCancellation() { return this.#scopedCancellation; }
+  get hoverDwell() { return this.#hoverDwell; }
+  get parallelBatch() { return this.#parallelBatch; }
 
   #spawnChild(warmOverlay) {
     const exePath = this.#exePath;
@@ -180,6 +184,8 @@ export class PointerHostClient {
     this.#stdoutBuf = '';
     this.#rejectAll(new PointerHostError(`pointerhost 已退出${detail ? `（${detail}）` : ''}`, 'WORKER_DEAD'));
     this.#scopedCancellation = false;
+    this.#hoverDwell = false;
+    this.#parallelBatch = false;
     try { this.#onLost?.({ unexpectedReadyExit }); } catch { /* callback must not interrupt cleanup */ }
     try { this.#exitResolve?.(); } catch { /* waiter already gone */ }
     this.#exitResolve = null;
@@ -310,6 +316,8 @@ export class PointerHostClient {
         throw new PointerHostError('pointerhost 在握手期间退出', 'WORKER_DEAD');
       }
       this.#scopedCancellation = response.scopedCancellation === true;
+      this.#hoverDwell = response.hoverDwell === true;
+      this.#parallelBatch = response.parallelBatch === true;
       this.#pid = Number(response.pid) || this.#pid;
       this.#ready = { pid: this.#pid };
       this.#log(`pointerhost 就绪（pid=${String(this.#pid ?? '?')}）`, 'debug');

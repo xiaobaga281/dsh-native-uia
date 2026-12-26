@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Offline scope-projection regression using installed rc.4 host APIs and real embedded fixtures.
 // Only the host services relevant to CUA presentation are composed. No actual model/native calls.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createRequire,registerHooks} from 'node:module';
 import {fileURLToPath,pathToFileURL} from 'node:url';
-const archive=path.resolve(process.argv[2]||process.env.DSH_UIA_QA_ASAR||'D:/DSH/resources/app.asar');
+const archive=path.resolve(process.argv[2]||findHost());
 const self=fileURLToPath(import.meta.url);
 if(!process.versions.electron){
   process.stdout.write(execFileSync(path.join(path.dirname(path.dirname(archive)),'DeepSeek Harness.exe'),[self,archive],
@@ -24,7 +25,7 @@ try{
     skillTool:text(p).includes("name: '@deepseek-ai/dsh-tool-skill'"),
     ptc:text(p).includes("name: '@deepseek-ai/dsh-tool-registry-ptc'")}]));
   const hostVersion = JSON.parse(fs.readFileSync(path.join(pkg('dsh-tools'),'package.json'),'utf8')).version;
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(hostVersion), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(hostVersion);
   assert.deepEqual(real.chat,{complete:true,nativeAllow:['web_search','web_fetch'],skillTool:false,ptc:false});
   assert.deepEqual(real.minimal,{complete:true,nativeAllow:undefined,skillTool:false,ptc:false});
   const rootPatch=fs.readFileSync(path.join(pkg('dsh-web-app'),'cordis.patch.yml'),'utf8');

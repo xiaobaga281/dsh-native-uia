@@ -1,8 +1,10 @@
 #!/usr/bin/env node
-// Acceptance against an installed supported Windows DSH (0.3.0-rc.4 or 0.4.0-alpha.1), not a schema imitation.
+// Acceptance against an installed supported Windows DSH within engines.dsh, not a schema imitation.
 // node scripts/pointer-schema-rc4.test.mjs <path-to-resources/app.asar>
 // Or set DSH_UIA_QA_ASAR. No profile, desktop window, native input or model is used.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
@@ -11,7 +13,6 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const SELF = fileURLToPath(import.meta.url);
-const DEFAULT_ASAR = 'D:/DSH/resources/app.asar';
 const expected = [
   'computer_annotate', 'computer_find', 'computer_mouse', 'computer_note', 'computer_parse',
   'computer_popup', 'computer_recipe', 'computer_screen', 'computer_wait',
@@ -28,7 +29,7 @@ export function installInstalledToolsResolver(archive) {
   const peers = new Map(['dsh-tools','dsh-tool-registry-ptc'].map(name => {
     const dir=hostPackage(archive,name);
     const manifest=JSON.parse(fs.readFileSync(path.join(dir,'package.json'),'utf8'));
-    assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(manifest.version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+    checkHostVersion(manifest.version);
     return ['@deepseek-ai/'+name,pathToFileURL(path.join(dir,manifest.main)).href];
   }));
   return registerHooks({ resolve(specifier, context, next) {
@@ -36,7 +37,7 @@ export function installInstalledToolsResolver(archive) {
   }});
 }
 
-export function runInstalledSchemaRegression(archive = process.env.DSH_UIA_QA_ASAR || DEFAULT_ASAR) {
+export function runInstalledSchemaRegression(archive = findHost()) {
   const asar = fs.realpathSync(archive);
   const exe = path.resolve(asar, '..', '..', 'DeepSeek Harness.exe');
   const dir = path.dirname(asar);
@@ -137,6 +138,31 @@ async function check(archive) {
     assert.equal(ctx.tools.get('computer_mouse',agent),undefined);
     await open('pointer');
     assert.deepEqual(names(agent),[...expected,entryName].sort());
+    const skill = fs.readFileSync(new URL('../kernel/cua/assets/computer-use.md',import.meta.url),'utf8');
+    // Compare the documented group table with the installed registry, one group at a time.
+    const groupTable = skill.split('| Group | Tools |')[1].split(/\r?\n\r?\n/)[0];
+    const table = new Map([...groupTable.matchAll(/^\| `(\w+)` \| ([^|]+) \|\r?$/gm)]
+      .map(m=>[m[1],m[2].match(/computer_\w+/g) ?? []]));
+    const portalSchema = ctx.tools.get(entryName,agent).parameters.properties;
+    assert.deepEqual([...table.keys()].sort(),[...portalSchema.group.enum].sort(),'skill lists stale or missing groups');
+    const reader = {id:'skill-reader',session:{id:'skill-reader'}};
+    for (const group of portalSchema.group.enum) {
+      assert(table.has(group),'skill missing group '+group);
+      if (group==='expert'||group==='chat') continue;
+      await ctx.tools.get(entryName,reader).execute({group,mode:'replace'},{agent:reader});
+      assert.deepEqual(names(reader),[entryName,...table.get(group)].sort(),'incorrect skill group '+group);
+    }
+    await ctx.tools.get(entryName,reader).execute({group:'chat'},{agent:reader});
+    assert.deepEqual(names(reader),[entryName]);
+    const documented = new Set(skill.match(/[a-zA-Z_]\w*/g));
+    assert.deepEqual([...documented].filter(n=>/^computer_[a-z]/.test(n)).sort(),names(agent),'skill tool inventory');
+    for (const name of names(agent)) {
+      const properties = ctx.tools.get(name, agent).parameters.properties;
+      for (const field of Object.keys(properties))
+        assert(documented.has(field),name+' lacks skill guidance on '+field);
+      for (const action of properties.action?.enum ?? [])
+        assert(documented.has(action),name+' lacks action '+action);
+    }
     const tool = ctx.tools.get('computer_mouse',agent);
     assert.deepEqual(tool.parameters.properties.inputs.items.required,['appHandle','windowId','elementId','name','text']);
     assert.equal(tool.parameters.properties.inputs.items.additionalProperties,false);
@@ -153,6 +179,10 @@ async function check(archive) {
     assert.equal(spR.code,'POINTER_NOT_FOUND');
     await assert.rejects(tool.execute({...sp,screenPoint:{...sp.screenPoint,x:'bad'}},exec),
       e=>e instanceof ToolArgsError && e.message.includes('screenPoint.x'));
+    const hover = { ...sp, action: 'move', hoverMs: 400 };
+    assert.equal(JSON.parse(await tool.execute(hover, exec)).code, 'POINTER_NOT_FOUND');
+    await assert.rejects(tool.execute({ ...hover, hoverMs: 1.5 }, exec),
+      error => error instanceof ToolArgsError && error.message.includes('hoverMs'));
     const base = { action: 'move', pointerId: 'fixture-pointer', x: 1, y: 2 };
     const invoke = (actions) => tool.execute({ action: 'parallel', actions }, exec);
     const { pointerId: _id, ...noId } = base;
@@ -271,8 +301,20 @@ async function check(archive) {
       const unbind=ctx.tools.register(cua);
       try {
         const step={agent:second,declarations:[ptc.entry]};
+        const example = [...skill.matchAll(/\x60{3}js\r?\n([\s\S]*?)\r?\n\x60{3}/g)]
+          .find(m=>m[1].includes('tools.computer_mouse('))?.[1];
+        assert(example,'missing parallelInput example');
+        const fields=inputs.map(({appHandle,windowId,...rest})=>({app:{appHandle},win:{windowId},...rest}));
+        let request;
+        await runInNewContext('(async()=>{\n'+example+'\n})()',{
+          fields,inspect:()=>{},tools:{computer_mouse:args=>{
+            assert.equal(request,undefined,'example must submit just once');
+            request=structuredClone(args);
+          }}
+        },{timeout:1000});
+        assert.deepEqual(request,{action:'parallelInput',inputs});
         const prepared=await ptc.pipeline.prepare({agent:second,name:'computer_mouse',callId:'parallel-sibling',
-          arguments:{action:'parallelInput',inputs},signal:new AbortController().signal,toolStep:step});
+          arguments:request,signal:new AbortController().signal,toolStep:step});
         assert.equal(prepared.kind,'dispatch');
         const dispatched=await ptc.pipeline.dispatch(prepared.exec);
         const result=await ptc.pipeline.complete(prepared.exec,dispatched);

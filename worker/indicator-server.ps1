@@ -971,6 +971,7 @@ $script:S = [ordered]@{
   ring            = @()
   bloom           = @()
   pill            = $null
+  pillGlow        = $null
   pillText        = $null
   pillSub         = $null
   ringHost        = $null
@@ -994,6 +995,7 @@ $script:S = [ordered]@{
   # is part of the look, which is why it joins the layout key rather than being applied in place.
   mistOn          = $true
   showBrandSignature = $false
+  brandSignatureFont = 'gabriola'
   takeoverMotion     = 'fade'
   lookVersion     = 0
   # How many times the visual tree has been thrown away (each one replays the intro animation).
@@ -2149,7 +2151,7 @@ function Build-Pill($ph) {
   $border.RenderTransformOrigin = New-Object System.Windows.Point -ArgumentList 0.5, 0.5
   $border.Opacity = 0.0
   return @{
-    border = $border; text = $txt; sub = $sub; scale = $scale; brandRun = $brandRun; restRun = $restRun
+    border = $border; glow = $glow; text = $txt; sub = $sub; scale = $scale; brandRun = $brandRun; restRun = $restRun
     silkHeading = $stack; silkWord = $restTxt
     orb = if ($null -ne $orb) { $orb.wrap } else { $null }
     orbScale = if ($null -ne $orb) { $orb.scale } else { $null }
@@ -2227,7 +2229,7 @@ function Clear-Canvas {
   $script:S.ringXfadeGen += 1
   if ($null -ne $script:S.canvas) { $script:S.canvas.Children.Clear() }
   $script:S.ring = @(); $script:S.bloom = @(); $script:S.ringHost = $null; $script:S.ringOld = $null; $script:S.ringImg = $null; $script:S.ringPhase = ''
-  $script:S.pill = $null; $script:S.pillText = $null; $script:S.pillSub = $null
+  $script:S.pill = $null; $script:S.pillGlow = $null; $script:S.pillText = $null; $script:S.pillSub = $null
   $script:S.pillOrb = $null; $script:S.pillOrbScale = $null
   $script:S.mistAnchor = $null; $script:S.mistFar = $null; $script:S.mistNear = $null; $script:S.mistNearB = $null; $script:S.mistFloor = $null
   $script:S.pillScale = $null; $script:S.pillBrandRun = $null; $script:S.pillRestRun = $null
@@ -2335,6 +2337,8 @@ function Update-PhaseLook([bool]$instant = $false) {
   # stopped capsule glides from silver into warm red instead of snapping on a single frame.
   if ($null -ne $script:S.pill) {
     $glow = $script:S.pill.Effect
+    $attached = ($null -ne $glow)
+    if (-not $attached) { $glow = $script:S.pillGlow }
     if ($glow -is [System.Windows.Media.Effects.DropShadowEffect]) {
       $inverse = ($script:S.pillStyle -eq 'inverse')
       $targetCol = if ($inverse) {
@@ -2349,7 +2353,7 @@ function Update-PhaseLook([bool]$instant = $false) {
       $fresh = New-Object System.Windows.Media.Effects.DropShadowEffect
       $fresh.BlurRadius = 24
       $fresh.ShadowDepth = 0
-      if ($liveTransition) {
+      if ($liveTransition -and $attached) {
         $fresh.Color = $prevCol
         $fresh.Opacity = $prevOp
         $script:S.pill.Effect = $fresh
@@ -2370,8 +2374,9 @@ function Update-PhaseLook([bool]$instant = $false) {
       } else {
         $fresh.Color = $targetCol
         $fresh.Opacity = $targetOp
-        $script:S.pill.Effect = $fresh
+        if ($attached) { $script:S.pill.Effect = $fresh }
       }
+      $script:S.pillGlow = $fresh
     }
   }
   # Recolour the inner-floor mist in place (acting silver <-> stopped warm-red) with cached frozen
@@ -2432,6 +2437,7 @@ function Render-Layout {
     $p = Build-Pill $ph
     [void]$script:S.canvas.Children.Add($p.border)
     $script:S.pill = $p.border
+    $script:S.pillGlow = $p.glow
     $script:S.pillText = $p.text
     $script:S.pillSub = $p.sub
     $script:S.pillOrb = $p.orb
@@ -2561,6 +2567,9 @@ function Cmd-Silk($A) {
         $script:S.silk = [YupingSilk.Director]::new($script:S.canvas,$script:S.pill,$script:S.pillOrb,$script:S.silkHeading,
           $script:S.silkWord,$script:S.mistFloor,$top,$monitors.ToArray(),[double]$script:S.scale,($script:S.pillStyle -eq 'inverse'))
       }
+      $fontArg = StrArg $A 'brandSignatureFont' ''
+      if ($fontArg -in @('gabriola','palatino-italic','minimal-sans','segoe-script')) { $script:S.brandSignatureFont = $fontArg }
+      $script:S.silk.SetBrandSignatureFont([string]$script:S.brandSignatureFont)
       $script:S.silk.SetBrandSignature(([bool]$script:S.showBrandSignature),$noMotion)
       $script:S.silk.SetFadeMode(([string]$script:S.takeoverMotion) -ne 'droplet')
       $null = $script:S.silk.Update('standby','native-window',$epoch,[long]0,[System.Windows.Rect]::Empty,[System.Windows.Rect]::Empty,$noMotion,$true,[long]0)
@@ -2584,6 +2593,9 @@ function Cmd-Silk($A) {
     }
     $motionArg = StrArg $A 'takeoverMotion' ''
     if ($motionArg -eq 'fade' -or $motionArg -eq 'droplet') { $script:S.takeoverMotion = $motionArg }
+    $fontArg = StrArg $A 'brandSignatureFont' ''
+    if ($fontArg -in @('gabriola','palatino-italic','minimal-sans','segoe-script')) { $script:S.brandSignatureFont = $fontArg }
+    $script:S.silk.SetBrandSignatureFont([string]$script:S.brandSignatureFont)
     $script:S.silk.SetBrandSignature(([bool]$script:S.showBrandSignature),$noMotion)
     $script:S.silk.SetFadeMode(([string]$script:S.takeoverMotion) -ne 'droplet')
     $accepted = $script:S.silk.Update($state,$owner,$epoch,$hwnd,$target,$bounds,$noMotion,($adopt -or $nativeReturn),$handoffDeadline)
@@ -3685,6 +3697,13 @@ function Invoke-Request($line) {
       if ($null -ne $script:S.silk) {
         $signatureNoMotion = (BoolArg $A 'reducedMotion' $false) -or -not [System.Windows.SystemParameters]::ClientAreaAnimation
         try { $script:S.silk.SetBrandSignature(([bool]$script:S.showBrandSignature),$signatureNoMotion) } catch { Stop-Silk }
+      }
+    }
+    $fontArg = StrArg $A 'brandSignatureFont' ''
+    if ($fontArg -in @('gabriola','palatino-italic','minimal-sans','segoe-script')) {
+      $script:S.brandSignatureFont = $fontArg
+      if ($null -ne $script:S.silk) {
+        try { $script:S.silk.SetBrandSignatureFont($fontArg) } catch { Stop-Silk }
       }
     }
     $motionArg = StrArg $A 'takeoverMotion' ''

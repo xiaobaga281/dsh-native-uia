@@ -25,22 +25,34 @@ internal static class SilkFixture
         bitmap.Render(hint);
         using var f=File.Create(path);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bitmap));enc.Save(f);
     }
+    private static byte[] RenderPillPixels(WindowHint h)
+    {
+        const double pillW = WindowHint.PillWidth, pillH = WindowHint.PillHeight;
+        double w = pillW + 2 * WindowHint.BoxPadX, ht = pillH + 2 * WindowHint.BoxPadY;
+        h.Measure(new Size(w, ht)); h.Arrange(new Rect(0, 0, w, ht)); h.UpdateLayout();
+        int pw = (int)Math.Ceiling(w), ph = (int)Math.Ceiling(ht);
+        var bmp = new RenderTargetBitmap(pw, ph, 96, 96, PixelFormats.Pbgra32);
+        bmp.Render(h);
+        int x0 = (int)WindowHint.BoxPadX, y0 = (int)WindowHint.BoxPadY, rw = (int)pillW, rh = (int)pillH;
+        var p = new byte[rw * rh * 4];
+        bmp.CopyPixels(new Int32Rect(x0, y0, rw, rh), p, rw * 4, 0);
+        return p;
+    }
     private static double BlueBalance(WindowHint h)
     {
-        var bitmap=Field<WriteableBitmap>(h,"texture");var p=new byte[bitmap.PixelWidth*bitmap.PixelHeight*4];
-        bitmap.CopyPixels(p,bitmap.PixelWidth*4,0);
-        double sum=0;for(int i=0;i<p.Length;i+=4)sum+=p[i]-p[i+2];return sum/(p.Length/4);
+        var p = RenderPillPixels(h);
+        double sum = 0; for (int i = 0; i < p.Length; i += 4) sum += p[i] - p[i + 2]; return sum / (p.Length / 4);
     }
     // Average lower-floor (bottom 18 rows) mist deviation against top glass rows.
     private static double MistSignal(WindowHint h)
     {
-        var bitmap=Field<WriteableBitmap>(h,"texture");int w=bitmap.PixelWidth,ht=bitmap.PixelHeight;
-        var p=new byte[w*ht*4];bitmap.CopyPixels(p,w*4,0);
-        double topLum=0,botDiff=0;int topN=0,botN=0;
-        for(int y=0;y<6;y++)for(int x=0;x<w;x++){int k=(y*w+x)*4;double a=p[k+3]/255.0;if(a>0){topLum+=(p[k]+p[k+1]+p[k+2])/(3.0*a);topN++;}}
-        topLum/=Math.Max(1,topN);
-        for(int y=ht-18;y<ht;y++)for(int x=16;x<w-16;x++){int k=(y*w+x)*4;double a=p[k+3]/255.0;if(a>0){double lum=(p[k]+p[k+1]+p[k+2])/(3.0*a);botDiff+=Math.Abs(lum-topLum);botN++;}}
-        return botDiff/Math.Max(1,botN);
+        const int w = (int)WindowHint.PillWidth, ht = (int)WindowHint.PillHeight;
+        var p = RenderPillPixels(h);
+        double topLum = 0, botDiff = 0; int topN = 0, botN = 0;
+        for (int y = 2; y < 7; y++) for (int x = 16; x < w - 16; x++) { int k = (y * w + x) * 4; double a = p[k + 3] / 255.0; if (a > 0.5) { topLum += (p[k] + p[k + 1] + p[k + 2]) / (3.0 * a); topN++; } }
+        topLum /= Math.Max(1, topN);
+        for (int y = ht - 18; y < ht - 1; y++) for (int x = 16; x < w - 16; x++) { int k = (y * w + x) * 4; double a = p[k + 3] / 255.0; if (a > 0.5) { double lum = (p[k] + p[k + 1] + p[k + 2]) / (3.0 * a); botDiff += Math.Abs(lum - topLum); botN++; } }
+        return botDiff / Math.Max(1, botN);
     }
     private static (double Delta, double LeftDip, double RightDip) HorizontalInkDelta(WindowHint hint, double width, double scale, bool inverse)
     {
@@ -151,6 +163,8 @@ internal static class SilkFixture
         }
         Check(WindowHint.PauseSeconds==.55&&WindowHint.ResumeSeconds==.52,"approved transition durations");
         var w=new WindowHint();
+        Check(typeof(WindowHint).GetField("texture",BindingFlags.NonPublic|BindingFlags.Instance)==null,"GPU mist removes per-frame WriteableBitmap texture");
+        Check(Field<DispatcherTimer>(w,"timer").Interval.TotalMilliseconds<=17.0,"60fps timer interval");
         w.SetState("正在操作","操作中",false,WindowHint.Variant.Full,false);w.Layout(160,false,false);
         double blue=BlueBalance(w), runMist=MistSignal(w);Render(w,160,1,Path.Combine(o,"running100.png"));
         Render(w,160,1.5,Path.Combine(o,"running150.png"));Render(w,160,2,Path.Combine(o,"running200.png"));
@@ -163,7 +177,9 @@ internal static class SilkFixture
         w.Hide();Check(!Field<DispatcherTimer>(w,"timer").IsEnabled,"hidden stops timer");
         w.SetState("正在操作","操作中",false,WindowHint.Variant.Full,true);w.Layout(160,true,false);
         Check(Field<DispatcherTimer>(w,"timer").IsEnabled,"visible running timer");
+        int shadowWritesBefore=Field<int>(w,"shadowColorWrites");
         Pump(90);double motion=Field<double>(w,"motionClock");Check(motion>0,"visible running phase advances");
+        Check(Field<int>(w,"shadowColorWrites")==shadowWritesBefore,"steady-state running never dirties DropShadowEffect color");
         w.SetState("已暂停","已暂停",true,WindowHint.Variant.Full,true);Pump(650);
         double frozen=Field<double>(w,"motionClock");Check(!Field<DispatcherTimer>(w,"timer").IsEnabled,"paused freezes timer");
         Pump(110);Check(Field<double>(w,"motionClock")==frozen,"paused motion phase held");
@@ -171,7 +187,7 @@ internal static class SilkFixture
         Check(Field<double>(w,"motionClock")>frozen&&Field<DispatcherTimer>(w,"timer").IsEnabled,"resume continues phase");
         w.Hide();Check(!Field<DispatcherTimer>(w,"timer").IsEnabled,"closed/hidden drains animated timer");
         w.SetState("正在操作","操作中",false,WindowHint.Variant.Full,false);w.Layout(160,false,false);
-        byte[] PixelBytes() { var t=Field<WriteableBitmap>(w,"texture");var v=new byte[t.PixelWidth*t.PixelHeight*4];t.CopyPixels(v,t.PixelWidth*4,0);return v; }
+        byte[] PixelBytes() => RenderPillPixels(w);
         var dark=PixelBytes();var clockBefore=Field<double>(w,"motionClock");
         w.SetAppearance(true);Check(BlueBalance(w)>0,"inverse running blue accent");
         Render(w,160,1,Path.Combine(o,"inverse-running100.png"));

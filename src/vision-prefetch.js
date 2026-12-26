@@ -17,7 +17,7 @@
  */
 import { observationScope } from './observation-results.js';
 import { windowReadIo } from './toolkit/shared.js';
-import { windowOcrOptions } from './ocr-policy.js';
+import { findOcrOptions } from './ocr-policy.js';
 
 export function createPostWritePrefetch({ vision, ctx, debounceMs = 50, enabled = process.env.DSH_NATIVE_UIA_PREFETCH !== '0', shouldRun = () => true } = {}) {
   const timers = new Map(); // hwnd -> timer
@@ -43,7 +43,7 @@ export function createPostWritePrefetch({ vision, ctx, debounceMs = 50, enabled 
       // withdrawn or the window rebound, observationScope returns null and nothing is read.
       const scope = await observationScope(ctx, vision, { agent }, { appHandle, windowId: String(windowId) });
       if (!scope || !isLatest(hwnd, gen)) return;
-      const { maxDim, upscale } = windowOcrOptions();
+      const { maxDim, upscale } = findOcrOptions();
       const baseIo = windowReadIo({}, scope);
       const res = await vision.captureAndOcr(hwnd, {
         maxDim, lang: 'auto', upscale,

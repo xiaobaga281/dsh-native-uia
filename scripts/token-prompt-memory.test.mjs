@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppNotes } from '../src/notes.js';
 import { RecipeLibrary } from '../src/recipes.js';
+import { createMemoryHintTracker } from '../src/memory-hint.js';
 import { registerYupingPrompt } from '../src/toolkit/prompt.js';
 
 export function promptScopeChecks() {
@@ -43,11 +44,19 @@ export function promptScopeChecks() {
   view.names=new Set(['computer_popup']);
   const popupOnly=section.text({scope:a});
   assert(popupOnly.includes('Execution preference (multi-step)'));
+  assert.match(popupOnly,/Foreground mode moves the real cursor/);
   store.scenarioBatches=false;
   assert(section.text({scope:a}).includes('Execution preference (conservative single-step)'));
   view.names=new Set(['computer_find']); const minimal=section.text({scope:a});
   for(const s of ['computer_mouse','computer_popup','computer_screen','computer_recipe','parse returns text rows'])assert(!minimal.includes(s),s);
   view.names.clear(); assert.equal(section.text({scope:a}),'');
+  view.names = new Set(['computer_use_capability']);
+  view.popupAvailable = true;
+  assert.match(section.text({scope:a}), /group:"popup"/, 'advertise popup gain when unavailable');
+  view.names.add('computer_popup');
+  assert.doesNotMatch(section.text({scope:a}), /group:"popup"/, 'stop advertising popup once loaded');
+  view.popupAvailable = false;
+  view.names.clear();
   off.forEach(fn=>fn()); assert(unregistered);
 }
 export function memorySearchChecks() {
@@ -131,6 +140,33 @@ export function memorySearchChecks() {
     assert.equal(r2.search('weixin', '消息').length, 0);
     assert.equal(r2.search('weixin', '消息', 3, { includeStale: true })[0].stale, true);
     assert.equal(r2.feedback('发消息', 'helpful').recipe.stale, false);
+    // Viewing recipe code is not a successful reuse. Only explicit `worked` counts as verified use.
+    const viewed = r2.get('发消息', {}, { trackView: true });
+    assert.equal(viewed.recipe.viewCount, 1);
+    assert.equal(viewed.recipe.useCount, 0);
+    assert.equal(r2.feedback('发消息', 'worked').recipe.successCount, 1);
+    assert.equal(r2.get('发消息').recipe.useCount, 0);
+    // Query miss with fallback returns best active app items; default library search stays exact.
+    assert.equal(r2.search('微信', 'totally-unrelated-zz', 3).length, 0);
+    const fb = r2.search('微信', 'totally-unrelated-zz', 3, { fallback: true });
+    assert.equal(fb.length, 1); assert.equal(fb[0].matchedQuery, false); assert.ok(fb[0].viewCount >= 0);
+    assert.equal(n2.activeCount('微信'), 12);
+    const firstId = n2.getItems('微信').items[0].id;
+    assert.equal(n2.feedback('微信', undefined, 'helpful', { noteId: firstId }).item.id, firstId);
+    assert.equal(n2.remove('微信', undefined, { noteId: firstId }).ok, true);
+    assert.equal(n2.remove('微信', 1, { noteId: firstId }).ok, false, 'stale ID cannot delete its successor');
+    assert.equal(n2.feedback('微信', 1, 'stale', { noteId: firstId }).ok, false);
+    assert.equal(n2.remove('微信').ok, false, 'missing selector is not a request to clear');
+    assert.equal(n2.activeCount('微信'), 11);
+    writeFileSync(join(v2, 'notes', 'old.json'), JSON.stringify({
+      slug: 'stale-slug', app: 'Old', items: [{ text: 'legacy button' }, 'legacy text'],
+    }));
+    const legacyId = n2.getItems('Old').items[0].id;
+    assert.equal(new AppNotes(v2).getItems('Old').items[0].id, legacyId);
+    assert.equal(n2.remove('Old', 2, { noteId: legacyId }).ok, true);
+    assert.deepEqual(n2.get('Old'), ['legacy text']);
+    assert.equal(n2.remove('Old', undefined, { clearAll: true }).ok, true);
+    assert.equal(n2.activeCount('Old'), 0);
     const legacyStepFile = join(v2, 'recipes', 'old-step-123.json');
     const unrelatedJson = join(v2, 'recipes', 'keep-other.json');
     writeFileSync(legacyStepFile, JSON.stringify({ goal: 'old', steps: ['step1'], createdAt: 1 }));
@@ -262,6 +298,39 @@ export async function memoryToolChecks() {
     assert.equal(recSearch.code, 'await cua.pressKey("Enter")');
     assert.deepEqual(recSearch.missingParams, []);
     assert.match(recSearch.inspectionOnly, /inspect before running/);
+
+    const missSearch = JSON.parse(await tools.computer_note.execute({
+      action: 'search', app: '微信', query: 'zz-no-such-keyword',
+    }));
+    assert.equal(missSearch.matches.length, 1, 'query miss falls back to best available app notes');
+    assert.equal(missSearch.matches[0].matchedQuery, false);
+    assert.ok(missSearch.matches[0].id, 'matches expose stable note ids');
+    assert.equal(missSearch.recipeCount, 1);
+    assert.equal(missSearch.recipesAvailable[0].name, '微信发送');
+
+    const listed = JSON.parse(await tools.computer_note.execute({ action: 'list', app: '微信' }));
+    const noteId = listed.matches[0].id;
+    const idFeedback = await tools.computer_note.execute({
+      action: 'feedback', app: '微信', noteId, outcome: 'helpful',
+    });
+    assert.match(idFeedback, /hits=1/);
+    assert.match(await tools.computer_note.execute({ action: 'delete', app: '微信' }),
+      /删除全部笔记请在插件详情页操作/);
+
+    const viewed = await tools.computer_recipe.execute({ action: 'get', name: '微信发送' });
+    assert.match(viewed, /已验证复用成功 0 次，查看\/取用 2 次/);
+    const worked = await tools.computer_recipe.execute({ action: 'feedback', name: '微信发送', outcome: 'worked' });
+    assert.match(worked, /已验证复用成功 1 次/);
+
+    const hints = createMemoryHintTracker({ notes, recipes, now: () => 0 });
+    const once = hints.decorate({ tree: '- [42/1] Window "Fixture"' },
+      { agentId: 'a1', windowId: '1', appName: '微信', appId: 'app-id-1', aliases: ['weixin'] });
+    assert.match(once.tree, /\[YuPing Memory: 1 note, 1 recipe saved for this app\./);
+    assert.ok(!once.tree.includes('搜索会话联系人'), 'hint must never leak stored note text');
+    assert.equal(hints.decorate(once, { agentId: 'a1', windowId: '1', appName: '微信', appId: 'app-id-1' }), once, 'hint appears once per TTL');
+    const secondApp = hints.decorate({ tree: '- [42/1] Window "Fixture"' },
+      { agentId: 'a1', windowId: '1', appName: '微信', appId: 'app-id-2', aliases: ['weixin'] });
+    assert.match(secondApp.tree, /\[YuPing Memory: 1 note, 1 recipe saved for this app\./, 'distinct appId must not collide under the same appName');
 
     const fbMsg = await tools.computer_note.execute({
       action: 'feedback',

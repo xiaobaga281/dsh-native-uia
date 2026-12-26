@@ -26,7 +26,8 @@ import { beginGainSceneWrite } from '../scene-gain-mutation.js';
 import { OBSERVE_METHODS, classifyPointerRequest, confirmPointerRisk } from '../guard.js';
 
 const REVIEWABLE_WRITES = new Set(['move', 'click', 'drag', 'scroll']);
-const ACTIONS = new Set(['create', 'list', 'move', 'click', 'drag', 'scroll', 'close', 'parallel']);
+const ACTIONS = new Set(['create', 'list', ...REVIEWABLE_WRITES, 'close', 'parallel']);
+let parallelCohortSequence = 0;
 const ALLOWED_BUTTONS = new Set(['left', 'right', 'middle']);
 const ALLOWED_MODIFIERS = new Set(['ctrl', 'shift']);
 const OFFICIAL_WAIT_MS = 10000;
@@ -117,9 +118,12 @@ function parseGesture(act, args) {
   let deltaLinesY = 0;
   const modifiers = [];
   let screenPoint;
+  const { hoverMs } = args;
+  if (hoverMs !== undefined && (act !== 'move' || !Number.isInteger(hoverMs) || hoverMs < 1 || hoverMs > 5000))
+    throw validationError('hoverMs 仅用于 move，需要 1–5000 毫秒的整数。');
   if (args.screenPoint!==undefined) {
-    if (act!=='click' || args.x!==undefined || args.y!==undefined || !(screenPoint=parseScreenPoint(args.screenPoint)))
-      throw validationError('screenPoint 仅用于 click；传同窗的全局物理点与完整 windowBounds，不同时传 x/y。');
+    if ((act !== 'click' && act !== 'move') || args.x!==undefined || args.y!==undefined || !(screenPoint=parseScreenPoint(args.screenPoint)))
+      throw validationError('screenPoint 用于单项 click 或 move。传同窗全局物理点及 windowBounds，省略 x/y。');
   }
   if (!screenPoint && (act === 'move' || act === 'click' || act === 'scroll')) {
     x = coordOf(args.x);
@@ -189,7 +193,7 @@ function parseGesture(act, args) {
     }
   }
 
-  return { x, y, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint };
+  return { x, y, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint, hoverMs };
 }
 
 function stripCodePrefix(message, code) {
@@ -523,7 +527,7 @@ export class PointerHub {
     try {
       const params = {};
       if (args && typeof args === 'object') {
-        for (const key of ['pointerId', 'appHandle', 'windowId', 'x', 'y', 'fromX', 'fromY', 'toX', 'toY', 'button', 'clickCount', 'holdMs', 'durationMs']) {
+        for (const key of ['pointerId', 'appHandle', 'windowId', 'x', 'y', 'fromX', 'fromY', 'toX', 'toY', 'button', 'clickCount', 'holdMs', 'durationMs', 'hoverMs']) {
           if (args[key] !== undefined && args[key] !== null) params[key] = args[key];
         }
       }
@@ -1028,9 +1032,10 @@ export class PointerHub {
     const input = args && typeof args === 'object' ? args : {};
     try {
       if (!ACTIONS.has(act)) {
-        return { ok: false, code: 'INVALID_ARGUMENT', error: `未知 action "${String(action ?? '')}"（支持 create / list / move / click / drag / close）。` };
+        return { ok: false, code: 'INVALID_ARGUMENT', error: `未知 action "${String(action ?? '')}"（支持 ${[...ACTIONS].join(' / ')}）。` };
       }
-      if (input.screenPoint!==undefined && act!=='click') return { ok:false, code:'INVALID_ARGUMENT', error:'screenPoint 仅用于单项 click。' };
+      if (input.screenPoint!==undefined && act!=='click' && act!=='move') return { ok:false, code:'INVALID_ARGUMENT', error:'screenPoint 仅用于单项 click 或 move。' };
+      if (input.hoverMs !== undefined && act !== 'move') return { ok: false, code: 'INVALID_ARGUMENT', error: 'hoverMs 仅用于 move。' };
       if (this.store?.multiPointer !== true) {
         return { ok: false, code: 'MULTI_POINTER_DISABLED', error: DISABLED_ERROR };
       }
@@ -1219,18 +1224,31 @@ export class PointerHub {
       if (!pointer || pointer.state !== 'ready') return reject('POINTER_NOT_FOUND', '并行请求中的指针必须已创建且属于当前会话');
       const hwnd = this.#windowIdentity(pointer.windowId);
       if (hwnds.has(hwnd)) return reject('INVALID_ARGUMENT', '并行请求的每个动作必须绑定不同的顶层窗口');
-      try { parseGesture(args.action, args); } catch (e) { return reject(e.code, e.message); }
+      const copy = { ...args };
+      try { items.push({ args: copy, gesture: parseGesture(copy.action, copy) }); }
+      catch (e) { return reject(e.code, e.message); }
       hwnds.add(hwnd);
-      items.push({ ...args });
     }
     // All branches must reach the fully guarded pre-dispatch barrier. Once sent, outputs are
     // not atomic: an individual window can change or fail and its peers may already have run.
     const group = createParallelPreflight(items.length);
+    const customKeywords = Array.isArray(this.store?.customKeywords) ? this.store.customKeywords : [];
+    const batchable = this.host?.parallelBatch === true && customKeywords.length === 0 && items.every(({ args, gesture }) => {
+      return (args.action === 'click' || args.action === 'move') &&
+        gesture.screenPoint === undefined && gesture.hoverMs === undefined &&
+        (args.action !== 'click' || (gesture.clickCount === 1 && gesture.modifiers.length === 0));
+    });
+    if (batchable) {
+      group.cohortId = `p${process.pid}-${Date.now().toString(36)}-${++parallelCohortSequence}`;
+      group.cohortSize = items.length;
+      // Native replies arrive together, even when a move shares a batch with a 5 s hold.
+      group.maxHoldMs = Math.max(...items.map(({ args, gesture }) => args.action === 'click' ? gesture.holdMs : 0));
+    }
     const timings = this.#measureParallel ? parallelTimers(items.length) : null;
     group.timings = timings;
-    const results = await Promise.all(items.map(async (args) => {
+    const results = await Promise.all(items.map(async ({ args, gesture }) => {
       try {
-        const result = await this.#performWrite(args.action, args, execution, agentId, group);
+        const result = await this.#performWrite(args.action, args, execution, agentId, group, gesture);
         if (!result.ok) group.refuse();
         return { action: args.action, ...result };
       } catch (error) {
@@ -1242,7 +1260,7 @@ export class PointerHub {
     return { ok: true, results };
   }
 
-  async #performWrite(act, args, execution, agentId, group = null) {
+  async #performWrite(act, args, execution, agentId, group = null, params = null) {
     let operationId, auditArgs=args;
     const blocked = (code, error, extraPointer = null) => {
       this.#auditAction({
@@ -1290,9 +1308,8 @@ export class PointerHub {
       );
     }
 
-    let params;
-    try { params = parseGesture(act, args); } catch (e) { return blocked(e.code, e.message, pointer); }
-    const { x:legacyX, y:legacyY, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint } = params;
+    try { params ??= parseGesture(act, args); } catch (e) { return blocked(e.code, e.message, pointer); }
+    const { x:legacyX, y:legacyY, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint, hoverMs } = params;
 
     const op = this.#startOperation(agentId, execution?.signal, { pointer, group });
     operationId = op.operationId;
@@ -1307,36 +1324,50 @@ export class PointerHub {
       return await this.#enqueueWrite(op, async () => {
         const { signal } = op;
         if (timings) timings.measure('queueWaitMs', queuedAt);
-        const authorize = async () => {
+        let bindingLease = null;
+        const sameApplication = (auth) => auth?.application?.id && auth.application.id === pointer.application?.id;
+        const authorize = async (watchBinding = false) => {
           const start = timings ? performance.now() : 0;
           let auth;
           try { auth = await this.#awaitOperation(() => authorizeVisionWindow(this.ctx, {
             appHandle: pointer.appHandle,
             windowId: pointer.windowId,
-          }, execution), signal); } finally { if (timings) timings.measure('authorizationMs', start); }
+          }, watchBinding ? { ...execution, signal } : execution, { watchBinding }), signal); } finally { if (timings) timings.measure('authorizationMs', start); }
           this.#assertCurrent(op, { writing: true });
           if (!auth?.ok) throw this.#error('NOT_AUTHORIZED', String(auth?.error ?? '未获准操作该窗口'));
-          if (JSON.stringify(auth.application) !== JSON.stringify(pointer.application))
+          if (!sameApplication(auth))
             throw this.#error('NOT_AUTHORIZED', '绑定窗口的应用身份已变化，请重新创建指针');
+          if (watchBinding && auth.binding) bindingLease ??= auth.binding;
+          return auth;
+        };
+        const assertLease = () => {
+          if (bindingLease && !bindingLease.current())
+            throw this.#error('NOT_AUTHORIZED', '窗口的应用授权已撤销或窗口绑定已变化。');
         };
         this.#assertCurrent(op, { writing: true });
-        await authorize();
+        if (hoverMs !== undefined && this.host?.hoverDwell !== true)
+          return blocked('PROTOCOL_MISMATCH', '当前虚拟鼠标助手不支持停留悬停，请重载御屏。', pointer);
+        await authorize(true);
         const wait = await this.#waitOfficialIdle(this.#windowIdentity(pointer.windowId), signal, this.officialWaitMs);
         this.#assertCurrent(op, { writing: true });
         if (wait !== 'idle')
           throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口有未完成的官方 cua 写操作，请稍后重试');
-        // Official wait and any user approval are asynchronous. Always recheck authorization
-        // immediately before enqueueing input and bind the approval to a fresh native title.
         const assertDispatch = () => {
           this.#assertCurrent(op, { writing: true });
+          assertLease();
           if (this.officialPending(pointer.windowId))
             throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口出现新的官方 cua 写操作，本项未发送');
         };
+        const guardStamp = () => JSON.stringify([this.store?.customKeywords ?? [], this.store?.customApps ?? []]);
+        const stamp = guardStamp();
+        const customKeywords = Array.isArray(this.store?.customKeywords) ? this.store.customKeywords : [];
+        const needTitle = customKeywords.length > 0;
         let title = pointer.windowTitle ?? '', x=legacyX, y=legacyY, screenGeometry=null;
         if (screenPoint && this.host?.scopedCancellation!==true) return blocked('PROTOCOL_MISMATCH','助手未提供精确物理窗口矩形。',pointer);
-        if (this.host instanceof PointerHostClient || this.host?.scopedCancellation === true) {
-          if (this.host.scopedCancellation !== true)
-            throw this.#error('PROTOCOL_MISMATCH', '当前 pointerhost 不支持单项取消和标题复核');
+        if (this.host instanceof PointerHostClient && this.host.scopedCancellation !== true)
+          throw this.#error('PROTOCOL_MISMATCH', '当前 pointerhost 不支持单项取消');
+        // Local gestures validate the window in the helper. Inspect only for extra evidence.
+        if ((screenPoint || (group && !group.cohortId) || needTitle) && this.host?.scopedCancellation === true) {
           const info = await this.#hostRequest('pointer.inspect', { pointerId,...screenPoint && {screenGeometry:true} }, { timeoutMs: 2500, signal, beforeSend: assertDispatch, onlyRunning: true });
           if (typeof info?.windowTitle !== 'string') throw this.#error('PROTOCOL_MISMATCH', '助手未返回可信的窗口标题');
           title = info.windowTitle;
@@ -1363,10 +1394,8 @@ export class PointerHub {
             ? { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, x, y, button, clickCount, holdMs, ...modExtra }
             : act === 'scroll'
               ? { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, x, y, deltaLinesX, deltaLinesY, ...modExtra }
-              : { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, x, y };
+              : { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, x, y, ...(hoverMs !== undefined && { hoverMs }) };
         const request = { method: act === 'move' ? 'mouseMove' : act, params: guardParams };
-        const guardStamp = () => JSON.stringify([this.store?.customKeywords ?? [], this.store?.customApps ?? []]);
-        const stamp = guardStamp();
         const checkFinalPolicy = () => {
           assertDispatch();
           if (stamp !== guardStamp()) throw this.#error('CANCELLED', '风险规则已变化，请重新确认操作');
@@ -1393,7 +1422,9 @@ export class PointerHub {
           const code = String(error?.code || 'USER_DENIED_HIGH_RISK');
           return blocked(code, stripCodePrefix(error?.message ?? error, code) || '守卫拒绝了该鼠标操作', pointer);
         } finally { if (timings) timings.measure('guardMs', guardStart); }
-        await authorize();
+        // The live signal only covers local changes. Re-read persistent grants after waits,
+        // keeping the original binding for the synchronous send check.
+        if (!group || !bindingLease) await authorize(Boolean(bindingLease));
         assertDispatch();
         if (group) {
           const barrierStart = timings ? performance.now() : 0;
@@ -1401,8 +1432,7 @@ export class PointerHub {
             group.arrive();
             const groupError = await this.#awaitOperation(() => group.ready, signal);
             if (groupError) throw groupError;
-            // All final grants and all local policies must pass before *any* lane may send.
-            await authorize();
+            await authorize(Boolean(bindingLease));
             const finalError = await this.#awaitOperation(() => group.confirm(checkFinalPolicy), signal);
             if (finalError) throw finalError;
           } finally { if (timings) timings.measure('preflightMs', barrierStart); }
@@ -1413,15 +1443,16 @@ export class PointerHub {
             ? { pointerId, x, y, button, clickCount, holdMs, ...modExtra }
             : act === 'scroll'
               ? { pointerId, x, y, deltaLinesX, deltaLinesY, ...modExtra }
-              : { pointerId, x, y };
+              : { pointerId, x, y, ...(hoverMs !== undefined && { hoverMs }) };
         if (this.host?.scopedCancellation === true) {
-          hostPayload.expectedTitle = title;
+          if (needTitle) hostPayload.expectedTitle = title;
           hostPayload.animate = this.store?.winAnimOn !== false;
+          if (group?.cohortId) { hostPayload.cohortId = group.cohortId; hostPayload.cohortSize = group.cohortSize; }
           if (screenGeometry) {hostPayload.expectedRawRect=screenGeometry.expectedRawRect;hostPayload.expectedFrameRect=screenGeometry.expectedFrameRect;}
         }
-        const timeoutMs = act === 'click'
+        const timeoutMs = group?.cohortId ? 7000 + group.maxHoldMs : act === 'click'
           ? 7000 + clickCount * holdMs + (clickCount - 1) * 60
-          : act === 'drag' ? 7000 + durationMs : 4000;
+          : act === 'drag' ? 7000 + durationMs : 4000 + (hoverMs ?? 0);
         const position = act === 'drag' ? { x: toX, y: toY } : { x, y };
         let started = false, handedOff = false;
         let dispatchedAt = 0;
@@ -1432,7 +1463,7 @@ export class PointerHub {
         let requestError = null, disposition;
         try {
           response = await this.#hostRequest('pointer.' + act, hostPayload, {
-            timeoutMs, signal, onlyRunning: true,
+            timeoutMs, signal: bindingLease ? AbortSignal.any([signal, bindingLease.signal]) : signal, onlyRunning: true,
             beforeSend: () => {
               try {
                 checkSend();
@@ -1455,7 +1486,8 @@ export class PointerHub {
               }
             },
           });
-          if (response?.posted !== true || response?.partial === true || response?.releasePosted === false)
+          if (response?.posted !== true || response?.partial === true || response?.releasePosted === false ||
+              (hoverMs !== undefined && (response.hoverPosted !== true || response.messages !== 2)))
             throw this.#error('POST_FAILED', '助手未确认窗口消息完整投递');
         } catch (error) {
           requestError = error;
@@ -1500,7 +1532,8 @@ export class PointerHub {
           agentId, action: act, args:auditArgs, pointer, decision: disposition.decision, outcome: disposition.outcome, operationId, response,
           detail: 'pointer.' + act + ' posted=true messages=' + messages + ' at (' + position.x + ',' + position.y + ')',
         });
-        return { ok: true, pointer, posted: true, messages, position, outcome: disposition.outcome, ...safeDragFields(act, response) };
+        return { ok: true, pointer, posted: true, messages, position, outcome: disposition.outcome,
+          ...(hoverMs !== undefined && { hoverPosted: true }), ...safeDragFields(act, response) };
       });
     } catch (error) {
       const code = String(error?.code || 'INTERNAL_ERROR');

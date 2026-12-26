@@ -202,8 +202,15 @@ public sealed class CapsuleRaster {
  public readonly Int32Rect Bounds;
  public readonly BitmapSource Image;
  CapsuleRaster(Int32Rect bounds,BitmapSource bitmap){Bounds=bounds;Image=bitmap;}
- const int W=160,H=32,TW=256,TH=20;
+ public const int Width=160,Height=32;
+ const int W=Width,H=Height,TW=256,TH=20;
  static byte[] far,near,nearB;
+ static readonly double[] LateralLut=BuildLateralLut();
+ static double[] BuildLateralLut(){
+  double[] lut=new double[W];
+  for(int x=0;x<W;x++)lut[x]=Lateral((x+.5)/W);
+  return lut;
+ }
  public static void SetMasks(byte[] a,byte[] b,byte[] c){
   if(a==null||b==null||c==null||a.Length!=TW*TH*4||b.Length!=a.Length||c.Length!=a.Length)
    throw new ArgumentException("IndSmoke masks");
@@ -211,6 +218,20 @@ public sealed class CapsuleRaster {
  }
  static readonly Color darkTop=Color.FromArgb(248,11,13,16),darkBottom=Color.FromArgb(236,11,13,16);
  static readonly Color paperTop=Color.FromArgb(252,255,255,255),paperBottom=Color.FromArgb(245,233,237,242);
+ static readonly Pen darkRim=CreateRimPen(false),paperRim=CreateRimPen(true);
+ static Pen CreateRimPen(bool inverse){
+  Color e0=inverse?Color.FromArgb(44,0,0,0):Color.FromArgb(54,235,242,252);
+  Color e1=inverse?Color.FromArgb(10,0,0,0):Color.FromArgb(10,235,242,252);
+  LinearGradientBrush edge=new LinearGradientBrush(e0,e1,90);edge.Freeze();
+  Pen rim=new Pen(edge,1.0);rim.LineJoin=PenLineJoin.Round;rim.Freeze();return rim;
+ }
+ public static Pen RimPen(bool inverse,double strokeWidth){
+  if(Math.Abs(strokeWidth-1.0)<.001)return inverse?paperRim:darkRim;
+  Color e0=inverse?Color.FromArgb(44,0,0,0):Color.FromArgb(54,235,242,252);
+  Color e1=inverse?Color.FromArgb(10,0,0,0):Color.FromArgb(10,235,242,252);
+  LinearGradientBrush edge=new LinearGradientBrush(e0,e1,90);edge.Freeze();
+  Pen rim=new Pen(edge,strokeWidth);rim.LineJoin=PenLineJoin.Round;rim.Freeze();return rim;
+ }
  static double M(double a,double b,double t){return MathS.L(a,b,t);}
  static byte Byte(double c){return (byte)Math.Round(MathS.C(c,0,255));}
  static double Field(byte[] f,double u,double y){
@@ -225,9 +246,7 @@ public sealed class CapsuleRaster {
   return x<.06?M(0,28,x/.06)/255:x<.14?M(28,132,(x-.06)/.08)/255:x<.24?M(132,255,(x-.14)/.10)/255:1;
  }
  public static Color[] DefaultColors(bool inverse){return inverse?new[]{paperTop,paperBottom}:new[]{darkTop,darkBottom};}
- // The destination remains the original WindowHint gradient. The return starts with that
- // neutral retired shell, then the original active/stopped cloud palette reappears.
- public static BitmapSource Material(CapsuleShape f,bool inverse,double warm,Color[] source,bool mist){
+ public static void FillPixels(CapsuleShape f,bool inverse,double warm,Color[] source,bool mist,byte[] pixels){
   if(far==null||near==null||nearB==null)throw new InvalidOperationException("IndSmoke not initialized");
   Color[] src=source??DefaultColors(inverse);
   Color bottomTop=inverse?paperTop:darkTop;
@@ -243,7 +262,6 @@ public sealed class CapsuleRaster {
   nbo=M(nbo,inverse?.24:.18,stop)*opacity*M(.46,1,.5+.5*Math.Sin((t+5.5)/11*2*Math.PI));
   ro=M(ro,inverse?.18:.30,stop)*opacity*(.9+.1*Math.Sin(t*1.3));
   double buoy=Math.Sin(t/9.5*2*Math.PI)*.55,buoyB=Math.Sin(t/12.5*2*Math.PI)*.45;
-  byte[] pixels=new byte[W*H*4];
   for(int y=0;y<H;y++){
    double sy=(y+.5)/H;
    double ar=M(M(src[0].A,src[1].A,sy),M(bottomTop.A,bottomEnd.A,sy),b)/255.0;
@@ -252,7 +270,7 @@ public sealed class CapsuleRaster {
    for(int x=0;x<W;x++){
     double r=br,g=bg,c=bb;
     if(fy>=0&&opacity>.001){
-     double lat=Lateral((x+.5)/W),rx=2*(x+.5)/W-1,dy=(H-.5-y)/6.2,di=Math.Sqrt(rx*rx+dy*dy);
+     double lat=LateralLut[x],rx=2*(x+.5)/W-1,dy=(H-.5-y)/6.2,di=Math.Sqrt(rx*rx+dy*dy);
      double a=(di<.38?M(.72,.30,di/.38):di<.75?M(.30,.08,(di-.38)/.37):di<1?M(.08,0,(di-.75)/.25):0)*ro*lat;
      r=M(r,rr,a);g=M(g,rg,a);c=M(c,rb,a);
      a=Field(far,(x+.5)/224+t/43,fy)*fo*lat;r=M(r,fr,a);g=M(g,fg,a);c=M(c,fb,a);
@@ -262,33 +280,40 @@ public sealed class CapsuleRaster {
     int ix=(y*W+x)*4;pixels[ix]=Byte(c*ar);pixels[ix+1]=Byte(g*ar);pixels[ix+2]=Byte(r*ar);pixels[ix+3]=Byte(255*ar);
    }
   }
+ }
+ // The destination remains the original WindowHint gradient. The return starts with that
+ // neutral retired shell, then the original active/stopped cloud palette reappears.
+ public static BitmapSource Material(CapsuleShape f,bool inverse,double warm,Color[] source,bool mist){
+  byte[] pixels=new byte[W*H*4];
+  FillPixels(f,inverse,warm,source,mist,pixels);
   BitmapSource bitmap=BitmapSource.Create(W,H,96,96,PixelFormats.Pbgra32,null,pixels,W*4);bitmap.Freeze();return bitmap;
+ }
+ public static Geometry BuildShapeGeometry(CapsuleShape f,double ox,double oy){
+  Geometry path;
+  if(f.Outline==null){
+   Rect box=new Rect(f.Bounds.X-ox,f.Bounds.Y-oy,f.Bounds.Width,f.Bounds.Height);
+   path=new RectangleGeometry(box,f.Rounded,f.Rounded);
+  }else{
+   StreamGeometry poly=new StreamGeometry();
+   using(StreamGeometryContext ctx=poly.Open()){
+    Point p=f.Outline[0];ctx.BeginFigure(new Point(p.X-ox,p.Y-oy),true,true);
+    for(int i=1;i<f.Outline.Length;i++){p=f.Outline[i];ctx.LineTo(new Point(p.X-ox,p.Y-oy),true,true);}
+   }
+   path=poly;
+  }
+  path.Freeze();return path;
  }
  public static CapsuleRaster Render(CapsuleShape f,double scale,bool inverse,double warm,Color[] source,bool mist){
   if(f==null||scale<=0||f.Bounds.IsEmpty||f.Bounds.Width<=0||f.Bounds.Height<=0)return null;
   int pad=(int)Math.Ceiling(scale*1.7)+2,x=(int)Math.Floor(f.Bounds.Left)-pad,y=(int)Math.Floor(f.Bounds.Top)-pad;
   int w=(int)Math.Ceiling(f.Bounds.Right)+pad-x,h=(int)Math.Ceiling(f.Bounds.Bottom)+pad-y;
   if(w<=0||h<=0||w>4096||h>4096||(long)w*h>400000)return null;
-  Rect box=new Rect(f.Bounds.X-x,f.Bounds.Y-y,f.Bounds.Width,f.Bounds.Height);
-  Geometry path;
-  if(f.Outline==null)path=new RectangleGeometry(box,f.Rounded,f.Rounded);
-  else{
-   StreamGeometry poly=new StreamGeometry();
-   using(StreamGeometryContext ctx=poly.Open()){
-    Point p=f.Outline[0];ctx.BeginFigure(new Point(p.X-x,p.Y-y),true,true);
-    for(int i=1;i<f.Outline.Length;i++){p=f.Outline[i];ctx.LineTo(new Point(p.X-x,p.Y-y),true,true);}
-   }
-   path=poly;
-  }
-  path.Freeze();
+  Geometry path=BuildShapeGeometry(f,x,y);
   DrawingVisual drawing=new DrawingVisual();
   using(DrawingContext dc=drawing.RenderOpen()){
    var tex=Material(f,inverse,warm,source,mist);
    var brush=new ImageBrush(tex);brush.Stretch=Stretch.Fill;brush.Freeze();
-   Color e0=inverse?Color.FromArgb(44,0,0,0):Color.FromArgb(54,235,242,252);
-   Color e1=inverse?Color.FromArgb(10,0,0,0):Color.FromArgb(10,235,242,252);
-   LinearGradientBrush edge=new LinearGradientBrush(e0,e1,90);edge.Freeze();
-   Pen rim=new Pen(edge,scale*3.4);rim.LineJoin=PenLineJoin.Round;rim.Freeze();
+   Pen rim=RimPen(inverse,scale*3.4);
    // Clip the stroke inside the exact stadium, as both real Border widgets do.
    dc.PushClip(path);dc.DrawGeometry(brush,rim,path);dc.Pop();
   }
@@ -304,7 +329,9 @@ sealed class FlightSurface:IDisposable {
  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int command);
  const int Transparent=0x20,ToolWindow=0x80,NoActivate=0x08000000,Layered=0x80000,Topmost=8;
  HwndSource hwnd; readonly DrawingVisual visual=new DrawingVisual();
- Int32Rect last; bool shown;
+ Int32Rect last; bool shown,fadeReady;
+ byte[] directPixels; WriteableBitmap directBitmap; ImageBrush directBrush;
+ ScaleTransform fadeScale; TranslateTransform fadeMove; TransformGroup fadeGroup;
  public FlightSurface(Int32Rect rect){
   // Not shown until capture affinity and non-interactive styles are confirmed.
   HwndSourceParameters p=new HwndSourceParameters("dsh-yuping-silk",rect.Width,rect.Height);
@@ -323,13 +350,73 @@ sealed class FlightSurface:IDisposable {
   if(msg==0x21){handled=true;return new IntPtr(3);} // MA_NOACTIVATE
   return IntPtr.Zero;
  }
- public void Draw(CapsuleRaster raster,Int32Rect rect){
-  if(hwnd==null)return;
-  if(!last.Equals(rect)||!shown) {
+ void Place(Int32Rect rect){
+  if(!last.Equals(rect)||!shown){
    if(!SetWindowPos(hwnd.Handle,IntPtr.Zero,rect.X,rect.Y,rect.Width,rect.Height,0x0010|0x0004|0x0200))
     throw new InvalidOperationException("silk placement failed");
    last=rect;
   }
+ }
+ // Direct vector + reusable WriteableBitmap draw into the layered surface; skips per-frame RenderTargetBitmap.
+ public void DrawDirect(CapsuleShape f,double scale,bool inverse,double warm,Color[] source,bool mist,Int32Rect rect){
+  if(hwnd==null||f==null)return;
+  if(fadeReady){visual.Transform=Transform.Identity;fadeReady=false;}
+  Place(rect);
+  if(directBitmap==null){
+   directPixels=new byte[CapsuleRaster.Width*CapsuleRaster.Height*4];
+   directBitmap=new WriteableBitmap(CapsuleRaster.Width,CapsuleRaster.Height,96,96,PixelFormats.Pbgra32,null);
+   directBrush=new ImageBrush(directBitmap){Stretch=Stretch.Fill};
+  }
+  CapsuleRaster.FillPixels(f,inverse,warm,source,mist,directPixels);
+  directBitmap.WritePixels(new Int32Rect(0,0,CapsuleRaster.Width,CapsuleRaster.Height),directPixels,CapsuleRaster.Width*4,0);
+  Matrix m=hwnd.CompositionTarget.TransformFromDevice;
+  Geometry path=CapsuleRaster.BuildShapeGeometry(f,rect.X,rect.Y);
+  Pen rim=CapsuleRaster.RimPen(inverse,scale*3.4);
+  using(DrawingContext dc=visual.RenderOpen()){
+   dc.PushTransform(new MatrixTransform(m));
+   dc.PushClip(path);dc.DrawGeometry(directBrush,rim,path);dc.Pop();
+   dc.Pop();
+  }
+  if(!shown){ShowWindow(hwnd.Handle,4);shown=true;} // SW_SHOWNOACTIVATE
+ }
+ // Renders a static rounded glass card once for fade return; subsequent frames animate Transform + Opacity only.
+ public void DrawFadeCard(Rect physBounds,double scale,bool inverse,Color[] source,Int32Rect rect){
+  if(hwnd==null)return;
+  bool needDraw=!fadeReady||!last.Equals(rect);
+  Place(rect);
+  Matrix m=hwnd.CompositionTarget.TransformFromDevice;
+  if(needDraw){
+   Color[] src=source??CapsuleRaster.DefaultColors(inverse);
+   LinearGradientBrush fill=new LinearGradientBrush(src[0],src[1],90);fill.Freeze();
+   Rect local=new Rect(physBounds.X-rect.X,physBounds.Y-rect.Y,physBounds.Width,physBounds.Height);
+   double rad=physBounds.Height*.5;
+   RectangleGeometry path=new RectangleGeometry(local,rad,rad);path.Freeze();
+   Pen rim=CapsuleRaster.RimPen(inverse,scale*3.4);
+   using(DrawingContext dc=visual.RenderOpen()){
+    dc.PushTransform(new MatrixTransform(m));
+    dc.PushClip(path);dc.DrawGeometry(fill,rim,path);dc.Pop();
+    dc.Pop();
+   }
+   Point center=m.Transform(new Point(physBounds.X+physBounds.Width*.5-rect.X,physBounds.Y+physBounds.Height*.5-rect.Y));
+   fadeScale=new ScaleTransform(1,1,center.X,center.Y);
+   fadeMove=new TranslateTransform(0,0);
+   fadeGroup=new TransformGroup();fadeGroup.Children.Add(fadeScale);fadeGroup.Children.Add(fadeMove);
+   visual.Transform=fadeGroup;
+   fadeReady=true;
+  }
+  if(!shown){ShowWindow(hwnd.Handle,4);shown=true;} // SW_SHOWNOACTIVATE
+ }
+ public void SetFadeTransform(double scaleFactor,double dyPhys,double opacity){
+  if(hwnd==null||!fadeReady)return;
+  Matrix m=hwnd.CompositionTarget.TransformFromDevice;
+  fadeScale.ScaleX=fadeScale.ScaleY=scaleFactor;
+  fadeMove.Y=dyPhys*m.M22;
+  visual.Opacity=MathS.C(opacity);
+ }
+ public void Draw(CapsuleRaster raster,Int32Rect rect){
+  if(hwnd==null)return;
+  if(fadeReady){visual.Transform=Transform.Identity;fadeReady=false;}
+  Place(rect);
   Matrix m=hwnd.CompositionTarget.TransformFromDevice;
   Point origin=m.Transform(new Point(raster.Bounds.X-rect.X,raster.Bounds.Y-rect.Y));
   Vector size=m.Transform(new Vector(raster.Bounds.Width,raster.Bounds.Height));
@@ -341,12 +428,42 @@ sealed class FlightSurface:IDisposable {
  public void Dispose(){if(hwnd!=null){try{Hide();hwnd.RemoveHook(Hook);hwnd.Dispose();}catch{}hwnd=null;}}
 }
 
-// Original mark's four path figures. The same control points remain the authoritative identity.
+// Original mark's four path figures. Precomputed skinning weights run smoothly at 60 fps with subtle cross-window aim.
 sealed class WhaleLife : AnimationTimeline {
- readonly PathGeometry source,live;readonly double start;readonly Func<double> gaze;
- public WhaleLife(PathGeometry source,PathGeometry live,double start,Func<double> gaze){this.source=source;this.live=live;this.start=start;this.gaze=gaze;Duration=System.Windows.Duration.Forever;Timeline.SetDesiredFrameRate(this,30);}
+ struct CachedPoint {
+  public readonly Point Base,Live;
+  public readonly double WagW,ChestW,Cx,Cy,EyeW;
+  public readonly int Contour;
+  public CachedPoint(Point b,Point l,int contour){
+   Base=b;Live=l;Contour=contour;
+   WagW=MathS.S((b.X-161)/4)*MathS.S((23.8-b.Y)/3.6);
+   ChestW=Math.Exp(-Math.Pow((b.X-153.5)/7,2)-Math.Pow((b.Y-22.9)/5.8,2));
+   Cx=(b.X-155.6)/12;Cy=(b.Y-20.3)/9;
+   EyeW=contour==3?Math.Exp(-Math.Pow((b.X-158.4)/1.4,2)-Math.Pow((b.Y-19.45)/1.6,2)):0;
+  }
+ }
+ readonly PathGeometry source,live;readonly double start;readonly Func<double> gaze,aim;
+ readonly CachedPoint[][] figPts;readonly bool[] figClosed,figFilled;readonly bool[][] segIsBezier;
+ public WhaleLife(PathGeometry source,PathGeometry live,double start,Func<double> gaze,Func<double> aim=null){
+  this.source=source;this.live=live;this.start=start;this.gaze=gaze;this.aim=aim;
+  Duration=System.Windows.Duration.Forever;Timeline.SetDesiredFrameRate(this,60);
+  int fc=source.Figures.Count;
+  figPts=new CachedPoint[fc][];figClosed=new bool[fc];figFilled=new bool[fc];segIsBezier=new bool[fc][];
+  for(int f=0;f<fc;f++){
+   PathFigure p=source.Figures[f],l=live.Figures[f];
+   figClosed[f]=p.IsClosed;figFilled[f]=p.IsFilled;
+   var list=new List<CachedPoint>{new CachedPoint(p.StartPoint,l.StartPoint,f)};
+   segIsBezier[f]=new bool[p.Segments.Count];
+   for(int i=0;i<p.Segments.Count;i++){
+    BezierSegment bs=p.Segments[i] as BezierSegment,ls=l.Segments[i] as BezierSegment;
+    if(bs!=null&&ls!=null){segIsBezier[f][i]=true;list.Add(new CachedPoint(bs.Point1,ls.Point1,f));list.Add(new CachedPoint(bs.Point2,ls.Point2,f));list.Add(new CachedPoint(bs.Point3,ls.Point3,f));}
+    else{LineSegment ln=p.Segments[i] as LineSegment,ll=l.Segments[i] as LineSegment;if(ln!=null&&ll!=null)list.Add(new CachedPoint(ln.Point,ll.Point,f));}
+   }
+   figPts[f]=list.ToArray();
+  }
+ }
  public override Type TargetPropertyType{get{return typeof(Geometry);}}
- protected override Freezable CreateInstanceCore(){return new WhaleLife(source,live,start,gaze);}
+ protected override Freezable CreateInstanceCore(){return new WhaleLife(source,live,start,gaze,aim);}
  static Point Wag(Point p,double a){
   double w=MathS.S((p.X-161)/4)*MathS.S((23.8-p.Y)/3.6),ang=a*w*Math.PI/180,x=p.X-163.8,y=p.Y-20.6;
   return new Point(163.8+x*Math.Cos(ang)-y*Math.Sin(ang),20.6+x*Math.Sin(ang)+y*Math.Cos(ang));
@@ -364,18 +481,46 @@ sealed class WhaleLife : AnimationTimeline {
   double pitch=3*Math.PI/180*Math.Sin(2*Math.PI*t/2.4+.35),x=p.X-155.6,y=p.Y-20.3;
   return new Point(155.6+x*Math.Cos(pitch)-y*Math.Sin(pitch),20.3+x*Math.Sin(pitch)+y*Math.Cos(pitch));
  }
+ static Point Deform(CachedPoint cp,double k,double blink,double sinPh,double sinLag,double cosRot,double sinRot,double intent,double blend){
+  Point p=cp.Base;
+  if(cp.WagW>1e-5){
+   double ang=20.0*cp.WagW*Math.PI/180.0,cw=Math.Cos(ang),sw=Math.Sin(ang),dx=p.X-163.8,dy=p.Y-20.6;
+   double ax=163.8+dx*cw+dy*sw,ay=20.6-dx*sw+dy*cw;
+   double bx=163.8+dx*cw-dy*sw,by=20.6+dx*sw+dy*cw;
+   p=new Point(MathS.L(ax,bx,k),MathS.L(ay,by,k));
+  }
+  if(cp.Contour==2){p.Y=19.78+(p.Y-19.78)*(1-.82*blink);p.X+=.11*Math.Max(intent,0)+.095*Math.Min(intent,0);p.Y+=.065*Math.Max(intent,0)+.025*Math.Min(intent,0);}
+  else if(cp.Contour==3){p.Y+=(19.65-p.Y)*.26*blink*cp.EyeW;}
+  p.X+=.22*cp.ChestW*sinPh*cp.Cx;
+  p.Y+=.54*cp.ChestW*sinPh*cp.Cy+.30*sinLag*cp.Cx*cp.Cx*Math.Sign(cp.Cx);
+  double x=p.X-155.6,y=p.Y-20.3;
+  double rx=155.6+x*cosRot-y*sinRot,ry=20.3+x*sinRot+y*cosRot;
+  return new Point(MathS.L(cp.Live.X,rx,blend),MathS.L(cp.Live.Y,ry,blend));
+ }
  public override object GetCurrentValue(object defaultOriginValue,object defaultDestinationValue,AnimationClock clock){
-  double age=clock.CurrentTime.GetValueOrDefault().TotalSeconds,t=start+age,blend=MathS.E(age/.18);double intent=gaze==null?0:gaze();
+  double age=clock.CurrentTime.GetValueOrDefault().TotalSeconds,t=start+age,blend=MathS.E(age/.18);
+  double intent=gaze==null?0:gaze(),aimAngle=aim==null?0:aim()*5.0;
+  double u=(t%2.4)/1.2;if(u>1)u=2-u;double k=.5-.5*Math.Cos(Math.PI*u);
+  double blink=0;double cycle=t%13.4;foreach(double at in new[]{.88,2.88,5.59,7.80,9.89,12.02}){
+   if(cycle>=at-.085&&cycle<=at)blink=Math.Max(blink,MathS.E((cycle-at+.085)/.085));
+   else if(cycle>at&&cycle<=at+.145)blink=Math.Max(blink,1-MathS.E((cycle-at)/.145));}
+  double ph=2*Math.PI*t/2.75,sinPh=Math.Sin(ph),sinLag=Math.Sin(ph+.85);
+  double rot=(3.0*Math.Sin(2*Math.PI*t/2.4+.35)+aimAngle)*Math.PI/180.0,cosRot=Math.Cos(rot),sinRot=Math.Sin(rot);
   StreamGeometry geo=new StreamGeometry();geo.FillRule=source.FillRule;geo.Transform=source.Transform;
   using(StreamGeometryContext ctx=geo.Open()){
-   for(int f=0;f<source.Figures.Count;f++){
-    PathFigure p=source.Figures[f],l=live.Figures[f];
-    Func<Point,Point,Point> M=(b,a)=>{Point z=Body(b,f,t,intent);return new Point(MathS.L(a.X,z.X,blend),MathS.L(a.Y,z.Y,blend));};
-    ctx.BeginFigure(M(p.StartPoint,l.StartPoint),p.IsFilled,p.IsClosed);
-    for(int i=0;i<p.Segments.Count;i++){
-     BezierSegment bs=p.Segments[i] as BezierSegment,ls=l.Segments[i] as BezierSegment;
-     if(bs!=null&&ls!=null)ctx.BezierTo(M(bs.Point1,ls.Point1),M(bs.Point2,ls.Point2),M(bs.Point3,ls.Point3),bs.IsStroked,bs.IsSmoothJoin);
-     else {LineSegment ln=p.Segments[i] as LineSegment,ll=l.Segments[i] as LineSegment;if(ln!=null&&ll!=null)ctx.LineTo(M(ln.Point,ll.Point),ln.IsStroked,ln.IsSmoothJoin);}
+   for(int f=0;f<figPts.Length;f++){
+    CachedPoint[] pts=figPts[f];bool[] bez=segIsBezier[f];
+    ctx.BeginFigure(Deform(pts[0],k,blink,sinPh,sinLag,cosRot,sinRot,intent,blend),figFilled[f],figClosed[f]);
+    int idx=1;
+    for(int i=0;i<bez.Length;i++){
+     if(bez[i]){
+      Point p1=Deform(pts[idx++],k,blink,sinPh,sinLag,cosRot,sinRot,intent,blend);
+      Point p2=Deform(pts[idx++],k,blink,sinPh,sinLag,cosRot,sinRot,intent,blend);
+      Point p3=Deform(pts[idx++],k,blink,sinPh,sinLag,cosRot,sinRot,intent,blend);
+      ctx.BezierTo(p1,p2,p3,true,false);
+     }else if(idx<pts.Length){
+      ctx.LineTo(Deform(pts[idx++],k,blink,sinPh,sinLag,cosRot,sinRot,intent,blend),true,false);
+     }
     }
    }
   }geo.Freeze();return geo;
@@ -396,18 +541,43 @@ sealed class SignatureInk : FrameworkElement {
   typeof(SignatureInk),new FrameworkPropertyMetadata(0d,FrameworkPropertyMetadataOptions.AffectsRender));
  enum State { Hidden,Pending,Waiting,Writing,Stable,Frozen }
  State state;readonly bool inverse;int generation;int lastStep=-1;
+ string fontStyle="segoe-script";Geometry styledGeometry;double styledDpi,styledW,styledH;double retract;
  WriteableBitmap bitmap;int[] pixels;
  static System.Threading.Tasks.Task<GlyphMask> sharedTask;static readonly object cacheGate=new object();
  public SignatureInk(bool inverse){
   this.inverse=inverse;Width=200;Height=MaskH/SampleScale;IsHitTestVisible=false;Opacity=0;
   RenderOptions.SetBitmapScalingMode(this,BitmapScalingMode.HighQuality);
  }
+ public void SetRetract(double amount){
+  double r=MathS.C(amount);
+  if(Math.Abs(r-retract)<.002)return;
+  retract=r;InvalidateVisual();
+ }
+ static string NormalizeFont(string id){
+  if(id=="gabriola"||id=="palatino-italic"||id=="minimal-sans"||id=="segoe-script")return id;
+  return "gabriola";
+ }
+ double WriteDuration(){
+  if(fontStyle=="gabriola")return 1.45;
+  if(fontStyle=="palatino-italic")return .78;
+  if(fontStyle=="minimal-sans")return .65;
+  return WriteSeconds;
+ }
+ public void SetFontStyle(string id){
+  string next=NormalizeFont(id);
+  if(fontStyle==next)return;
+  fontStyle=next;styledGeometry=null;styledDpi=styledW=styledH=0;lastStep=-1;
+  if(state==State.Waiting&&fontStyle!="segoe-script")BeginWrite(null);
+  else InvalidateVisual();
+ }
  double Reveal{get{return (double)GetValue(RevealProperty);}set{SetValue(RevealProperty,value);}}
  void StopClock(double value){generation++;BeginAnimation(RevealProperty,null);Reveal=MathS.C(value);}
- public void Warm(){RequestMask();}
- public void Prepare(){Warm();StopClock(0);state=State.Pending;}
+ public void Warm(){if(fontStyle=="segoe-script")RequestMask();}
+ public void Prepare(){retract=0;Warm();StopClock(0);state=State.Pending;}
  public void Start(){
+  retract=0;
   if(state!=State.Pending)return;
+  if(fontStyle!="segoe-script"){BeginWrite(null);return;}
   var pending=RequestMask();
   if(pending.IsCompleted){BeginWrite(pending.Result);return;}
   // Font shaping, rasterization, and centerline matching are not allowed on the input/flight
@@ -419,16 +589,18 @@ sealed class SignatureInk : FrameworkElement {
   try{if(!Dispatcher.HasShutdownStarted)Dispatcher.BeginInvoke(action,System.Windows.Threading.DispatcherPriority.Background);}catch{}
  }
  void BeginWrite(GlyphMask mask){
-  if(mask==null){Settle();return;}
+  if(fontStyle=="segoe-script"&&mask==null){Settle();return;}
   state=State.Writing;StopClock(0);
   int token=generation;
-  var anim=new DoubleAnimation(0,1,TimeSpan.FromSeconds(WriteSeconds));
+  var anim=new DoubleAnimation(0,1,TimeSpan.FromSeconds(WriteDuration()));
   Timeline.SetDesiredFrameRate(anim,60);anim.FillBehavior=FillBehavior.HoldEnd;
   anim.Completed+=(s,e)=>{if(state==State.Writing&&generation==token)Settle();};
   BeginAnimation(RevealProperty,anim,HandoffBehavior.SnapshotAndReplace);
  }
  public void Settle(){
+  retract=0;
   if(state==State.Stable&&Reveal==1)return;StopClock(1);state=State.Stable;
+  if(fontStyle!="segoe-script"){InvalidateVisual();return;}
   var pending=RequestMask();
   if(!pending.IsCompleted){int token=generation;pending.ContinueWith(t=>Dispatch(()=>{if(state==State.Stable&&generation==token)InvalidateVisual();}),System.Threading.Tasks.TaskScheduler.Default);}
  }
@@ -436,7 +608,7 @@ sealed class SignatureInk : FrameworkElement {
   if(state==State.Hidden||state==State.Stable||state==State.Frozen)return;
   double visible=Reveal;StopClock(visible);state=State.Frozen;
  }
- public void Hide(){if(state==State.Hidden&&Reveal==0)return;StopClock(0);state=State.Hidden;}
+ public void Hide(){retract=0;if(state==State.Hidden&&Reveal==0)return;StopClock(0);state=State.Hidden;}
  // A repeated held/window-focus notification must not restart an in-progress signature.
  // A native adopted shell/animation-disabled state has no outbound stroke to replay.
  public void EnsureHeld(bool motion){
@@ -557,27 +729,121 @@ sealed class SignatureInk : FrameworkElement {
   if(ink.Count<10000||holes>ink.Count*.02||max>32)return null;
   return new GlyphMask(alpha,arrival,ink.ToArray(),max,holes,sx,sy);
  }
- protected override void OnRender(DrawingContext dc){
-  base.OnRender(dc);double p=MathS.C(Reveal);if(p<=0)return;GlyphMask mask=CurrentMask();
-  double w=MaskW/SampleScale,h=MaskH/SampleScale;
-  if(mask==null){
-   var brush=new SolidColorBrush(inverse?Color.FromArgb(InkOpacity,44,54,68):Color.FromArgb(InkOpacity,222,232,244));brush.Freeze();
+ Geometry BuildStyledGeometry(double dpi){
+  if(styledGeometry!=null&&Math.Abs(styledDpi-dpi)<.01)return styledGeometry;
+  Geometry g;
+  if(fontStyle=="gabriola"){
    var ft=new FormattedText(BrandText,System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
-    new Typeface(new FontFamily(FontFace+", Segoe UI"),FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),FontDip,brush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
-   dc.DrawText(ft,new Point((ActualWidth-ft.WidthIncludingTrailingWhitespace)/2,0));return;
-  }
-  int step=(int)Math.Round(p*120);
-  if(bitmap==null){bitmap=new WriteableBitmap(MaskW,MaskH,96,96,PixelFormats.Pbgra32,null);pixels=new int[MaskW*MaskH];lastStep=-1;}
-  if(step!=lastStep){
-   double progress=step/120.0;int r=inverse?44:222,g=inverse?54:232,b=inverse?68:244;
-   foreach(int i in mask.Ink){
-    double visibility=step>=120?1:MathS.C((progress-mask.Arrival[i])*70+.30);
-    int a=(int)Math.Round(mask.Alpha[i]*(InkOpacity/255.0)*visibility);
-    pixels[i]=unchecked((int)((uint)a<<24|(uint)((r*a+127)/255)<<16|(uint)((g*a+127)/255)<<8|(uint)((b*a+127)/255)));
+    new Typeface(new FontFamily("Gabriola, Georgia"),FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),18.5,Brushes.White,dpi);
+   g=ft.BuildGeometry(new Point(0,0));
+  }else{
+   bool italic=fontStyle=="palatino-italic";
+   var type=new Typeface(new FontFamily(italic?"Palatino Linotype, Book Antiqua, Georgia":"Segoe UI Variable Display, Segoe UI"),
+    italic?FontStyles.Italic:FontStyles.Normal,italic?FontWeights.Normal:FontWeights.Light,FontStretches.Normal);
+   double size=italic?13.5:11.5,extra=italic?size*.03:size*.10;
+   var grp=new GeometryGroup{FillRule=FillRule.Nonzero};
+   double x=0;
+   for(int i=0;i<BrandText.Length;i++){
+    var ft=new FormattedText(BrandText.Substring(i,1),System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,type,size,Brushes.White,dpi);
+    Geometry cg=ft.BuildGeometry(new Point(x,0));
+    if(cg!=null&&!cg.Bounds.IsEmpty)grp.Children.Add(cg);
+    x+=ft.WidthIncludingTrailingWhitespace+extra;
    }
-   bitmap.WritePixels(new Int32Rect(0,0,MaskW,MaskH),pixels,MaskW*4,0);lastStep=step;
+   g=grp;
   }
-  dc.DrawImage(bitmap,new Rect((ActualWidth-w)/2,0,w,h));
+  if(g!=null&&!g.Bounds.IsEmpty){
+   Rect b=g.Bounds;
+   double s=Math.Min(1.0,Math.Min(122.0/Math.Max(1.0,b.Width),15.0/Math.Max(1.0,b.Height)));
+   g=g.CloneCurrentValue();
+   g.Transform=new MatrixTransform(s,0,0,s,-b.X*s,-b.Y*s);
+   if(g.CanFreeze)g.Freeze();
+   styledW=b.Width*s;styledH=b.Height*s;
+  }else{styledW=styledH=0;}
+  styledGeometry=g;styledDpi=dpi;return g;
+ }
+ void RenderStyled(DrawingContext dc,double p){
+  double dpi=VisualTreeHelper.GetDpi(this).PixelsPerDip;
+  Geometry g=BuildStyledGeometry(dpi);
+  if(g==null||styledW<=0||styledH<=0)return;
+  double bw=styledW,bh=styledH,ox=(ActualWidth-bw)/2.0,oy=(ActualHeight-bh)/2.0;
+  var brush=new SolidColorBrush(inverse?Color.FromArgb(InkOpacity,44,54,68):Color.FromArgb(InkOpacity,222,232,244));brush.Freeze();
+  if(fontStyle=="gabriola"){
+   dc.PushOpacity(Math.Min(1.0,p*4.5));
+   if(p<1){
+    double edge=p*1.18,tail=Math.Max(0,edge-.18);
+    var mask=new LinearGradientBrush{MappingMode=BrushMappingMode.Absolute,StartPoint=new Point(ox,0),EndPoint=new Point(ox+bw,0)};
+    mask.GradientStops.Add(new GradientStop(Colors.Black,0));
+    mask.GradientStops.Add(new GradientStop(Colors.Black,tail));
+    mask.GradientStops.Add(new GradientStop(Colors.Transparent,edge));
+    dc.PushOpacityMask(mask);
+    dc.PushTransform(new TranslateTransform(ox,oy));dc.DrawGeometry(brush,null,g);dc.Pop();dc.Pop();
+   }else{
+    dc.PushTransform(new TranslateTransform(ox,oy));dc.DrawGeometry(brush,null,g);dc.Pop();
+   }
+   dc.Pop();
+  }else if(fontStyle=="palatino-italic"){
+   double e=MathS.E(p);
+   dc.PushOpacity(e);
+   var tg=new TransformGroup();
+   tg.Children.Add(new TranslateTransform(ox,oy+(1-e)*2.5));
+   tg.Children.Add(new ScaleTransform(1+.035*(1-e),1,ActualWidth/2,ActualHeight/2));
+   dc.PushTransform(tg);dc.DrawGeometry(brush,null,g);dc.Pop();dc.Pop();
+  }else{
+   double e=MathS.E(p);
+   dc.PushOpacity(.15+.85*e);
+   if(p<1){
+    double edge=e*1.24,tail=Math.Max(0,edge-.24);
+    var mask=new LinearGradientBrush{MappingMode=BrushMappingMode.Absolute,StartPoint=new Point(ox,0),EndPoint=new Point(ox+bw,0)};
+    mask.GradientStops.Add(new GradientStop(Colors.Black,0));
+    mask.GradientStops.Add(new GradientStop(Colors.Black,tail));
+    mask.GradientStops.Add(new GradientStop(Color.FromArgb(72,0,0,0),Math.Max(tail,edge-.08)));
+    mask.GradientStops.Add(new GradientStop(Colors.Transparent,edge));
+    dc.PushOpacityMask(mask);
+    dc.PushTransform(new TranslateTransform(ox,oy+(1-e)*1.5));dc.DrawGeometry(brush,null,g);dc.Pop();dc.Pop();
+   }else{
+    dc.PushTransform(new TranslateTransform(ox,oy+(1-e)*1.5));dc.DrawGeometry(brush,null,g);dc.Pop();
+   }
+   dc.Pop();
+  }
+ }
+ protected override void OnRender(DrawingContext dc){
+  base.OnRender(dc);double p=MathS.C(Reveal);if(p<=0||retract>=.999)return;
+  bool retracting=retract>.001;
+  if(retracting){
+   double edge=1.0-retract*1.18,tail=Math.Min(1.0,edge+.18);
+   var rMask=new LinearGradientBrush{MappingMode=BrushMappingMode.RelativeToBoundingBox,StartPoint=new Point(0,0),EndPoint=new Point(1,0)};
+   rMask.GradientStops.Add(new GradientStop(Colors.Black,0));
+   rMask.GradientStops.Add(new GradientStop(Colors.Black,Math.Max(0,edge)));
+   rMask.GradientStops.Add(new GradientStop(Colors.Transparent,Math.Max(0,tail)));
+   dc.PushOpacityMask(rMask);
+   dc.PushTransform(new TranslateTransform(0,-2.0*retract));
+  }
+  if(fontStyle!="segoe-script"){
+   RenderStyled(dc,p);
+  }else{
+   GlyphMask mask=CurrentMask();
+   double w=MaskW/SampleScale,h=MaskH/SampleScale;
+   if(mask==null){
+    var brush=new SolidColorBrush(inverse?Color.FromArgb(InkOpacity,44,54,68):Color.FromArgb(InkOpacity,222,232,244));brush.Freeze();
+    var ft=new FormattedText(BrandText,System.Globalization.CultureInfo.InvariantCulture,FlowDirection.LeftToRight,
+     new Typeface(new FontFamily(FontFace+", Segoe UI"),FontStyles.Normal,FontWeights.Normal,FontStretches.Normal),FontDip,brush,VisualTreeHelper.GetDpi(this).PixelsPerDip);
+    dc.DrawText(ft,new Point((ActualWidth-ft.WidthIncludingTrailingWhitespace)/2,0));
+   }else{
+    int step=(int)Math.Round(p*120);
+    if(bitmap==null){bitmap=new WriteableBitmap(MaskW,MaskH,96,96,PixelFormats.Pbgra32,null);pixels=new int[MaskW*MaskH];lastStep=-1;}
+    if(step!=lastStep){
+     double progress=step/120.0;int r=inverse?44:222,g=inverse?54:232,b=inverse?68:244;
+     foreach(int i in mask.Ink){
+      double visibility=step>=120?1:MathS.C((progress-mask.Arrival[i])*70+.30);
+      int a=(int)Math.Round(mask.Alpha[i]*(InkOpacity/255.0)*visibility);
+      pixels[i]=unchecked((int)((uint)a<<24|(uint)((r*a+127)/255)<<16|(uint)((g*a+127)/255)<<8|(uint)((b*a+127)/255)));
+     }
+     bitmap.WritePixels(new Int32Rect(0,0,MaskW,MaskH),pixels,MaskW*4,0);lastStep=step;
+    }
+    dc.DrawImage(bitmap,new Rect((ActualWidth-w)/2,0,w,h));
+   }
+  }
+  if(retracting){dc.Pop();dc.Pop();}
  }
 }
 
@@ -679,18 +945,19 @@ public sealed class TopView:IDisposable {
  public static double ScaleForDetach(double phase){return MathS.L(1,HeldWhaleScale,MathS.C(phase));}
  readonly Canvas canvas;readonly Border shell;readonly FrameworkElement whale,heading,word,mist;
  readonly Transform original;readonly ScaleTransform grow=new ScaleTransform(1,1);readonly TranslateTransform slide=new TranslateTransform();
- readonly SignatureInk brand;bool showBrandSignature;readonly Path whalePath;readonly Geometry oldGeometry;readonly Brush oldFill;readonly Effect oldEffect;readonly DropShadowEffect detachedHalo;readonly bool inverse;
- readonly LinearGradientBrush ink;readonly Color[] inkColors;readonly Stopwatch gazeClock=new Stopwatch();double gazeFrom,gazeTo;bool lifeActive;
+ readonly SignatureInk brand;bool showBrandSignature;readonly Path whalePath;readonly Geometry oldGeometry;readonly Brush oldFill;readonly Effect oldEffect;Effect shellEffect;readonly DropShadowEffect detachedHalo;readonly bool inverse;
+ readonly LinearGradientBrush ink;readonly Color[] inkColors;readonly Stopwatch gazeClock=new Stopwatch(),aimClock=new Stopwatch();double gazeFrom,gazeTo,aimFrom,aimTo;bool lifeActive;
  public double Center{get;private set;}public double Vertical{get;private set;}public double Size{get;private set;}public double Text{get;private set;}public double Material{get;private set;}public double Logo{get;private set;}
  double shellAmount=1;readonly double mistOpacity;readonly double baseBackground,baseEdge;
  public TopView(Canvas canvas,Border shell,FrameworkElement whale,FrameworkElement heading,FrameworkElement word,FrameworkElement mist,bool inverse){
   this.inverse=inverse;Size=Text=Material=1;this.canvas=canvas;this.shell=shell;this.whale=whale;this.heading=heading;this.word=word;this.mist=mist;
+  shellEffect=shell.Effect;
   baseBackground=shell.Background==null?1:shell.Background.Opacity;baseEdge=shell.BorderBrush==null?1:shell.BorderBrush.Opacity;mistOpacity=1;if(mist!=null){double current=mist.Opacity;mist.BeginAnimation(UIElement.OpacityProperty,null);mist.Opacity=current;}
   original=whale.RenderTransform;TransformGroup tg=new TransformGroup();tg.Children.Add(grow);tg.Children.Add(slide);whale.RenderTransform=tg;
   whalePath=FindWhale(whale);if(whalePath!=null){
    oldGeometry=whalePath.Data;oldFill=whalePath.Fill;oldEffect=whalePath.Effect;
    detachedHalo=new DropShadowEffect{Color=inverse?Color.FromRgb(255,255,255):Color.FromRgb(12,16,24),ShadowDepth=.35,Direction=270,BlurRadius=1.2,Opacity=0};
-   whalePath.Effect=detachedHalo;
+   whalePath.Effect=oldEffect;
    if(inverse&&oldFill is LinearGradientBrush){
     ink=((LinearGradientBrush)oldFill).CloneCurrentValue();inkColors=new Color[ink.GradientStops.Count];
     for(int i=0;i<inkColors.Length;i++)inkColors[i]=ink.GradientStops[i].Color;
@@ -717,22 +984,33 @@ public sealed class TopView:IDisposable {
    PathGeometry pg=(PathGeometry)oldGeometry;
    PathGeometry live=pg.CloneCurrentValue(),baseG=pg.Clone();
    if(!baseG.IsFrozen)baseG.Freeze();if(!live.IsFrozen)live.Freeze();
-   whalePath.BeginAnimation(Path.DataProperty,new WhaleLife(baseG,live,0,GetGaze));
+   whalePath.BeginAnimation(Path.DataProperty,new WhaleLife(baseG,live,0,GetGaze,GetAim));
   }
  }
  double GetGaze(){return MathS.L(gazeFrom,gazeTo,MathS.E(gazeClock.Elapsed.TotalSeconds/.55));}
+ double GetAim(){return MathS.L(aimFrom,aimTo,MathS.E(aimClock.Elapsed.TotalSeconds/.45));}
  public void SetGaze(int intent){if(gazeTo==intent)return;gazeFrom=GetGaze();gazeTo=intent;gazeClock.Restart();}
+ public void SetAim(double normalized){double clamped=MathS.C(normalized,-1,1);if(Math.Abs(aimTo-clamped)<.01)return;aimFrom=GetAim();aimTo=clamped;aimClock.Restart();}
+ public void SetSignatureRetract(double amount){brand.SetRetract(amount);}
  void Shell(double amount){
   shellAmount=amount;
   if(shell.Background!=null&&!shell.Background.IsFrozen)shell.Background.Opacity=amount*baseBackground;
   if(shell.BorderBrush!=null&&!shell.BorderBrush.IsFrozen)shell.BorderBrush.Opacity=amount*baseEdge;
-  if(mist!=null)mist.Opacity=amount*mistOpacity;
+  if(amount<=.001){
+   if(shell.Effect!=null){shellEffect=shell.Effect;shell.Effect=null;}
+   if(mist!=null){mist.Opacity=0;if(mist.Visibility!=Visibility.Collapsed)mist.Visibility=Visibility.Collapsed;}
+  }else{
+   if(shell.Effect==null&&shellEffect!=null)shell.Effect=shellEffect;
+   if(mist!=null){if(mist.Visibility!=Visibility.Visible)mist.Visibility=Visibility.Visible;mist.Opacity=amount*mistOpacity;}
+  }
  }
  public void Pose(double center,double size,double text,double material,double logo){
   Pose(center,size,text,material,logo,center);
  }
  public void Pose(double center,double size,double text,double material,double logo,double vertical){
-  Center=center;Vertical=vertical;Size=size;Text=text;Material=material;Logo=logo;if(detachedHalo!=null)detachedHalo.Opacity=.52*(1-material);
+  Center=center;Vertical=vertical;Size=size;Text=text;Material=material;Logo=logo;
+  if(detachedHalo!=null)detachedHalo.Opacity=.52*(1-material);
+  if(whalePath!=null){Effect wantFx=material<.999?detachedHalo:oldEffect;if(whalePath.Effect!=wantFx)whalePath.Effect=wantFx;}
   slide.X=(shell.Width/2-23)*center;slide.Y=26.0*vertical;grow.ScaleX=grow.ScaleY=size;heading.Opacity=word.Opacity=text;
   // The paper theme stays inked when its shell leaves. The dark theme never enters this
   // branch, and retains its original silver whale/wordmark on every frame.
@@ -742,6 +1020,7 @@ public sealed class TopView:IDisposable {
   Shell(material);brand.Opacity=showBrandSignature?logo:0;Canvas.SetLeft(brand,Canvas.GetLeft(shell)+(shell.Width-brand.Width)/2);
   Canvas.SetTop(brand,Canvas.GetTop(shell)+shell.ActualHeight/2+64.0-2.0*logo);
  }
+ public void SetBrandSignatureFont(string id){brand.SetFontStyle(id);}
  public void SetBrandSignature(bool enabled,bool motion,bool active,bool ready){
   if(showBrandSignature==enabled)return;showBrandSignature=enabled;
   brand.Visibility=enabled?Visibility.Visible:Visibility.Collapsed;
@@ -760,7 +1039,7 @@ public sealed class TopView:IDisposable {
  public void EndLife(){if(whalePath!=null&&lifeActive)whalePath.BeginAnimation(Path.DataProperty,null);lifeActive=false;}
  public void Dispose(){
   EndLife();HideSignature();
-  Pose(0,1,1,1,0);whale.RenderTransform=original;if(whalePath!=null){if(oldFill!=null)whalePath.Fill=oldFill;whalePath.Effect=oldEffect;}canvas.Children.Remove(brand);
+  Pose(0,1,1,1,0);whale.RenderTransform=original;if(shellEffect!=null)shell.Effect=shellEffect;if(mist!=null)mist.Visibility=Visibility.Visible;if(whalePath!=null){if(oldFill!=null)whalePath.Fill=oldFill;whalePath.Effect=oldEffect;}canvas.Children.Remove(brand);
  }
 }
 // Pure projection of the native hint's already selected visual owner and PHYSICAL rectangle.
@@ -817,6 +1096,7 @@ public sealed class Director:IDisposable {
  public double RemainingMs{get{return shortCompleting?Math.Max(0,200-clock.Elapsed.TotalMilliseconds):activeFade&&(phase=="outbound"||phase=="returning")?Math.Max(0,((back?TopMotionPose.FadeReturnDuration:TopMotionPose.FadeOutDuration)-cursor)*1000):ribbon!=null?Math.Max(0,(ribbon.Total-cursor)*1000):0;}}
  public bool IsInReturn{get{return phase=="returning"||phase=="short-complete";}}
  public void SetFadeMode(bool enabled){if(!disposed)fadeMode=enabled;}
+ public void SetBrandSignatureFont(string id){if(!disposed)view.SetBrandSignatureFont(id);}
  // Visual preference only: no new operation, input barrier, or lane/handoff state.
  public void SetBrandSignature(bool enabled,bool noMotion){
   if(disposed)return;
@@ -831,7 +1111,7 @@ public sealed class Director:IDisposable {
   if(wasMoving)CancelFlight();
   epoch=revision;handoffDeadline=returnDeadline;
   bool motion=!noMotion&&SystemParameters.ClientAreaAnimation;
-  if(state=="standby"){StopFlight();held=true;phase="held";if(motion)view.StartLife(0);else view.EndLife();view.EnsureHeldSignature(motion);view.Held();return false;}
+  if(state=="standby"){StopFlight();held=true;phase="held";view.SetAim(0);view.SetSignatureRetract(0);if(motion)view.StartLife(0);else view.EndLife();view.EnsureHeldSignature(motion);view.Held();return false;}
   if(state=="idle"||(!motion&&!(state=="engaged"&&adoptNativeShell))){Reset();return false;}
   if((state!="engaged"&&state!="returned")||string.IsNullOrEmpty(nextOwner)||anchor.Width<=0||anchor.Height<=0){Reset();return false;}
   if(!Valid(nextOwner,hwnd,anchor,bounds)){Reset();return false;}
@@ -839,6 +1119,8 @@ public sealed class Director:IDisposable {
   owner=nextOwner;targetHwnd=hwnd;expectedWindow=bounds;
   if(state=="engaged"){
    lastAnchor=anchor;stopped=false;
+   double dxNorm=MathS.C(((anchor.X+anchor.Width*.5)-(top.X+top.Width*.5))/Math.Max(320.0*scale,1.0),-1.0,1.0);
+   view.SetAim(dxNorm);view.SetSignatureRetract(0);
    // No second top peel when another already-active window becomes selected, or when a window
    // moves. On interruption show the current settled state; never replay old owner animation.
    if(adoptNativeShell||wasHeld||wasMoving||wasReturned){StopFlight();held=true;phase="held";if(motion)view.StartLife(0);else view.EndLife();view.EnsureHeldSignature(motion);view.Held();return false;}
@@ -846,6 +1128,7 @@ public sealed class Director:IDisposable {
   }
   if(!adoptNativeShell&&(!wasHeld||wasMoving)){Reset();return false;}
   if(adoptNativeShell)view.Held();
+  view.SetAim(0);
   lastAnchor=anchor;return Begin(true,anchor,top);
  }
  static Rect Region(NativeRect r){
@@ -897,19 +1180,20 @@ public sealed class Director:IDisposable {
    if(shortCompleting){
     if(!Valid(owner,targetHwnd,lastAnchor,expectedWindow)){Reset();return;}
     double u=MathS.C(clock.Elapsed.TotalSeconds/.20),p=MathS.E(u);
-    TopMotionPose.Recovery(clock.Elapsed.TotalSeconds,.20,cc,cs,ct,cm,cl,cv).Apply(view);
-    if(u>=1){phase="idle";view.SetGaze(0);view.EndLife();view.HideSignature();StopFlight();return;}
+    TopMotionPose sp=TopMotionPose.Recovery(clock.Elapsed.TotalSeconds,.20,cc,cs,ct,cm,cl,cv);
+    sp.Apply(view);view.SetSignatureRetract(1.0-sp.Logo);
+    if(u>=1){phase="idle";view.SetGaze(0);view.SetAim(0);view.EndLife();view.HideSignature();StopFlight();return;}
     if(shortShape!=null){
-     CapsuleRaster shortFrame=CapsuleRaster.Render(shortShape.Contract(u),shortScale,inverse,0,view.ShellColors(),view.HasMist);
-     if(shortFrame==null){Reset();return;}
-     Draw(shortFrame);foreach(var surface in surfaces.Values)surface.SetOpacity(1-p);
+     DrawDirect(shortShape.Contract(u),shortScale,0,false);
+     foreach(var surface in surfaces.Values)surface.SetOpacity(1-p);
     }
     return;
    }
    if(canceling){
     double p=MathS.E(clock.Elapsed.TotalSeconds/.22);
-    TopMotionPose.Recovery(clock.Elapsed.TotalSeconds,.22,cc,cs,ct,cm,cl,cv).Apply(view);
-    if(p>=1){canceling=false;phase="idle";view.SetGaze(0);view.EndLife();view.HideSignature();Detach();clock.Reset();}
+    TopMotionPose rp=TopMotionPose.Recovery(clock.Elapsed.TotalSeconds,.22,cc,cs,ct,cm,cl,cv);
+    rp.Apply(view);view.SetSignatureRetract(1.0-rp.Logo);
+    if(p>=1){canceling=false;phase="idle";view.SetGaze(0);view.SetAim(0);view.EndLife();view.HideSignature();Detach();clock.Reset();}
     return;
    }
    if(activeFade){
@@ -922,6 +1206,7 @@ public sealed class Director:IDisposable {
      bool beforeSlide=cursor<.08;
      cursor=Math.Min(TopMotionPose.FadeOutDuration,fElapsed);
      if(beforeSlide&&cursor>=.08)view.StartLife(1);
+     view.SetSignatureRetract(0);
      TopMotionPose.FadeOutbound(cursor).Apply(view);
      if(!landedEmitted&&cursor>=TopMotionPose.FadeRelayAt){landAt=fElapsed;landedEmitted=true;Emit("landed");}
      if(cursor>=TopMotionPose.FadeSignatureStart)view.StartSignature();
@@ -936,23 +1221,17 @@ public sealed class Director:IDisposable {
      double fadeOut=MathS.E((cursor-.04)/.22);
      double k=MathS.L(1.0,.94,fadeOut);
      double dy=5.0*fadeReturnScale*fadeOut;
-     double w=fadeReturnRect.Width*k,h=fadeReturnRect.Height*k;
-     Rect box=new Rect(fadeReturnRect.X+(fadeReturnRect.Width-w)*.5,
-                       fadeReturnRect.Y+(fadeReturnRect.Height-h)*.5+dy,w,h);
-     CapsuleShape retired=new CapsuleShape(null,box,h*.5,1.0,0.0,cursor);
-     CapsuleRaster rFrame=CapsuleRaster.Render(retired,fadeReturnScale,inverse,0,view.ShellColors(),false);
-     if(rFrame==null){CancelSmooth();return;}
-     Draw(rFrame);
-     foreach(var s in surfaces.Values)s.SetOpacity(1.0-fadeOut);
+     DrawFadeCard(fadeReturnRect,fadeReturnScale,k,dy,1.0-fadeOut);
      if(returnFrame&&!returnAck){returnAck=true;Emit("return-started");}
      if(surfaces.Count>0)returnFrame=true;
     }else{
      if(!returnAck){returnAck=true;Emit("return-started");}
      if(surfaces.Count>0){foreach(var s in surfaces.Values)s.Dispose();surfaces.Clear();}
     }
-    TopMotionPose.FadeReturning(cursor).Apply(view);
+    TopMotionPose frp=TopMotionPose.FadeReturning(cursor);
+    frp.Apply(view);view.SetSignatureRetract(1.0-frp.Logo);
     if(cursor>=TopMotionPose.FadeReturnDuration-1e-6){
-     held=false;phase="returned";view.SetGaze(0);view.EndLife();view.HideSignature();StopFlight();
+     held=false;phase="returned";view.SetGaze(0);view.SetAim(0);view.EndLife();view.HideSignature();StopFlight();
     }
     return;
    }
@@ -971,7 +1250,7 @@ public sealed class Director:IDisposable {
      return;
     }
     // The last frame already handed the material to the fully assembled shell.
-    held=false;phase="returned";view.SetGaze(0);view.EndLife();view.HideSignature();StopFlight();
+    held=false;phase="returned";view.SetGaze(0);view.SetAim(0);view.EndLife();view.HideSignature();StopFlight();
     return;
    }
    double elapsed=clock.Elapsed.TotalSeconds;
@@ -980,9 +1259,8 @@ public sealed class Director:IDisposable {
    previousWall=elapsed;
    bool beforeRelease=cursor<CapsuleFlight.ReleaseSeconds;
    cursor=Math.Min(ribbon.Total,elapsed);
-   double warm=stopped&&back?MathS.E((cursor-stoppedAt)/.35):0;CapsuleRaster frame=CapsuleRaster.Render(ribbon.Sample(cursor),ribbon.Scale,inverse,warm,view.ShellColors(),view.HasMist);
-   if(frame==null){CancelSmooth();return;}
-   Draw(frame);
+   double warm=stopped&&back?MathS.E((cursor-stoppedAt)/.35):0;
+   DrawDirect(ribbon.Sample(cursor),ribbon.Scale,warm,view.HasMist);
    if(!back){
     double fo=MathS.E(cursor/CapsuleFlight.ReleaseSeconds);foreach(var s in surfaces.Values)s.SetOpacity(fo);
     // Landed is emitted only after submitting the final exact endpoint frame.
@@ -991,12 +1269,14 @@ public sealed class Director:IDisposable {
    if(back&&surfaces.Count>0)returnFrame=true;
    if(!back){
     if(beforeRelease&&cursor>=CapsuleFlight.ReleaseSeconds)view.StartLife(1);
+    view.SetSignatureRetract(0);
     TopMotionPose.Outbound(cursor).Apply(view);
     if(cursor>=TopMotionPose.SignatureStart)view.StartSignature();
    }else{
     // An accepted return carries the normal completion proof. A separate phase
     // message may recolor the materials, but must not restart the motion clock.
-    TopMotionPose.Returning(cursor,ribbon.SettleAt).Apply(view);
+    TopMotionPose rPose=TopMotionPose.Returning(cursor,ribbon.SettleAt);
+    rPose.Apply(view);view.SetSignatureRetract(1.0-rPose.Logo);
     if(cursor>=ribbon.SettleAt){
      double opacity=TopMotionPose.ReturnSurfaceOpacity(cursor,ribbon.SettleAt);
      foreach(var surface in surfaces.Values)surface.SetOpacity(opacity);
@@ -1005,13 +1285,34 @@ public sealed class Director:IDisposable {
    if(cursor>=ribbon.Total-1e-6)finishPending=true;
   }catch{Reset();}
  }
- void Draw(CapsuleRaster frame){
-  Rect r=new Rect(frame.Bounds.X,frame.Bounds.Y,frame.Bounds.Width,frame.Bounds.Height);
+ void DrawDirect(CapsuleShape f,double sc,double warm,bool mist){
+  if(f==null||sc<=0||f.Bounds.IsEmpty||f.Bounds.Width<=0||f.Bounds.Height<=0)return;
+  int pad=(int)Math.Ceiling(sc*1.7)+2;
+  Rect r=new Rect(Math.Floor(f.Bounds.Left)-pad,Math.Floor(f.Bounds.Top)-pad,
+   Math.Ceiling(f.Bounds.Right)+pad-(Math.Floor(f.Bounds.Left)-pad),
+   Math.Ceiling(f.Bounds.Bottom)+pad-(Math.Floor(f.Bounds.Top)-pad));
+  Color[] cols=view.ShellColors();
   for(int i=0;i<monitors.Length;i++){
    Rect inter=Rect.Intersect(r,monitors[i]);FlightSurface s;
    if(inter.IsEmpty||inter.Width<1||inter.Height<1){if(surfaces.TryGetValue(i,out s))s.Hide();continue;}
    Int32Rect dst=new Int32Rect((int)Math.Floor(inter.X),(int)Math.Floor(inter.Y),(int)Math.Ceiling(inter.Width),(int)Math.Ceiling(inter.Height));
-   if(!surfaces.TryGetValue(i,out s)){s=new FlightSurface(dst);surfaces[i]=s;}s.Draw(frame,dst);
+   if(!surfaces.TryGetValue(i,out s)){s=new FlightSurface(dst);surfaces[i]=s;}
+   s.DrawDirect(f,sc,inverse,warm,cols,mist,dst);
+  }
+ }
+ void DrawFadeCard(Rect physBounds,double sc,double scaleFactor,double dyPhys,double opacity){
+  int pad=(int)Math.Ceiling(sc*1.7)+2,extraY=(int)Math.Ceiling(5.0*sc)+2;
+  Rect r=new Rect(Math.Floor(physBounds.Left)-pad,Math.Floor(physBounds.Top)-pad,
+   Math.Ceiling(physBounds.Right)+pad-(Math.Floor(physBounds.Left)-pad),
+   Math.Ceiling(physBounds.Bottom)+pad+extraY-(Math.Floor(physBounds.Top)-pad));
+  Color[] cols=view.ShellColors();
+  for(int i=0;i<monitors.Length;i++){
+   Rect inter=Rect.Intersect(r,monitors[i]);FlightSurface s;
+   if(inter.IsEmpty||inter.Width<1||inter.Height<1){if(surfaces.TryGetValue(i,out s))s.Hide();continue;}
+   Int32Rect dst=new Int32Rect((int)Math.Floor(inter.X),(int)Math.Floor(inter.Y),(int)Math.Ceiling(inter.Width),(int)Math.Ceiling(inter.Height));
+   if(!surfaces.TryGetValue(i,out s)){s=new FlightSurface(dst);surfaces[i]=s;}
+   s.DrawFadeCard(physBounds,sc,inverse,cols,dst);
+   s.SetFadeTransform(scaleFactor,dyPhys,opacity);
   }
  }
  public bool ShortComplete(long previousEpoch,string nextOwner,long hwnd,Rect anchor,Rect bounds){
@@ -1030,7 +1331,7 @@ public sealed class Director:IDisposable {
    shortShape=ribbon.Sample(cursor);shortScale=ribbon.Scale;ribbon=null;
   }
   held=false;shortCompleting=true;phase="short-complete";
-  cc=view.Center;cs=view.Size;ct=view.Text;cm=view.Material;cl=view.Logo;cv=view.Vertical;view.SetGaze(0);view.FreezeSignature();
+  cc=view.Center;cs=view.Size;ct=view.Text;cm=view.Material;cl=view.Logo;cv=view.Vertical;view.SetGaze(0);view.SetAim(0);view.FreezeSignature();
   clock.Restart();Attach();return true;
  }
  public bool ConfirmLand(long revision,string nextOwner,long hwnd,Rect anchor,Rect bounds){
@@ -1063,9 +1364,9 @@ public sealed class Director:IDisposable {
   if(!SystemParameters.ClientAreaAnimation){Reset();return;}
   cc=view.Center;cs=view.Size;ct=view.Text;cm=view.Material;cl=view.Logo;cv=view.Vertical;
   if(cc==0&&cv==0&&cs==1&&ct==1&&cm==1&&cl==0){Reset();return;}
-  phase="cancelling";canceling=true;view.SetGaze(0);clock.Restart();Attach();
+  phase="cancelling";canceling=true;view.SetGaze(0);view.SetAim(0);clock.Restart();Attach();
  }
- public void Reset(){CancelFlight();held=false;phase="idle";view.Pose(0,1,1,1,0);view.SetGaze(0);view.EndLife();view.HideSignature();}
+ public void Reset(){CancelFlight();held=false;phase="idle";view.Pose(0,1,1,1,0);view.SetGaze(0);view.SetAim(0);view.SetSignatureRetract(0);view.EndLife();view.HideSignature();}
  public void Dispose(){if(disposed)return;disposed=true;CancelFlight();view.Dispose();}
 }
 }

@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  RC2_HOST, RC3_HOST, RC4_HOST, ALPHA1_HOST, SUPPORTED_HOST_RANGE,
+  RC2_HOST, RC3_HOST, RC4_HOST, ALPHA1_HOST, ALPHA2_HOST, SUPPORTED_HOST_RANGE,
   detectHostVersion, hasNativeQuestionTimeout, isLegacyHostVersion,
   createQuestionTimeoutShim, installHostCompat,
   versionSatisfiesRange, hostRangeCoversTestedHosts,
@@ -115,7 +115,7 @@ try {
         for (const v of positives) assert.equal(versionSatisfiesRange(v,declared,{includePrerelease}),true,name+' rejects '+v);
         for (const v of negatives) assert.equal(versionSatisfiesRange(v,declared,{includePrerelease}),false,name+' admits '+v);
       }
-      for (const [name,versions] of [['@deepseek-ai/cordis',['4.2.0','4.2.1','4.2.2-alpha.3']],['@deepseek-ai/schemastery',['3.20.0','3.20.1','3.20.2-alpha.3']]]) {
+      for (const [name,versions] of [['@deepseek-ai/cordis',['4.2.0','4.2.1','4.2.2-alpha.3','4.2.2-alpha.4']],['@deepseek-ai/schemastery',['3.20.0','3.20.1','3.20.2-alpha.3','3.20.2-alpha.4']]]) {
         for(const v of versions) assert.equal(versionSatisfiesRange(v,pkg.peerDependencies[name],{includePrerelease}),true);
       }
     }
@@ -330,6 +330,14 @@ await test('installHostCompat waits for late rc.2 service via ctx.inject', async
       ctx: { get: (name) => (name === 'profileContext' ? { installAnchor: join(tmp, 'doctor-host', 'package.json') } : undefined) },
     });
     const find = (name) => report.checks.find((c) => c.name === name);
+    assert.equal(find('实时预览助手服务').optional, true);
+    assert.equal(find('实时预览助手服务').ok, false);
+    const cast = join(tmp, 'dsh-app-cast-helper.exe');
+    writeFileSync(cast, 'fixture');
+    for (const [file, ok] of [[cast, true], [join(tmp, 'missing', 'dsh-app-cast-helper.exe'), false], [process.execPath, false]]) {
+      const probe = await buildDoctorReport({dataDir:tmp, optional:key=>key==='cuaAppCastHelperPath'?file:undefined});
+      assert.equal(probe.checks.find(c=>c.name==='实时预览助手服务').ok, ok);
+    }
     assert.equal(find('宿主兼容声明').ok, true);
     assert.equal(find('宿主版本探测').ok, true);
     assert.equal(find('宿主版本探测').detail, '0.3.0-rc.2');
@@ -346,7 +354,7 @@ await test('installHostCompat waits for late rc.2 service via ctx.inject', async
     const nativeCheck = reportNative.checks.find((c) => c.name === '审批超时能力');
     assert.equal(nativeCheck.ok, true);
     assert.ok(nativeCheck.detail.includes('原生'));
-    for (const [version,expected] of [[RC4_HOST,true],[ALPHA1_HOST,true],['0.5.0-alpha.1',false]]) {
+    for (const [version,expected] of [[RC4_HOST,true],[ALPHA1_HOST,true],[ALPHA2_HOST,true],['0.5.0-alpha.1',false]]) {
       const anchor=writeManifest(join(tmp,'doctor-version'),version);
       const result=await buildDoctorReport({dataDir:tmp,optional:(name)=>name==='userQuestions'?makeRc3Service():undefined,ctx:{get:name=>name==='profileContext'?{installAnchor:anchor}:undefined}});
       assert.equal(result.checks.find(c=>c.name==='宿主版本探测').detail,version);

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Real RC.4 Include composition; deliberately does not open a profile or mount native providers.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -23,7 +24,7 @@ export function runHostCompositionRegression(archive) {
 async function test(asar) {
   const packages = path.join(asar, 'dsh', 'node_modules', '@deepseek-ai');
   const hostPackage = JSON.parse(fs.readFileSync(path.join(packages, 'dsh-cua', 'package.json'), 'utf8'));
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(hostPackage.version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(hostPackage.version);
   const hostVersion = hostPackage.version;
   const requireHost=createRequire(path.join(asar,'dsh','package.json'));
   const semver=requireHost('semver');
@@ -50,6 +51,8 @@ async function test(asar) {
   try {
     const {Config}=await import('../src/index.js');
     const embedded=await import('../kernel/cua-windows/lib/index.js');
+    assert.equal(Config({}).progressiveDisclosure,true);
+    assert.throws(()=>Config({progressiveDisclosure:'false'}));
     assert.equal(Config({}).simulateUserInput,false);
     assert.notEqual(Config.dict.simulateUserInput.meta.volatile,true,'Official simulation config is not a live preference');
     assert.equal(Config({simulateUserInput:false}).simulateUserInput,false);
@@ -60,7 +63,7 @@ async function test(asar) {
     // no plugin apply, profile, helper launch, desktop entry or input runs here.
     const callback=source.match(/config: (async \(\{ signal \} = \{\}\) => \{[\s\S]*?\n    \}),\r?\n  \}\);/)?.[1];
     assert.ok(callback,'kernel configuration callback not located');
-    for(const [config,expected] of [[Config({}),false],[Config({simulateUserInput:false}),false],[Config({simulateUserInput:true}),true]]) {
+    for(const [config,expected] of [[Config({}),false],[Config({simulateUserInput:false,progressiveDisclosure:false}),false],[Config({simulateUserInput:true}),true]]) {
       for(const enabled of [false,true]) {
         let reconciles=0;
         const fake={prepare:async()=>'/pure-fixture'};
@@ -68,6 +71,8 @@ async function test(asar) {
         const prefs={reconcileInput:async()=>{reconciles++;return 'unchanged';}};
         const load=new Function('helper','optional','prefs','logger','config','return ('+callback+');');
         const outgoing=await load(fake,optional,prefs,()=>{},config)();
+        assert.equal(outgoing.progressiveDisclosure,config.progressiveDisclosure);
+        assert.equal(embedded.Config(outgoing).progressiveDisclosure,config.progressiveDisclosure);
         assert.equal(outgoing.simulateUserInput,expected);
         assert.equal(embedded.Config(outgoing).simulateUserInput,expected);
         assert.equal('blockSystemInput' in outgoing,false);
@@ -239,7 +244,6 @@ async function checkManager({ asar, packages, compose, official, plugin, base, h
 if (process.argv[1] && path.resolve(process.argv[1]) === script) {
   if (input === '--electron-worker') await test(process.argv[3]);
   else {
-    assert.ok(input, 'Pass <DSH>/resources/app.asar or set DSH_UIA_QA_ASAR');
-    console.log(runHostCompositionRegression(input));
+    console.log(runHostCompositionRegression(input || findHost()));
   }
 }

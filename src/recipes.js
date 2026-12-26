@@ -67,6 +67,8 @@ export function toSummaryRecipe(r) {
     params: r.params ?? [],
     useCount: Number(r.useCount ?? 0),
     failCount: Number(r.failCount ?? 0),
+    successCount: Number(r.successCount ?? 0),
+    viewCount: Number(r.viewCount ?? r.useCount ?? 0),
     stale: r.stale === true,
     lastUsedAt: Number(r.lastUsedAt ?? 0),
     lastVerifiedAt: Number(r.lastVerifiedAt ?? 0),
@@ -109,11 +111,14 @@ export class RecipeLibrary {
   #read(slug) {
     const r = this.#readRaw(slug);
     if (r && typeof r.name === 'string' && typeof r.code === 'string') {
+      r.slug = slug;
       // Legacy or externally edited metadata must not imply an application scope.
       if (typeof r.app !== 'string') r.app = '';
       r.aliases = Array.isArray(r.aliases) ? normalizeAliases(r.aliases, memoryAppKey(r.app)) : [];
       r.tags = Array.isArray(r.tags) ? normalizeTags(r.tags) : [];
       r.failCount = Math.max(0, Number(r.failCount ?? 0));
+      r.successCount = Math.max(0, Number(r.successCount ?? 0));
+      r.viewCount = Math.max(0, Number(r.viewCount ?? r.useCount ?? 0));
       r.stale = r.stale === true;
       r.lastVerifiedAt = Number(r.lastVerifiedAt ?? 0);
       return r;
@@ -209,6 +214,8 @@ export class RecipeLibrary {
       code: src,
       params: extractParams(src),
       useCount: Number(prev?.useCount ?? 0),
+      viewCount: Number(prev?.viewCount ?? prev?.useCount ?? 0),
+      successCount: Number(prev?.successCount ?? 0),
       failCount: 0,
       stale: false,
       lastUsedAt: Number(prev?.lastUsedAt ?? 0),
@@ -231,7 +238,7 @@ export class RecipeLibrary {
     return { ok: true, recipe };
   }
 
-  get(nameOrSlug, params = {}, { trackUsage = false } = {}) {
+  get(nameOrSlug, params = {}, { trackUsage = false, trackView = trackUsage } = {}) {
     const slug = slugOf(nameOrSlug);
     if (!slug) return { ok: false, error: '配方名称不能为空' };
     if (!params || typeof params !== 'object' || Array.isArray(params)) {
@@ -245,8 +252,9 @@ export class RecipeLibrary {
     // as an unfilled placeholder.
     const missingParams = extractParams(recipe.code)
       .filter((key) => !Object.prototype.hasOwnProperty.call(params, key));
-    if (trackUsage === true) {
-      recipe.useCount = Number(recipe.useCount ?? 0) + 1;
+    if (trackUsage === true || trackView === true) {
+      if (trackView === true) recipe.viewCount = Number(recipe.viewCount ?? recipe.useCount ?? 0) + 1;
+      if (trackUsage === true) recipe.useCount = Number(recipe.useCount ?? 0) + 1;
       recipe.lastUsedAt = Date.now();
       // Usage counters are bookkeeping only: a failed write must not turn a working recipe
       // into a failed call, so the error is intentionally dropped here.
@@ -267,16 +275,20 @@ export class RecipeLibrary {
     const slug = slugOf(nameOrSlug);
     if (!slug) return { ok: false, error: '配方名称不能为空' };
     const mode = String(outcome ?? '').trim().toLowerCase();
-    if (!['helpful', 'stale'].includes(mode)) {
-      return { ok: false, error: 'outcome 必须是 helpful 或 stale' };
+    if (!['helpful', 'stale', 'worked'].includes(mode)) {
+      return { ok: false, error: 'outcome 必须是 worked、helpful 或 stale' };
     }
     const recipe = this.#read(slug);
     if (!recipe) return { ok: false, error: 'not found' };
     const now = Date.now();
-    if (mode === 'helpful') {
+    if (mode === 'helpful' || mode === 'worked') {
       recipe.failCount = 0;
       recipe.stale = false;
       recipe.lastVerifiedAt = now;
+      if (mode === 'worked') {
+        recipe.successCount = Number(recipe.successCount ?? 0) + 1;
+        recipe.lastWorkedAt = now;
+      }
     } else {
       recipe.failCount = Number(recipe.failCount ?? 0) + 1;
       recipe.stale = true;
@@ -421,6 +433,8 @@ export class RecipeLibrary {
       description: cleanLabel(r.description, 240),
       version: Number(r.version ?? 1),
       useCount: Number(r.useCount ?? 0),
+      viewCount: Number(r.viewCount ?? r.useCount ?? 0),
+      successCount: Number(r.successCount ?? 0),
       failCount: Number(r.failCount ?? 0),
       stale: r.stale === true,
       lastVerifiedAt: Number(r.lastVerifiedAt ?? 0),
@@ -463,54 +477,70 @@ export class RecipeLibrary {
   }
 
   /** Search metadata only; never project code, history or unrelated apps into discovery results. */
-  search(app, query = '', limit = 3, { aliases = [], includeStale = false } = {}) {
+  search(app, query = '', limit = 3, { aliases = [], includeStale = false, fallback = false } = {}) {
     const wantedKeys = memoryAppKeys(app, aliases);
     if (!wantedKeys.size) return [];
     const found = [];
+    const pool = [];
     // Stored files are the source of truth, including edits made in another instance.
     for (const r of this.#searchRows()) {
       if (!keysOverlap(r.appKeys, wantedKeys) || r.sensitive) continue;
       if (!includeStale && r.stale) continue;
       const haystack = [r.name, r.description, ...(r.params ?? [])].join(' ');
       const score = relevance(query, haystack, { tags: r.tags });
-      if (score) {
-        found.push({
-          name: cleanLabel(r.name, 160),
-          slug: r.slug,
-          app: r.app,
-          aliases: r.aliases,
-          tags: r.tags,
-          description: cleanLabel(r.description, 160),
-          version: Number(r.version || 1),
-          score,
-          useCount: Number(r.useCount) || 0,
-          failCount: Number(r.failCount) || 0,
-          stale: r.stale === true,
-          lastVerifiedAt: Number(r.lastVerifiedAt) || 0,
-          updatedAt: Number(r.updatedAt) || 0,
-        });
-      }
+      const row = {
+        name: cleanLabel(r.name, 160),
+        slug: r.slug,
+        app: r.app,
+        aliases: r.aliases,
+        tags: r.tags,
+        description: cleanLabel(r.description, 160),
+        version: Number(r.version || 1),
+        score,
+        useCount: Number(r.useCount) || 0,
+        viewCount: Number(r.viewCount) || 0,
+        successCount: Number(r.successCount) || 0,
+        failCount: Number(r.failCount) || 0,
+        stale: r.stale === true,
+        lastVerifiedAt: Number(r.lastVerifiedAt) || 0,
+        updatedAt: Number(r.updatedAt) || 0,
+      };
+      pool.push(row);
+      if (score) found.push(row);
     }
-    return found
-      .sort((a, b) => b.score - a.score
-        || Number(a.stale) - Number(b.stale)
-        || b.useCount - a.useCount
-        || (b.lastVerifiedAt || b.updatedAt) - (a.lastVerifiedAt || a.updatedAt)
-        || a.slug.localeCompare(b.slug))
-      .slice(0, topLimit(limit))
-      .map(({ name, slug, app: appLabel, aliases: a, tags: t, description, version, useCount, failCount, stale, lastVerifiedAt }) => ({
-        name,
-        slug,
-        app: appLabel,
-        aliases: a,
-        tags: t,
-        description,
-        version,
-        useCount,
-        failCount,
-        stale,
-        lastVerifiedAt,
-      }));
+    const byQuality = (a, b) => Number(a.stale) - Number(b.stale)
+      || b.successCount - a.successCount
+      || (b.viewCount || b.useCount) - (a.viewCount || a.useCount)
+      || (b.lastVerifiedAt || b.updatedAt) - (a.lastVerifiedAt || a.updatedAt)
+      || a.slug.localeCompare(b.slug);
+    let chosen = found.sort((a, b) => b.score - a.score || byQuality(a, b));
+    let fallbackUsed = false;
+    if (!chosen.length && fallback && pool.length > 0) {
+      fallbackUsed = true;
+      chosen = pool.sort(byQuality);
+    }
+    return chosen.slice(0, topLimit(limit)).map(({ name, slug, app: appLabel, aliases: a, tags: t, description, version, useCount, viewCount, successCount, failCount, stale, lastVerifiedAt }) => ({
+      name,
+      slug,
+      app: appLabel,
+      aliases: a,
+      tags: t,
+      description,
+      version,
+      useCount,
+      viewCount,
+      successCount,
+      failCount,
+      stale,
+      lastVerifiedAt,
+      ...(fallbackUsed ? { matchedQuery: false } : {}),
+    }));
+  }
+
+  activeCount(app, { aliases = [] } = {}) {
+    const wantedKeys = memoryAppKeys(app, aliases);
+    if (!wantedKeys.size) return 0;
+    return this.#searchRows().filter((r) => keysOverlap(r.appKeys, wantedKeys) && !r.stale && !r.sensitive).length;
   }
 
   /** Compact explicit-app summary for callers/tests; never inserted into a global system message. */

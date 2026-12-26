@@ -19,6 +19,7 @@ export const RC2_HOST = '0.3.0-rc.2';
 export const RC3_HOST = '0.3.0-rc.3';
 export const RC4_HOST = '0.3.0-rc.4';
 export const ALPHA1_HOST = '0.4.0-alpha.1';
+export const ALPHA2_HOST = '0.4.0-alpha.2';
 /** Same declaration for DSH's includePrerelease engine check and standard npm peers. */
 export const SUPPORTED_HOST_RANGE = '>=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0';
 
@@ -128,7 +129,7 @@ export function versionSatisfiesRange(version, range, { includePrerelease = true
 
 /** Check the supported endpoints and next-line exclusion in both host and npm matching modes. */
 export function hostRangeCoversTestedHosts(range) {
-  const admitted = [RC2_HOST, RC3_HOST, RC4_HOST, '0.3.0', '0.3.1', ALPHA1_HOST, '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0', '0.4.1', '0.4.9'];
+  const admitted = [RC2_HOST, RC3_HOST, RC4_HOST, '0.3.0', '0.3.1', ALPHA1_HOST, ALPHA2_HOST, '0.4.0-rc.1', '0.4.0', '0.4.1', '0.4.9'];
   const excluded = ['0.2.9', '0.3.0-rc.1', '0.5.0-0', '0.5.0-alpha.1', '0.5.0', '1.0.0'];
   return [true, false].every(includePrerelease =>
     admitted.every(v => versionSatisfiesRange(v, range, { includePrerelease })) &&
@@ -275,8 +276,8 @@ export function installHostCompat({ ctx, optional, logger, errorClass: UserQuest
     ? optional
     : (name) => { try { return typeof ctx?.get === 'function' ? ctx.get(name) : undefined; } catch { return undefined; } };
 
-  // rc.3 / rc.4 (and any host advertising the capability) uses its native deadline.
-  if (version === RC3_HOST || version === RC4_HOST) {
+  // rc.3 / rc.4 / alpha.1 / alpha.2 (and any host advertising the capability) uses its native deadline.
+  if (version === RC3_HOST || version === RC4_HOST || version === ALPHA1_HOST || version === ALPHA2_HOST) {
     logger?.(`宿主 DSH ${version}：使用宿主原生 userQuestions.timeoutMs`, 'info');
     return {
       hostVersion: version,

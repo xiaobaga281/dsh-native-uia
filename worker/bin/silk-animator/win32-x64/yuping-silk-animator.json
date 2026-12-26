@@ -1,6 +1,6 @@
 {
   "exe": "dsh-cua-animator.exe",
-  "exeSha256": "8e6142a4c4f804b901b7709b7b050a850ea802d579b7b9e065b2a7e28b7fd648",
+  "exeSha256": "6323bdac423c3ce2f7e931db7407de59bd79fd84b4286c9ce463dc1a5a330086",
   "files": {
     "LICENSE": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
     "Microsoft.Bcl.AsyncInterfaces.dll": "43137785829bcfd65fac031f1f7db4d7a6cdb872ae0202ed207913f6774a8bca",
@@ -21,7 +21,7 @@
     "Vortice.Direct3D12.dll": "706f25bccf311bb0bb5bd5a24fa7cdbe3085cf429ec6f06e1c517d3b62c22425",
     "Vortice.DirectX.dll": "b1fb2528c1cd1f981e997287eff74d4ea75828637bd5b20393d19a7461b6c682",
     "Vortice.Mathematics.dll": "0991938bf81512da3530ab26b860393a714d2cb74e897af258b4f9bb82bee7b2",
-    "dsh-cua-animator.exe": "8e6142a4c4f804b901b7709b7b050a850ea802d579b7b9e065b2a7e28b7fd648",
+    "dsh-cua-animator.exe": "6323bdac423c3ce2f7e931db7407de59bd79fd84b4286c9ce463dc1a5a330086",
     "dsh-cua-animator.exe.config": "1cf0d7e25aefb8355cb4df5faf1eab0f2c189cdb59ec99796efb5926ae91feae"
   },
   "format": "yuping-silk-animator-v1",
@@ -44,5 +44,5 @@
     "stockSourceManifestSha256": "966e9a81d3d8679ed47abce211f146ef46a2af5f1a3396eba7f48f9704a5ed57",
     "version": "0.4.0-alpha.1"
   },
-  "version": "0.4.0-alpha.1-yuping.6"
+  "version": "0.4.0-alpha.1-yuping.7"
 }

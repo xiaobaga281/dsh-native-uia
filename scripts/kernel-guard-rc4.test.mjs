@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Real embedded Windows plugin + its registered cua tool + installed rc.4 Cordis.
 // Only the native request sink is intercepted; this never launches the native helper or sends input.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -12,13 +13,13 @@ import { assertCurrentGuard, clearSessionApprovals, confirmHighRisk } from '../s
 import { authorizeVisionWindow } from '../src/toolkit/shared.js';
 
 const self = fileURLToPath(import.meta.url);
-const archive = path.resolve(process.argv[2] || process.env.DSH_UIA_QA_ASAR || 'D:/DSH/resources/app.asar');
+const archive = path.resolve(process.argv[2] || findHost());
 if (!process.versions.electron) {
   process.stdout.write(execFileSync(path.join(path.dirname(path.dirname(archive)), 'DeepSeek Harness.exe'),
     [self, archive], { env: {...process.env,ELECTRON_RUN_AS_NODE:'1'}, windowsHide:true, encoding:'utf8', timeout:25000 }));
 } else {
   const base = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(base,'dsh-cua','package.json'),'utf8')).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(JSON.parse(fs.readFileSync(path.join(base,'dsh-cua','package.json'),'utf8')).version);
   const hostVersion = JSON.parse(fs.readFileSync(path.join(base,'dsh-cua','package.json'),'utf8')).version;
   const requireHost = createRequire(pathToFileURL(path.join(archive,'dsh','package.json')));
   const shared = new URL('../kernel/cua/lib/index.js', import.meta.url).href;
@@ -168,10 +169,10 @@ if (!process.versions.electron) {
     // Park the storage reply after a real allowed permission transaction has completed.
     // These changes occur while the actual gain-layer entry is awaiting that reply.
     let parkNext;
-    const withState = PermissionStoreFixture.prototype.withState;
-    PermissionStoreFixture.prototype.withState = async function(...args) {
+    const withReadState = PermissionStoreFixture.prototype.withReadState;
+    PermissionStoreFixture.prototype.withReadState = async function(...args) {
       const park = parkNext; parkNext = null;
-      const outcome = await withState.apply(this,args);
+      const outcome = await withReadState.apply(this,args);
       if (park) {
         assert.equal(outcome,true);
         park.reached.resolve();

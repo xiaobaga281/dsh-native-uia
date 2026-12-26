@@ -520,6 +520,27 @@ foreach($inverse in @($false,$true)) {
         $script:poseFrames++
       }
     }
+    # Verify all 4 built-in brand signature fonts render visible pixels inside the signature band.
+    $view.SetBrandSignature($false,$false,$true,$true)
+    foreach($fontId in @('gabriola','palatino-italic','minimal-sans','segoe-script')){
+      $view.SetBrandSignatureFont($fontId)
+      $view.SetBrandSignature($true,$false,$true,$true)
+      $view.Held();$canvas.UpdateLayout()
+      foreach($dpi in @(1.,2.)){
+        $w=[int](240*$dpi);$h=[int](150*$dpi)
+        $bmp=[Windows.Media.Imaging.RenderTargetBitmap]::new($w,$h,96*$dpi,96*$dpi,[Windows.Media.PixelFormats]::Pbgra32)
+        $bmp.Render($canvas)
+        $sy=[int](95*$dpi);$sh=[int](22*$dpi);$sx=[int](55*$dpi);$sw=[int](150*$dpi)
+        $bytes=New-Object byte[] ($sw*$sh*4)
+        $bmp.CopyPixels([Windows.Int32Rect]::new($sx,$sy,$sw,$sh),$bytes,$sw*4,0)
+        $sigPx=0
+        for($k=0;$k -lt $bytes.Length;$k+=4){
+          if([Math]::Abs([int]$bytes[$k+2]-$bg.R)+[Math]::Abs([int]$bytes[$k+1]-$bg.G)+[Math]::Abs([int]$bytes[$k]-$bg.B) -gt 40){$sigPx++}
+        }
+        Check ($sigPx -gt 20) ("brand font $fontId rendered $sigPx pixels at ${dpi}x inverse=$inverse")
+      }
+      $view.SetBrandSignature($false,$false,$true,$true)
+    }
     $view.Pose(0,1,1,1,0);$canvas.UpdateLayout()
   }finally{$view.Dispose()}
 }

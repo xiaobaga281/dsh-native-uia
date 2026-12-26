@@ -1,4 +1,5 @@
 // Real rc.4 Cordis roots and Loader entries only. No desktop profile, process, or native action.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -6,7 +7,7 @@ import { createRequire, registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const archive = path.resolve(process.argv[2] || process.env.DSH_UIA_QA_ASAR || 'D:/DSH/resources/app.asar');
+const archive = path.resolve(process.argv[2] || findHost());
 if (!process.versions.electron) {
   process.stdout.write(execFileSync(path.resolve(archive,'..','..','DeepSeek Harness.exe'),
     [fileURLToPath(import.meta.url),archive], {
@@ -14,7 +15,7 @@ if (!process.versions.electron) {
     }));
 } else {
   const nm = path.join(archive, 'dsh/node_modules/@deepseek-ai');
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(nm,'dsh-cua/package.json'))).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(JSON.parse(fs.readFileSync(path.join(nm,'dsh-cua/package.json'))).version);
   const hostVersion = JSON.parse(fs.readFileSync(path.join(nm,'dsh-cua/package.json'))).version;
   const req = createRequire(pathToFileURL(path.join(archive,'dsh/package.json')));
   const ids = new Map(['@deepseek-ai/cordis','@deepseek-ai/cordis-plugin-loader'].map(id => [id,pathToFileURL(req.resolve(id)).href]));
@@ -77,6 +78,9 @@ if (!process.versions.electron) {
     const ledger = a.ledger;
     const priorCtx = a.entryContext;
     const priorStamp = ledger.stamp(targetWindow,applicationId);
+    // Model a ledger retained by an older installed module: its methods still close over the
+    // previous lane implementation and it has no revision marker.
+    delete ledger.revision;
     ledger.beginExternal(targetWindow,{applicationId})({uncertain:true});
     assert.deepEqual(ledger.recoveryStatus(),{state:'restart-required',pendingCount:1,recoverableCount:0});
 
@@ -95,7 +99,23 @@ if (!process.versions.electron) {
     assert.notEqual(b.ledger,ledger);
     assert.equal(b.ledger.needsRecovery(targetWindow,applicationId),false);
     assert.equal(b.ledger.recoveryStatus().state,'clear');
-    console.log(`PASS real ${hostVersion} roots: mid-flight quarantine survives disable/enable, module reload and plugin reinstall; independent root remains isolated.`);
+
+    const c = await host();
+    const retired = c.ledger;
+    retired.revision = 1;
+    const finishBusy = retired.beginExternal(targetWindow,{applicationId});
+    assert.equal(reloaded.sceneLedgerForHost(c.entryContext), retired,
+      'a versioned old ledger with an active write is not replaced');
+    delete retired.isBusy;
+    delete retired.revision;
+    assert.equal(reloaded.sceneLedgerForHost(c.entryContext), retired,
+      'an unversioned ledger without isBusy must prove idleness even when pendingCount is zero');
+    finishBusy();
+    const upgraded = reloaded.sceneLedgerForHost(c.entryContext);
+    assert.notEqual(upgraded, retired, 'a clear unversioned ledger adopts the corrected module implementation');
+    assert.equal(upgraded.recoveryStatus().state, 'clear');
+    assert.notEqual(upgraded.revision, undefined);
+    console.log(`PASS real ${hostVersion} roots: pending quarantine survives reload; a clear legacy ledger upgrades without carrying old closures; independent roots stay isolated.`);
   } finally {
     for (const [root,loaderFiber] of roots.reverse()) {
       await root.get('loader')?.root.update([]);

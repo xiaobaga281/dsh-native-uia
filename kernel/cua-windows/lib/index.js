@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import Schema from "@deepseek-ai/schemastery";
 import { installCua } from "../../cua/lib/index.js";
 import { CuaConfigFields } from "../../cua/lib/config.js";
-import { closeSync, constants, createReadStream, fstatSync, openSync, readSync } from "node:fs";
-import { access, chmod, copyFile, mkdir, readFile, readdir, realpath } from "node:fs/promises";
-import { buildNativeExecutable, sourceNativePackage } from "../../cua/lib/native-build.js";
+import { closeSync, constants, createReadStream, existsSync, fstatSync, openSync, readSync } from "node:fs";
+import { access, chmod, copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rm } from "node:fs/promises";
+import { sourceNativeHelper, sourceNativePackage } from "../../cua/lib/native-build.js";
 import { createHash, randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { Duplex, PassThrough, Writable } from "node:stream";
@@ -20,7 +20,7 @@ import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { isWsl } from "@deepseek-ai/dsh-native-command";
 import { writeFileAtomic } from "@deepseek-ai/dsh-atomic-write";
 //#region lib/types/native-build.js
-/** Source-checkout compilation and installed Windows helper resolution. */
+/** Source-checkout and installed Windows helper resolution. */
 /**
 * Validate the native Windows runtime host.
 * @param platform Node host platform.
@@ -40,54 +40,26 @@ function nativeHostArchitecture(platform, architecture) {
 function nativeExecutablePath(packageRoot, architecture) {
 	return join(packageRoot.replace(/([\\/])app\.asar(?=[\\/])/u, "$1app.asar.unpacked"), "native", "bin", `win-${architecture}`, "dsh-cua-windows.exe");
 }
-async function checkedExecutable(executable, signal) {
+/**
+* Locate the bundled application-capture helper shipped beside an installed Windows CUA helper.
+* @param packageRoot Directory containing the Windows provider manifest.
+* @param architecture Architecture of the process running the helper.
+* @returns Absolute companion payload path.
+*/
+function appCastExecutablePath(packageRoot, architecture) {
+	return join(packageRoot.replace(/([\\/])app\.asar(?=[\\/])/u, "$1app.asar.unpacked"), "native", "bin", `win-${architecture}`, "dsh-app-cast-helper.exe");
+}
+/**
+* Resolve the source build selection or installed executable for the Windows host.
+* @param spec Package location and host architecture.
+* @returns The executable, or undefined when the source build explicitly skipped it.
+* @throws When the selected executable is unavailable.
+*/
+async function resolveNativeExecutable(spec) {
+	if (await sourceNativePackage(spec.packageRoot, "packages/computer-use/cua-windows")) return sourceNativeHelper(spec, "windows");
+	const executable = nativeExecutablePath(spec.packageRoot, spec.architecture);
 	await access(executable, constants.R_OK);
-	signal.throwIfAborted();
 	return executable;
-}
-/**
-* Publish the source helper with dotnet from PATH under the shared compiler lock.
-* @param spec Checkout, target architecture and managed process limits.
-* @returns Published executable after compiler cleanup; build or output validation failures reject.
-*/
-async function buildNativeExecutable$1(spec) {
-	const nativeRoot = join(spec.packageRoot, "native");
-	const runtime = `win-${spec.architecture}`;
-	const directory = join(nativeRoot, "bin", runtime);
-	return buildNativeExecutable({
-		...spec,
-		lockPath: join(nativeRoot, ".build", "compiler"),
-		argv: [
-			"dotnet",
-			"publish",
-			join(nativeRoot, "entry", "CuaWindows.csproj"),
-			"--configuration",
-			"Release",
-			"--runtime",
-			runtime,
-			"--self-contained",
-			"true",
-			"--output",
-			directory,
-			"-p:EnableWindowsTargeting=true"
-		],
-		resolveExecutable: async () => {
-			const executable = await checkedExecutable(join(directory, "dsh-cua-windows.exe"), spec.signal);
-			await chmod(executable, 493);
-			spec.signal.throwIfAborted();
-			return executable;
-		}
-	});
-}
-/**
-* Build source helpers on activation; installed packages only resolve their payload.
-* @param spec Package location, architecture and cancellation/deadline limits.
-* @returns Existing executable after preparation; failures reject without fallback to another payload.
-*/
-async function prepareNativeExecutable(spec) {
-	spec.signal.throwIfAborted();
-	if (await sourceNativePackage(spec.packageRoot, "packages/computer-use/cua-windows")) return buildNativeExecutable$1(spec);
-	return checkedExecutable(nativeExecutablePath(spec.packageRoot, spec.architecture), spec.signal);
 }
 //#endregion
 //#region lib/types/native-transport.js
@@ -812,7 +784,6 @@ const methodDetails = new Map([
 	["app.launch", "A single-instance application may only activate its existing instance. The launched instance may be associated with a different application ID."],
 	["getAccessibilityTree", "Set the node count or depth for one read. Windows accepts maxElements from 1 to 10000 and maxDepth from 1 to 100. Omitted limits use the provider settings; maxDepth=1 includes only the window root. If the tree is truncated, select a narrower window or increase the relevant limit. includeMenus expands menu contents. Element IDs are UI Automation RuntimeIds formatted as slash-separated integer strings, such as \"12/345/6\". Pass the complete string unchanged as elementId. Each element lists all its supported patterns, not action names. Disabled is an observed state, not a prohibition on attempting an operation."],
 	["listActions", "Actions use case-sensitive Pattern.Action names, such as \"Invoke.Invoke\", \"Toggle.Toggle\", and \"ExpandCollapse.Expand\". Each pattern has a known set of native UI Automation operations. One pattern can expose multiple actions. Use a known operation of an advertised pattern directly; call listActions when you need to confirm the exposed operations. Query methods are not exposed through performAction."],
-	["invoke", "The provider chooses default action for well-known patterns. Advertised InvokePattern support is not proof that Invoke() acts: a provider can accept the call without effect. Prefer click(elementId) for an ordinary button; after an unchanged fresh state do not repeat invoke, use click(elementId) from that fresh tree. A failed operation is not retried through another pattern or simulated input."],
 	["typeText", "Type literal text at the app's current focus. Sends text one UTF-16 code unit at a time; surrogate pairs and multi-code-point characters or sequences may not be supported, and target programs may not respond to line breaks or other control characters."],
 	["paste", "Write text or HTML to the system clipboard, overwriting the existing contents without restoring them, and send Ctrl+V to the target window as the paste convention."],
 	["performAction", "Use the exact Pattern.Action name. Omit argument or pass null for a parameter-free operation. Pass a single parameter as its direct JSON value; pass multiple parameters as an object using their native names. Enum values use their exact names as strings. Examples: await win.performAction(id, \"Value.SetValue\", \"hello\"); await win.performAction(id, \"Window.SetWindowVisualState\", \"Normal\"); await win.performAction(id, \"Transform.Resize\", { width: 800, height: 600 })."]
@@ -824,14 +795,16 @@ const backgroundInputNotes = `Windows posts background keyboard and mouse input 
 const systemInputNotes = `With useSystemInput: true, moveBy passes [dx, dy] directly to SendInput. Mouse speed and acceleration settings may affect the actual distance. The target window must be in the foreground. Nonzero input reports systemPointerMoved even if the cursor is locked. Known limits:
 - Input may not be received when the user changes focus mid-operation.
 - Raw-input enabled games do not process SendInput.`;
-const catalog = `${PLATFORM_GUIDANCE}
-
-${COMMON_GUIDANCE.replace(/^CuaAppInfo = .*$/m, "$& Windows application IDs are opaque selectors. Copy the returned id unchanged; do not construct an ID from an application name or executable. An executable hosting multiple applications requires a specific returned id. Windows records have identity: null.").replace(/^- ([\w.]+)\(.*$/gm, (entry, method) => {
+const catalog = `${COMMON_GUIDANCE.replace(/^CuaAppInfo: .*$/m, "$& Windows application IDs are opaque selectors. Copy the returned id unchanged; do not construct an ID from an application name or executable. An executable hosting multiple applications requires a specific returned id.").replace(/^- ([\w.]+)\(.*$/gm, (entry, method) => {
 	const detail = methodDetails.get(method);
 	if (!detail) return entry;
 	if (method === "getAccessibilityTree" || method === "typeText" || method === "paste") return `${entry.replace(/ — .*$/, "")} — ${detail}`;
 	return `${entry} ${detail}`;
-})}`;
+})}
+
+## Platform rules
+
+${PLATFORM_GUIDANCE}`;
 /**
 * Describes the Windows input routes available to the model.
 * @param systemInput Whether the profile allows explicit system input.
@@ -1220,28 +1193,38 @@ function isAsciiPath(value) {
 * ASCII directory under the OS temp folder keeps the same bytes and restores it.
 * @param helperPath - Resolved absolute helper executable.
 * @param signal - Provider preparation lifetime.
+* @param ctx - Provider context owning the temporary copy.
 * @returns The original path when already ASCII, otherwise the mirrored executable.
 */
-async function asciiSafeHelper(helperPath, signal) {
+async function asciiSafeHelper(helperPath, signal, ctx) {
 	if (isAsciiPath(helperPath)) return helperPath;
 	const sourceDir = dirname(helperPath);
-	const digest = createHash("sha256").update(helperPath).digest("hex").slice(0, 16);
-	const targetDir = join(tmpdir(), `dsh-cua-ascii-${digest}`);
+	// A fresh directory avoids stale DLLs and existing destination links.
 	signal?.throwIfAborted();
-	await mkdir(targetDir, { recursive: true });
-	const entries = await readdir(sourceDir, { withFileTypes: true });
-	for (const entry of entries) {
-		signal?.throwIfAborted();
-		if (!entry.isFile()) continue;
-		const from = join(sourceDir, entry.name);
-		const to = join(targetDir, entry.name);
-		try {
-			await copyFile(from, to);
-		} catch (error) {
-			// A locked log file must not block the mirror; the helper recreates it.
-			if (entry.name.endsWith(".log")) continue;
-			throw error;
+	const targetDir = await mkdtemp(join(tmpdir(), "dsh-cua-ascii-"));
+	const cleanup = () => rm(targetDir, { recursive: true, force: true, maxRetries: 2 });
+	async function mirror(source, target) {
+		for (const entry of await readdir(source, { withFileTypes: true })) {
+			signal?.throwIfAborted();
+			const from = join(source, entry.name);
+			const to = join(target, entry.name);
+			if (entry.isSymbolicLink()) throw new Error("Unexpected helper link: " + entry.name);
+			if (entry.isDirectory()) {
+				await mkdir(to);
+				await mirror(from, to);
+			} else if (entry.isFile() && !entry.name.endsWith(".log")) {
+				await copyFile(from, to, constants.COPYFILE_EXCL);
+			}
 		}
+	}
+	try {
+		if (!isAsciiPath(targetDir) || targetDir.startsWith(sourceDir + win32.sep)) throw new Error("No suitable ASCII helper directory");
+		await mirror(sourceDir, targetDir);
+		signal?.throwIfAborted();
+		ctx.effect(() => cleanup, "cua-windows.ascii-mirror");
+	} catch (error) {
+		await cleanup().catch(() => {});
+		throw error;
 	}
 	await chmod(join(targetDir, basename(helperPath)), 0o755).catch(() => {});
 	return join(targetDir, basename(helperPath));
@@ -1261,6 +1244,7 @@ async function apply(ctx, config) {
 	requireYupingGuard(ctx);
 	const host = windowsHost();
 	if (config.helperPath !== void 0 && !isAbsolute(config.helperPath)) throw new Error("Windows CUA helperPath must be absolute");
+	const packageRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 	const controller = new AbortController();
 	const prepare = async () => {
 		const wsl = host === "wsl" ? await prepareWsl({
@@ -1273,14 +1257,12 @@ async function apply(ctx, config) {
 		let helperPath = config.helperPath;
 		if (helperPath === void 0) {
 			const architecture = wsl?.architecture ?? nativeHostArchitecture(process.platform, process.arch);
-			helperPath = await prepareNativeExecutable({
-				packageRoot: resolve(fileURLToPath(new URL("..", import.meta.url))),
+			helperPath = await resolveNativeExecutable({
+				packageRoot,
 				architecture,
-				subprocess: ctx.subprocess,
-				timeoutMs: config.buildTimeoutMs,
-				graceMs: config.graceMs,
-				signal: controller.signal
+				logger: ctx.logger
 			});
+			if (helperPath === void 0) return void 0;
 		}
 		return wsl ? retainWslHelper(helperPath, wsl.cacheDirectory, controller.signal) : helperPath;
 	};
@@ -1289,9 +1271,17 @@ async function apply(ctx, config) {
 		controller.abort();
 		await prepared.catch(() => {});
 	}, "cua-windows.native-preparation");
-	const helperPath = await asciiSafeHelper(await prepared, controller.signal);
+	const resolvedHelper = await prepared;
+	controller.signal.throwIfAborted();
+	if (resolvedHelper === void 0) return;
+	const helperPath = await asciiSafeHelper(resolvedHelper, controller.signal, ctx);
 	controller.signal.throwIfAborted();
 	requireYupingGuard(ctx);
+	if (host === "windows" && (process.arch === "x64" || process.arch === "arm64")) {
+		const stagedAppCast = join(dirname(helperPath), "dsh-app-cast-helper.exe");
+		const candidate = existsSync(stagedAppCast) ? stagedAppCast : appCastExecutablePath(packageRoot, process.arch);
+		if (existsSync(candidate)) ctx.provide("cuaAppCastHelperPath", candidate);
+	}
 	const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, host === "wsl" ? "stdio" : "pipe");
 	installCua(ctx, config, {
 		helperPath,

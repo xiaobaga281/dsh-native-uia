@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   cleanLabel,
   jaccardSimilarity,
@@ -28,12 +28,18 @@ function sanitizeNote(text) {
   return String(text ?? '').replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX_NOTE_LEN);
 }
 
+function legacyId(text) {
+  return 'legacy-' + createHash('sha256').update(text).digest('hex').slice(0, 16);
+}
+
 function normalizeItem(raw, fallbackTime = 0) {
   if (typeof raw === 'string') {
     const text = sanitizeNote(raw);
     if (!text) return null;
     return {
-      id: randomUUID(),
+      // Legacy string notes have no stored id; derive a stable one so the detail panel and
+      // feedback/delete selectors keep targeting the same line across reads.
+      id: legacyId(text),
       kind: 'general',
       text,
       tags: [],
@@ -49,7 +55,7 @@ function normalizeItem(raw, fallbackTime = 0) {
   if (!text) return null;
   const verifiedAt = Number(raw.verifiedAt ?? raw.createdAt ?? fallbackTime) || 0;
   return {
-    id: typeof raw.id === 'string' && raw.id ? raw.id : randomUUID(),
+    id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : legacyId(text),
     kind: noteKind(raw.kind),
     text,
     tags: normalizeTags(raw.tags),
@@ -73,7 +79,7 @@ function normalizeEntry(parsed, fallbackSlug) {
   const aliases = normalizeAliases(parsed.aliases, memoryAppKey(app));
   return {
     app,
-    slug: cleanLabel(parsed.slug || fallbackSlug, NOTE_SLUG_MAX_LEN) || fallbackSlug,
+    slug: fallbackSlug, // Only the filename identifies the entry for later edits.
     aliases,
     notes: items.map((item) => item.text),
     items,
@@ -355,19 +361,37 @@ export class AppNotes {
     return entries.length ? entries[0] : null;
   }
 
-  feedback(app, oneBasedIndex, outcome, { aliases = [] } = {}) {
+  #locate(app, aliases, oneBasedIndex, noteId) {
+    const entries = this.#resolveEntries(app, aliases);
+    if (noteId !== undefined) {
+      const id = typeof noteId === 'string' && noteId.trim();
+      // A stale ID must never act on the entry now occupying its former index.
+      let selected;
+      for (const prev of entries) for (const [idx, item] of prev.items.entries()) {
+        if (item.id !== id) continue;
+        if (selected) return { ok: false, error: '笔记 id 不唯一，请刷新后重新选择' };
+        selected = { ok: true, prev, idx };
+      }
+      return selected ?? { ok: false, error: '未找到指定笔记 id，请刷新后重新选择' };
+    }
+    const prev = entries.find(e => memoryAppKey(e.app) === memoryAppKey(app))
+      ?? (entries.length === 1 ? entries[0] : null);
+    if (!prev) return { ok: false, error: '未找到唯一的应用笔记，请指定准确的应用或笔记 id' };
+    if (!Number.isInteger(oneBasedIndex) || oneBasedIndex < 1 || oneBasedIndex > prev.items.length)
+      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.items.length}）` };
+    return { ok: true, prev, idx: oneBasedIndex - 1 };
+  }
+
+  feedback(app, oneBasedIndex, outcome, { aliases = [], noteId } = {}) {
     const slug = slugOf(app);
     if (!slug) return { ok: false, error: 'app 名称不能为空' };
     const mode = String(outcome ?? '').trim().toLowerCase();
     if (!['helpful', 'stale'].includes(mode)) {
       return { ok: false, error: 'outcome 必须是 helpful 或 stale' };
     }
-    const prev = this.#resolveEntries(app, aliases)[0] ?? this.#read(slug);
-    if (!prev || !prev.items.length) return { ok: false, error: `未找到「${app}」的应用笔记` };
-    const idx = Number(oneBasedIndex) - 1;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= prev.items.length) {
-      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.items.length}）` };
-    }
+    const selected = this.#locate(app, aliases, oneBasedIndex, noteId);
+    if (!selected.ok) return selected;
+    const { prev, idx } = selected;
     const items = [...prev.items];
     const target = items[idx];
     const now = Date.now();
@@ -389,31 +413,28 @@ export class AppNotes {
     };
   }
 
-  remove(app, oneBasedIndex, { aliases = [] } = {}) {
+  #clear(entry) {
+    try { unlinkSync(this.#file(entry.slug)); }
+    catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: '无法删除笔记文件' }; }
+    this.#countCache = null;
+    this.#metaCache.delete(entry.slug);
+    return { ok: true, app: entry.app, count: 0 };
+  }
+
+  remove(app, oneBasedIndex, { aliases = [], noteId, clearAll = false } = {}) {
     const slug = slugOf(app);
     if (!slug) return { ok: false, error: 'app 名称不能为空' };
-    const prev = this.#read(slug) ?? this.#resolveEntries(app, aliases)[0];
-    if (!prev) return { ok: true, app: String(app).trim(), count: 0 };
-    const targetSlug = prev.slug;
-    if (oneBasedIndex === undefined || oneBasedIndex === null) {
-      try { unlinkSync(this.#file(targetSlug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
-      this.#countCache = null;
-      this.#metaCache.delete(targetSlug);
-      return { ok: true, app: prev.app, count: 0 };
+    if (clearAll === true && oneBasedIndex === undefined && noteId === undefined) {
+      const exact = this.#resolveEntries(app).filter(e => memoryAppKey(e.app) === memoryAppKey(app));
+      return exact.length === 1 ? this.#clear(exact[0]) : { ok: false, error: '未找到唯一的应用笔记' };
     }
-    const idx = Number(oneBasedIndex) - 1;
-    if (!Number.isInteger(idx) || idx < 0 || idx >= prev.items.length) {
-      return { ok: false, error: `索引 ${oneBasedIndex} 超出范围（1..${prev.items.length}）` };
-    }
+    const selected = this.#locate(app, aliases, oneBasedIndex, noteId);
+    if (!selected.ok) return selected;
+    const { prev, idx } = selected;
     const items = [...prev.items];
     items.splice(idx, 1);
-    if (items.length === 0) {
-      try { unlinkSync(this.#file(targetSlug)); } catch { /* 已被并发删除；删除目标已不存在即视为成功 */ }
-      this.#countCache = null;
-      this.#metaCache.delete(targetSlug);
-      return { ok: true, app: prev.app, count: 0 };
-    }
-    this.#writeEntry(targetSlug, {
+    if (items.length === 0) return this.#clear(prev);
+    this.#writeEntry(prev.slug, {
       app: prev.app,
       aliases: prev.aliases,
       items,
@@ -435,20 +456,20 @@ export class AppNotes {
   }
 
   /** Search explicitly named applications (and optional aliases). Never leaks across unrelated apps. */
-  search(app, query = '', limit = 3, { aliases = [], includeStale = false, kind = '' } = {}) {
+  search(app, query = '', limit = 3, { aliases = [], includeStale = false, kind = '', fallback = false } = {}) {
     const entries = this.#resolveEntries(app, aliases);
     if (!entries.length) return [];
     const wantKind = kind ? noteKind(kind) : '';
     const hits = [];
+    const pool = [];
     for (const entry of entries) {
       for (let i = 0; i < entry.items.length; i += 1) {
         const item = entry.items[i];
         if (!item || typeof item.text !== 'string' || containsSensitiveText(item.text)) continue;
         if (!includeStale && item.stale) continue;
-        if (wantKind && item.kind !== wantKind) continue;
         const score = relevance(query, item.text, { tags: item.tags, kind: item.kind });
-        if (!score) continue;
-        hits.push({
+        const row = {
+          id: item.id,
           index: i + 1,
           note: cleanLabel(item.text, MAX_NOTE_LEN),
           kind: item.kind,
@@ -457,22 +478,40 @@ export class AppNotes {
           stale: item.stale,
           verifiedAt: item.verifiedAt,
           score,
-        });
+        };
+        pool.push(row);
+        if (wantKind && item.kind !== wantKind) continue;
+        if (!score) continue;
+        hits.push(row);
       }
     }
-    return hits
-      .sort((a, b) => b.score - a.score || Number(a.stale) - Number(b.stale)
-        || b.hits - a.hits || b.verifiedAt - a.verifiedAt || b.index - a.index)
-      .slice(0, topLimit(limit))
-      .map(({ index, note, kind: k, tags, hits: h, stale, verifiedAt }) => ({
-        index,
-        note,
-        kind: k,
-        tags,
-        hits: h,
-        stale,
-        verifiedAt,
-      }));
+    const byQuality = (a, b) => Number(a.stale) - Number(b.stale)
+      || b.hits - a.hits || b.verifiedAt - a.verifiedAt || a.index - b.index;
+    let chosen = hits.sort((a, b) => b.score - a.score || byQuality(a, b));
+    let fallbackUsed = false;
+    if (!chosen.length && fallback && !wantKind && pool.length > 0) {
+      fallbackUsed = true;
+      chosen = pool.sort(byQuality);
+    }
+    return chosen.slice(0, topLimit(limit)).map(({ id, index, note, kind: k, tags, hits: h, stale, verifiedAt }) => ({
+      id,
+      index,
+      note,
+      kind: k,
+      tags,
+      hits: h,
+      stale,
+      verifiedAt,
+      ...(fallbackUsed ? { matchedQuery: false } : {}),
+    }));
+  }
+
+  /** Lightweight count of non-stale stored notes for one app; used for observation hints. */
+  activeCount(app, { aliases = [] } = {}) {
+    const entries = this.#resolveEntries(app, aliases);
+    let count = 0;
+    for (const e of entries) for (const it of e.items) if (!it.stale && !containsSensitiveText(it.text)) count += 1;
+    return count;
   }
 
   /** Compact explicit-app summary for callers/tests; never inserted into a global system message. */

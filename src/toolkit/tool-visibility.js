@@ -111,7 +111,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
         groups.add(group); names.add(name);
       }
     }
-    return { pointerAvailable:policy.level==='scoped' && available('pointer', provider), mode: groups.size === 0 ? 'chat' : s.expert ? 'expert' : groups.size === 1 && groups.has('base') ? 'base' : 'specialized', groups, names };
+    return { pointerAvailable:policy.level==='scoped' && available('pointer', provider), popupAvailable:policy.level==='scoped' && available('popup', provider), mode: groups.size === 0 ? 'chat' : s.expert ? 'expert' : groups.size === 1 && groups.has('base') ? 'base' : 'specialized', groups, names };
   };
   const registered = (name, agent, tool, execution) => currentGainBinding(ctx, name, agent, tool, execution);
   const canCall = (agent, execution) =>
@@ -119,7 +119,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
   function buildEntry() {
     const entry = defineTool({
     name: ENTRY,
-    description: 'Load desktop gains (base/vision/desktop/popup/pointer/memory/expert). Multi-window: pointer; saved tips/recipes: memory. 2m idle, 10m max. No permissions. chat resets.',
+    description: 'Load desktop gains (base/vision/desktop/popup/pointer/memory/expert). Popups/pickers/menus outside listWindows: popup; multi-window: pointer; saved tips/recipes: memory. 2m idle, 10m max. No permissions. chat resets.',
     parameters: {
       group: { type: 'string', enum: CHOICES, required: true },
       mode: { type: 'string', enum: MODES },
@@ -186,7 +186,8 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
         : 'Requested '+group+' for the next step. Host restrictions and consent still apply.' +
           (group === 'pointer' && store?.parallelWindows ? ' computer_mouse parallelInput fills writable value controls, including multiline text, without sending (replace:true overwrites); parallel is for gestures.' : '') +
           (group === 'desktop' && !next.has('vision') ? ' desktop: computer_screen. For computer_parse/annotate request group=vision first, then use the next step.' : '') +
-          (group === 'memory' && mode !== 'release' ? ' memory: search notes/recipes with app + display/process aliases; mark broken tips stale via feedback; save only reusable UI tips.' : '');
+          (group === 'popup' && mode !== 'release' ? ' popup: call computer_popup({action:"list",appHandle,windowId}) to find visible same-process popups/child surfaces, then capture and act in popup client px.' : '') +
+          (group === 'memory' && mode !== 'release' ? ' memory: search notes/recipes with app + display/process aliases; query miss returns best tied items; note feedback by noteId/index; recipe get only counts views, report worked after verified reuse or stale if broken; save only reusable UI tips.' : '');
     },
     });
     return entry;

@@ -1,12 +1,13 @@
 /**
- * `computer_popup`: gain-layer access to independent top-level popup windows that the official
- * CUA window list does not expose.
+ * `computer_popup`: gain-layer access to visible same-process surfaces that the official CUA
+ * window list does not expose: independent top-level popups and, generically, visible child
+ * windows (for example self-drawn render subwindows or in-window overlays).
  *
  * Authorization is anchored on the official consent gate (`authorizeVisionWindow`): the Agent
  * must own the selected `appHandle`, the anchor `windowId` must have been observed through an
  * authorized CUA operation, and consent is rechecked on every call. Targets are restricted to
- * other *visible top-level windows of the same process* returned by our own helper; a
- * model-supplied HWND is never trusted on its own.
+ * other *visible windows of the same process* (top-level or child surface) returned by our own
+ * helper; a model-supplied HWND is never trusted on its own.
  *
  * Enumeration/capture are purely background: Win32 + a desktop-composited crop of the popup
  * rectangle. Clicks default to posted window messages (WM_MOUSEMOVE + WM_LBUTTONDOWN/UP, no
@@ -39,6 +40,17 @@ import {
 
 const POPUP_EXE_SOURCE = POPUP_EXE;
 const POPUP_HELPER_TIMEOUT_MS = 8000;
+
+/** Wait a bounded hover dwell without ignoring cancellation. The move was already dispatched. */
+function waitForHover(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) { resolve(); return; }
+    let timer;
+    const done = () => { clearTimeout(timer); signal?.removeEventListener?.('abort', done); resolve(); };
+    timer = setTimeout(done, ms);
+    signal?.addEventListener?.('abort', done, { once: true });
+  });
+}
 
 /** Single-line, quote-safe text for helper output rendered into tool prose. */
 function clean(value, max = 120) {
@@ -222,11 +234,11 @@ export function choosePanelPopup(windows, popupWindowId, anchorId) {
   // as a "popup" would let this tool capture or click the whole authorized application under a
   // name that promises a popup; the caller must use cua getState/click for the main window.
   if (requested !== '' && requested === anchor) {
-    return { ok: false, error: 'popupWindowId 不能是锚点主窗口：主窗口请用官方 cua 的 getState/click 操作。' };
+    return { ok: false, error: 'popupWindowId 不能是锚点主窗口：主窗口请用 win.getAccessibilityTree() 观察，再选择控件。' };
   }
   const found = list.find((w) => String(w?.hwnd ?? '') === requested);
   if (!found) {
-    return { ok: false, error: `弹窗 ${requested} 当前不可见，或不属于已授权应用的进程（可能已关闭）。这次观察不能绑定到该弹窗。` };
+    return { ok: false, error: `弹窗/子表面 ${requested} 当前不可见，或不属于已授权应用的进程（可能已关闭）。这次观察不能绑定到该目标。` };
   }
   if (list.filter(w=>String(w?.hwnd)===requested).length!==1)
     return {ok:false,error:'弹窗身份重复，未采用任何替代窗口。'};
@@ -239,6 +251,7 @@ export function choosePanelPopup(windows, popupWindowId, anchorId) {
 function anchorRelatedPopups(windows, anchorId) {
   const owners = new Map(), duplicate = new Set(), children = new Map();
   for (const window of windows) {
+    if (window?.surface === 'child') continue;
     const id = String(window?.hwnd ?? '');
     if (!/^[1-9]\d*$/.test(id)) continue;
     if (owners.has(id)) duplicate.add(id);
@@ -258,6 +271,14 @@ function anchorRelatedPopups(windows, anchorId) {
       pending.push(child);
     }
   }
+  // Child surfaces are related when their top-level root is the anchor or one of its
+  // unambiguously owner-linked popups. Topology only; never a widget-role guess.
+  const relatedRoots = new Set([anchorId, ...related]);
+  for (const window of windows) {
+    const id = String(window?.hwnd ?? '');
+    if (window?.surface !== 'child' || !/^[1-9]\d*$/.test(id) || duplicate.has(id)) continue;
+    if (relatedRoots.has(String(window.root ?? ''))) related.add(id);
+  }
   return related;
 }
 
@@ -265,11 +286,13 @@ function anchorRelatedPopups(windows, anchorId) {
 export function formatPopupWindowLine(window, anchorId, related = false) {
   const w = window ?? {};
   const isAnchor = String(w.hwnd ?? '') === String(anchorId ?? '');
+  const isChild = w.surface === 'child';
   const r = w.rect ?? {};
   const c = w.client ?? {};
   const owner = String(w.owner ?? '0');
-  const tag = isAnchor ? '（锚点主窗口）' : related ? '（锚点关联弹窗，可作 popupWindowId）' : '（同进程窗口，可作 popupWindowId）';
-  return `- hwnd=${clean(w.hwnd, 32)}${tag} class="${clean(w.class)}" title="${clean(w.title)}" 窗口=(${Number(r.x) || 0},${Number(r.y) || 0},${Number(r.w) || 0}x${Number(r.h) || 0}) 客户区=(${Number(c.x) || 0},${Number(c.y) || 0},${Number(c.w) || 0}x${Number(c.h) || 0}) dpi=${Number(w.dpi) || 96}${owner && owner !== '0' ? ` owner=${clean(owner, 32)}` : ''}`;
+  const tag = isAnchor ? '（锚点主窗口）' : isChild ? '（内嵌子表面，可作 popupWindowId）' : related ? '（锚点关联弹窗，可作 popupWindowId）' : '（同进程窗口，可作 popupWindowId）';
+  const parent = isChild ? ` parent=${clean(w.parent, 32)} root=${clean(w.root, 32)}` : '';
+  return `- hwnd=${clean(w.hwnd, 32)}${tag} class="${clean(w.class)}" title="${clean(w.title)}" 窗口=(${Number(r.x) || 0},${Number(r.y) || 0},${Number(r.w) || 0}x${Number(r.h) || 0}) 客户区=(${Number(c.x) || 0},${Number(c.y) || 0},${Number(c.w) || 0}x${Number(c.h) || 0}) dpi=${Number(w.dpi) || 96}${owner && owner !== '0' ? ` owner=${clean(owner, 32)}` : ''}${parent}`;
 }
 
 /**
@@ -357,12 +380,12 @@ export function registerPopupTools(ctx, {
 
   disposers.push(register(defineTool({
     name: 'computer_popup',
-    description: 'List, capture, move, click or scroll independent popups of an authorized app. Capture may include occluding windows. Re-list stale targets; foreground mode moves the system mouse. Verify results.',
+    description: 'List, capture, move, click or scroll visible same-process popups and embedded child surfaces of an authorized app (self-drawn overlays included). Capture may include occluding windows. Re-list stale targets; use move hoverMs to dwell for hover-revealed overlays; foreground mode moves the system mouse. Verify results.',
     parameters: {
       action: { ...STR, required: true, description: 'list | capture | move | click | scroll.' },
       appHandle: { ...STR, required: true, description: 'Same-agent handle from cua getApp.' },
       windowId: { ...STR, required: true, description: 'Observed same-session anchor HWND.' },
-      popupWindowId: { ...STR, description: 'Non-anchor HWND from latest list; required for capture/move/click/scroll.' },
+      popupWindowId: { ...STR, description: 'Non-anchor HWND from latest list (popup window or visible embedded child surface); required for capture/move/click/scroll.' },
       maxDim: { ...INT, description: 'Longest capture edge, 256..2560 (default 1440).' },
       ocr: { type: 'boolean', description: 'Run local OCR on capture (default true).' },
       lang: { ...STR, description: 'OCR language (default auto).' },
@@ -377,6 +400,8 @@ export function registerPopupTools(ctx, {
       deltaLinesY: { ...INT, description: 'scroll: vertical lines, -10..10 (+ reveals above).' },
       detail: { type: 'string', enum: ['minimal', 'compact', 'full'] },
       includeImage: { type: 'boolean', description: 'Attach captured popup (default false).' },
+      includeChildren: { type: 'boolean', description: 'list: include visible same-process child surfaces such as self-drawn overlays (default true).' },
+      hoverMs: { ...INT, description: 'move only. Hold 1–5000 ms after moving so a hover-revealed overlay can appear; verify with a fresh list.' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     projectContent: images?.project,
@@ -394,11 +419,14 @@ export function registerPopupTools(ctx, {
         return `未知 action "${args.action}"（支持 list / capture / move / click / scroll）。`;
       }
       if (!/^\d+$/.test(String(args.windowId ?? '').trim())) {
-        return 'windowId 必须是数字窗口句柄：请传同一会话通过 cua getState/listWindows/screenshot 观察到的锚点主窗口 windowId。';
+        return 'windowId 必须是数字窗口句柄：请传同一会话通过 app.getWindows() 或该窗口的树、截图 观察到的锚点主窗口 windowId。';
       }
       const isWrite = isPopupWrite(action);
       const initialPolicy = isWrite ? currentWriteGuard?.(execution?.agent) : undefined;
       const pointerMode = store?.pointerMode;
+      const gestureHint = () => store?.pointerMode === 'foreground'
+        ? 'pointerMode=foreground：移动、点击和滚动会移动真实系统鼠标。'
+        : 'pointerMode=' + (store?.pointerMode ?? 'background') + '：手势仅用窗口消息。';
       const authorization = await authorizeVisionWindow(ctx, {
         appHandle: args.appHandle,
         windowId: args.windowId,
@@ -423,11 +451,20 @@ export function registerPopupTools(ctx, {
         if (!listing?.ok) return popupFailure('弹窗枚举失败', listing);
         if(readScope && !sameScope(readScope,await observationScope(ctx,vision,execution,args)))return rejectRead;
         images?.protect?.(execution,()=>!!readScope?.current());
-        const windows = Array.isArray(listing.windows) ? listing.windows : [];
+        // The helper returns same-process visible top-level windows plus visible child surfaces
+        // (self-drawn render subwindows / in-window overlays). Keep top-level ordering stable and
+        // rank child surfaces by client area, which is independent of class names or app identity.
+        const allWindows = Array.isArray(listing.windows) ? listing.windows : [];
+        const windows = allWindows.filter(w => w?.surface !== 'child');
+        const includeChildren = args.includeChildren !== false;
+        const childSurfaces = includeChildren ? allWindows.filter(w => w?.surface === 'child')
+          .map((w, i) => ({ w, i, area: Math.max(0, Number(w?.client?.w) || 0) * Math.max(0, Number(w?.client?.h) || 0) }))
+          .sort((a, b) => b.area - a.area || a.i - b.i).map(x => x.w) : [];
         const lines = [
-          `已授权应用${appLabel ? `「${appLabel}」` : ''}进程 PID ${Number(listing.pid) || 0}：可见顶层窗口 ${windows.length} 个（锚点 windowId=${anchorId}）。`,
+          `已授权应用${appLabel ? `「${appLabel}」` : ''}进程 PID ${Number(listing.pid) || 0}：可见顶层窗口 ${windows.length} 个` +
+          (childSurfaces.length ? `，内嵌子表面 ${childSurfaces.length} 个` : '') + `（锚点 windowId=${anchorId}）。`,
         ];
-        const related = anchorRelatedPopups(windows, anchorId);
+        const related = anchorRelatedPopups(allWindows, anchorId);
         const requested = String(args.popupWindowId ?? '').trim();
         const rank = w => String(w.hwnd)===requested ? 0 : String(w.hwnd)===anchorId ? 1 : related.has(String(w.hwnd)) ? 2 : 3;
         const ordered = args.detail==='full' ? windows : [...windows].sort((a,b)=>rank(a)-rank(b));
@@ -435,11 +472,23 @@ export function registerPopupTools(ctx, {
         for (const window of listed) lines.push(formatPopupWindowLine(window, anchorId, related.has(String(window.hwnd))));
         if(listed.length<windows.length) lines.push('展示 '+listed.length+'/'+windows.length+'；完整清单 detail:full。');
         if (args.detail==='minimal' && related.size) lines.push('锚点关联窗口 '+related.size+' 个：'+[...related].slice(0,8).join(', ')+'。');
-        if (args.detail==='full') lines.push('说明：Win32 同进程可见顶层窗口，不是官方 cua listWindows。owner 链仅表示归属，不代表可点击性；同进程其他窗口可能是独立文档窗。先 capture 确认目标；click 严格使用明确传入的 popupWindowId、客户区物理像素。');
+        if (includeChildren && childSurfaces.length) {
+          const childLimit = args.detail === 'full' ? childSurfaces.length : args.detail === 'minimal' ? 0 : 4;
+          const shownChildren = childSurfaces.slice(0, childLimit);
+          if (shownChildren.length) {
+            lines.push(`内嵌子表面 ${childSurfaces.length} 个（同进程可见子窗口，按客户区面积排序，可作 popupWindowId）：`);
+            for (const window of shownChildren) lines.push(formatPopupWindowLine(window, anchorId, related.has(String(window.hwnd))));
+            if (shownChildren.length < childSurfaces.length) lines.push('展示子表面 '+shownChildren.length+'/'+childSurfaces.length+'；其余用 detail:full 或指定 popupWindowId。');
+          } else {
+            lines.push('内嵌子表面 '+childSurfaces.length+' 个：'+childSurfaces.slice(0,8).map(w=>w.hwnd).join(', ')+'。');
+          }
+        }
+        if (args.detail==='full') lines.push('说明：Win32 同进程可见顶层窗口与可见内嵌子表面，不是官方 cua listWindows。子表面是已有 HWND 的可见子窗口（如自绘浮层/渲染子窗口），面积排序仅用于展示；owner 链仅表示归属，不代表可点击性；同进程其他窗口可能是独立文档窗。先 capture 确认目标；click 严格使用明确传入的 popupWindowId、客户区物理像素。');
+        lines.push(gestureHint());
         store?.step?.({ label: '弹窗枚举', kind: 'observe', status: 'passed' });
         if(visualDone)visualDone(readScope ? {windowId:anchorId,appId:readScope.app}:null);
         else activity?.observe?.();
-        audit?.record?.({ ...auditBase, decision: 'allowed', params: { action: 'list' }, detail: `${windows.length} visible top-level windows` });
+        audit?.record?.({ ...auditBase, decision: 'allowed', params: { action: 'list' }, detail: `${windows.length} visible top-level windows, ${childSurfaces.length} visible child surfaces` });
         return lines.join('\n');
       }
 
@@ -448,7 +497,7 @@ export function registerPopupTools(ctx, {
         return 'popupWindowId 必须是 action:"list" 返回的数字窗口句柄（capture/move/click/scroll 必填）。';
       }
       if (requestedPopup === anchorId) {
-        return 'popupWindowId 不能是锚点主窗口：主窗口请用官方 cua 的 getState/click 操作。';
+        return 'popupWindowId 不能是锚点主窗口：主窗口请用 win.getAccessibilityTree() 观察，再选择控件。';
       }
 
       if (action === 'capture') {
@@ -499,6 +548,11 @@ export function registerPopupTools(ctx, {
         if (cap.clipped === true) {
           lines.push('警告：该弹窗有部分区域超出虚拟桌面（部分屏幕之外），超出部分不会出现在截图中；OCR 与选点请只用图内可见区域，必要时先把窗口移进屏幕。');
         }
+        if (cap.clippedByAncestors === true) {
+          lines.push(cap.source === 'printwindow'
+            ? '说明：该内嵌子表面的部分区域被父窗口裁剪；当前画面来自自身渲染（PrintWindow），坐标仍按该子表面客户区。'
+            : '警告：该内嵌子表面被父窗口部分裁剪，且无法自身渲染而退化为桌面裁剪；画面可能包含父窗口内容，请只使用确认可见的区域。');
+        }
         let ocr = null;
         let ocrError = '';
         if (wantOcr) {
@@ -517,7 +571,7 @@ export function registerPopupTools(ctx, {
         if (!wantOcr) {
           lines.push('OCR：已关闭（ocr:false），仅返回 PNG 与几何信息。');
         } else if (!ocr) {
-          lines.push(`OCR：失败（${ocrError || '未知错误'}）；PNG 已保存，可用 read_image 查看并自行估算客户区像素。`);
+          lines.push(`OCR：失败（${ocrError || '未知错误'}）；PNG 已保存，如有 read_image 可查看，操作前核对客户区与缩放。`);
         } else {
           const limit = args.detail === 'full' ? 200 : args.detail === 'minimal' ? 0 : 25;
           const hits = popupOcrRows(ocr.lines, cap, { limit, textMax: 100, query });
@@ -551,6 +605,7 @@ export function registerPopupTools(ctx, {
         } catch { attached = false; }
         if(readScope && !sameScope(readScope,await observationScope(ctx,vision,execution,args))) {discard();return rejectRead;}
         images?.protect?.(execution,()=>!!readScope?.current(),discard);
+        lines.push(gestureHint());
         if (attached) lines.push('（本次结果已附弹窗裁剪图，可直接查看。）');
         return lines.join('\n');
       }
@@ -568,6 +623,11 @@ export function registerPopupTools(ctx, {
       }
       const clickCount = action === 'click' ? boundedInt(args.clickCount, 1, 1, 2) : 1;
       const waitClose = args.waitClose !== false;
+      const rawHover = args.hoverMs;
+      const hoverMs = rawHover === undefined || rawHover === null || rawHover === '' ? undefined : Number(rawHover);
+      if (hoverMs !== undefined && (action !== 'move' || !Number.isInteger(hoverMs) || hoverMs < 1 || hoverMs > 5000)) {
+        return 'hoverMs 仅用于 move，需要 1–5000 毫秒的整数。';
+      }
       let deltaLinesX = 0;
       let deltaLinesY = 0;
       if (action === 'scroll') {
@@ -584,7 +644,7 @@ export function registerPopupTools(ctx, {
       }
       const operationId = randomUUID();
       const request = action === 'move'
-        ? { method: 'mouseMove', params: { x, y } }
+        ? { method: 'mouseMove', params: { x, y, ...(hoverMs !== undefined ? { hoverMs } : {}) } }
         : action === 'scroll'
           ? { method: 'scroll', params: { x, y, deltaLinesX, deltaLinesY } }
           : { method: 'click', params: { x, y, button, clickCount } };
@@ -617,7 +677,7 @@ export function registerPopupTools(ctx, {
           code: typeof error?.code === 'string' ? error.code : error?.name === 'AbortError' ? 'CANCELLED' : 'error',
           detail: error?.message ?? String(error),
           params: action === 'move'
-            ? { action: 'move', popupWindowId: requestedPopup, x, y }
+            ? { action: 'move', popupWindowId: requestedPopup, x, y, ...(hoverMs !== undefined ? { hoverMs } : {}) }
             : action === 'scroll'
               ? { action: 'scroll', popupWindowId: requestedPopup, x, y, deltaLinesX, deltaLinesY }
               : { action: 'click', popupWindowId: requestedPopup, x, y, button, clickCount, ...(!waitClose ? { waitClose: false } : {}) },
@@ -694,6 +754,7 @@ export function registerPopupTools(ctx, {
               assertSend();
               handedOff = true;
             });
+            if (result?.ok && hoverMs !== undefined) await waitForHover(hoverMs, signal);
           } catch (error) {
             result = { ok: false, code: typeof error?.code === 'string' ? error.code : error?.name === 'AbortError' ? 'CANCELLED' : 'OUTCOME_UNKNOWN',
               error: error?.message ?? String(error),
@@ -721,7 +782,7 @@ export function registerPopupTools(ctx, {
             ...(!result?.ok && (result?.partial === true || result?.completedClicks > 0 || result?.releasePosted === true)
               ? { partial: true } : {}),
             params: action === 'move'
-              ? { action: 'move', popupWindowId: popupHwnd, x, y }
+              ? { action: 'move', popupWindowId: popupHwnd, x, y, ...(hoverMs !== undefined ? { hoverMs } : {}) }
               : action === 'scroll'
                 ? { action: 'scroll', popupWindowId: popupHwnd, x, y, deltaLinesX, deltaLinesY }
                 : {
@@ -739,9 +800,12 @@ export function registerPopupTools(ctx, {
           }
           const modeDesc = systemClick
             ? '当前 pointerMode=foreground，使用真实系统鼠标输入'
-            : `当前 pointerMode=${store?.pointerMode ?? 'background'}，仅窗口消息，不移动系统光标、不抢焦点`;
+            : `当前 pointerMode=${store?.pointerMode ?? 'background'}，仅窗口消息，不移动系统光标、不主动请求焦点`;
           if (action === 'move') {
-            return `已向弹窗 hwnd=${popupHwnd} 的客户区像素 (${x},${y}) 发送悬停移动（${modeDesc}）。${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;
+            const dwell = hoverMs === undefined ? '' : signal?.aborted
+              ? `已请求停留 ${hoverMs}ms，但等待被取消；`
+              : `已停留 ${hoverMs}ms，悬停产生的浮层需用 list 重新确认；`;
+            return `已向弹窗 hwnd=${popupHwnd} 的客户区像素 (${x},${y}) 发送悬停移动（${modeDesc}）。${dwell}${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;
           }
           if (action === 'scroll') {
             return `已向弹窗 hwnd=${popupHwnd} 的客户区像素 (${x},${y}) 发送滚轮滚动（deltaX=${deltaLinesX}, deltaY=${deltaLinesY}，${modeDesc}）。${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;

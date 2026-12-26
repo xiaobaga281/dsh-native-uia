@@ -42,7 +42,7 @@ export function composeSubtext(store) {
 }
 
 export class ActivityWindow {
-  constructor({ indicator, resolveBounds, resolveTargetHwnd, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveRing, resolvePill, resolveMist, resolveBrandSignature, resolveTakeoverMotion, resolveCaptureExclude, resolveReducedMotion, onSilkLanded, onSilkReturnStarted, resolveBeginWindow, logger, onState, canEnd, metrics = null, leaseMs = 300000, beatMs = 30000 }) {
+  constructor({ indicator, resolveBounds, resolveTargetHwnd, resolveLabel, resolveMode, resolvePalette, resolveStyle, resolveRing, resolvePill, resolveMist, resolveBrandSignature, resolveBrandSignatureFont, resolveTakeoverMotion, resolveCaptureExclude, resolveReducedMotion, onSilkLanded, onSilkReturnStarted, resolveBeginWindow, logger, onState, canEnd, metrics = null, leaseMs = 300000, beatMs = 30000 }) {
     this.indicator = indicator;
     this.metrics = metrics;
     this.resolveBounds = resolveBounds;
@@ -55,6 +55,7 @@ export class ActivityWindow {
     this.resolvePill = resolvePill;
     this.resolveMist = resolveMist;
     this.resolveBrandSignature = resolveBrandSignature;
+    this.resolveBrandSignatureFont = resolveBrandSignatureFont;
     this.resolveTakeoverMotion = resolveTakeoverMotion;
     this.resolveCaptureExclude = resolveCaptureExclude;
     this.resolveReducedMotion=resolveReducedMotion;
@@ -101,6 +102,10 @@ export class ActivityWindow {
     }catch{return undefined;}
   }
   get hasNativeHolds() { return this.nativeWindows.length>0; }
+  #brandSignatureFont() {
+    const id = this.resolveBrandSignatureFont?.();
+    return (id === 'gabriola' || id === 'palatino-italic' || id === 'minimal-sans' || id === 'segoe-script') ? id : 'gabriola';
+  }
   #takeoverMotion() { return this.resolveTakeoverMotion?.() === 'droplet' ? 'droplet' : 'fade'; }
   canFly() { return this.active && !this.silkDetached && this.resolvePill?.()!==false && this.resolveReducedMotion?.()!==true; }
   #landSilk(wanted) {
@@ -184,7 +189,7 @@ export class ActivityWindow {
     if(value.state==='idle' && !this.active && (!this.silkWanted || this.indicator?.running===false))return;
     // Native owner membership and pause transitions belong to the per-window pill; they do
     // not restart an in-flight silk when its actual physical destination is unchanged.
-    const {owners:_owners,phase:_phase,visible:_visible,takeoverMotion:_motion,deferRevision,...geometry}=value;
+    const {owners:_owners,phase:_phase,visible:_visible,takeoverMotion:_motion,brandSignatureFont:_sigFont,deferRevision,...geometry}=value;
     // A true new native deferral of the same HWND/PID is a new entrance. Its later reveal
     // (deferRevision=null) is not a second animation request.
     const last=this.silkWanted;
@@ -194,7 +199,7 @@ export class ActivityWindow {
     if(key===this.silkKey)return;
     this.#finishReturn(last);
     this.silkKey=key;
-    const wanted={...value,takeoverMotion:this.#takeoverMotion(),epoch:++silkRevision};
+    const wanted={...value,takeoverMotion:this.#takeoverMotion(),brandSignatureFont:this.#brandSignatureFont(),epoch:++silkRevision};
     this.silkWanted=wanted;
     this.silkEndpointEpoch=null;
     this.silkWorkerEpoch=this.indicator?.epoch;
@@ -494,6 +499,7 @@ export class ActivityWindow {
         pill: this.resolvePill?.() !== false,
         mist: this.resolveMist?.() !== false,
         showBrandSignature: this.resolveBrandSignature?.() === true,
+        brandSignatureFont: this.#brandSignatureFont(),
         takeoverMotion: this.#takeoverMotion(),
         reducedMotion: this.resolveReducedMotion?.() === true,
         captureExclude: this.resolveCaptureExclude?.() === true,

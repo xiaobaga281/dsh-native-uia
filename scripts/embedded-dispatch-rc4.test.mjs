@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Installed rc.4 Cordis + actual embedded Windows tool registration. The sole native request
 // sink is intercepted; no Windows helper, window, profile, live input or desktop is used.
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -9,7 +10,7 @@ import { createRequire, registerHooks } from 'node:module';
 import { PassThrough, Writable } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-const archive = path.resolve(process.argv[2] || process.env.DSH_UIA_QA_ASAR || 'D:/DSH/resources/app.asar');
+const archive = path.resolve(process.argv[2] || findHost());
 if (!process.versions.electron) {
   process.stdout.write(execFileSync(path.resolve(archive, '..', '..', 'DeepSeek Harness.exe'),
     [fileURLToPath(import.meta.url), archive], {
@@ -17,7 +18,7 @@ if (!process.versions.electron) {
     }));
 } else {
   const base = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
-  assert.ok(['0.3.0-rc.4', '0.4.0-alpha.1'].includes(JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version), 'supported host version (0.3.0-rc.4 or 0.4.0-alpha.1)');
+  checkHostVersion(JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version);
   const hostVersion = JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version;
   const requireHost = createRequire(pathToFileURL(path.join(archive, 'dsh', 'package.json')));
   const shared = new URL('../kernel/cua/lib/index.js', import.meta.url).href;
@@ -249,7 +250,19 @@ if (!process.versions.electron) {
     await assert.rejects(api.getApp('fixture', { runningOnly: true }), { code: 'APP_NOT_RUNNING', next: 'stop_this_attempt' });
     assert.equal(delivered.filter((m) => m === 'launchApp').length, 0);
 
+    const capsStart = delivered.filter((m) => m === 'getCapabilities').length;
+    await api.getCapabilities();
+    assert.equal(delivered.filter((m) => m === 'getCapabilities').length, capsStart + 1,
+      'explicit getCapabilities issues a live query');
     const appObj = await api.getApp('fixture');
+    assert.equal(delivered.filter((m) => m === 'getCapabilities').length, capsStart + 1,
+      'first getApp reuses capabilities loaded by an earlier getCapabilities call');
+    await api.getApp('fixture');
+    assert.equal(delivered.filter((m) => m === 'getCapabilities').length, capsStart + 1,
+      'repeated getApp on one bridge reuses provider capability flags');
+    await api.getCapabilities();
+    assert.equal(delivered.filter((m) => m === 'getCapabilities').length, capsStart + 2,
+      'explicit getCapabilities remains a live query');
     const winObj = await appObj.getWindow(target.windowId);
     nativeObservationFields = { scene: { status: 'ready', writable: true }, next: 'forged', decision: 'forged' };
     const directRead = await execute(direct, 'getState', target);

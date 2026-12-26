@@ -8,7 +8,7 @@ const actions = new Set([
   'show', 'activate', 'mouseMove', 'toggleMouse', 'click', 'drag', 'scroll',
   'pressKey', 'sendKeyEvent', 'invoke', 'performAction', 'setValue', 'selectText', 'typeText', 'paste',
 ]);
-export const INVOKE_UNVERIFIED_NOTE = 'invoke returned because the UI Automation pattern call returned; it did not verify that the control acted. A provider can advertise InvokePattern and still do nothing. Read fresh window state and screenshot. If they are unchanged, do not repeat invoke: for an ordinary button, click(elementId) on the same fresh element uses a different pointer route. Do not automatically replay if the outcome is uncertain.';
+export const INVOKE_UNVERIFIED_NOTE = 'InvokePattern can return and do nothing. Check the expected effect and new windows. An unchanged view alone does not prove failure. Never replay an uncertain action. Consider click(elementId) only for a reversible button after excluding delayed effects and locating it again.';
 export function reportCuaEffect(method, result, receipt, verified=false) {
   if (!actions.has(method) || !result || typeof result!=='object' || Array.isArray(result)) return result;
   const posted=result.dispatched, partial=result.partial===true || receipt?.partial===true;

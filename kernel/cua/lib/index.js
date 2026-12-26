@@ -2,7 +2,7 @@ import { bindInputProvider, bindInputProgram } from "../../../src/parallel-input
 import { extname, join } from "node:path";
 import { Buffer as Buffer$1 } from "node:buffer";
 import { tmpdir } from "node:os";
-import { withFileLock } from "@deepseek-ai/dsh-atomic-write";
+import { FileLockError, withFileLock } from "@deepseek-ai/dsh-atomic-write";
 import Schema from "@deepseek-ai/schemastery";
 import { admitEncodedImages, longEdgeDimensions } from "@deepseek-ai/dsh-attachment";
 import { z } from "../../zod/index.js";
@@ -17,14 +17,14 @@ import { NativeClient, NativeError } from "./native-client.js";
 import { HarnessError } from "@deepseek-ai/dsh-error";
 import { UserQuestionError } from "@deepseek-ai/dsh-user-questions";
 import { readFileSync } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { emitAgentEvent } from "@deepseek-ai/dsh-agent";
 import { createUserMessage } from "@deepseek-ai/dsh-llm";
 import { RUN_CODE_NAME, ToolArgsError, ToolContextUnavailableError } from "@deepseek-ai/dsh-tools";
 import { realpath } from "node:fs/promises";
 import { defineDomain } from "@deepseek-ai/dsh-storage-domain";
-import { resolvePersistentExecution } from "@deepseek-ai/dsh-ptc-runtime-node/configuration";
-import { Remote, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
+import { Remote, RemoteError, TypertRemoteService } from "@deepseek-ai/dsh-typert-protocol";
 import { isDeepStrictEqual } from "node:util";
 import NodePtcRuntime from "@deepseek-ai/dsh-ptc-runtime-node";
 import { PtcToolRegistry } from "@deepseek-ai/dsh-tool-registry-ptc";
@@ -414,7 +414,23 @@ var SystemInputControl = class {
  * The `computer-use` skill a native CUA provider registers: rules for acting on the user's apps, accounts and files.
  * Tool discovery is metadata-only. The full manual remains mandatory before observing or acting.
  */
-const DESCRIPTION = "Before any cua, cua_run_code or computer_* tool call, read and follow this entire skill. Only computer_use_capability may be called first to discover options; it grants no access or input. Follow approval, privacy, read-only, emergency-stop and high-risk confirmation rules. If the skill is unavailable, do not use these tools.";
+/** The `computer-use` skill name registered by native CUA providers. */
+const COMPUTER_USE_SKILL_NAME = "computer-use";
+/** Provider identifier for CUA runtime skill registrations. */
+const COMPUTER_USE_SKILL_PROVIDER = "dsh-cua";
+/** Rules-only skill description used when full API guidance is inlined in the system prompt. */
+const COMPUTER_USE_SKILL_DESCRIPTION = "Before any cua, cua_run_code or computer_* tool call, read and follow this entire skill. Only computer_use_capability may be called first to discover options; it grants no access or input. Follow approval, privacy, read-only, emergency-stop and high-risk confirmation rules. If the skill is unavailable, do not use these tools.";
+/** API-only skill description used when progressive disclosure is active with `offerSkill: false`. */
+const COMPUTER_USE_API_ONLY_DESCRIPTION = "MUST read and follow this entire skill before any cua tool call, including capability queries, accessibility reads, screenshots, app/window operations, and input actions. Provides the CUA API reference, initialization, and platform rules. If this skill cannot be read, stop before using cua.";
+/** Combined skill description used when both behavioral rules and API guidance are disclosed via `computer-use`. */
+const COMPUTER_USE_DISCLOSURE_DESCRIPTION = "Before any cua, cua_run_code or computer_* tool call, read and follow this entire skill. Only computer_use_capability may be called first to discover options; it grants no access or input. Provides the CUA API reference, initialization, platform rules, and approval, privacy, read-only, emergency-stop and high-risk confirmation rules. If the skill is unavailable, do not use these tools.";
+/**
+* Read the packaged `computer-use` operating rules markdown.
+* @returns Trimmed markdown content of `assets/computer-use.md`.
+*/
+function readComputerUseRules() {
+	return readFileSync(fileURLToPath(new URL("../assets/computer-use.md", import.meta.url)), "utf8").trimEnd();
+}
 /**
 * Register the packaged rules as the `computer-use` runtime skill for every Agent. Among same-name skills in one
 * registry layer, a project skill replaces it, and it replaces skills from custom and user directories.
@@ -424,11 +440,11 @@ const DESCRIPTION = "Before any cua, cua_run_code or computer_* tool call, read 
 */
 function registerComputerUseSkill(ctx) {
 	ctx.skills.register({
-		name: "computer-use",
-		description: DESCRIPTION,
+		name: COMPUTER_USE_SKILL_NAME,
+		description: COMPUTER_USE_SKILL_DESCRIPTION,
 		source: "runtime",
-		provider: "dsh-cua",
-		content: readFileSync(fileURLToPath(new URL("../assets/computer-use.md", import.meta.url)), "utf8").trimEnd()
+		provider: COMPUTER_USE_SKILL_PROVIDER,
+		content: readComputerUseRules()
 	});
 }
 //#endregion
@@ -1171,6 +1187,11 @@ var CuaPermissionStore = class {
 	memory;
 	pending = /* @__PURE__ */ new Set();
 	tail = Promise.resolve();
+	readCache = null;
+	cachedSpec = null;
+	cachedSpecDirectory = null;
+	cachedRealDirectory = null;
+	lockTails = new Map();
 	/**
 	* @param ctx Provider context with optional profile and domain storage services.
 	* @param legacy Grants imported on the first access to this profile's store.
@@ -1187,6 +1208,15 @@ var CuaPermissionStore = class {
 	get persistent() {
 		return this.directory !== void 0 && this.ctx.get("storageDomain") !== void 0;
 	}
+	realDirectory() {
+		if (this.cachedRealDirectory === null) {
+			this.cachedRealDirectory = realpath(this.directory).catch((error) => {
+				this.cachedRealDirectory = null;
+				throw error;
+			});
+		}
+		return this.cachedRealDirectory;
+	}
 	/**
 	* Serialize a read, write, or authorized dispatch against all other users of this profile.
 	* @param signal Cancellation while waiting; admitted operations own their cancellation.
@@ -1194,12 +1224,124 @@ var CuaPermissionStore = class {
 	* @returns The operation's result after its domain handle has closed.
 	*/
 	withState(signal, operation) {
-		const pending = this.operate(signal, operation);
+		return this.track(this.operate(signal, operation));
+	}
+	track(pending) {
 		this.pending.add(pending);
-		pending.finally(() => {
-			this.pending.delete(pending);
-		}).catch(() => {});
+		const done = () => this.pending.delete(pending);
+		pending.then(done, done);
 		return pending;
+	}
+	// A cancelled waiter can leave immediately, but cannot release its predecessor's slot.
+	async queuedLock(name, signal, operation) {
+		signal.throwIfAborted();
+		const file = join(await this.realDirectory(), name);
+		signal.throwIfAborted();
+		const previous = this.lockTails.get(file);
+		const deadline = Date.now() + this.waitMs;
+		const run = () => withFileLock(file, operation, { signal, waitMs: Math.max(0, deadline - Date.now()) });
+		let result;
+		if (!previous) result = run();
+		else {
+			const waiter = Promise.withResolvers();
+			let waiting = true;
+			const cancel = (reason) => {
+				if (!waiting) return;
+				cleanup();
+				waiter.reject(reason);
+			};
+			const abort = () => cancel(signal.reason);
+			const timeout = () => cancel(new FileLockError(file + ".lock"));
+			const timer = setTimeout(timeout, this.waitMs);
+			const cleanup = () => {
+				waiting = false;
+				clearTimeout(timer);
+				signal.removeEventListener("abort", abort);
+			};
+			signal.addEventListener("abort", abort, { once: true });
+			result = waiter.promise;
+			previous.then(() => {
+				if (!waiting) return;
+				if (signal.aborted) return abort();
+				if (Date.now() >= deadline) return timeout();
+				cleanup();
+				waiter.resolve(run());
+			});
+		}
+		const settled = result.then(() => {}, () => {});
+		const tail = previous ? previous.then(() => settled) : settled;
+		this.lockTails.set(file, tail);
+		tail.then(() => { if (this.lockTails.get(file) === tail) this.lockTails.delete(file); });
+		return result;
+	}
+	/**
+	* Read current permission state without acquiring the profile's write lock.
+	* Persistent writes publish via atomic file rename (readers never need the writer lock);
+	* file identity/mtime/size fingerprint invalidates the cached snapshot whenever another
+	* process commits a change. Writers still serialize through withState.
+	*/
+	withReadState(signal, operation) {
+		if (!this.persistent) return this.withState(signal, operation);
+		return this.track(this.readFresh(signal).then((snapshot) => {
+			signal.throwIfAborted();
+			return operation({ state: snapshot });
+		}));
+	}
+	async readFresh(signal) {
+		signal.throwIfAborted();
+		const spec = this.permissionSpec(await this.realDirectory());
+		signal.throwIfAborted();
+		const file = this.jsonUnitFile(spec);
+		// Let the original transaction handle migration, foreign formats and unstable reads.
+		// Never tag its result with a fingerprint sampled after releasing the write lock.
+		const locked = () => this.operate(signal, ({ state }) => state);
+		if (file === null) return locked();
+		const fingerprint = async () => {
+			const info = await stat(file, { bigint: true });
+			return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+		};
+		try {
+			const before = await fingerprint();
+			signal.throwIfAborted();
+			if (this.readCache?.file === file && this.readCache.fingerprint === before) return this.readCache.state;
+			const document = JSON.parse(await readFile(file, { encoding: "utf8", signal }));
+			if (document?.unit?.name !== spec.name || document.unit.version !== spec.version ||
+				!document.tables || typeof document.tables !== "object" || Array.isArray(document.tables) ||
+				document.global?.migrated !== true) return locked();
+			const parsed = state.parse(document.global);
+			if (await fingerprint() !== before) return locked();
+			this.readCache = { file, fingerprint: before, state: parsed };
+			return parsed;
+		} catch {
+			signal.throwIfAborted();
+			return locked();
+		}
+	}
+	permissionSpec(directory) {
+		if (this.cachedSpec === null || this.cachedSpecDirectory !== directory) {
+			this.cachedSpecDirectory = directory;
+			this.cachedSpec = defineDomain({
+				name: `cua_permissions_${createHash("sha256").update(directory).digest("hex")}`,
+				version: 1,
+				tables: {},
+				global: {
+					schema: state,
+					initial: specInitial()
+				}
+			});
+		}
+		return this.cachedSpec;
+	}
+	jsonUnitFile(spec) {
+		if (spec.layout === "per-record") return null;
+		const facility = this.ctx.get("storageDomain");
+		const backendName = facility?.config?.routes?.[spec.name] ?? facility?.config?.backend;
+		if (backendName !== "json") return null;
+		const backend = this.ctx.get("storage")?.backend?.get?.(backendName);
+		if (backend?.constructor?.name !== "JsonStorageBackend" || backend.closed !== false) return null;
+		// JsonStorageBackend exposes its unit root and stores single-layout units as <root>/<name>.json.
+		if (typeof backend?.root !== "string" || typeof backend.kv?.open !== "function") return null;
+		return join(backend.root, `${spec.name}.json`);
 	}
 	/**
 	* Coordinate native dispatch and persistent-denial revocation without blocking other applications.
@@ -1209,19 +1351,11 @@ var CuaPermissionStore = class {
 	* @returns Result after releasing the application lease.
 	*/
 	withApplication(id, signal, operation) {
-		const pending = (async () => {
+		if (this.directory !== void 0) return this.track(this.queuedLock(`cua-application-${id}`, signal, operation));
+		return this.track((async () => {
 			signal.throwIfAborted();
-			if (this.directory === void 0) return operation();
-			return withFileLock(join(await realpath(this.directory), `cua-application-${id}`), operation, {
-				signal,
-				waitMs: this.waitMs
-			});
-		})();
-		this.pending.add(pending);
-		pending.finally(() => {
-			this.pending.delete(pending);
-		}).catch(() => {});
-		return pending;
+			return operation();
+		})());
 	}
 	/** Join accepted operations before withdrawing this provider. */
 	async drain() {
@@ -1245,20 +1379,9 @@ var CuaPermissionStore = class {
 		}
 		const storage = this.ctx.get("storageDomain");
 		if (storage === void 0) throw new Error("Profile application permissions require storageDomain");
-		const directory = await realpath(this.directory);
-		const spec = defineDomain({
-			name: `cua_permissions_${createHash("sha256").update(directory).digest("hex")}`,
-			version: 1,
-			tables: {},
-			global: {
-				schema: state,
-				initial: {
-					migrated: false,
-					applications: {}
-				}
-			}
-		});
-		return withFileLock(join(directory, "cua-permissions"), async () => {
+		const directory = await this.realDirectory();
+		const spec = this.permissionSpec(directory);
+		return this.queuedLock("cua-permissions", signal, async () => {
 			const domain = await storage.open(spec);
 			try {
 				if (!domain.global.get().migrated) await domain.global.set(this.importLegacy());
@@ -1267,11 +1390,9 @@ var CuaPermissionStore = class {
 					save: (next) => domain.global.set(next)
 				});
 			} finally {
+				this.readCache = null;
 				await domain.close();
 			}
-		}, {
-			signal,
-			waitMs: this.waitMs
 		});
 	}
 	importLegacy() {
@@ -1285,6 +1406,7 @@ var CuaPermissionStore = class {
 		};
 	}
 };
+const specInitial = () => ({ migrated: false, applications: {} });
 //#endregion
 //#region lib/types/first-use.js
 /** Question identifier for the one-time Computer Use introduction before the first application selection. */
@@ -1348,7 +1470,7 @@ var ApplicationAccess = class {
 	* @returns Current saved grants and refused applications for the permission page.
 	*/
 	async status() {
-		return this.options.store.withState(this.lifetime.signal, ({ state }) => {
+		return this.options.store.withReadState(this.lifetime.signal, ({ state }) => {
 			const allowedApps = [], blockedApps = [], deniedSessions = [];
 			const seen = /* @__PURE__ */ new Set();
 			for (const key of Object.keys(state.applications)) {
@@ -1395,7 +1517,7 @@ var ApplicationAccess = class {
 	*/
 	sessionIconTarget(sessionId, id) {
 		id = ApplicationAuthorizationResult.shape.id.parse(id);
-		return this.options.store.withState(this.lifetime.signal, ({ state }) => {
+		return this.options.store.withReadState(this.lifetime.signal, ({ state }) => {
 			const identity = state.applications[id]?.sessions[sessionId]?.identity;
 			return identity?.iconPath ?? identity?.executablePath;
 		});
@@ -1502,7 +1624,7 @@ var ApplicationAccess = class {
 		if (agent.session.header.origin === "subagent" || this.firstUseDismissed()) return false;
 		const questions = this.ctx.get("userQuestions");
 		if (questions === void 0 || this.ctx.get("cuaInputPreference") === void 0) return false;
-		if (await this.options.store.withState(AbortSignal.any([signal, this.lifetime.signal]), ({ state }) => state.firstUseDismissed === true || Object.keys(state.applications).length > 0)) {
+		if (await this.options.store.withReadState(AbortSignal.any([signal, this.lifetime.signal]), ({ state }) => state.firstUseDismissed === true || Object.keys(state.applications).length > 0)) {
 			this.firstUseGate.abort(FIRST_USE_DISMISSED);
 			return false;
 		}
@@ -1832,7 +1954,7 @@ var ApplicationAccess = class {
 		};
 		const requireAccess = async (active = lifetime) => {
 			assertCurrent(active);
-			const permitted = await this.options.store.withState(active, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
+			const permitted = await this.options.store.withReadState(active, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
 			assertCurrent(active);
 			if (!permitted) {
 				this.invalidate(selected.identity.id, state.agent);
@@ -1896,7 +2018,7 @@ var ApplicationAccess = class {
 				if (!this.isCurrentSelection(client, state, handle, selected)) continue;
 				const lifetime = AbortSignal.any([this.lifetime.signal, selected.lifetime.signal, ...(signal ? [signal] : [])]);
 				lifetime.throwIfAborted();
-				const permitted = await this.options.store.withState(lifetime, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
+				const permitted = await this.options.store.withReadState(lifetime, ({ state: permissions }) => this.permitted(selected, permissions.applications[selected.identity.id]));
 				if (permitted && !lifetime.aborted && this.isCurrentSelection(client, state, handle, selected)
 					&& selected.windows.get(requestedWindow) === binding) return withBinding
 					? { identity: selected.identity, binding, signal: selected.lifetime.signal, current: () => !this.lifetime.signal.aborted && this.isCurrentSelection(client, state, handle, selected) && selected.windows.get(requestedWindow) === binding } : selected.identity;
@@ -2007,7 +2129,7 @@ var ApplicationAccess = class {
 		const members = new Set([identity.id]);
 		let complete = false;
 		while (!complete) {
-			await this.options.store.withState(signal, ({ state }) => {
+			await this.options.store.withReadState(signal, ({ state }) => {
 				for (const [member] of matchingApplications(state.applications, {
 					...observation,
 					id: identity.id
@@ -2654,26 +2776,21 @@ let CuaAccess = (() => {
 			return this.ctx.get("cuaAnimationPreference")?.available() ?? false;
 		}
 		/** Read PTC execution state separately from native permission checks.
-		* @returns Whether the shared runtime retains memory and has an editable profile entry.
+		* @returns Whether the shared runtime retains memory across calls.
 		*/
 		ptcConfiguration() {
-			return {
-				persistent: this.ctx.get("ptcRuntime")?.retainsState === true,
-				writable: this.ctx.get("configEditor")?.entries().some((entry) => entry.options.id === "ptc-runtime") ?? false
-			};
+			return { persistent: this.ctx.get("ptcRuntime")?.retainsState === true };
 		}
-		/** Persist in-memory PTC execution through the existing profile editor and Loader lifecycle.
-		* @returns Completion after the shared runtime reload; already-persistent runtimes are left intact.
+		/** Verify that the shared PTC runtime retains in-memory state; dynamic persistence enablement is not supported.
+		* @returns Completion when the shared runtime is already persistent.
+		* @throws RemoteError `cua/ptc-runtime-unavailable` when no shared PTC runtime is mounted, or
+		*   `cua/ptc-persistence-unsupported` when the mounted runtime does not retain state.
 		*/
-		async enablePersistentPtc() {
-			if (this.ptcConfiguration().persistent) return;
-			const editor = this.ctx.get("configEditor");
-			const entry = editor?.entries().find((entry) => entry.options.id === "ptc-runtime");
-			if (editor === void 0 || entry === void 0) throw new Error("PTC runtime has no editable profile entry");
-			await editor.edit(entry, (current) => ({
-				...current,
-				...resolvePersistentExecution(this.ctx.get("ptcRuntime")?.programFormat)
-			}));
+		enablePersistentPtc() {
+			const runtime = this.ctx.get("ptcRuntime");
+			if (!runtime) return Promise.reject(new RemoteError("cua/ptc-runtime-unavailable", "PTC runtime is unavailable; mount a persistent PTC runtime provider.", {}));
+			if (runtime.retainsState) return Promise.resolve();
+			return Promise.reject(new RemoteError("cua/ptc-persistence-unsupported", "PTC runtime does not support enabling persistence dynamically; configure a persistent PTC runtime provider.", {}));
 		}
 		/**
 		* Read current saved decisions without waiting for native discovery, system checks, or icons.
@@ -2870,8 +2987,6 @@ function installCuaAccess(ctx, options) {
 /** Schemastery fields for platform-specific native CUA configuration. */
 const runtimeFields = {
 	...NodePtcRuntime.Config.dict,
-	executionMode: Schema.never().hidden(),
-	scriptPersistence: Schema.never().hidden(),
 	disableNodeApi: Schema.never().hidden()
 };
 /** Validate CUA program limits with the shared Node runtime and PTC registry defaults. */
@@ -2892,6 +3007,7 @@ const CuaConfigFields = {
 	approvalTimeoutMs: Schema.union([Schema.number().step(1).min(1).max(2 ** 31 - 1), Schema.const(false)]).default(3e4),
 	agentPreset: Schema.union([Schema.string().min(1), Schema.const(false)]).default("ptc"),
 	offerSkill: Schema.boolean().default(true),
+	progressiveDisclosure: Schema.boolean().default(true),
 	standaloneRunCode: CuaStandaloneRunCodeConfig.default({}),
 	screenshotTarget: Schema.union([CuaScreenshotTargetConfig, Schema.const(void 0)]),
 	allowedApps: Schema.array(Schema.object({
@@ -2957,6 +3073,42 @@ function usableScreenshotTarget(target, image) {
 		imageTargetBytes: positive(target?.imageTargetBytes) ? target.imageTargetBytes : FALLBACK_SCREENSHOT_BYTES
 	};
 }
+const CUA_SKILL_RANK = 250;
+function registerComputerUseProvider(ctx, rules, getApiGuidance, isDisclosing, fallbackToRules) {
+	const includeRules = rules !== void 0;
+	return ctx.skills.registerProvider(() => ({
+		name: COMPUTER_USE_SKILL_PROVIDER,
+		list: () => {
+			const disclosing = isDisclosing();
+			if (!disclosing && (!fallbackToRules || !includeRules)) return Promise.resolve([]);
+			let description;
+			if (disclosing) description = includeRules ? COMPUTER_USE_DISCLOSURE_DESCRIPTION : COMPUTER_USE_API_ONLY_DESCRIPTION;
+			else description = COMPUTER_USE_SKILL_DESCRIPTION;
+			return Promise.resolve([{
+				name: COMPUTER_USE_SKILL_NAME,
+				description,
+				invocation: {
+					modelInvocable: true,
+					userInvocable: includeRules
+				},
+				provider: COMPUTER_USE_SKILL_PROVIDER,
+				source: "runtime",
+				rank: CUA_SKILL_RANK,
+				locator: COMPUTER_USE_SKILL_NAME
+			}]);
+		},
+		get: (entry) => {
+			const { rank: _rank, locator: _locator, ...summary } = entry;
+			const api = getApiGuidance().trim();
+			let content = api;
+			if (rules !== void 0) content = isDisclosing() ? `# CUA API reference and platform rules\n\n${api}\n\n${rules}` : rules;
+			return Promise.resolve({
+				...summary,
+				content
+			});
+		}
+	}));
+}
 /**
 * Register raw CUA for Agents on the configured preset and a persistent program tool for every other Agent,
 * including Agents without a preset and compositions without a preset registry.
@@ -2997,13 +3149,11 @@ function installCuaTools(ctx, config, tool, guidance, programGuidance, releaseIn
 		name: CUA_PROMPT_SECTION_NAME,
 		order: ctx.systemPrompt.getSectionOrder("TOOL_COMPUTER_USE")
 	};
-	const rawPrompt = {
-		...prompt,
-		text: () => {
-			armSharedPtcCuaInitializer();
-			const runtime = ctx.get("ptcRuntime");
-			if (runtime === void 0) return guidance;
-			return `${guidance}
+	const rawText = () => {
+		armSharedPtcCuaInitializer();
+		const runtime = ctx.get("ptcRuntime");
+		if (runtime === void 0) return guidance;
+		return `${guidance}
 
 This shared PTC session exposes only \`run_code\`, not \`cua_run_code\`. ${sharedPtcCuaInitializerArmed ? "The plugin has installed its one-time bridge initializer, so the \`cua\` object is ready before the first program: call \`cua.getCapabilities()\` directly. If an existing environment does not have it, run the initialization below once." : runtime.retainsState ? "cua is not a preinstalled global in this entry: use the bridge initialization below once and retain the returned objects." : "cua is not a preinstalled global in this entry: include the bridge initialization below at the start of every program; variables and objects do not persist between calls."}
 The bridge file belongs to the YuPing installation, not the session working directory. Import this absolute URL directly; do not search the workspace for bridge.js.
@@ -3014,7 +3164,56 @@ ${runtime.retainsState ? "Persistent" : "Per-call"} PTC initialization:
 var { connectCua } = await import(${ptcBridgeUrl});
 var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 \`\`\``;
+	};
+	const hasSkillRegistration = (scope, target) => {
+		if (typeof scope.tools?.getRegistration === "function") return scope.tools.getRegistration("skill", target) !== void 0;
+		if (typeof scope.tools?.registered === "function") return scope.tools.registered("skill", target) !== void 0;
+		return false;
+	};
+	const canDisclose = (scope, target) => config.progressiveDisclosure && scope.get("skills") !== void 0 && typeof scope.get("skills")?.registerProvider === "function" && hasSkillRegistration(scope, target);
+	const skillCallHint = (scope, target) => scope.tools?.get?.("skill", target) !== void 0 ? "skill({ name: \"computer-use\" })" : "inspect(await tools.skill({ name: \"computer-use\" }))";
+	const rawInstructions = (scope) => ({
+		...prompt,
+		interpolate: false,
+		text: ({ agent, scope: assembleScope } = {}) => {
+			armSharedPtcCuaInitializer();
+			const target = agent ?? assembleScope;
+			if (!canDisclose(scope, target)) return rawText();
+			return scope.tools?.get?.("skill", target) !== void 0 ? "Use cua to observe and operate native applications. The cua API reference and platform rules are NOT in this prompt; before using cua, you MUST call skill({ name: \"computer-use\" }) to load them." : "Use cua inside run_code to observe and operate native applications. The cua API reference, bridge initialization, and platform rules are NOT in this prompt; before using cua, you MUST call inspect(await tools.skill({ name: \"computer-use\" })) to load them.";
 		}
+	});
+	const programInstructions = (scope) => ({
+		...prompt,
+		interpolate: false,
+		text: ({ agent, scope: assembleScope } = {}) => {
+			const target = agent ?? assembleScope;
+			return canDisclose(scope, target) ? `Use cua_run_code (with preinstalled global cua) to observe and operate native applications. The cua API reference and platform rules are NOT in this prompt; before calling cua_run_code, you MUST call ${skillCallHint(scope, target)} to load them.` : programGuidance;
+		}
+	});
+	const mountCuaSkill = (scope, getContent, agent) => {
+		if (!config.progressiveDisclosure) return void 0;
+		return scope.inject(["skills"], (skillCtx) => {
+			if (typeof skillCtx.skills?.registerProvider !== "function") {
+				if (config.offerSkill && agent === void 0 && typeof skillCtx.skills?.register === "function") registerComputerUseSkill(skillCtx);
+				return;
+			}
+			const computerUseRules = config.offerSkill ? readComputerUseRules() : void 0;
+			skillCtx.effect(() => registerComputerUseProvider(skillCtx, computerUseRules, getContent, () => canDisclose(scope, agent), agent === void 0), "cua.skill");
+			skillCtx.on("system-prompt/assemble", async (_assembly, context, next) => {
+				const nextAssembly = await next();
+				if (!canDisclose(scope, context.agent)) return nextAssembly;
+				const targetScope = context.agent ?? context.scope;
+				const resolved = (await skillCtx.skills.list(targetScope === void 0 ? {} : { scope: targetScope })).find((summary) => summary.name === COMPUTER_USE_SKILL_NAME);
+				if (resolved?.provider === COMPUTER_USE_SKILL_PROVIDER && resolved.invocation.modelInvocable) return nextAssembly;
+				return {
+					...nextAssembly,
+					sections: nextAssembly.sections.map((section) => section.name === CUA_PROMPT_SECTION_NAME ? {
+						...section,
+						text: getContent().trim()
+					} : section)
+				};
+			});
+		});
 	};
 	const register = (scope, source, instructions) => {
 		const removeTool = source instanceof PtcToolRegistry ? scope.tools.include(source) : scope.tools.register(source);
@@ -3033,16 +3232,34 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 			}
 		};
 	};
-	if (config.agentPreset === false) return register(ctx, tool, rawPrompt);
+	if (config.agentPreset === false) {
+		const skillFiber = mountCuaSkill(ctx, rawText);
+		const remove = register(ctx, tool, rawInstructions(ctx));
+		return async () => {
+			try {
+				await skillFiber?.dispose();
+			} finally {
+				remove();
+			}
+		};
+	}
 	return ctx.inject([
 		"tools",
 		"agents",
 		"systemPrompt"
 	], (base) => {
 		const scopes = /* @__PURE__ */ new Map();
+		const registrations = /* @__PURE__ */ new Map();
 		let program;
-		let programs;
+		let activeRuntime;
+		let failedRemoval;
+		let reload;
+		let stackTransition = Promise.resolve();
 		let closing = false;
+		const isClosing = () => closing || base.fiber.uid === null || base.fiber.state === 5;
+		const scheduleReload = () => {
+			if (!isClosing()) reload?.();
+		};
 		const modeOf = (agent) => base.get("agentPresets")?.composedPreset(agent.ctx) === config.agentPreset ? "raw" : "program";
 		const sync = (agent) => {
 			const mode = modeOf(agent);
@@ -3054,18 +3271,21 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 				delete entry.current;
 			}
 			if (source === void 0) return;
+			const skillContent = mode === "raw" ? rawText : () => programGuidance;
 			if (entry === void 0) {
 				const scope = createScope(agent.ctx, agent);
-				entry = { scope };
-				scopes.set(agent, entry);
+				const active = {
+					scope,
+					skillContent
+				};
+				entry = active;
+				scopes.set(agent, active);
 				scope.ctx.effect(() => () => {
 					scopes.delete(agent);
 				}, "cua.agent-tools");
-			}
-			const remove = register(entry.scope.ctx, source, mode === "raw" ? rawPrompt : {
-				...prompt,
-				text: programGuidance
-			});
+				mountCuaSkill(scope.ctx, () => active.skillContent(), agent);
+			} else entry.skillContent = skillContent;
+			const remove = register(entry.scope.ctx, source, mode === "raw" ? rawInstructions(entry.scope.ctx) : programInstructions(entry.scope.ctx));
 			entry.current = {
 				source,
 				remove
@@ -3084,83 +3304,173 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 		const resyncAll = () => {
 			for (const agent of base.agents.list()) resync(agent);
 		};
+		base.provide("cuaPrograms", {
+			release: async (agent) => {
+				try {
+					let pending;
+					do {
+						pending = stackTransition;
+						await pending;
+					} while (pending !== stackTransition);
+					if (failedRemoval) throw failedRemoval.error;
+					await activeRuntime?.release(agent);
+				} catch (error) {
+					try {
+						await releaseInputs(agent);
+					} catch (cleanup) {
+						throw new AggregateError([error, cleanup], `Environment release failed: ${String(error)}. Held-input cleanup failed: ${String(cleanup)}`);
+					}
+					throw error;
+				}
+				await releaseInputs(agent);
+			},
+			releaseInputs,
+			screenshotRequestTarget: (image) => config.screenshotTarget === void 0 ? void 0 : fixedScreenshotTarget(config.screenshotTarget, image),
+			registerExtension: (extension) => {
+				let registered = true;
+				const registration = registrations.get(extension) ?? { count: 0 };
+				registration.count++;
+				if (registration.count === 1) {
+					registrations.set(extension, registration);
+					scheduleReload();
+				}
+				return () => {
+					if (!registered) return;
+					registered = false;
+					registration.count--;
+					if (registration.count > 0) return;
+					registrations.delete(extension);
+					scheduleReload();
+				};
+			}
+		});
 		base.effect(function* () {
 			yield async () => {
 				await Promise.all([...scopes.values()].map(({ scope }) => scope.dispose()));
 			};
-			const runtimeCtx = base.isolate("ptcRuntime");
-			const runtime = runtimeCtx.plugin(NodePtcRuntime, {
-				...config.standaloneRunCode.runtime,
-				executionMode: "persistent-in-memory",
-				scriptPersistence: false
-			});
-			yield runtime.dispose;
-			const initializer = runtimeCtx.plugin({
-				name: "cua-program-initializer",
-				inject: ["ptcRuntime"],
-				apply(owner) {
-					owner.effect(function* () {
-						yield owner.ptcRuntime.registerEnvironmentInitializer(`globalThis.cua = (await import(${programBridgeUrl})).connectCua(() => tools.cua);`);
-						const child = owner.plugin({
-							name: "cua-program-tools",
-							inject: [
-								"ptcRuntime",
-								"tools",
-								"workingDirectory"
-							],
-							apply(consumer) {
-								const registry = new PtcToolRegistry(consumer, {
-									name: "cua_run_code",
-									description: programDescription,
-									runtime: consumer.ptcRuntime,
-									config: config.standaloneRunCode.executor
-								});
-								consumer.effect(() => registry.register(tool), "cua.program-binding");
-								consumer.effect(() => bindInputProgram(registry,tool), "cua.input-binding");
-								consumer.provide("cuaPrograms", {
-									release: async (agent) => {
-										try {
-											await consumer.ptcRuntime.release(agent);
-										} catch (error) {
-											try {
-												await releaseInputs(agent);
-											} catch (cleanup) {
-												throw new AggregateError([error, cleanup], `Environment release failed: ${String(error)}. Held-input cleanup failed: ${String(cleanup)}`);
-											}
-											throw error;
-										}
-										await releaseInputs(agent);
-									},
-									releaseInputs,
-									screenshotRequestTarget: (image) => config.screenshotTarget === void 0 ? void 0 : fixedScreenshotTarget(config.screenshotTarget, image)
-								});
-								consumer.effect(function* () {
-									yield () => {
-										if (program !== registry) return;
-										program = void 0;
-										syncAll();
+			const mountProgramStack = () => {
+				const activeExtensions = [...registrations.keys()];
+				const initializerSource = [`globalThis.cua = (await import(${programBridgeUrl})).connectCua(() => tools.cua);`, ...activeExtensions.map((extension) => extension.initializer)].join("\n");
+				const runtimeCtx = base.isolate("ptcRuntime");
+				const runtimeConfig = {
+					...config.standaloneRunCode.runtime,
+					...(NodePtcRuntime.Config?.dict?.executionMode ? { executionMode: "persistent-in-memory" } : {}),
+					...(NodePtcRuntime.Config?.dict?.scriptPersistence ? { scriptPersistence: false } : {})
+				};
+				const runtime = runtimeCtx.plugin(NodePtcRuntime, runtimeConfig);
+				let programs;
+				const initializer = runtimeCtx.plugin({
+					name: "cua-program-initializer",
+					inject: ["ptcRuntime"],
+					apply(owner) {
+						if (failedRemoval) return;
+						owner.effect(function* () {
+							const removeInitializer = owner.ptcRuntime.registerEnvironmentInitializer(initializerSource);
+							activeRuntime = owner.ptcRuntime;
+							yield async () => {
+								try {
+									await removeInitializer();
+								} catch (error) {
+									failedRemoval = {
+										error,
+										retry: removeInitializer
 									};
-									program = registry;
-									syncAll();
-								}, "cua.program-publication");
-							}
-						});
-						programs = child;
-						yield () => {
-							programs = void 0;
-						};
-						yield child.dispose;
-					}, "cua.environment-initializer");
+									throw error;
+								} finally {
+									activeRuntime = void 0;
+								}
+							};
+							const child = owner.plugin({
+								name: "cua-program-tools",
+								inject: [
+									"ptcRuntime",
+									"tools",
+									"workingDirectory"
+								],
+								apply(consumer) {
+									const registry = new PtcToolRegistry(consumer, {
+										name: "cua_run_code",
+										description: programDescription,
+										runtime: consumer.ptcRuntime,
+										config: config.standaloneRunCode.executor
+									});
+									consumer.effect(() => registry.register(tool), "cua.program-binding");
+									consumer.effect(() => bindInputProgram(registry,tool), "cua.input-binding");
+									for (const extension of activeExtensions) consumer.effect(() => registry.register(extension.tool), "cua.program-extension");
+									consumer.effect(function* () {
+										yield () => {
+											if (program !== registry) return;
+											program = void 0;
+											syncAll();
+										};
+										program = registry;
+										syncAll();
+									}, "cua.program-publication");
+								}
+							});
+							programs = child;
+							yield () => {
+								programs = void 0;
+							};
+							yield child.dispose;
+						}, "cua.environment-initializer");
+					}
+				});
+				return {
+					async awaitReady() {
+						if (runtime.uid !== null) await runtime.await();
+						await initializer.await();
+						await programs?.await();
+						if (failedRemoval) throw failedRemoval.error;
+					},
+					async dispose() {
+						const retry = failedRemoval?.retry;
+						try {
+							await initializer.dispose();
+						} finally {
+							await runtime.dispose();
+						}
+						if (retry) {
+							await retry();
+							failedRemoval = void 0;
+						}
+						if (failedRemoval) throw failedRemoval.error;
+					}
+				};
+			};
+			let stack = mountProgramStack();
+			const rebuild = async () => {
+				if (isClosing()) return;
+				await stack.dispose();
+				if (!isClosing()) stack = mountProgramStack();
+			};
+			reload = () => {
+				stackTransition = stackTransition.then(rebuild, rebuild);
+				stackTransition.catch((error) => {
+					base.logger.error("CUA program reload failed. Change the extensions or reload the provider to retry.", error);
+				});
+			};
+			yield async () => {
+				try {
+					await stackTransition;
+				} finally {
+					await stack.dispose();
 				}
-			});
-			yield initializer.dispose;
+			};
 			yield base.on("agent/created", async ({ agent }) => {
-				if (closing) return;
+				if (isClosing()) return;
 				if (modeOf(agent) === "program") {
-					if (runtime.uid !== null) await runtime.await();
-					await initializer.await();
-					await programs?.await();
-					if (closing) return;
+					let pending;
+					do {
+						pending = stackTransition;
+						try {
+							await pending;
+							if (!isClosing() && pending === stackTransition) await stack.awaitReady();
+						} catch (error) {
+							if (!isClosing() && pending === stackTransition) throw error;
+						}
+						if (isClosing()) return;
+					} while (pending !== stackTransition);
 					if (modeOf(agent) === "program" && program === void 0) throw new Error("CUA program tool is unavailable; restore its private runtime and workingDirectory services, or reload the provider");
 				}
 				sync(agent);
@@ -3171,7 +3481,7 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 			});
 			yield base.inject(["agentPresets"], (registry) => {
 				registry.effect(() => () => {
-					if (!closing) resyncAll();
+					if (!isClosing()) resyncAll();
 				}, "cua.preset-registry");
 				resyncAll();
 			}).dispose;
@@ -3243,7 +3553,9 @@ var CuaCoordinates = class {
 	*/
 	parameters(request) {
 		const params = request.params;
-		const native = z.record(z.string(), z.json()).parse(params);
+		// `parseRequest` already validated and cloned params through the authoritative schema;
+		// only top-level host keys are removed/converted here, so a shallow copy is sufficient.
+		const native = { ...params };
 		if ("moveBy" in params) return native;
 		if (!("x" in params) && !("fromX" in params)) return native;
 		const frame = this.applications.get(params.appHandle)?.get(params.windowId);
@@ -3491,7 +3803,7 @@ function installCua(ctx, config, backend) {
 			});
 		} else yield installCuaRuntime(ctx, config, backend, native, access, backend.capabilities.systemInput === true && !blocked());
 	}, "dsh-cua.provider");
-	if (config.offerSkill) ctx.inject(["skills"], registerComputerUseSkill);
+	if (config.offerSkill && (config.agentPreset !== false || !config.progressiveDisclosure)) ctx.inject(["skills"], registerComputerUseSkill);
 	return native;
 }
 function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
@@ -3815,7 +4127,7 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				return method === "activate" ? action : evidenceResult;
 			} catch (error) {
 				code = error?.code;
-				if (lane) lane.failed = true;
+				if (lane && (method !== "getState" || client.disposed)) lane.failed = true;
 				disposition ??= wire?.result(!nativeCalled, code);
 				if (disposition?.phase === "unknown" && code !== "NATIVE_OUTCOME_UNKNOWN") {
 					throw new NativeError("NATIVE_OUTCOME_UNKNOWN", "输入可能已发出，但没有可靠的结束回执。"+
@@ -4037,7 +4349,9 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					const followsPress = !!heldInputs && request.method === "toggleMouse" && request.params.direction === "up";
 					const route = followsPress ? void 0 : systemInputControl?.resolve(agent, "useSystemInput" in request.params && request.params.useSystemInput === true);
 					if (route?.prepare) coordinates.parameters(request);
+					let observationAccess;
 					const dispatch = async (signal, authorization, { implicitActivate = false } = {}) => {
+						if (request.method === "getState" && authorization) observationAccess = { signal, authorization };
 						const application = "appHandle" in request.params ? access.selectedApplication(nativeClient, request.params.appHandle) : void 0;
 						let guarded = false;
 						let dispositionReported = false;
@@ -4089,13 +4403,6 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 								coordinates
 							}, route?.useSystemInput, followsPress, authorization, onReport);
 							signal.throwIfAborted();
-							if (typeof backend.afterDispatch === "function") {
-								const next = await backend.afterDispatch(request, result, {
-									agent,
-									signal
-								});
-								if (next !== void 0) return next;
-							}
 							return result;
 						} catch (error) {
 							reportNotDispatched(error);
@@ -4104,9 +4411,23 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					};
 					const targetAppHandle = "appHandle" in request.params ? request.params.appHandle : void 0;
 					const implicitActivate = Boolean(route?.prepare && targetAppHandle !== void 0 && backend.capabilities.methods.includes("activate"));
-					return (targetAppHandle !== void 0 ? access.run(nativeClient, targetAppHandle, signal, (authorized, authorization) => dispatch(authorized, authorization, { implicitActivate }), route?.prepare) : dispatch(signal)).finally(() => {
+					const result = await (targetAppHandle !== void 0 ? access.run(nativeClient, targetAppHandle, signal, (authorized, authorization) => dispatch(authorized, authorization, { implicitActivate }), route?.prepare) : dispatch(signal)).finally(() => {
 						if (nativeClient.cleanupSettled) retire(agent, nativeClient);
 					});
+					signal.throwIfAborted();
+					// Post-dispatch enrichment is read-only, verifies its own observation binding, and
+					// can capture/OCR for seconds. Keep it outside the application dispatch lease.
+					if (typeof backend.afterDispatch === "function") {
+						const delivery = observationAccess?.signal ?? signal;
+						delivery.throwIfAborted();
+						const next = await backend.afterDispatch(request, result, { agent, signal: delivery });
+						// A revocation can now complete while OCR is working. Do not leak even
+						// the original tree if the enrichment hook falls back to the raw result.
+						if (observationAccess) await observationAccess.authorization.requireAccess();
+						delivery.throwIfAborted();
+						if (next !== void 0) return next;
+					}
+					return result;
 				})();
 				pending.set(operation, agent);
 				try {

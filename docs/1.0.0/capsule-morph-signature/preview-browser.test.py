@@ -35,8 +35,8 @@ function insert(v,parent,svg=false){
 }
 function cleanup(){for(const f of cleanups){if(typeof f.stop==='function')f.stop();}cleanups=[];effects=[];pending.clear();}
 function flushEffects(){for(const f of effects)cleanups.push({...f,stop:f.run()});effects=[];}
-function mount(theme,enabled){
- cleanup();document.querySelector('#stage').replaceChildren();t=0;const props={theme:{},styleId:theme,pillOn:true,ringOn:false,mistOn:true};
+function mount(theme,enabled,motion='droplet'){
+ cleanup();document.querySelector('#stage').replaceChildren();t=0;const props={theme:{},styleId:theme,pillOn:true,ringOn:false,mistOn:true,takeoverMotion:motion};
  if(enabled!==undefined)props.showBrandSignature=enabled;
  currentType='CapsulePreview';const rendered=window.__qa.CapsulePreview(props);currentType='';insert(rendered,document.querySelector('#stage'));
  flushEffects();
@@ -210,6 +210,91 @@ try{
    check(healthy(f,24),'long diagonal '+dir+' single convex shape, never compressed into a line');
    check(close(c.y+c.h,to.y+to.h)&&close(e.y+e.h,to.y+to.h)&&e.w>c.w+35,'long diagonal '+dir+' touches destination lip before unfolding');
  }
+ // Fade takeover mode (default) with both orb/inverse themes and explicit signature opt-in.
+ for(const theme of ['orb','inverse']){
+  for(const val of [undefined,false,true]){
+   mount(theme,val,'fade');const brand=stage.querySelector('.dsh-uia-tk-signature'),whale=stage.querySelector('.dsh-uia-tk-whale');
+   check(!!brand===(val===true),theme+' fade explicit true only, no false placeholder');
+   step(0);
+   const m0=mark(whale);
+   check(Math.abs(m0.x+63)<.002&&Math.abs(m0.y+26)<.002&&Math.abs(m0.scale-1)<.00002,theme+' fade initial 1x whale at original left slot');
+   step(80);
+   const m80=mark(whale);
+   check(Math.abs(m80.x+63)<.002&&Math.abs(m80.y+26)<.002&&Math.abs(m80.scale-1)<.00002,theme+' fade 80ms whale stays locked at slot');
+   if(brand){
+    step(620);const m620=mark(whale);
+    check(Math.abs(m620.x)<.002&&Math.abs(m620.y)<.002&&Math.abs(m620.scale-4.5)<.00002,theme+' fade 620ms whale centered at 4.5x');
+    check(ink(brand)===0,theme+' fade no premature ink at 620ms');
+    step(750);check(ink(brand)>0&&brand.style.opacity==='1',theme+' fade partial ink at 750ms with opacity 1');
+    const partialFade=ink(brand);
+    step(2410);const fullFade=ink(brand);
+    check(fullFade>partialFade&&brand.style.opacity==='1',theme+' fade signature completes by 2410ms');
+    step(2900);check(ink(brand)===fullFade,theme+' fade completed signature stays fixed');
+   }
+  }
+ }
+ // Stateful SignaturePreview regression: switching clock droplet <-> fade (and toggling inverse
+ // at elapsed=0) must reset origin, wait for clock.start, never lock at opacity:0, and complete.
+ cleanup();document.querySelector('#stage').replaceChildren();t=1000;
+ const sigRefs=[],sigCanvas=document.createElement('canvas');sigCanvas.className='dsh-uia-tk-signature';
+ document.querySelector('#stage').append(sigCanvas);
+ const realUseRef=React.useRef,realUseLayout=React.useLayoutEffect,realUseEffect=React.useEffect;
+ let sigRefIdx=0,sigEffectFn=null,sigCleanup=null;
+ React.useRef=v=>{if(!(sigRefIdx in sigRefs))sigRefs[sigRefIdx]={current:v};return sigRefs[sigRefIdx++];};
+ React.useLayoutEffect=f=>{sigEffectFn=f;};React.useEffect=f=>{sigEffectFn=f;};
+ const renderSig=(inv,clk)=>{
+  if(sigCleanup){sigCleanup();sigCleanup=null;}
+  pending.clear();sigRefIdx=0;sigEffectFn=null;
+  const vnode=window.__qa.SignaturePreview({inverse:inv,clock:clk,fontId:'segoe-script'});
+  vnode.props.ref.current=sigCanvas;
+  sigCleanup=sigEffectFn();
+ };
+ const dropletClk={replay:1,motion:'droplet',start:1000,locked:false,landed:false,instant:false};
+ renderSig(false,dropletClk);
+ step(1880);step(2000);step(3700);
+ const dropletDoneInk=ink(sigCanvas);
+ check(dropletDoneInk>0&&sigCanvas.style.opacity==='1','stateful droplet signature finishes visible');
+ const fadeClk={replay:1,motion:'fade',start:null,locked:false,landed:false,instant:false};
+ renderSig(false,fadeClk);
+ check(ink(sigCanvas)===0&&sigCanvas.style.opacity==='0','clock switch to fade with start=null clears ink and stays opacity 0 while waiting');
+ step(3800);
+ check(ink(sigCanvas)===0&&sigCanvas.style.opacity==='0'&&pending.size>0,'clock switch keeps RAF waiting while start=null');
+ fadeClk.start=3800;
+ renderSig(true,fadeClk);
+ check(sigCanvas.style.opacity==='0'&&pending.size>0,'inverse switch at fade elapsed=0 keeps RAF alive instead of locking opacity 0');
+ step(4299);check(ink(sigCanvas)===0&&sigCanvas.style.opacity==='0'&&pending.size>0,'fade mid-motion waits before logo reveal');
+ step(4550);check(ink(sigCanvas)>0&&sigCanvas.style.opacity==='1','fade after clock+inverse switch writes visible ink with opacity 1');
+ step(6250);check(ink(sigCanvas)===dropletDoneInk&&sigCanvas.style.opacity==='1','fade after clock+inverse switch completes cleanly');
+ const dropletClk2={replay:1,motion:'droplet',start:6250,locked:false,landed:false,instant:false};
+ renderSig(false,dropletClk2);
+ check(ink(sigCanvas)===0&&sigCanvas.style.opacity==='0'&&pending.size>0,'clock switch to pre-started droplet resets origin and keeps RAF alive');
+ step(7300);check(ink(sigCanvas)>0&&sigCanvas.style.opacity==='1','pre-started droplet switch writes visible ink');
+ step(9000);check(ink(sigCanvas)===dropletDoneInk&&sigCanvas.style.opacity==='1','pre-started droplet switch completes cleanly');
+ // Verify all 4 built-in brand signature font presets (default gabriola, palatino-italic, minimal-sans, segoe-script)
+ // render real Canvas ink and replay cleanly on live font switches without locking opacity:0.
+ const presetClk={replay:2,motion:'fade',start:9000,locked:false,landed:false,instant:false};
+ const renderSigFont=(inv,clk,fontId)=>{
+  if(sigCleanup){sigCleanup();sigCleanup=null;}
+  pending.clear();sigRefIdx=0;sigEffectFn=null;
+  const vnode=window.__qa.SignaturePreview({inverse:inv,clock:clk,fontId});
+  vnode.props.ref.current=sigCanvas;
+  sigCleanup=sigEffectFn();
+ };
+ t=9800;
+ renderSigFont(false,presetClk,undefined);
+ step(11400);const gabInk=ink(sigCanvas);
+ check(gabInk>100&&sigCanvas.style.opacity==='1','default omitted fontId renders gabriola ink');
+ renderSigFont(false,presetClk,'palatino-italic');
+ check(ink(sigCanvas)===0&&pending.size>0,'live font switch to palatino-italic replays signature cleanly');
+ step(12300);check(ink(sigCanvas)>100&&sigCanvas.style.opacity==='1','palatino-italic completes with visible ink');
+ renderSigFont(true,presetClk,'minimal-sans');
+ check(ink(sigCanvas)===0&&pending.size>0,'live font switch to minimal-sans replays glint reveal cleanly');
+ step(13100);check(ink(sigCanvas)>100&&sigCanvas.style.opacity==='1','minimal-sans completes with visible ink on paper theme');
+ renderSigFont(false,presetClk,'segoe-script');
+ check(ink(sigCanvas)===0&&pending.size>0,'live font switch to segoe-script replays 22-stroke mask');
+ step(15000);check(ink(sigCanvas)>100&&sigCanvas.style.opacity==='1','segoe-script completes with visible ink');
+ if(sigCleanup)sigCleanup();
+ React.useRef=realUseRef;React.useLayoutEffect=realUseLayout;React.useEffect=realUseEffect;
  document.querySelector('#result').textContent='PASS '+checks+' browser checks\n'+log.join('\n');
 }catch(e){document.querySelector('#result').textContent=e.stack+'\n'+log.join('\n');}
 """
@@ -226,7 +311,8 @@ with tempfile.TemporaryDirectory(prefix='yuping-preview-browser-') as tmp:
     m=re.search(r'<pre id="result">([^<]*)</pre>',cp.stdout,re.S)
     result=html_module.unescape(m.group(1)) if m else ''
     print(result)
-    if cp.returncode or not result.startswith('PASS 193 browser checks'):
+    cm=re.match(r'^PASS (\d+) browser checks\b',result)
+    if cp.returncode or not cm or int(cm.group(1))<205:
         sys.stderr.write(cp.stderr)
         raise SystemExit('Browser preview contract failed')
 

@@ -26,7 +26,7 @@ const PARALLEL_STEP = {
     pointerId: { ...STR, required: true },
     x: NUM, y: NUM, fromX: NUM, fromY: NUM, toX: NUM, toY: NUM,
     button: { type: 'string', enum: ['left', 'right', 'middle'] },
-    clickCount: INT, holdMs: INT, durationMs: INT, deltaLinesX: INT, deltaLinesY: INT,
+    clickCount: INT, holdMs: INT, hoverMs: INT, durationMs: INT, deltaLinesX: INT, deltaLinesY: INT,
     modifiers: { type: 'array', items: { type: 'string', enum: ['ctrl', 'shift'] } },
   },
 };
@@ -94,14 +94,14 @@ export function formatMouseResult(action, result, grouped = false) {
 
   const position = r.position && typeof r.position === 'object' ? r.position : (pointer.position ?? {});
   const lines = [
-    `computer_mouse ${act} 已提交：pointerId=${pointerId}，colorName=${colorName}，windowId=${windowId}，position=(${Number(position.x) || 0},${Number(position.y) || 0})，posted=${r.posted === true}，messages=${Number(r.messages) || 0}。`,
+    `computer_mouse ${act} 已提交：pointerId=${pointerId}，colorName=${colorName}，windowId=${windowId}，position=(${Number(position.x) || 0},${Number(position.y) || 0})，posted=${r.posted === true}，messages=${Number(r.messages) || 0}${r.hoverPosted === true ? '，hoverPosted=true' : ''}。`,
     'posted=true 只表示已投递，不代表控件已响应。'+
       describeDesktopNext({effectStatus:effectStatusForDispatch(r.posted===true?'dispatched':'unknown')}),
   ];
   return lines.join('\n');
 }
 
-const MOUSE_DESCRIPTION = 'parallelInput: 2-4 distinct authorized windows (different apps in parallel, same app sequentially), exact writable value control IDs and labels, no pointerId or send. By default the field must be empty; replace:true rewrites or clears (text:"") non-empty text. Text may be multiline; exact readback; unconfirmed values are briefly re-read, never rewritten. Inspect each result, never replay. For mouse gestures (move/click/drag/scroll) first create a pointer for an authorized window. PostMessage uses raw window-local physical pixels, not visible screenshot pixels. Explicit click screenPoint uses same-window global physical geometry. does NOT move the system cursor or request foreground focus; verify actual result. MULTI_POINTER_DISABLED when off. Verify delivery.';
+const MOUSE_DESCRIPTION = 'parallelInput fills 2-4 authorized windows (apps in parallel, same app in order). Give exact writable value control IDs and labels. Fills blanks by default and accepts multiline. replace:true rewrites or clears (text:""). Exact readback, no replay. Use create for mouse gestures. PostMessage uses raw window-local physical pixels. Single click or move accepts same-window global screenPoint. Background delivery does not move the system cursor or request foreground focus. Verify actual result. MULTI_POINTER_DISABLED when off.';
 
 /**
  * Register `computer_mouse` on `ctx`; returns its disposers. Returns `[]` when no pointer hub
@@ -131,12 +131,12 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
           ['replace',{...BOOL,description:'Explicitly replace non-empty text.'}],
         ]) } },
       actions: { type: 'array', items: PARALLEL_STEP, description: '2..4 distinct owned windows; cross-window switch required.' },
-      appHandle: { ...STR, description: 'create or explicit bound scroll/screenPoint click: same-agent app handle.' },
-      windowId: { ...STR, description: 'create or explicit bound scroll/screenPoint click: observed top-level HWND.' },
+      appHandle: { ...STR, description: 'create, bound scroll or screenPoint: same-agent app handle.' },
+      windowId: { ...STR, description: 'create, bound scroll or screenPoint: observed top-level HWND.' },
       pointerId: { ...STR, description: 'Session-owned pointer from create.' },
       x: { ...NUM, description: 'move/click/scroll x (physical px).' },
       y: { ...NUM, description: 'move/click/scroll y (physical px).' },
-      screenPoint: {type:'object', additionalProperties:false, description:'Single click only, same bound appHandle/windowId. Pass current revealListItem.screenPoint unchanged; omit x/y. Global physical point and observed window frame, verified then converted to raw window-local coordinates.', properties:{
+      screenPoint: {type:'object', additionalProperties:false, description:'Single click or move with the exact bound appHandle/windowId. Global physical point with current window frame. Pass revealListItem.screenPoint unchanged when available. Omit x/y.', properties:{
         x:{...INT,required:true}, y:{...INT,required:true},
         windowBounds:{type:'object',required:true,additionalProperties:false,properties:{
           x:{...INT,required:true},y:{...INT,required:true},width:{...INT,required:true},height:{...INT,required:true}
@@ -149,6 +149,7 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
       button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'click/drag: mouse button (default left)' },
       clickCount: { ...INT, description: 'click only: 1 (default) or 2 (double click)' },
       holdMs: { ...INT, description: 'click only: how long the button is held, 0..5000 ms (default 40)' },
+      hoverMs: { ...INT, description: 'move only. Stay 1–5000 ms before posting hover. Try 400 and verify the popup.' },
       durationMs: { ...INT, description: 'drag only: gesture duration, 60..5000 ms (default 300)' },
       deltaLinesX: { ...INT, description: 'scroll: horizontal lines, -10..10 (+ reveals left).' },
       deltaLinesY: { ...INT, description: 'scroll: vertical lines, -10..10 (+ reveals above).' },
@@ -165,12 +166,12 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
       if(args?.inputs!==undefined) return '[INVALID_ARGUMENT] inputs requires parallelInput.';
       const r = await pointers.perform(args?.action, args ?? {}, execution);
       if (args?.action === 'scroll' && (args.appHandle !== undefined || args.windowId !== undefined) ||
-          args?.action === 'click' && args.screenPoint!==undefined) {
+          (args?.action === 'click' || args?.action === 'move') && args.screenPoint!==undefined) {
         const effectStatus = effectStatusForDispatch(r?.outcome);
         const dispatched = r?.ok === true && r.posted === true && effectStatus === 'dispatched_unverified';
         const pointer = dispatched ? r.pointer : args;
         return JSON.stringify({ pointerId: pointer?.pointerId, appHandle: pointer?.appHandle, windowId: pointer?.windowId,
-          dispatched, effectStatus, ...(r?.code ? { code: r.code } : {}) });
+          dispatched, effectStatus, ...(r?.hoverPosted === true && { hoverPosted: true }), ...(r?.code ? { code: r.code } : {}) });
       }
       return formatMouseResult(args?.action, r);
     },

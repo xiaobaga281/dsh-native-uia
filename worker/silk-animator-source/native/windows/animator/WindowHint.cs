@@ -19,8 +19,8 @@ using VerticalAlignment = System.Windows.VerticalAlignment;
 namespace DeepSeek.Cua.Animations;
 
 // YuPing's private visual surface, downstream of the original per-target owner Presence.
-// The small, soft texture renders the 1:1 IndSmoke counter-phased mist into one reusable 160x32
-// bitmap; the rim, glyphs, rounded clipping and typography remain vector/WPF at target display DPI.
+// Pre-baked 1:1 IndSmoke tile sheets are composited on the GPU via TranslateTransform at 60 fps
+// (zero per-frame CPU pixel loops, zero WritePixels, shadow color updated only on change).
 internal sealed class WindowHint : Canvas
 {
     internal enum Variant { Full, Short }
@@ -36,27 +36,73 @@ internal sealed class WindowHint : Canvas
         internal static readonly State Automating = new(null, null, false);
     }
 
-    private const int TextureWidth = 160, TextureHeight = 32;
     private const int SmokeWidth = 256, SmokeHeight = 20;
+    private const double FarTileW = 224, NearTileW = 154, NearBTileW = 188;
+
+    private readonly record struct MistPalette(
+        Color Far, Color Near, Color Rim,
+        double FarOp, double NearOp, double NearBOp, double RimOp);
+
+    private readonly record struct MistBrushSet(
+        ImageBrush Far, ImageBrush Near, ImageBrush NearB, RadialGradientBrush Rim, MistPalette Palette);
 
     private static readonly double[] FarMask = BakeSmoke(SmokeWidth, SmokeHeight, 7309u, 4.0, 2.0, 4, 0.26, 0.30, 0.20, 0.12, 1.9, 0.14, 1.15, 1.00, 1.80, 0.16);
     private static readonly double[] NearMask = BakeSmoke(SmokeWidth, SmokeHeight, 4421u, 6.0, 2.6, 4, 0.34, 0.38, 0.30, 0.32, 1.7, 0.22, 1.22, 1.00, 1.90, 0.06);
     private static readonly double[] NearBMask = BakeSmoke(SmokeWidth, SmokeHeight, 9157u, 5.0, 2.4, 4, 0.32, 0.36, 0.26, 0.28, 1.7, 0.20, 1.20, 1.00, 1.88, 0.06);
-    private static readonly double[] LateralMask = BuildLateralMask();
 
-    private readonly Border pill;
+    private static readonly MistBrushSet DarkRunBrushes = BuildBrushSet(new(
+        Tint(216, 230, 248), Tint(242, 248, 255), Tint(226, 238, 252), 0.36, 0.26, 0.22, 0.28));
+    private static readonly MistBrushSet DarkPausedBrushes = BuildBrushSet(new(
+        Tint(202, 212, 226), Tint(220, 226, 233), Tint(207, 214, 224), 0.20, 0.14, 0.12, 0.16));
+    private static readonly MistBrushSet PaperRunBrushes = BuildBrushSet(new(
+        Tint(104, 111, 123), Tint(52, 58, 68), Tint(135, 143, 155), 0.24, 0.34, 0.28, 0.20));
+    private static readonly MistBrushSet PaperPausedBrushes = BuildBrushSet(new(
+        Tint(114, 120, 129), Tint(70, 75, 83), Tint(140, 146, 155), 0.14, 0.19, 0.16, 0.11));
+
+    private static readonly Brush DarkGlassBrush = Freeze(new LinearGradientBrush(
+        new GradientStopCollection
+        {
+            new(Tint(11, 13, 16, 248), 0.0),
+            new(Tint(14, 17, 22, 239), 1.0),
+        }, new Point(0.5, 0.0), new Point(0.5, 1.0)));
+    private static readonly Brush PaperGlassBrush = Freeze(new LinearGradientBrush(
+        new GradientStopCollection
+        {
+            new(Tint(255, 255, 255, 252), 0.0),
+            new(Tint(235, 239, 245, 246), 1.0),
+        }, new Point(0.5, 0.0), new Point(0.5, 1.0)));
+    private static readonly Brush LateralFeatherBrush = Freeze(new LinearGradientBrush(
+        new GradientStopCollection
+        {
+            new(Tint(0, 0, 0, 0), 0.00),
+            new(Tint(0, 0, 0, 28), 0.06),
+            new(Tint(0, 0, 0, 132), 0.14),
+            new(Tint(0, 0, 0, 255), 0.24),
+            new(Tint(0, 0, 0, 255), 0.76),
+            new(Tint(0, 0, 0, 132), 0.86),
+            new(Tint(0, 0, 0, 28), 0.94),
+            new(Tint(0, 0, 0, 0), 1.00),
+        }, new Point(0.0, 0.5), new Point(1.0, 0.5)));
+
+    private readonly Border pill, glassBg;
+    private readonly Grid body, row, iconSlot, mistFloor, runMistGroup, pauseMistGroup;
+    private readonly Border runRim, runFar, runNear, runNearB;
+    private readonly Border pauseRim, pauseFar, pauseNear, pauseNearB;
+    private readonly TranslateTransform farShift = new(), nearShift = new(), nearBShift = new();
     private readonly ScaleTransform pillScale = new(1, 1);
-    private readonly Grid body, row, iconSlot;
+    private readonly TranslateTransform pillOffset = new();
+    private readonly ScaleTransform runIconScale = new(1, 1), pauseIconScale = new(1, 1);
     private readonly TextBlock brand, runText, pauseText;
     private readonly Path runIcon, pauseIcon;
     private readonly DropShadowEffect shadow;
-    private readonly WriteableBitmap texture;
-    private readonly byte[] pixels = new byte[TextureWidth * TextureHeight * 4];
+    private Color lastShadowColor = Color.FromRgb(176, 198, 228);
+    private int shadowColorWrites;
     private readonly DispatcherTimer timer = new(DispatcherPriority.Render);
     private readonly Stopwatch clock = Stopwatch.StartNew();
     private bool shown, animated, paused, inverse;
-    private bool returningVisual;
+    private bool returningVisual, crossFading;
     private double pauseBlend, fromBlend, toBlend, transitionAt, lastTick, motionClock;
+    private double transitionProgress = 1;
     private string runFull = "正在操作", runShort = "操作中", pauseFull = "已暂停", pauseShort = "已暂停";
     private Variant variant;
     private double currentWidth = PillWidth;
@@ -70,27 +116,97 @@ internal sealed class WindowHint : Canvas
     private static byte Byte(double v) => (byte)Math.Max(0, Math.Min(255, Math.Round(v)));
     private static Color Tint(byte r, byte g, byte b, byte a = 255) => Color.FromArgb(a, r, g, b);
 
-    private static double[] BuildLateralMask()
+    private static BitmapSource BuildMistBitmap(double[] mask, Color rgb)
     {
-        var lat = new double[TextureWidth];
-        double[] stops = [0.00, 0.06, 0.14, 0.24, 0.76, 0.86, 0.94, 1.00];
-        double[] vals  = [0.00, 28.0 / 255.0, 132.0 / 255.0, 1.00, 1.00, 132.0 / 255.0, 28.0 / 255.0, 0.00];
-        for (int x = 0; x < TextureWidth; x++)
+        var px = new byte[SmokeWidth * SmokeHeight * 4];
+        for (int i = 0; i < mask.Length; i++)
         {
-            double u = (x + 0.5) / TextureWidth;
-            double v = vals[vals.Length - 1];
-            for (int k = 0; k < stops.Length - 1; k++)
-            {
-                if (u <= stops[k + 1])
-                {
-                    double f = (u - stops[k]) / Math.Max(1e-8, stops[k + 1] - stops[k]);
-                    v = Mix(vals[k], vals[k + 1], f);
-                    break;
-                }
-            }
-            lat[x] = v;
+            double a = Clamp(mask[i]);
+            int k = i * 4;
+            px[k] = Byte(rgb.B * a);
+            px[k + 1] = Byte(rgb.G * a);
+            px[k + 2] = Byte(rgb.R * a);
+            px[k + 3] = Byte(255.0 * a);
         }
-        return lat;
+        var bmp = BitmapSource.Create(SmokeWidth, SmokeHeight, 96, 96, PixelFormats.Pbgra32, null, px, SmokeWidth * 4);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private static ImageBrush BuildTileBrush(double[] mask, Color rgb, double tileW, double tileH)
+    {
+        var brush = new ImageBrush(BuildMistBitmap(mask, rgb))
+        {
+            TileMode = TileMode.Tile,
+            Stretch = Stretch.Fill,
+            ViewportUnits = BrushMappingMode.Absolute,
+            Viewport = new Rect(0, 0, tileW, tileH),
+            AlignmentX = AlignmentX.Left,
+            AlignmentY = AlignmentY.Top,
+        };
+        return Freeze(brush);
+    }
+
+    private static RadialGradientBrush BuildRimBrush(Color rgb)
+    {
+        var brush = new RadialGradientBrush(new GradientStopCollection
+        {
+            new(Tint(rgb.R, rgb.G, rgb.B, Byte(255 * 0.72)), 0.00),
+            new(Tint(rgb.R, rgb.G, rgb.B, Byte(255 * 0.30)), 0.38),
+            new(Tint(rgb.R, rgb.G, rgb.B, Byte(255 * 0.08)), 0.75),
+            new(Tint(rgb.R, rgb.G, rgb.B, 0), 1.00),
+        })
+        {
+            Center = new Point(0.5, 1.0),
+            GradientOrigin = new Point(0.5, 1.0),
+            RadiusX = 0.5,
+            RadiusY = 6.2 / SmokeHeight,
+        };
+        return Freeze(brush);
+    }
+
+    private static MistBrushSet BuildBrushSet(MistPalette p) => new(
+        BuildTileBrush(FarMask, p.Far, FarTileW, SmokeHeight),
+        BuildTileBrush(NearMask, p.Near, NearTileW, SmokeHeight),
+        BuildTileBrush(NearBMask, p.Near, NearBTileW, SmokeHeight),
+        BuildRimBrush(p.Rim),
+        p);
+
+    private static Border MakeTileLayer(double tileW, double extraBottom, TranslateTransform shift)
+    {
+        var b = new Border
+        {
+            Width = PillWidth + tileW * 2.0,
+            Height = SmokeHeight,
+            IsHitTestVisible = false,
+            RenderTransform = shift,
+        };
+        SetLeft(b, 0.0);
+        SetBottom(b, -extraBottom);
+        return b;
+    }
+
+    private static Grid MakeMistGroup(out Border rim, out Border far, out Border near, out Border nearB,
+        TranslateTransform farT, TranslateTransform nearT, TranslateTransform nearBT)
+    {
+        var g = new Grid { IsHitTestVisible = false, ClipToBounds = true };
+        rim = new Border
+        {
+            Height = SmokeHeight,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            IsHitTestVisible = false,
+        };
+        var host = new Canvas { IsHitTestVisible = false, ClipToBounds = true };
+        far = MakeTileLayer(FarTileW, 0.0, farT);
+        near = MakeTileLayer(NearTileW, 0.6, nearT);
+        nearB = MakeTileLayer(NearBTileW, 0.5, nearBT);
+        host.Children.Add(far);
+        host.Children.Add(near);
+        host.Children.Add(nearB);
+        g.Children.Add(rim);
+        g.Children.Add(host);
+        return g;
     }
 
     private struct FbmOct
@@ -267,23 +383,6 @@ internal sealed class WindowHint : Canvas
         return alphaFld;
     }
 
-    private static double SampleMask(double[] mask, double uNorm, double yCoord)
-    {
-        double u = uNorm - Math.Floor(uNorm);
-        double fx = u * SmokeWidth - 0.5;
-        if (fx < 0) fx += SmokeWidth;
-        double fy = Math.Max(0.0, Math.Min(SmokeHeight - 1.0, yCoord));
-        int x0 = (int)Math.Floor(fx) % SmokeWidth;
-        if (x0 < 0) x0 += SmokeWidth;
-        int x1 = (x0 + 1) % SmokeWidth;
-        int y0 = (int)Math.Floor(fy);
-        int y1 = Math.Min(SmokeHeight - 1, y0 + 1);
-        double tx = fx - Math.Floor(fx), ty = fy - y0;
-        double v0 = Mix(mask[y0 * SmokeWidth + x0], mask[y0 * SmokeWidth + x1], tx);
-        double v1 = Mix(mask[y1 * SmokeWidth + x0], mask[y1 * SmokeWidth + x1], tx);
-        return Mix(v0, v1, ty);
-    }
-
     internal static Variant? VariantFor(double windowWidth, double windowHeight, double radius)
     {
         if (windowWidth < MinimumWindowHeight || windowHeight < MinimumWindowHeight) return null;
@@ -359,15 +458,30 @@ internal sealed class WindowHint : Canvas
     internal WindowHint(Action? onSwap = null)
     {
         _ = onSwap; IsHitTestVisible=false;
-        texture = new WriteableBitmap(TextureWidth,TextureHeight,96,96,PixelFormats.Pbgra32,null);
-        var material = new Image { Source=texture, Stretch=Stretch.Fill, IsHitTestVisible=false };
-        RenderOptions.SetBitmapScalingMode(material,BitmapScalingMode.HighQuality);
+        glassBg = new Border { Background = DarkGlassBrush, IsHitTestVisible = false };
+        runMistGroup = MakeMistGroup(out runRim, out runFar, out runNear, out runNearB, farShift, nearShift, nearBShift);
+        pauseMistGroup = MakeMistGroup(out pauseRim, out pauseFar, out pauseNear, out pauseNearB, farShift, nearShift, nearBShift);
+        mistFloor = new Grid
+        {
+            Height = SmokeHeight,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            ClipToBounds = true,
+            OpacityMask = LateralFeatherBrush,
+            IsHitTestVisible = false,
+        };
+        RenderOptions.SetBitmapScalingMode(mistFloor, BitmapScalingMode.HighQuality);
+        mistFloor.Children.Add(runMistGroup);
+        mistFloor.Children.Add(pauseMistGroup);
+        ApplyMistBrushes(false);
         runIcon = new Path { Width=IconSize,Height=IconSize,Data=Glyph(false),Stretch=Stretch.None,
             Fill=Freeze(new SolidColorBrush(Tint(230,238,248))),HorizontalAlignment=HorizontalAlignment.Left,
-            VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false };
+            VerticalAlignment=VerticalAlignment.Center,RenderTransform=runIconScale,
+            RenderTransformOrigin=new Point(0.5,0.5),IsHitTestVisible=false };
         pauseIcon = new Path { Width=IconSize,Height=IconSize,Data=Glyph(true),Stretch=Stretch.None,
             Fill=Freeze(new SolidColorBrush(Tint(238,245,251,248))),HorizontalAlignment=HorizontalAlignment.Left,
-            VerticalAlignment=VerticalAlignment.Center,Opacity=0,IsHitTestVisible=false };
+            VerticalAlignment=VerticalAlignment.Center,Opacity=0,RenderTransform=pauseIconScale,
+            RenderTransformOrigin=new Point(0.5,0.5),IsHitTestVisible=false };
         iconSlot=new Grid { Width=16.5,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false };
         iconSlot.Children.Add(runIcon);iconSlot.Children.Add(pauseIcon);
         brand=new TextBlock { Text="DSH",FontSize=13,FontWeight=FontWeights.Bold,
@@ -383,15 +497,27 @@ internal sealed class WindowHint : Canvas
         Grid.SetColumn(brand,1);Grid.SetColumn(labels,2);
         row.Children.Add(iconSlot);row.Children.Add(brand);row.Children.Add(labels);
         body=new Grid { IsHitTestVisible=false,ClipToBounds=true };
-        body.Children.Add(material);body.Children.Add(row);
-        shadow=new DropShadowEffect { Color=Color.FromRgb(176,198,228),Opacity=.20,BlurRadius=9,ShadowDepth=0 };
+        body.Children.Add(glassBg);body.Children.Add(mistFloor);body.Children.Add(row);
+        shadow=new DropShadowEffect { Color=lastShadowColor,Opacity=.20,BlurRadius=9,ShadowDepth=0 };
+        var pillTransform=new TransformGroup();
+        pillTransform.Children.Add(pillScale);
+        pillTransform.Children.Add(pillOffset);
         pill=new Border { Width=PillWidth,Height=PillHeight,CornerRadius=new CornerRadius(PillHeight/2),
             BorderThickness=new Thickness(1),BorderBrush=Freeze(new LinearGradientBrush(Tint(235,242,252,54),Tint(235,242,252,10),90)),
-            Child=body,Effect=shadow,RenderTransform=pillScale,RenderTransformOrigin=new Point(0.5,0.5),IsHitTestVisible=false };
+            Child=body,Effect=shadow,RenderTransform=pillTransform,RenderTransformOrigin=new Point(0.5,0.5),IsHitTestVisible=false };
         SetLeft(pill,BoxPadX);SetTop(pill,BoxPadY);Children.Add(pill);
-        timer.Interval=TimeSpan.FromMilliseconds(1000.0/30);
+        timer.Interval=TimeSpan.FromMilliseconds(1000.0/60);
         timer.Tick+=(_,_)=> { TickVisual(); };
         SetLabels();Resize(PillWidth);Paint();
+    }
+
+    private void ApplyMistBrushes(bool paper)
+    {
+        var run = paper ? PaperRunBrushes : DarkRunBrushes;
+        var pau = paper ? PaperPausedBrushes : DarkPausedBrushes;
+        glassBg.Background = paper ? PaperGlassBrush : DarkGlassBrush;
+        runRim.Background = run.Rim; runFar.Background = run.Far; runNear.Background = run.Near; runNearB.Background = run.NearB;
+        pauseRim.Background = pau.Rim; pauseFar.Background = pau.Far; pauseNear.Background = pau.Near; pauseNearB.Background = pau.NearB;
     }
 
     private void SetLabels()
@@ -406,6 +532,7 @@ internal sealed class WindowHint : Canvas
     {
         if (inverse == value) return;
         inverse = value;
+        ApplyMistBrushes(value);
         brand.Foreground = Freeze(new SolidColorBrush(value ? Tint(8,9,11) : Tint(242,245,250)));
         var ink = Freeze(new SolidColorBrush(value ? Tint(8,9,11,232) : Tint(223,232,242,232)));
         runText.Foreground = ink; pauseText.Foreground = ink;
@@ -438,13 +565,13 @@ internal sealed class WindowHint : Canvas
         var now=clock.Elapsed.TotalSeconds;
         if(!initialized || !shown || !animated)
         {
-            paused=pause;pauseBlend=fromBlend=toBlend=pause?1:0;transitionAt=lastTick=now;initialized=true;
+            paused=pause;pauseBlend=fromBlend=toBlend=pause?1:0;transitionProgress=1;transitionAt=lastTick=now;initialized=true;
             Paint();UpdateTimer();return NaturalTextWidth;
         }
         if(changed)
         {
             // Read the in-progress blend before retargeting; never hide or rebuild the whole shell.
-            paused=pause;fromBlend=pauseBlend;toBlend=pause?1:0;transitionAt=lastTick=now;
+            paused=pause;fromBlend=pauseBlend;toBlend=pause?1:0;transitionProgress=0;transitionAt=lastTick=now;
             Paint();UpdateTimer();
         } else if(priorAnimated!=animated) { lastTick=now;UpdateTimer(); }
         return NaturalTextWidth;
@@ -466,14 +593,17 @@ internal sealed class WindowHint : Canvas
         row.BeginAnimation(OpacityProperty, null);
         pillScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         pillScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        pillOffset.BeginAnimation(TranslateTransform.YProperty, null);
         pill.Opacity = 1;
         row.Opacity = returningVisual ? 0 : 1;
         pillScale.ScaleX = pillScale.ScaleY = 1;
+        pillOffset.Y = 0;
     }
 
     internal void Layout(double width,bool animated,bool playEntrance=true)
     {
         if(Math.Abs(currentWidth-width)>.001)Resize(width);
+        crossFading=false;
         this.animated=animated;
         if(!shown)
         {
@@ -485,124 +615,126 @@ internal sealed class WindowHint : Canvas
                 pillScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
                 pillScale.ScaleX = pillScale.ScaleY = 1;
                 var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                pill.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(200))) { EasingFunction = ease });
-                row.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(240))) { BeginTime = TimeSpan.FromMilliseconds(50), EasingFunction = ease });
+                pill.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(180))) { EasingFunction = ease });
+                pillOffset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(4, 0, new Duration(TimeSpan.FromMilliseconds(180))) { EasingFunction = ease });
+                row.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, new Duration(TimeSpan.FromMilliseconds(220))) { BeginTime = TimeSpan.FromMilliseconds(40), EasingFunction = ease });
             }
             else ResetEntrance();
         }
         else if(!animated||returningVisual) ResetEntrance();
+        else { pillOffset.BeginAnimation(TranslateTransform.YProperty, null); pillOffset.Y = 0; pill.BeginAnimation(OpacityProperty, null); pill.Opacity = 1; }
         UpdateTimer();
+    }
+
+    // Smoothly dismisses an outgoing window hint during cross-window relay without resetting the phase.
+    internal void SetCrossFadeOut(double alpha)
+    {
+        if (returningVisual) return;
+        crossFading = true;
+        timer.Stop();
+        pill.BeginAnimation(OpacityProperty, null);
+        pillOffset.BeginAnimation(TranslateTransform.YProperty, null);
+        double a = Clamp(alpha);
+        pill.Opacity = a;
+        pillOffset.Y = (1.0 - a) * 4.0;
     }
 
     // The last business owner is already retired. Keep only neutral glass for the
     // bounded handoff to the first actual ribbon frame; no status/glyph or active clock.
-    internal void RetireVisual(){returningVisual=true;timer.Stop();row.Opacity=0;ResetEntrance();Paint();}
-    internal void Hide(){shown=false;timer.Stop();returningVisual=false;row.Opacity=1;ResetEntrance();}
+    internal void RetireVisual(){returningVisual=true;crossFading=false;timer.Stop();row.Opacity=0;transitionProgress=1;ResetEntrance();Paint();}
+    internal void Hide(){shown=false;crossFading=false;timer.Stop();returningVisual=false;row.Opacity=1;transitionProgress=1;ResetEntrance();}
     private void UpdateTimer()
     {
-        bool active=shown&&!returningVisual&&animated&&(toBlend!=1||Math.Abs(pauseBlend-toBlend)>.0001);
+        bool active=shown&&!returningVisual&&!crossFading&&animated&&(toBlend!=1||Math.Abs(pauseBlend-toBlend)>.0001);
         if(active&&!timer.IsEnabled){lastTick=clock.Elapsed.TotalSeconds;timer.Start();}
         else if(!active&&timer.IsEnabled)timer.Stop();
     }
 
     private void TickVisual()
     {
-        if(!shown||!animated||returningVisual){timer.Stop();return;}
+        if(!shown||!animated||returningVisual||crossFading){timer.Stop();return;}
         var now=clock.Elapsed.TotalSeconds;var old=pauseBlend;
         var u=Clamp((now-transitionAt)/(toBlend==1?PauseSeconds:ResumeSeconds));
+        transitionProgress=u;
         pauseBlend=Mix(fromBlend,toBlend,Ease(u));
         // Integrate motion velocity to/from zero. No phase reset on pause/resume or reversal.
         motionClock+=Math.Max(0,Math.Min(.12,now-lastTick))*(1-(old+pauseBlend)/2);
-        lastTick=now;Paint();
-        if(u>=1){pauseBlend=toBlend;if(paused){timer.Stop();} }
+        lastTick=now;
+        if(u>=1){pauseBlend=toBlend;transitionProgress=1;}
+        Paint();
+        if(u>=1&&paused){timer.Stop();}
     }
 
     private void Paint()
     {
         var p=returningVisual?0:Clamp(pauseBlend);var mt=motionClock;
-        const int floorTop = TextureHeight - SmokeHeight;
-
-        double farOff = mt / 43.0;
-        double nearOff = mt / 19.0;
-        double nearBOff = mt / 29.0;
-        double buoyNear = Math.Sin(mt / 9.5 * Math.PI * 2.0) * 0.55;
-        double buoyNearB = Math.Sin(mt / 12.5 * Math.PI * 2.0) * 0.45;
-        double breathNear = Mix(0.46, 1.0, 0.5 + 0.5 * Math.Sin(mt / 11.0 * Math.PI * 2.0));
-        double breathNearB = Mix(0.46, 1.0, 0.5 + 0.5 * Math.Sin((mt + 5.5) / 11.0 * Math.PI * 2.0));
-        double rimPulse = 0.90 + 0.10 * Math.Sin(mt * 1.3);
-
-        // V2 1:1 IndSmoke palette (orb = moonlit cool silver obsidian, inverse = layered gray storm clouds).
-        double farR = inverse ? Mix(104, 124, p * 0.5) : Mix(216, 184, p * 0.45);
-        double farG = inverse ? Mix(111, 128, p * 0.5) : Mix(230, 190, p * 0.45);
-        double farB = inverse ? Mix(123, 134, p * 0.5) : Mix(248, 200, p * 0.45);
-
-        double nearR = inverse ? Mix(52, 88, p * 0.5) : Mix(242, 192, p * 0.45);
-        double nearG = inverse ? Mix(58, 92, p * 0.5) : Mix(248, 198, p * 0.45);
-        double nearB = inverse ? Mix(68, 98, p * 0.5) : Mix(255, 206, p * 0.45);
-
-        double rimR = inverse ? Mix(135, 145, p * 0.4) : Mix(226, 184, p * 0.45);
-        double rimG = inverse ? Mix(143, 149, p * 0.4) : Mix(238, 192, p * 0.45);
-        double rimB = inverse ? Mix(155, 156, p * 0.4) : Mix(252, 204, p * 0.45);
-
-        double farOpBase = inverse ? Mix(0.24, 0.14, p) : Mix(0.36, 0.20, p);
-        double nearOpBase = (inverse ? Mix(0.34, 0.19, p) : Mix(0.26, 0.14, p)) * breathNear;
-        double nearBOpBase = (inverse ? Mix(0.28, 0.16, p) : Mix(0.22, 0.12, p)) * breathNearB;
-        double rimOpBase = (inverse ? Mix(0.20, 0.11, p) : Mix(0.28, 0.16, p)) * rimPulse;
-
-        for(int iy=0;iy<TextureHeight;iy++)
+        mistFloor.Visibility=returningVisual?Visibility.Collapsed:Visibility.Visible;
+        if(!returningVisual)
         {
-            double sy = (iy + 0.5) / TextureHeight;
-            double a = inverse ? Mix(252, 246, sy) / 255.0 : (0.972 - 0.034 * sy);
-            double baseR = inverse ? Mix(255, 235, sy) : Mix(11, 14, sy);
-            double baseG = inverse ? Mix(255, 239, sy) : Mix(13, 17, sy);
-            double baseB = inverse ? Mix(255, 245, sy) : Mix(16, 22, sy);
+            double farOff = (mt / 43.0) - Math.Floor(mt / 43.0);
+            double nearOff = (mt / 19.0) - Math.Floor(mt / 19.0);
+            double nearBOff = (mt / 29.0) - Math.Floor(mt / 29.0);
+            double buoyNear = Math.Sin(mt / 9.5 * Math.PI * 2.0) * 0.55;
+            double buoyNearB = Math.Sin(mt / 12.5 * Math.PI * 2.0) * 0.45;
+            double breathNear = Mix(0.46, 1.0, 0.5 + 0.5 * Math.Sin(mt / 11.0 * Math.PI * 2.0));
+            double breathNearB = Mix(0.46, 1.0, 0.5 + 0.5 * Math.Sin((mt + 5.5) / 11.0 * Math.PI * 2.0));
+            double rimPulse = 0.90 + 0.10 * Math.Sin(mt * 1.3);
 
-            int fyInt = iy - floorTop;
-            double rimDy = Math.Max(0.0, (TextureHeight - 0.5 - iy) / 6.2);
+            farShift.X = -farOff * FarTileW;
+            nearShift.X = -nearOff * NearTileW;
+            nearShift.Y = -buoyNear;
+            nearBShift.X = -nearBOff * NearBTileW;
+            nearBShift.Y = -buoyNearB;
 
-            for(int ix=0;ix<TextureWidth;ix++)
+            var runP = inverse ? PaperRunBrushes.Palette : DarkRunBrushes.Palette;
+            var pauP = inverse ? PaperPausedBrushes.Palette : DarkPausedBrushes.Palette;
+
+            runMistGroup.Visibility = p >= 0.999 ? Visibility.Collapsed : Visibility.Visible;
+            pauseMistGroup.Visibility = p <= 0.001 ? Visibility.Collapsed : Visibility.Visible;
+            runMistGroup.Opacity = 1.0 - p;
+            pauseMistGroup.Opacity = p;
+
+            if (runMistGroup.Visibility == Visibility.Visible)
             {
-                double vr = baseR, vg = baseG, vb = baseB;
-                if(!returningVisual && fyInt >= 0)
-                {
-                    double lat = LateralMask[ix];
-                    if(lat > 0.001)
-                    {
-                        double ux = (ix + 0.5) / TextureWidth;
-                        double rx = (ux - 0.5) * 2.0;
-                        double dist = Math.Sqrt(rx * rx + rimDy * rimDy);
-                        double rimFall = dist < 0.38 ? Mix(0.72, 0.30, dist / 0.38)
-                            : (dist < 0.75 ? Mix(0.30, 0.08, (dist - 0.38) / 0.37)
-                            : (dist < 1.00 ? Mix(0.08, 0.00, (dist - 0.75) / 0.25) : 0.0));
-                        double ra = rimFall * rimOpBase * lat;
-
-                        double fSample = SampleMask(FarMask, (ix + 0.5) / 224.0 + farOff, fyInt);
-                        double nSample = SampleMask(NearMask, (ix + 0.5) / 154.0 + nearOff, fyInt + buoyNear);
-                        double nbSample = SampleMask(NearBMask, (ix + 0.5) / 188.0 + nearBOff, fyInt + buoyNearB);
-
-                        double aFar = Clamp(fSample * farOpBase * lat);
-                        double aNear = Clamp(nSample * nearOpBase * lat);
-                        double aNearB = Clamp(nbSample * nearBOpBase * lat);
-
-                        vr = Mix(vr, rimR, ra); vg = Mix(vg, rimG, ra); vb = Mix(vb, rimB, ra);
-                        vr = Mix(vr, farR, aFar); vg = Mix(vg, farG, aFar); vb = Mix(vb, farB, aFar);
-                        vr = Mix(vr, nearR, aNear); vg = Mix(vg, nearG, aNear); vb = Mix(vb, nearB, aNear);
-                        vr = Mix(vr, nearR, aNearB); vg = Mix(vg, nearG, aNearB); vb = Mix(vb, nearB, aNearB);
-                    }
-                }
-                int i=(iy*TextureWidth+ix)*4;
-                pixels[i]=Byte(vb*a);
-                pixels[i+1]=Byte(vg*a);
-                pixels[i+2]=Byte(vr*a);
-                pixels[i+3]=Byte(255*a);
+                runFar.Opacity = runP.FarOp;
+                runNear.Opacity = runP.NearOp * breathNear;
+                runNearB.Opacity = runP.NearBOp * breathNearB;
+                runRim.Opacity = runP.RimOp * rimPulse;
+            }
+            if (pauseMistGroup.Visibility == Visibility.Visible)
+            {
+                pauseFar.Opacity = pauP.FarOp;
+                pauseNear.Opacity = pauP.NearOp * breathNear;
+                pauseNearB.Opacity = pauP.NearBOp * breathNearB;
+                pauseRim.Opacity = pauP.RimOp * rimPulse;
             }
         }
-        texture.WritePixels(new Int32Rect(0,0,TextureWidth,TextureHeight),pixels,TextureWidth*4,0);
-        shadow.Color = returningVisual ? Color.FromRgb(169,180,196)
+
+        Color nextShadow = returningVisual ? Color.FromRgb(169,180,196)
             : inverse ? Color.FromRgb(Byte(Mix(140,148,p)),Byte(Mix(152,152,p)),Byte(Mix(168,158,p)))
             : Color.FromRgb(Byte(Mix(176,144,p)),Byte(Mix(198,150,p)),Byte(Mix(228,158,p)));
+        if (nextShadow != lastShadowColor)
+        {
+            shadow.Color = nextShadow;
+            lastShadowColor = nextShadow;
+            shadowColorWrites++;
+        }
+
         double breath = animated && !returningVisual ? Mix(0.78 + 0.22 * (0.5 + 0.5 * Math.Sin(mt * 2.2)), 1.0, p) : 1.0;
         runIcon.Opacity=(1-Smooth(p/.55))*breath;pauseIcon.Opacity=Smooth((p-.43)/.57);
         runText.Opacity=1-Smooth(p/.53);pauseText.Opacity=Smooth((p-.46)/.54);
+
+        // Micro-bounce only during active animated transitions; steady/static states remain strictly 1.0.
+        if (animated && !returningVisual && transitionProgress > 0.0 && transitionProgress < 1.0)
+        {
+            double bounce = 1.0 + 0.07 * Math.Sin(transitionProgress * Math.PI) - 0.18 * Math.Pow(1.0 - transitionProgress, 2.0);
+            if (toBlend >= 0.5) { pauseIconScale.ScaleX = pauseIconScale.ScaleY = bounce; runIconScale.ScaleX = runIconScale.ScaleY = 1.0; }
+            else { runIconScale.ScaleX = runIconScale.ScaleY = bounce; pauseIconScale.ScaleX = pauseIconScale.ScaleY = 1.0; }
+        }
+        else
+        {
+            runIconScale.ScaleX = runIconScale.ScaleY = 1.0;
+            pauseIconScale.ScaleX = pauseIconScale.ScaleY = 1.0;
+        }
     }
 }

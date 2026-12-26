@@ -20,7 +20,7 @@
 
 ## 冻结文件
 
-TEMP `C:\Users\25616\AppData\Local\Temp\Yuping-P0-20261224-bind17\scripts` 下：
+TEMP `%TEMP%\Yuping-P0-20261224-bind17\scripts` 下：
 - fixture-list-v1/ListFixture.cs SHA256 93f6f13db66864d90f2004bb0c97e6393d8b67b55419ae99d6dc002bb64665d6
 - fixture-list-v1/YuPingP1_List_WF.exe SHA256 9a1842f790111714c683c61c34d28b1fc2a1b55db0a37ad30594995dc6d7612d
 - fixture-list-v1/YuPingP1_List_WPF.exe SHA256 fb699647ff09bfcb23450e6d71b34436bdc6128d011db7c277f4c9986cdc228d

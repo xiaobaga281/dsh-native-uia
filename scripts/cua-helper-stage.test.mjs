@@ -148,6 +148,7 @@ async function main() {
       const helper = createHelperPreparation({ dataDir: actualDir });
       const exe = await helper.prepare();
       assert(exe.startsWith(resolve(actualDir) + sep), 'must launch from fresh staged path');
+      assert(existsSync(join(dirname(exe), 'dsh-app-cast-helper.exe')), 'staged dir must include dsh-app-cast-helper.exe');
       assert.deepEqual(helper.snapshot(), { source: 'bundled', verification: 'verified' });
       const probe = spawnSync(exe, [], { cwd: dirname(exe), windowsHide: true, encoding: 'utf8', timeout: 12000 });
       if (probe.error) throw probe.error;
@@ -157,6 +158,7 @@ async function main() {
       const unicode = await stageCuaHelper(chineseDir, { runtimeTemp: home });
       assert.match(unicode, /^[\x20-\x7e]+$/);
       assert(unicode.startsWith(join(home, 'yuping-native-')));
+      assert(existsSync(join(dirname(unicode), 'dsh-app-cast-helper.exe')), 'ASCII staged dir must include dsh-app-cast-helper.exe');
       assert.equal(await stageCuaHelper(chineseDir, { runtimeTemp: home }), unicode);
       const asciiAlias = join(home, 'alias-for-localized-root');
       symlinkSync(chineseDir, asciiAlias, 'junction');

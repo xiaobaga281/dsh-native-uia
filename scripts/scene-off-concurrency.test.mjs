@@ -34,13 +34,14 @@ test('off mode allows independent window element writes to overlap', async () =>
   assert.deepEqual(overlaps, ['first', 'second']);
 });
 
-test('same HWND, app-wide, foreground and unknown targets retain shared lanes', () => {
+test('same HWND, app-surface writes, foreground and unknown targets retain shared lanes', () => {
   {
     const { fence } = setup();
     const first = begin(fence, 'click', a1, appA);
     assert.throws(() => begin(fence, 'setValue', { ...a1, elementId: '42/101/2' }, appA), { code: 'SCENE_REOBSERVE' });
-    assert.throws(() => begin(fence, 'click', a2, appA), { code: 'SCENE_REOBSERVE' });
-    first.finish({});
+    const sibling = begin(fence, 'click', a2, appA);
+    assert(sibling, 'distinct HWNDs of the same app may click concurrently');
+    sibling.finish({}); first.finish({});
     assert.doesNotThrow(() => begin(fence, 'setValue', { ...a1, elementId: '42/101/2' }, appA));
   }
   for (const [method, params, application] of [
@@ -57,6 +58,25 @@ test('same HWND, app-wide, foreground and unknown targets retain shared lanes', 
     assert.throws(() => begin(fence, method, params, application, false), { code: 'SCENE_REOBSERVE' }, `${method} must share the global lane`);
     first.finish({});
     assert.doesNotThrow(() => begin(fence, method, params, application, false));
+  }
+});
+
+test('focus-facing writes and sibling pointers exclude one another in both orders without blocking other apps', () => {
+  for (const method of ['typeText','setValue','selectText']) {
+    const { ledger, fence } = setup();
+    const first = ledger.beginExternal(a1.windowId, { applicationId: appA });
+    const sibling = begin(fence, 'click', a2, appA);
+    first({});
+    assert.throws(() => begin(fence, method, a1, appA), { code: 'SCENE_REOBSERVE' });
+    sibling.finish();
+    const edit = begin(fence, method, a1, appA);
+    assert.equal(ledger.beginExternal(a2.windowId, { applicationId: appA }), undefined);
+    assert.throws(() => begin(fence, method, a2, appA), { code: 'SCENE_REOBSERVE' });
+    assert.throws(() => begin(fence, 'click', a1, appB), { code: 'SCENE_REOBSERVE' });
+    begin(fence, method, b1, appB).finish();
+    edit.finish();
+    ledger.beginExternal(a2.windowId, { applicationId: appA })({});
+    assert.equal(ledger.isBusy(), false);
   }
 });
 
@@ -81,11 +101,15 @@ test('queued completions cannot invalidate an independent off-mode window', asyn
   second.finish({});
 });
 
-test('gain-layer external writes share the same off-mode lanes', () => {
+test('gain-layer external writes serialize per HWND and parallelize sibling HWNDs of one app', () => {
   const { ledger } = setup();
   const first = ledger.beginExternal(a1.windowId, { applicationId: appA });
-  assert.equal(ledger.beginExternal('102', { applicationId: appA }), undefined);
-  assert(ledger.beginExternal(b1.windowId, { applicationId: appB }));
+  const sibling = ledger.beginExternal('102', { applicationId: appA });
+  assert(sibling, 'sibling HWND of the same app must run concurrently');
+  assert.equal(ledger.beginExternal(a1.windowId, { applicationId: appA }), undefined, 'same HWND must stay exclusive');
+  const other = ledger.beginExternal(b1.windowId, { applicationId: appB });
+  assert(other);
+  other({}); sibling({});
   first({});
   assert(ledger.beginExternal('102', { applicationId: appA }));
 });

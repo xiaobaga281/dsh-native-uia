@@ -437,12 +437,20 @@ const CUA_API_METHODS = Object.freeze([
 function createCuaApi(dispatch, getMouse) {
 	const call = validatedCall(dispatch);
 	const objects = createCuaObjects(call, getMouse);
+	let cachedCapabilities;
 	const api = {
 		async getCapabilities() {
-			return {
-				...CapabilitiesResult.parse(await call("getCapabilities", {})),
+			const previous = cachedCapabilities;
+			const pending = call("getCapabilities", {}).then((result) => ({
+				...CapabilitiesResult.parse(result),
 				apiMethods: [...CUA_API_METHODS]
-			};
+			}));
+			cachedCapabilities = pending;
+			pending.catch(() => {
+				if (cachedCapabilities === pending) cachedCapabilities = previous;
+			});
+			const resolved = await pending;
+			return { ...resolved, apiMethods: [...resolved.apiMethods] };
 		},
 		async listApps() {
 			return NativeAppsResult.parse(await call("listApps", {})).map(({ id, name, bundleId, ...state }) => {
@@ -477,7 +485,10 @@ function createCuaApi(dispatch, getMouse) {
 				params: { selector, ...options?.runningOnly === void 0 ? {} : { runningOnly:options.runningOnly } }
 			});
 			if (!request.success) throw new Error(`getApp ${requestIssueMessage(request.error.issues)}`);
-			const current = await api.getCapabilities();
+			// Provider capability flags used by the object surface (systemInput/keyboard/
+			// appLevelAccessibility) are fixed for one mounted provider. Reuse one capability
+			// round trip per bridge instead of issuing one before every getApp call.
+			const current = await (cachedCapabilities === void 0 ? api.getCapabilities() : cachedCapabilities);
 			const { appHandle } = AppResult.parse(await call("getApp", request.data.params));
 			return objects.createCuaApp(appHandle, current);
 		}

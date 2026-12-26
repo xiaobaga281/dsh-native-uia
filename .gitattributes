@@ -7,3 +7,11 @@
 *.exe binary
 *.tgz binary
 *.zip binary
+
+# Manifest-pinned files must survive a Git install byte for byte, including mixed EOL.
+kernel/cua-windows/native/bin/** -text !eol whitespace=cr-at-eol
+worker/bin/silk-animator/** -text !eol whitespace=cr-at-eol
+worker/silk-animator-source/native/** -text !eol whitespace=cr-at-eol
+# Preserve third-party notices and raw event records, including empty final fields.
+worker/bin/silk-animator/**/THIRD_PARTY_NOTICES.txt whitespace=cr-at-eol,-blank-at-eol
+docs/1.0.0/desktop-acceptance-20261226/q8c-events.log -text !eol whitespace=cr-at-eol,-blank-at-eol

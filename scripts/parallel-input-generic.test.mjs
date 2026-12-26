@@ -432,6 +432,31 @@ test('readback timeout remains unconfirmed and never rewrites',async()=>{
   assert.ok(elapsed>=250 && elapsed<2500,'readback wait is bounded, got '+elapsed+'ms');
 });
 
+test('slow independent readback beyond 400ms still confirms without replay',async()=>{
+  const items=[{...base(1),replace:true},{...base(2),replace:true}];
+  const values=new Map(items.map(x=>[x.windowId,'']));
+  let writes=0, reads=0, written=false;
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const item=items.find(x=>x.windowId===p.windowId);
+    if(method==='getState'){
+      reads++;
+      if(written) await new Promise(resolve=>setTimeout(resolve,450));
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,values.get(p.windowId)),scene:{status:'ready'}};
+    }
+    assert.equal(method,'setValue');
+    writes++;
+    values.set(p.windowId,p.value);
+    written=true;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  }},{finishProgram(){}},async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};});
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.deepEqual(result.results.map(x=>x.status),['verified_value','verified_value']);
+  assert.equal(writes,2,'slow readback never repeats setValue');
+  assert.equal(reads,4,'two preparation reads and one independent readback per lane');
+});
+
 test('replace:true already matching text stays unconfirmed without observable change',async()=>{
   const items=[{...base(1),replace:true},{...base(2),replace:true}];
   let writes=0, reads=0;

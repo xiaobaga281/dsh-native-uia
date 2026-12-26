@@ -4,7 +4,7 @@ import vm from 'node:vm';
 import { ActivityWindow } from '../src/activity-window.js';
 import { protectionFeed } from '../src/protection-scope.js';
 import { Store } from '../src/state.js';
-import { THEMES, STYLES, TAKEOVER_MOTIONS } from '../src/themes.js';
+import { THEMES, STYLES, TAKEOVER_MOTIONS, BRAND_SIGNATURE_FONTS } from '../src/themes.js';
 
 /**
  * Focused regressions for the opt-in capture-exclusion switch:
@@ -31,6 +31,11 @@ import { THEMES, STYLES, TAKEOVER_MOTIONS } from '../src/themes.js';
     assert.equal(defaults.showBrandSignature, false);
     assert.equal(defaults.setBrandSignature(true), true);
     assert.equal(defaults.summary().showBrandSignature, true);
+    assert.equal(defaults.brandSignatureFont, 'gabriola', 'brand signature font defaults to gabriola');
+    assert.equal(defaults.summary().brandSignatureFont, 'gabriola');
+    assert.equal(defaults.setBrandSignatureFont('invalid'), false);
+    assert.equal(defaults.setBrandSignatureFont('minimal-sans'), true);
+    assert.equal(defaults.summary().brandSignatureFont, 'minimal-sans');
     assert.equal(defaults.takeoverMotion, 'fade', 'takeover motion must default to clean fade');
     assert.equal(defaults.summary().takeoverMotion, 'fade');
     assert.equal(defaults.setTakeoverMotion('invalid'), false);
@@ -57,6 +62,7 @@ import { THEMES, STYLES, TAKEOVER_MOTIONS } from '../src/themes.js';
   assert.equal(calls[0].cmd, 'show');
   assert.equal(calls[0].args.captureExclude, false, 'an omitted resolver must send captureExclude=false');
   assert.equal(calls[0].args.showBrandSignature, false, 'an omitted signature resolver must send false');
+  assert.equal(calls[0].args.brandSignatureFont, 'gabriola', 'an omitted font resolver must default to gabriola');
   assert.equal(calls[0].args.takeoverMotion, 'fade', 'an omitted motion resolver must default to fade');
   await defaultActivity.end({ reason: 'test' });
 
@@ -65,11 +71,13 @@ import { THEMES, STYLES, TAKEOVER_MOTIONS } from '../src/themes.js';
     indicator: { async call(cmd, args) { optedInCalls.push({ cmd, args }); return {}; } },
     resolveCaptureExclude: () => true,
     resolveBrandSignature: () => true,
+    resolveBrandSignatureFont: () => 'minimal-sans',
     resolveTakeoverMotion: () => 'droplet',
   });
   optedInActivity.claim();
   assert.equal(optedInCalls[0].args.captureExclude, true, 'an explicit true resolver must still opt in');
   assert.equal(optedInCalls[0].args.showBrandSignature, true, 'an explicit true signature resolver must opt in');
+  assert.equal(optedInCalls[0].args.brandSignatureFont, 'minimal-sans', 'explicit signature font resolver must propagate');
   assert.equal(optedInCalls[0].args.takeoverMotion, 'droplet', 'explicit droplet resolver must propagate');
   await optedInActivity.end({ reason: 'test' });
 
@@ -322,6 +330,7 @@ function emitDocumentEvent(type, event) {
 let uiGeneration = 'a'.repeat(48);
 let serverCaptureExclude = false;
 let serverBrandSignature; // older/omitted summary is explicitly OFF
+let serverBrandSignatureFont = 'gabriola';
 let serverTakeoverMotion = 'fade';
 const serverLook = { theme: 'brand', style: 'orb', ring: true, pill: true, mist: true };
 // B-06 fixture: the summary starts read-only while the config snapshot (which lags behind writes)
@@ -369,6 +378,7 @@ async function fakeRpc(channel, endpoint, payload, signal) {
         pointerMode: 'background', ...serverLook,
         captureExclude: serverCaptureExclude,
         ...(serverBrandSignature === undefined ? {} : { showBrandSignature: serverBrandSignature }),
+        brandSignatureFont: serverBrandSignatureFont,
         takeoverMotion: serverTakeoverMotion,
         livePreview: true, winAnim: true, readOnly: serverReadOnly,
         customKeywords: [], customApps: [], indicatorScreens: 0,
@@ -378,8 +388,8 @@ async function fakeRpc(channel, endpoint, payload, signal) {
         config: {
           kernelLifecycle: { state: 'conflict', detail: '测试提供者正在使用内核' },
           host: '127.0.0.1', port: 3099, leaseMs: 300000, idleMs: 120000,
-          themes: THEMES, styles: STYLES, takeoverMotions: TAKEOVER_MOTIONS,
-          defaultTheme: 'brand', defaultStyle: 'orb', defaultTakeoverMotion: 'fade',
+          themes: THEMES, styles: STYLES, takeoverMotions: TAKEOVER_MOTIONS, brandSignatureFonts: BRAND_SIGNATURE_FONTS,
+          defaultTheme: 'brand', defaultStyle: 'orb', defaultTakeoverMotion: 'fade', defaultBrandSignatureFont: 'gabriola',
           readOnly: staleConfigReadOnly, gpuCastAvailable: true, winAnimAvailable: true,
         },
       };
@@ -395,9 +405,10 @@ async function fakeRpc(channel, endpoint, payload, signal) {
     if (Object.hasOwn(serverLook, body.kind)) serverLook[body.kind] = body[body.kind];
     if (body.kind === 'capture') serverCaptureExclude = body.captureExclude;
     if (body.kind === 'brandSignature') serverBrandSignature = body.showBrandSignature;
+    if (body.kind === 'brandSignatureFont') serverBrandSignatureFont = body.brandSignatureFont;
     if (body.kind === 'takeoverMotion') serverTakeoverMotion = body.takeoverMotion;
     if (body.kind === 'read_only') { serverReadOnly = body.readOnly; protection.notify(); }
-    return { ok: true, value: { ok: true, captureExclude: serverCaptureExclude, readOnly: serverReadOnly, showBrandSignature: serverBrandSignature === true, takeoverMotion: serverTakeoverMotion } };
+    return { ok: true, value: { ok: true, captureExclude: serverCaptureExclude, readOnly: serverReadOnly, showBrandSignature: serverBrandSignature === true, brandSignatureFont: serverBrandSignatureFont, takeoverMotion: serverTakeoverMotion } };
   }
   throw new Error(`unexpected RPC ${endpoint}`);
 }
@@ -752,6 +763,14 @@ await lookAction(toggleTitle('品牌署名已关闭，点击开启'), {kind:'bra
   assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'已暂停','signature switch must preserve paused takeover');
   assert.equal(byClass(stage(),'dsh-uia-tk-scene').props.key,takeoverKey,'signature switch must not replay the capsule');
 });
+assert.equal(buttonByText(tree,'羽翎花体').props['aria-pressed'],'true','default brand signature font is gabriola');
+for (const [label, id] of [['典藏斜衬','palatino-italic'],['极简铭标','minimal-sans'],['银毫手写','segoe-script'],['羽翎花体','gabriola']]) {
+  await lookAction(buttonByText(tree,label), {kind:'brandSignatureFont',brandSignatureFont:id}, () => {
+    assert.equal(buttonByText(tree,label).props['aria-pressed'],'true');
+    assert.equal(textOf(byClass(stage(),'dsh-uia-tk-state')),'已暂停','font switch preserves paused takeover');
+    assert.equal(byClass(stage(),'dsh-uia-tk-scene').props.key,takeoverKey,'font switch must not replay the capsule');
+  });
+}
 await lookAction(toggleTitle('品牌署名已开启，点击关闭'), {kind:'brandSignature',showBrandSignature:false}, () => {
   assert.equal(toggleTitle('品牌署名已关闭，点击开启').props['aria-pressed'],'false');
   assert.equal(byClass(stage(),'dsh-uia-tk-signature'),null,'off removes Canvas entirely');
@@ -764,7 +783,7 @@ assert(byClass(stage(),'dsh-uia-tk-signature'));
 serverBrandSignature=false;await refreshDetail();
 assert.equal(toggleTitle('品牌署名已关闭，点击开启').props['aria-pressed'],'false','summary refresh must reflect explicit false');
 assert.equal(byClass(stage(),'dsh-uia-tk-signature'),null);
-assert.equal(actionRequests.length,brandWrites+2,'only the two user-selected signature writes may leave the preview');
+assert.equal(actionRequests.length,brandWrites+6,'only the two signature switches and four font switches may leave the preview');
 // Takeover motion switch: default clean fade, droplet preserved and selectable via RPC.
 assert.equal(buttonByText(tree,'简洁渐隐').props['aria-pressed'],'true');
 assert.equal(buttonByText(tree,'水滴形变').props['aria-pressed'],'false');
@@ -776,6 +795,24 @@ await lookAction(buttonByText(tree,'简洁渐隐'), {kind:'takeoverMotion',takeo
   assert.equal(buttonByText(tree,'简洁渐隐').props['aria-pressed'],'true');
   assert.equal(buttonByText(tree,'水滴形变').props['aria-pressed'],'false');
 });
+buttonByText(tree,'操控态').props.onClick();tree=renderRoot(root,state);
+assert.equal(stage().props['data-takeover'],undefined);
+// Turning brand signature ON or clicking a takeover motion button from 操控态 focuses 接管态 preview.
+assert.equal(toggleTitle('品牌署名已关闭，点击开启').props['aria-pressed'],'false');
+await lookAction(toggleTitle('品牌署名已关闭，点击开启'), {kind:'brandSignature',showBrandSignature:true}, () => {
+  assert.equal(stage().props['data-takeover'],'true','enabling brand signature from 操控态 must focus 接管态 preview');
+  assert(byClass(stage(),'dsh-uia-tk-signature'),'signature Canvas mounts immediately in focused 接管态 preview');
+});
+buttonByText(tree,'操控态').props.onClick();tree=renderRoot(root,state);
+assert.equal(stage().props['data-takeover'],undefined);
+await lookAction(toggleTitle('品牌署名已开启，点击关闭'), {kind:'brandSignature',showBrandSignature:false}, () => {
+  assert.equal(stage().props['data-takeover'],undefined,'turning brand signature OFF must not jump into 接管态');
+});
+const motionPreviewWrites = actionRequests.length;
+buttonByText(tree,'简洁渐隐').props.onClick();tree=renderRoot(root,state);
+assert.equal(stage().props['data-takeover'],'true','clicking selected 简洁渐隐 from 操控态 must focus 接管态 preview');
+await settle();
+assert.equal(actionRequests.length,motionPreviewWrites,'clicking already-selected takeover motion sends zero extra RPC');
 buttonByText(tree,'操控态').props.onClick();tree=renderRoot(root,state);
 assert.equal(stage().props['data-takeover'],undefined);
 let releaseSummaryGate;

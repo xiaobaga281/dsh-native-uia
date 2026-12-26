@@ -64,7 +64,7 @@ const writableTypes=new Set(['Edit','Document','Spinner','Slider']);
 // A posted write may become observable slightly later. Poll only independent
 // reads for a bounded period; never repeat the write. Each read is cancelled
 // when its remaining budget expires, so a hung observation cannot extend it.
-const READBACK_SETTLE_MS=400;
+const READBACK_SETTLE_MS=1000;
 const READBACK_INTERVAL_MS=40;
 function waitForReadback(ms,signal){
   return new Promise(resolve=>{

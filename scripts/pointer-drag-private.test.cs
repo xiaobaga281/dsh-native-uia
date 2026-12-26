@@ -170,10 +170,10 @@ static class DragPrivateTest {
     rectType.GetField("Left").SetValue(wr, bounds.left); rectType.GetField("Top").SetValue(wr, bounds.top);
     rectType.GetField("Right").SetValue(wr, bounds.right); rectType.GetField("Bottom").SetValue(wr, bounds.bottom);
     object[] inputs = { item, wr, null };
-    var failure = host.GetMethod("CaptureDrag", flags).Invoke(null, inputs);
+    var failure = host.GetMethod("CaptureMouseTarget", flags).Invoke(null, inputs);
     Check(failure == null, "guard fixture snapshot error " + failure);
     var state = inputs[2];
-    var contextCheck = host.GetMethod("DragContextChanged", flags);
+    var contextCheck = host.GetMethod("MouseTargetChanged", flags);
     var pointCheck = host.GetMethod("TryDragPoint", flags);
     var rootDpi = state.GetType().GetField("RootDpi");
     uint dpi = (uint)rootDpi.GetValue(state);

@@ -15,7 +15,7 @@
  *       且未授权、未写审计、未注册指针、未启动 pointerhost。
  *   [b] setMultiPointer(true)：create 经真实 cuaAccess.authorizeWindowRead 授权并绑定真窗口；
  *       返回 pointerId/colorName/colorIndex；click 到真实按钮中心 → 窗口日志出现
- *       `MouseDown/MouseUp`、WM_LBUTTONDOWN/UP 消息、工具文本 posted 提示、audit.jsonl 的
+ *       一次业务 Click、保持与释放记录、工具文本 posted 提示、audit.jsonl 的
  *       pointerId/color/outcome 字段。
  *   [c] readOnly=true：click 返回 [READ_ONLY_MODE]，窗口没有新按钮事件/按钮消息，审计 blocked。
  *   [d] customApps 命中（powershell）：确认卡经 userQuestions.ask 送达；
@@ -23,7 +23,7 @@
  *       customKeywords 命中应用名时同样确认并放行。
  *       仅命中窗口标题的 customKeywords：pointerhost 在 create 绑定时返回真实窗口标题，Hub 存入指针并交给守卫；
  *       [d3] 断言只靠标题关键词命中也会触发确认卡，拒绝时拦截。
- *   [e] 关闭多路：abortAll 取消在途长 click（返回 [CANCELLED]、补 WM_LBUTTONUP、审计 failed），
+ *   [e] 关闭多路：abortAll 取消在途长 click（返回 [CANCELLED]、清除保持态、审计 partial），
  *       注册表与 pendingCount 清零；之后工具返回 [MULTI_POINTER_DISABLED]；hub.dispose() 停止
  *       pointerhost（running=false、无进程残留）并取消事件订阅。
  *   [f] 清理：关闭窗口、释放工具注册、删除临时目录。
@@ -36,22 +36,33 @@
  *   - 设 POINTER_E2E_KEEP=1 可在结束后保留临时目录用于排查。
  *   - src/worker 其他文件均不修改；本测试只断言真实工具链的对外行为。
  */
+import { findHost, checkHostVersion } from './qa-host.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { registerHooks } from 'node:module';
-import { runInNewContext } from 'node:vm';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-// Use the real installed DSH compiler when launched by the packaged Electron-as-Node.
-// A plain Node run without the host package covers native delivery, not schema compatibility.
-const useRealToolCompiler = process.env.DSH_UIA_QA_REAL_TOOLS === '1';
+// Use the installed public pipeline in Electron instead of extracting private ASAR chunks.
+const archive = findHost(undefined, { optional: process.env.DSH_UIA_QA_REAL_TOOLS !== '1' });
+if (archive && !process.versions.electron) {
+  const exe = path.resolve(archive, '..', '..', 'DeepSeek Harness.exe');
+  const child = spawnSync(exe, [fileURLToPath(import.meta.url)], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_UIA_QA_ASAR: archive },
+    windowsHide: true, encoding: 'utf8', timeout: 120000,
+  });
+  process.stdout.write(child.stdout ?? '');
+  process.stderr.write(child.stderr ?? '');
+  if (child.error) throw child.error;
+  process.exit(child.status ?? 1);
+}
+const useRealToolCompiler = Boolean(archive);
 if (useRealToolCompiler) {
   const { installInstalledToolsResolver } = await import('./pointer-schema-rc4.test.mjs');
-  await installInstalledToolsResolver(process.env.DSH_UIA_QA_ASAR);
+  await installInstalledToolsResolver(archive);
 } else {
   registerHooks({
     resolve(specifier, context, nextResolve) {
@@ -127,52 +138,16 @@ async function waitUntil(predicate, timeoutMs = 2000, intervalMs = 25) {
 }
 
 
-/** Optional: run the packaged rc.4 scheduler and classifier, without starting a DSH profile. */
+/** Optional: run the installed scheduler and classifier without starting a DSH profile. */
 async function installedScheduler(archive) {
   if (!archive) return null;
-  if (useRealToolCompiler) {
-    const pipeline = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools', 'lib', 'pipeline.js');
-    const { executeToolBatch, ToolExecutionPipeline } = await import(pathToFileURL(pipeline).href);
-    assert.equal(typeof executeToolBatch, 'function');
-    assert.equal(typeof ToolExecutionPipeline.prototype.executionMode, 'function');
-    return { run: executeToolBatch, executionMode: ToolExecutionPipeline.prototype.executionMode, version: '0.3.0-rc.4' };
-  }
-  const fd = fs.openSync(archive, 'r');
-  try {
-    const head = Buffer.alloc(16);
-    assert.equal(fs.readSync(fd, head, 0, 16, 0), 16);
-    const length = head.readUInt32LE(12);
-    assert.ok(length > 0 && length < 32 * 1024 * 1024, 'invalid ASAR header length');
-    const header = Buffer.alloc(length);
-    assert.equal(fs.readSync(fd, header, 0, length, 16), length);
-    const packageFiles = JSON.parse(header.toString()).files.dsh.files.node_modules.files['@deepseek-ai'].files['dsh-tools'].files;
-    const read = (entry) => {
-      assert.ok(entry.offset !== undefined && entry.size < 2 * 1024 * 1024);
-      const raw = Buffer.alloc(entry.size);
-      const offset = 8 + head.readUInt32LE(4) + Number(entry.offset);
-      assert.equal(fs.readSync(fd, raw, 0, raw.length, offset), raw.length);
-      return raw.toString('utf8');
-    };
-    const version = JSON.parse(read(packageFiles['package.json'])).version;
-    assert.equal(version, '0.3.0-rc.4', 'scheduler fixture is pinned to rc.4');
-    const source = read(packageFiles.lib.files['shared-DQyaYz78.js']);
-    const start = source.indexOf('async function executeToolBatch(');
-    const end = source.indexOf('//#endregion', start);
-    const classifier = source.indexOf('executionMode(exec) {');
-    const classifierEnd = source.indexOf('\n\tcreateExecution(exec) {', classifier);
-    assert.ok(start >= 0 && end > start && classifier >= 0 && classifierEnd > classifier);
-    const scheduler = runInNewContext(source.slice(start, end)
-      + '\n({ run: executeToolBatch, ' + source.slice(classifier, classifierEnd) + ' })', {
-      assertNever: () => { throw new Error('unexpected DSH scheduler result'); },
-      TOOL_ABORTED_BEFORE_DISPATCH: 'TOOL_ABORTED_BEFORE_DISPATCH',
-      ToolBatchExecutionError: class extends Error {
-        constructor(error) { super(error.message, { cause: error }); }
-      },
-    });
-    return { ...scheduler, version };
-  } finally {
-    fs.closeSync(fd);
-  }
+  const toolsPackage = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai', 'dsh-tools');
+  const version = checkHostVersion(JSON.parse(fs.readFileSync(path.join(toolsPackage, 'package.json'), 'utf8')).version);
+  const pipeline = path.join(toolsPackage, 'lib', 'pipeline.js');
+  const { executeToolBatch, ToolExecutionPipeline } = await import(pathToFileURL(pipeline).href);
+  assert.equal(typeof executeToolBatch, 'function');
+  assert.equal(typeof ToolExecutionPipeline.prototype.executionMode, 'function');
+  return { run: executeToolBatch, executionMode: ToolExecutionPipeline.prototype.executionMode, version };
 }
 
 function sha256File(file) {
@@ -224,7 +199,7 @@ function parseWindowLog(text) {
 }
 
 class TestWindow {
-  constructor(title, ordinal = 0) {
+  constructor(title, ordinal = 0, { hover = false } = {}) {
     this.title = title;
     this.logPath = path.join(TMP, 'window-' + ordinal + '.log');
     this.infoPath = path.join(TMP, 'window-' + ordinal + '.info.json');
@@ -241,6 +216,7 @@ class TestWindow {
       '-StopFile', this.stopPath,
       '-TitleFile', this.titlePath,
       '-X', String(140 + ordinal * 40), '-Y', '140', '-Width', '640', '-Height', '440',
+      ...(hover ? ['-HoverFixture'] : []),
     ], { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
     this.proc.stderr.setEncoding('utf8');
     this.proc.stderr.on('data', (chunk) => { this.stderr = (this.stderr + chunk).slice(-4000); });
@@ -285,20 +261,19 @@ class TestWindow {
   }
 }
 
-// WinForms Button.Click/CheckedChanged depend on an internal press state machine that does not
-// reliably engage for background-posted messages; the controls' own MouseDown/MouseUp handlers
-// (logged by scripts/pointer-host-window.ps1) are the deterministic signal that a posted click
-// reached the real control. A 'delivered click' is one down event on btnClick.
-const countClicks = (log) => log.filter((e) => e.kind === 'event' && e.type === 'down' && e.detail === 'btnClick').length;
-const countButtonMessages = (log, control = 'btnClick') => log.filter(
-  (e) => e.kind === 'msg' && e.control === control && e.msg >= 0x0201 && e.msg <= 0x0209,
-).length;
+// Only Button.Click counts as a business event. BM_SETSTATE is evidence of a hold, never a click.
+const buttonEvents = log => log.filter(e => e.kind === 'event' && e.detail === 'btnClick' &&
+  ['press', 'release', 'click'].includes(e.type));
+const countClicks = log => buttonEvents(log).filter(e => e.type === 'click').length;
+const countButtonMessages = log => buttonMessagesOf(log).length;
 const countButtonMessage = (log, msg, control = 'btnClick') => log.filter(
   (e) => e.kind === 'msg' && e.control === control && e.msg === msg,
 ).length;
-const buttonMessagesOf = (log, control = 'btnClick') => log.filter(
-  (e) => e.kind === 'msg' && e.control === control && e.msg >= 0x0201 && e.msg <= 0x0209,
-).map((e) => e.msg);
+const buttonMessagesOf = (log, control = 'btnClick') => log.flatMap(e => {
+  if (e.kind === 'msg' && e.control === control && e.msg >= 0x0201 && e.msg <= 0x0209) return [e.msg];
+  return e.kind === 'event' && e.detail === control && ['press','release','click'].includes(e.type) ? [e.type] : [];
+});
+const countPhase = (log, phase) => buttonEvents(log).filter(e => e.type === phase).length;
 
 // ---------------------------------------------------------------------------
 // pointerhost 副本进程检查（按唯一 exe 名）
@@ -410,7 +385,7 @@ try {
   assert.equal(fs.statSync(HOST_EXE_COPY).size, fs.statSync(BUILT_EXE).size, '副本大小一致');
   console.log(`pointerhost 原样副本: ${HOST_EXE_NAME} sha256=${copyHash} (${fs.statSync(BUILT_EXE).size} bytes)`);
 
-  window = new TestWindow(WINDOW_TITLE);
+  window = new TestWindow(WINDOW_TITLE, 0, { hover: true });
   await window.ready(25000);
   console.log(`WinForms 窗口就绪: hwnd=${window.info.hwnd} pid=${window.info.pid} title="${WINDOW_TITLE}" rect=${JSON.stringify(window.info.rect)}`);
   assert.equal(window.info.rect.w, 640, '窗口宽度应为 640（DPI aware 物理像素）');
@@ -421,12 +396,20 @@ try {
   // ---- 装配：fake ctx + 真实 Store / AuditLog / PointerHostClient / PointerHub ----
   const authCalls = [];
   const deniedApps = new Set();
+  const targets = new Map([[APP_HANDLE, window]]);
   let authOverride;
   const cuaAccess = {
     async authorizeWindowRead(agentId, appHandle, windowId) {
       authCalls.push({ agentId, appHandle, windowId });
       if (deniedApps.has(appHandle) || (authOverride && !(await authOverride(appHandle)))) return null;
       return appHandle === APP_HANDLE ? IDENTITY : { ...IDENTITY, id: appHandle };
+    },
+    async authorizeObservationBinding(agentId, appHandle, windowId) {
+      const target = targets.get(appHandle);
+      if (!target || agentId !== AGENT_ID || windowId !== target.info.hwnd) return;
+      const identity = await this.authorizeWindowRead(agentId, appHandle, windowId);
+      if (identity) return { identity, binding: target, signal: new AbortController().signal,
+        current: () => targets.get(appHandle) === target && !deniedApps.has(appHandle) };
     },
   };
   const askLog = [];
@@ -555,6 +538,7 @@ try {
     const second = new TestWindow('E2E 独立窗口 B', 1);
     auxiliaries.push(second);
     await second.ready();
+    targets.set('app-e2e-b', second);
     const [createOut, secondOut] = await Promise.all([
       callMouse({ action: 'create', appHandle: APP_HANDLE, windowId: window.info.hwnd }),
       callMouse({ action: 'create', appHandle: 'app-e2e-b', windowId: second.info.hwnd }),
@@ -605,18 +589,18 @@ try {
     assert.ok(clickOut.includes(`colorName=${colorName}`), 'click 文本应包含 colorName');
     assert.ok(clickOut.includes(`position=(${clickX},${clickY})`), 'click 文本应包含窗口局部 position');
     assert.ok(clickOut.includes('posted=true'), 'click 文本应显示 posted=true');
-    assert.ok(clickOut.includes('messages=3'), '单击应返回 messages=3（move+down+up）');
+    assert.ok(clickOut.includes('messages=3'), '标准按钮报告移动、按住与激活三个动作');
     assert.ok(
       /posted=true.*已投递.*不代表控件已响应.*(复核|重新观察)/.test(clickOut),
       'click 文本应带 posted 提示（投递≠控件已响应）',
     );
     assert.ok(
       await waitUntil(() => countClicks(window.readLog()) === clicksBefore + 1, 2500),
-      `窗口日志应新增 MouseDown/MouseUp；实际点击事件 ${countClicks(window.readLog())}（前 ${clicksBefore}）；窗口日志尾部：${JSON.stringify(window.readLog().slice(-8))}`,
+      `窗口日志应新增 Click；实际点击事件 ${countClicks(window.readLog())}（前 ${clicksBefore}）；窗口日志尾部：${JSON.stringify(window.readLog().slice(-8))}`,
     );
     const fresh = window.readLog().slice(logLinesBefore);
     const btnCore = buttonMessagesOf(fresh);
-    assert.ok(btnCore.includes(0x0201) && btnCore.includes(0x0202), `新按钮日志应含 WM_LBUTTONDOWN(0x0201)/WM_LBUTTONUP(0x0202)，实际：${btnCore.map((m) => '0x' + m.toString(16)).join(',')}`);
+    assert.deepEqual(btnCore, ['press', 'click', 'release']);
     assert.ok(fresh.some((e) => e.kind === 'msg' && e.control === 'btnClick' && e.msg === 0x0200), '新日志应含发给 btnClick 的 WM_MOUSEMOVE(前导)');
 
     const addedAudits = readAudit().slice(auditBeforeClick);
@@ -654,7 +638,7 @@ try {
       assert.match(out, /只读观察模式/, '只读错误文案应包含中文说明');
       await sleep(180);
       const afterLog = window.readLog();
-      assert.equal(countClicks(afterLog), clicksBefore, '只读模式不得新增 MouseDown 事件');
+      assert.equal(countClicks(afterLog), clicksBefore, '只读模式不得新增 Click 事件');
       assert.equal(countButtonMessages(afterLog), buttonMsgsBefore, '只读模式不得新增任何按钮窗口消息');
       assert.equal(afterLog.length, logLinesBefore, '只读模式不应有任何新增鼠标日志，实际新增：' + JSON.stringify(afterLog.slice(logLinesBefore)));
       assert.equal(writeEvents.length, writesBefore, '只读模式不应进入 onWriteStart/onWriteEnd');
@@ -698,7 +682,7 @@ try {
     assert.match(deniedOut, /用户已拒绝高危操作/, '拒绝错误应包含中文拒绝说明');
     await sleep(180);
     const afterDeny = window.readLog();
-    assert.equal(countClicks(afterDeny), clicksBefore, '拒绝后不得新增 MouseDown');
+    assert.equal(countClicks(afterDeny), clicksBefore, '拒绝后不得新增 Click');
     assert.equal(countButtonMessages(afterDeny), buttonMsgsBefore, '拒绝后不得新增按钮窗口消息');
     assert.equal(afterDeny.length, logLinesBefore, '拒绝后窗口日志不应有任何新增，实际新增：' + JSON.stringify(afterDeny.slice(logLinesBefore)));
     assert.equal(writeEvents.length, writesBefore, '拒绝后不应进入 onWriteStart/onWriteEnd');
@@ -723,11 +707,11 @@ try {
     assert.ok(allowOut.includes('posted=true'), '允许后应显示 posted=true');
     assert.ok(
       await waitUntil(() => countClicks(window.readLog()) === clicksBeforeAllow + 1, 2500),
-      `允许本次后窗口日志应新增 MouseDown/MouseUp；窗口日志尾部：${JSON.stringify(window.readLog().slice(-8))}`,
+      `允许本次后窗口日志应新增 Click；窗口日志尾部：${JSON.stringify(window.readLog().slice(-8))}`,
     );
     const freshAllow = window.readLog().slice(logLinesBeforeAllow);
     const allowCore = buttonMessagesOf(freshAllow);
-    assert.ok(allowCore.includes(0x0201) && allowCore.includes(0x0202), '允许后的点击应产生 WM_LBUTTONDOWN/UP');
+    assert.deepEqual(allowCore, ['press', 'click', 'release']);
     const allowedAudit = readAudit().slice(auditBeforeAllow).find((e) => e.params?.action === 'click' && e.outcome === 'dispatched');
     assert.ok(allowedAudit, '允许后 audit.jsonl 应新增 click/dispatched 记录');
     assert.equal(allowedAudit.decision, 'allowed', '允许后审计 decision=allowed');
@@ -753,7 +737,7 @@ try {
     assert.match(out, /posted=true/, '允许后应显示 posted=true');
     assert.ok(
       await waitUntil(() => countClicks(window.readLog()) === clicksBefore + 1, 2500),
-      `允许后窗口日志应新增 MouseDown/MouseUp；窗口日志尾部：${JSON.stringify(window.readLog().slice(-8))}`,
+      `允许后窗口日志应新增 Click；窗口日志尾部：${JSON.stringify(window.readLog().slice(-8))}`,
     );
     const allowed = readAudit().slice(auditBefore).find((e) => e.params?.action === 'click' && e.outcome === 'dispatched');
     assert.ok(allowed, '允许后 audit.jsonl 应新增 click/dispatched 记录');
@@ -789,7 +773,7 @@ try {
     assert.match(out, /posted=true/, '诊断点击应显示 posted=true');
     assert.ok(
       await waitUntil(() => countClicks(window.readLog()) === clicksBefore + 1, 2500),
-      '诊断点击应在窗口上产生 MouseDown',
+      '诊断点击应在窗口上产生 Click',
     );
     assert.equal(asked, 1, '仅命中窗口标题的自定义关键词应触发一次确认卡');
     assert.match(userQuestions.asks.at(-1).questions[0].question, /命中自定义高危关键词/, '标题关键词确认卡应指出自定义高危关键词');
@@ -828,6 +812,7 @@ try {
     const c = new TestWindow('E2E 独立窗口 C', 2);
     auxiliaries.push(c);
     await c.ready();
+    targets.set('app-e2e-c', c);
     const bind = async (fixture, appHandle) => {
       const out = await callMouse({ action: 'create', appHandle, windowId: fixture.info.hwnd });
       const m = out.match(/pointerId=(mp_[0-9a-f]{8})/);
@@ -845,30 +830,32 @@ try {
     const aHold = callMouse({ ...aClick, holdMs: 4500 }, aController.signal);
     const bHold = callMouse({ ...bClick, holdMs: 2800 });
     const observed = (fixture, from, message) =>
-      countButtonMessage(fixture.readLog().slice(from), message);
-    assert.ok(await waitUntil(() => observed(window, aStart, 0x0201) === 1 &&
-      observed(b, bStart, 0x0201) === 1, 2300), 'A、B 均实际收到按下');
+      countPhase(fixture.readLog().slice(from), message);
+    assert.ok(await waitUntil(() => observed(window, aStart, 'press') === 1 &&
+      observed(b, bStart, 'press') === 1, 2300), 'A、B 均实际收到按下');
     const timesOut = callMouse(aClick);
     const cancelled = callMouse(aClick, queuedController.signal);
     queuedController.abort();
     assert.match(await cancelled, /^\[CANCELLED\]/, '排队取消必须返回取消');
     assert.match(await timesOut, /^\[WINDOW_QUEUE_TIMEOUT\]/, '只淘汰 A 的单项等待');
-    assert.equal(observed(b, bStart, 0x0202), 0, 'A 排队超时时 B 仍在正常按住');
+    assert.equal(observed(b, bStart, 'release'), 0, 'A 排队超时时 B 仍在正常按住');
     assert.equal(listHostProcesses()[0], originalPid, '排队超时不能更换助手');
     aController.abort();
     assert.match(await aHold, /^\[CANCELLED\]/, '在途单项取消必须返回取消');
-    assert.ok(await waitUntil(() => observed(window, aStart, 0x0202) === 1), '被取消的按下有匹配抬起');
+    assert.ok(await waitUntil(() => observed(window, aStart, 'release') === 1), '被取消的按下有匹配抬起');
     assert.match(await bHold, /^computer_mouse click 已提交：/, 'B 必须独立完成，而非随 A 取消');
-    assert.ok(await waitUntil(() => observed(b, bStart, 0x0202) === 1), 'B 收到正常抬起');
-    assert.deepEqual(buttonMessagesOf(window.readLog().slice(aStart)), [0x0201, 0x0202],
+    assert.ok(await waitUntil(() => observed(b, bStart, 'release') === 1), 'B 收到正常抬起');
+    assert.equal(observed(b, bStart, 'click'), 1);
+    assert.deepEqual(buttonMessagesOf(window.readLog().slice(aStart)), ['press', 'release'],
       '取消或超时的排队请求不得迟到或重复投递');
     const cStart = c.readLog().length;
     assert.match(await callMouse(cClick), /^computer_mouse click 已提交：/, '未参与的 C 仍可正常操作');
-    assert.ok(await waitUntil(() => observed(c, cStart, 0x0202) === 1), 'C 收到真实抬起');
+    assert.ok(await waitUntil(() => observed(c, cStart, 'release') === 1), 'C 收到真实抬起');
+    assert.equal(observed(c, cStart, 'click'), 1);
     assert.equal(listHostProcesses()[0], originalPid, '三路均使用原助手，不是通过重启假恢复');
 
     await step('[d4a] 一次并行调用：不同窗口期间实际重叠，预检失败不派发', async () => {
-      const scheduler = await installedScheduler(process.env.DSH_UIA_QA_ASAR);
+      const scheduler = await installedScheduler(archive);
       const run = async (args) => {
         if (!scheduler) return callMouse(args);
         const pipeline = {
@@ -905,12 +892,12 @@ try {
         let finalStarted = false;
         let rejectFinal;
         authOverride = async (appHandle) => {
-          if (appHandle !== 'app-e2e-c' || ++cChecks !== 3) return true;
+          if (appHandle !== 'app-e2e-c' || ++cChecks !== 2) return true;
           return new Promise((resolve) => { rejectFinal = resolve; finalStarted = true; });
         };
         try {
           const finalFailure = run(command);
-          assert.ok(await waitUntil(() => finalStarted), 'C 必须到达第三次授权复核');
+          assert.ok(await waitUntil(() => finalStarted), 'C 必须到达派发前的第二次授权复核');
           await sleep(120);
           assert.deepEqual(buttonMessagesOf(b.readLog().slice(bBefore)), [], '等待 C 最终复核时 B 不得抢先派发');
           rejectFinal(false);
@@ -924,12 +911,10 @@ try {
         }
         const result = await run(command);
         assert.match(result, /posted=true/, result);
-        assert.ok(await waitUntil(() => observed(b, bBefore, 0x0202) === 1 && observed(c, cBefore, 0x0202) === 1));
-        const events = (fixture, prior) => fixture.readLog().slice(prior)
-          .filter((e) => e.kind === 'msg' && e.control === 'btnClick' && [0x0201, 0x0202].includes(e.msg));
-        const one = events(b, bBefore), two = events(c, cBefore);
-        assert.deepEqual(one.map((e) => e.msg), [0x0201, 0x0202]);
-        assert.deepEqual(two.map((e) => e.msg), [0x0201, 0x0202]);
+        assert.ok(await waitUntil(() => observed(b, bBefore, 'release') === 1 && observed(c, cBefore, 'release') === 1));
+        const one = buttonEvents(b.readLog().slice(bBefore)), two = buttonEvents(c.readLog().slice(cBefore));
+        assert.deepEqual(one.map(e => e.type), ['press', 'click', 'release']);
+        assert.deepEqual(two.map(e => e.type), ['press', 'click', 'release']);
         const overlap = Math.min(one[1].t, two[1].t) - Math.max(one[0].t, two[0].t);
         assert.ok(overlap > 100, '两个真实窗口必须有实际重叠，重叠毫秒数：' + overlap);
         console.log('    ' + (scheduler ? 'DSH ' + scheduler.version + ' 原调度' : '直接工具调用') + '，实际按住重叠 ' + overlap.toFixed(1) + ' ms');
@@ -946,16 +931,16 @@ try {
   await step('[d5] 撤权并恢复授权不能复活旧等待项', async () => {
     const prior = window.readLog().length;
     const held = callMouse({ action: 'click', pointerId, x: clickX, y: clickY, holdMs: 4000 });
-    assert.ok(await waitUntil(() => countButtonMessage(window.readLog().slice(prior), 0x0201) === 1));
+    assert.ok(await waitUntil(() => countPhase(window.readLog().slice(prior), 'press') === 1));
     const queued = callMouse({ action: 'click', pointerId, x: clickX, y: clickY });
     await hub.revokeApplication(APP_HANDLE, async () => { deniedApps.add(APP_HANDLE); });
     const outcomes = await Promise.all([held, queued]);
     assert.match(outcomes[0], /^\[(?:CANCELLED|NOT_AUTHORIZED)\]/);
     assert.match(outcomes[1], /^\[NOT_AUTHORIZED\]/);
-    assert.ok(await waitUntil(() => countButtonMessage(window.readLog().slice(prior), 0x0202) === 1));
+    assert.ok(await waitUntil(() => countPhase(window.readLog().slice(prior), 'release') === 1));
     deniedApps.delete(APP_HANDLE);
     assert.match(await callMouse({ action: 'click', pointerId, x: clickX, y: clickY }), /^\[POINTER_NOT_FOUND\]/);
-    assert.deepEqual(buttonMessagesOf(window.readLog().slice(prior)), [0x0201, 0x0202]);
+    assert.deepEqual(buttonMessagesOf(window.readLog().slice(prior)), ['press', 'release']);
     const created = await callMouse({ action: 'create', appHandle: APP_HANDLE, windowId: window.info.hwnd });
     const m = created.match(/pointerId=(mp_[0-9a-f]{8})，colorName=([a-z]+)/);
     assert.ok(m, '恢复授权后必须显式重建：' + created);
@@ -995,8 +980,8 @@ try {
       assert.deepEqual(buttonMessagesOf(window.readLog().slice(before)), [], '另一笔官方写入未结束，不得发送虚拟点击');
       finishWhileOff({});
       assert.match(await pending, /^computer_mouse click 已提交：/);
-      assert.ok(await waitUntil(() => countButtonMessage(window.readLog().slice(before), 0x0202) === 1));
-      assert.deepEqual(buttonMessagesOf(window.readLog().slice(before)), [0x0201, 0x0202]);
+      assert.ok(await waitUntil(() => countPhase(window.readLog().slice(before), 'release') === 1));
+      assert.deepEqual(buttonMessagesOf(window.readLog().slice(before)), ['press', 'click', 'release']);
     } finally {
       finishBefore?.({});
       finishWhileOff?.({});
@@ -1049,18 +1034,33 @@ try {
     assert.deepEqual(buttonMessagesOf(fixture.readLog().slice(observed), 'form'), []);
   });
 
+  await step('[d7] computer_mouse 停留触发真实悬浮窗，审计只记投递', async () => {
+    const { sx, sy } = window.info.controls.btnHover;
+    const offset = window.readLog().length, auditOffset = readAudit().length;
+    const response = await callMouse({ action: 'move', pointerId, x: sx - window.info.rect.x,
+      y: sy - window.info.rect.y, hoverMs: 400 });
+    assert.match(response, /hoverPosted=true/);
+    assert.ok(await waitUntil(() => window.readLog().slice(offset).some(event => event.type === 'hover-popup')));
+    const input = window.readLog().slice(offset).filter(event => event.kind === 'msg' && event.control === 'btnHover');
+    assert.deepEqual(input.map(event => event.msg), [0x0200, 0x02A1]);
+    assert.deepEqual([input[0].x, input[0].y], [input[1].x, input[1].y]);
+    const receipt = readAudit().slice(auditOffset).filter(row => row.method === 'computer_mouse');
+    assert.equal(receipt.length, 1);
+    assert.equal(receipt[0].outcome, 'dispatched');
+    assert.equal(receipt[0].params.hoverMs, 400);
+  });
+
   // ---- [e] 关闭多路：abortAll / dispose 取消在途、停 host、无残留 ----
-  await step('[e] 关闭多路并 abortAll：在途 3s click 立即 [CANCELLED] 且补 WM_LBUTTONUP；禁用后拒绝；dispose 停 host 无进程残留', async () => {
+  await step('[e] 在途长按取消时清理按钮且不触发 Click，禁用后拒绝，dispose 不留进程', async () => {
     assert.equal(store.multiPointer, true, '本步前置：multiPointer 应仍为 true');
-    const downsBefore = countButtonMessage(window.readLog(), 0x0201);
-    const upsBefore = countButtonMessage(window.readLog(), 0x0202);
+    const before = window.readLog().length;
     const auditBefore = readAudit().length;
     const pendingTool = callMouse({ action: 'click', pointerId, x: clickX, y: clickY, holdMs: 3000 })
       .then((out) => ({ out }), (error) => ({ error }));
 
     assert.ok(
-      await waitUntil(() => countButtonMessage(window.readLog(), 0x0201) > downsBefore, 2500),
-      '长按 click 应先在窗口日志出现 WM_LBUTTONDOWN（在途状态）',
+      await waitUntil(() => countPhase(window.readLog().slice(before), 'press') === 1, 2500),
+      '长按先进入保持态',
     );
     assert.ok(hub.pendingCount() >= 1, '在途长按 click 应计入 pendingCount');
     const tAbort = performance.now();
@@ -1078,9 +1078,10 @@ try {
     if (settled.error) throw settled.error;
     assert.match(settled.out, /^\[CANCELLED\]/m, `在途 click 应返回 [CANCELLED]，实际：${settled.out}`);
     assert.ok(
-      await waitUntil(() => countButtonMessage(window.readLog(), 0x0202) > upsBefore, 1800),
-      '取消在途 click 后 pointerhost 应补发 WM_LBUTTONUP（不得卡住按键）',
+      await waitUntil(() => countPhase(window.readLog().slice(before), 'release') === 1, 1800),
+      '取消在途 click 后必须释放',
     );
+    assert.deepEqual(buttonMessagesOf(window.readLog().slice(before)), ['press', 'release']);
     const abortElapsed = performance.now() - tAbort;
     assert.ok(abortElapsed < 2500, `abortAll 取消在途 click 应立即完成，实际 ${Math.round(abortElapsed)} ms（holdMs=3000，说明不是等它自然结束）`);
     assert.equal(hub.pendingCount(), 0, '待决 click 取消后 pendingCount 应归零');

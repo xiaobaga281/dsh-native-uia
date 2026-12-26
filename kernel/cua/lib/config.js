@@ -5,8 +5,6 @@ import { PtcToolRegistry } from "@deepseek-ai/dsh-tool-registry-ptc";
 /** Schemastery fields for platform-specific native CUA configuration. */
 const runtimeFields = {
 	...NodePtcRuntime.Config.dict,
-	executionMode: Schema.never().hidden(),
-	scriptPersistence: Schema.never().hidden(),
 	disableNodeApi: Schema.never().hidden()
 };
 /** Validate CUA program limits with the shared Node runtime and PTC registry defaults. */
@@ -27,6 +25,7 @@ const CuaConfigFields = {
 	approvalTimeoutMs: Schema.union([Schema.number().step(1).min(1).max(2 ** 31 - 1), Schema.const(false)]).default(3e4),
 	agentPreset: Schema.union([Schema.string().min(1), Schema.const(false)]).default("ptc"),
 	offerSkill: Schema.boolean().default(true),
+	progressiveDisclosure: Schema.boolean().default(true),
 	standaloneRunCode: CuaStandaloneRunCodeConfig.default({}),
 	screenshotTarget: Schema.union([CuaScreenshotTargetConfig, Schema.const(void 0)]),
 	allowedApps: Schema.array(Schema.object({
