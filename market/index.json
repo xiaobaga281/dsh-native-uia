@@ -125,33 +125,6 @@
           }
         },
         {
-          "version": "0.10.6",
-          "publishTimestamp": 1797439790,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/xiaobaga281/dsh-native-uia",
-            "commit": "0e0caf2eae9fc2b91152e9e1d2bf617a3fe00256"
-          }
-        },
-        {
-          "version": "0.10.5",
-          "publishTimestamp": 1797433627,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/xiaobaga281/dsh-native-uia",
-            "commit": "54e66028ae56d04fd237bc1913d688eb9d38a152"
-          }
-        },
-        {
-          "version": "0.10.4",
-          "publishTimestamp": 1797416813,
-          "source": {
-            "type": "git",
-            "url": "https://github.com/xiaobaga281/dsh-native-uia",
-            "commit": "6461dbae45dbb9fff4801faabab4277942346dc1"
-          }
-        },
-        {
           "version": "0.10.3",
           "publishTimestamp": 1797355565,
           "source": {
