@@ -116,10 +116,22 @@ export function cordisHost(ctx) {
     sharedFrameState() {
       // The rc.4 Office preview bundle removes the cuaEnabled dependency.
       const e = tree.store['frame-forwarding'];
-      if (!matchesOfficial(e) || !Array.isArray(e.options.inject) || e.options.inject.length) return 'none';
-      const owns = fiberState(e.fiber)==='active' && e.fiber.getEffects?.()
-        ?.some(effect => effect.label === 'ctx.provide("frameForwarding")');
-      return owns && ctx.get('frameForwarding') ? 'shared' : 'pending';
+      if (!matchesOfficial(e) || e.disabled || !e.fiber) return 'none';
+      const current = ctx.get('frameForwarding');
+      if (current && fiberState(e.fiber)==='active') {
+        // A sibling's service is visible from both contexts. Only the provision
+        // (or the original Service context on older hosts) proves ownership.
+        const provisions = e.fiber.provisions;
+        const owns = provisions instanceof Set
+          ? [...provisions].some(p => p.name==='frameForwarding' && identity(p.value)===identity(current))
+          : identity(current)?.ctx?.fiber === e.fiber;
+        if (owns) return 'shared';
+      }
+      const inject = e.options.inject;
+      const deps = Array.isArray(inject) ? inject : Object.keys(inject ?? {});
+      // A stock row gated by the disabled CUA service cannot start. Do not
+      // impose a full grace period on every ordinary activation.
+      return deps.length && !deps.includes('cuaEnabled') && !current ? 'pending' : 'none';
     },
     officialEnabled() {
       // cuaEnabled's stored value is always true; config and service availability are distinct.

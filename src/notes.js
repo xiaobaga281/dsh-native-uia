@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   cleanLabel,
-  jaccardSimilarity,
   keysOverlap,
   memoryAppKey,
   memoryAppKeys,
@@ -20,6 +19,10 @@ import { slugOf as slugify, NOTE_SLUG_MAX_LEN } from './slug.js';
 const MAX_NOTES_PER_APP = 12;
 const MAX_NOTE_LEN = 240;
 const MIN_NOTE_CHARS = 3;
+// A single changed token (including "not" or an action name) can reverse a route.
+// Only ignore presentation differences, never merge distinct scenarios by word overlap.
+const noteKey = text => cleanLabel(text, MAX_NOTE_LEN).replace(/[。.!！]+$/u, '').trim();
+const usable = item => !containsSensitiveText(item.text) && !containsSensitiveText(item.scene || '');
 
 /** Notes clamp the slug to 64 chars and drop a trailing `.exe` before sanitizing. */
 const slugOf = (app) => slugify(app, { stripExe: true, maxLength: NOTE_SLUG_MAX_LEN });
@@ -57,6 +60,7 @@ function normalizeItem(raw, fallbackTime = 0) {
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : legacyId(text),
     kind: noteKind(raw.kind),
+    ...(raw.scene ? { scene: cleanLabel(raw.scene, 64) } : {}),
     text,
     tags: normalizeTags(raw.tags),
     hits: Math.max(0, Number(raw.hits) || 0),
@@ -130,6 +134,7 @@ function pickEvictIndex(items) {
  * Stored notes are retrieved explicitly by app, never injected into global system instructions.
  */
 export class AppNotes {
+  revision = 0;
   #countCache = null;
   #metaCache = new Map();
 
@@ -162,6 +167,7 @@ export class AppNotes {
       updatedAt: entry.updatedAt,
     };
     writeFileSync(this.#file(slug), `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+    this.revision++;
     this.#countCache = null;
     const saved = normalizeEntry(payload, slug);
     if (saved) {
@@ -273,22 +279,26 @@ export class AppNotes {
     const appLabel = cleanLabel(app, 160) || String(app).trim();
     const extraAliases = normalizeAliases(opts?.aliases);
     const kind = noteKind(opts?.kind);
+    const scene = cleanLabel(opts?.scene, 65);
+    if (scene.length > 64) return { ok: false, error: '适用场景最多 64 字' };
     const tags = normalizeTags(opts?.tags);
-    if (containsSensitiveText(appLabel) || containsSensitiveText(note)
+    if (containsSensitiveText(appLabel) || containsSensitiveText(note) || containsSensitiveText(scene)
         || extraAliases.some(containsSensitiveText) || tags.some(containsSensitiveText)) {
       return { ok: false, error: '笔记中检测到疑似密码、令牌或验证码，已拒绝保存；请删除敏感内容后重试。' };
     }
 
-    const wantedKeys = memoryAppKeys(appLabel, extraAliases);
-    const direct = this.#read(slug);
-    let targetSlug = slug;
-    let prev = direct;
-    if (!prev) {
-      const matchedMeta = this.#index().find((m) => keysOverlap(m.appKeys, wantedKeys));
-      if (matchedMeta) {
-        targetSlug = matchedMeta.slug;
-        prev = cloneEntry(this.#metaCache.get(matchedMeta.fileSlug)?.entry) ?? this.#read(targetSlug);
-      }
+    // Slugs are filenames, not identities: punctuation and long names can collide.
+    // Resolve by the same exact names/aliases as recall before allocating a new file.
+    const matches = this.#resolveEntries(appLabel, extraAliases);
+    const primary = memoryAppKey(appLabel);
+    let prev = matches.find(e => memoryAppKey(e.app) === primary);
+    if (!prev && matches.length > 1) return { ok: false, error: '别名对应多个应用，请使用明确的应用名' };
+    prev ??= matches[0];
+    let targetSlug = prev?.slug ?? slug;
+    if (!prev && existsSync(this.#file(targetSlug))) {
+      const suffix = createHash('sha256').update(primary).digest('hex').slice(0, 16);
+      targetSlug = slug.slice(0, NOTE_SLUG_MAX_LEN - suffix.length - 1) + '-' + suffix;
+      if (existsSync(this.#file(targetSlug))) return { ok: false, error: '应用笔记文件名冲突，未覆盖已有内容' };
     }
     prev ??= { app: appLabel, slug: targetSlug, aliases: [], notes: [], items: [], updatedAt: 0 };
 
@@ -296,11 +306,9 @@ export class AppNotes {
     const aliases = normalizeAliases([...(prev.aliases ?? []), ...extraAliases, appLabel], memoryAppKey(canonicalApp));
     const items = [...prev.items];
     const now = Date.now();
-    const existingIdx = items.findIndex((item) => {
-      if (item.text.toLowerCase() === note.toLowerCase()) return true;
-      const sameFamily = item.kind === kind || item.kind === 'general' || kind === 'general';
-      return sameFamily && jaccardSimilarity(item.text, note) >= 0.8;
-    });
+    const key = noteKey(note);
+    const existingIdx = items.findIndex(item =>
+      (item.scene || '').toLowerCase() === scene.toLowerCase() && noteKey(item.text) === key);
 
     let merged = false;
     if (existingIdx >= 0) {
@@ -318,6 +326,7 @@ export class AppNotes {
     } else {
       items.push({
         id: randomUUID(),
+        ...(scene ? { scene } : {}),
         kind,
         text: note,
         tags,
@@ -343,6 +352,8 @@ export class AppNotes {
       app: saved.app,
       slug: saved.slug,
       aliases: saved.aliases,
+      id: items[existingIdx < 0 ? items.length - 1 : existingIdx].id,
+      scene,
       note,
       kind: existingIdx >= 0 ? items[existingIdx].kind : kind,
       tags: existingIdx >= 0 ? items[existingIdx].tags : tags,
@@ -418,6 +429,7 @@ export class AppNotes {
     catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: '无法删除笔记文件' }; }
     this.#countCache = null;
     this.#metaCache.delete(entry.slug);
+    this.revision++;
     return { ok: true, app: entry.app, count: 0 };
   }
 
@@ -465,13 +477,15 @@ export class AppNotes {
     for (const entry of entries) {
       for (let i = 0; i < entry.items.length; i += 1) {
         const item = entry.items[i];
-        if (!item || typeof item.text !== 'string' || containsSensitiveText(item.text)) continue;
+        if (!item || typeof item.text !== 'string' || !usable(item)) continue;
         if (!includeStale && item.stale) continue;
-        const score = relevance(query, item.text, { tags: item.tags, kind: item.kind });
+        const sceneScore = item.scene && query ? relevance(query, item.scene) : 0;
+        const score = relevance(query, item.text, { tags: item.tags, kind: item.kind }) + 2 * sceneScore;
         const row = {
           id: item.id,
           index: i + 1,
           note: cleanLabel(item.text, MAX_NOTE_LEN),
+          scene: item.scene,
           kind: item.kind,
           tags: item.tags,
           hits: item.hits,
@@ -493,10 +507,11 @@ export class AppNotes {
       fallbackUsed = true;
       chosen = pool.sort(byQuality);
     }
-    return chosen.slice(0, topLimit(limit)).map(({ id, index, note, kind: k, tags, hits: h, stale, verifiedAt }) => ({
+    return chosen.slice(0, topLimit(limit)).map(({ id, index, note, scene, kind: k, tags, hits: h, stale, verifiedAt }) => ({
       id,
       index,
       note,
+      ...(scene ? { scene } : {}),
       kind: k,
       tags,
       hits: h,
@@ -510,7 +525,7 @@ export class AppNotes {
   activeCount(app, { aliases = [] } = {}) {
     const entries = this.#resolveEntries(app, aliases);
     let count = 0;
-    for (const e of entries) for (const it of e.items) if (!it.stale && !containsSensitiveText(it.text)) count += 1;
+    for (const e of entries) for (const it of e.items) if (!it.stale && usable(it)) count += 1;
     return count;
   }
 

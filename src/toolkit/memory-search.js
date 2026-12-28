@@ -101,34 +101,6 @@ export function normalizeTags(raw) {
   return out;
 }
 
-export function lexicalTokens(text) {
-  const norm = cleanLabel(text, 600).toLowerCase();
-  const out = new Set();
-  if (!norm) return out;
-  for (const word of norm.match(TOKEN_RE) || []) {
-    out.add(word);
-    if (HAN_ONLY_RE.test(word) && word.length >= 2) {
-      const chars = Array.from(word);
-      for (let i = 1; i < chars.length; i += 1) out.add(chars[i - 1] + chars[i]);
-    }
-  }
-  return out;
-}
-
-export function jaccardSimilarity(a, b) {
-  const na = cleanLabel(a, 600).toLowerCase();
-  const nb = cleanLabel(b, 600).toLowerCase();
-  if (!na || !nb) return 0;
-  if (na === nb) return 1;
-  const ta = lexicalTokens(na);
-  const tb = lexicalTokens(nb);
-  if (!ta.size || !tb.size) return 0;
-  let inter = 0;
-  for (const tok of ta) if (tb.has(tok)) inter += 1;
-  const union = ta.size + tb.size - inter;
-  return union > 0 ? inter / union : 0;
-}
-
 function termMatches(term, text, wordSet) {
   if (ASCII_WORD_RE.test(term)) return wordSet.has(term);
   return text.includes(term);

@@ -515,6 +515,7 @@ export function registerOcrTools(ctx, {
       }, { needPng: wantImage, timeoutMs: 8000, io: windowReadIo(execution, prior) });
       let res = hit || await vision.captureAndOcr(hwnd, {
         maxDim: windowOptions.maxDim,
+        allowUnscaled: true,
         lang,
         upscale,
         captureTimeoutMs: 8000,

@@ -76,7 +76,7 @@ async function check(archive) {
   const ctx = new Context();
   ctx.provide('systemPrompt');
   let gainSection;
-  const windowFixture = {id:'1'.repeat(64),name:'Synthetic App'};
+  const windowFixture = {id:'1'.repeat(64),name:'Synthetic App',executablePath:'D:\\qa-temp\\Synthetic.exe'};
   const grantSignal = new AbortController().signal, windowBinding = Symbol('exact-window-fixture');
   const embeddedAccess = {
     authorizeWindowRead: async () => windowFixture,
@@ -111,6 +111,8 @@ async function check(archive) {
       return {ok:true,width:100,height:80,method:'wgc',pngBase64:'fixture-only'};
     }};
     vision.ocrWindowFrame=async () => ({ok:true,lines:[{x:2,y:2,w:12,h:8,cx:8,cy:6,text:visibilityMarker}]});
+    vision.ocrBase64=vision.ocrWindowFrame;
+    vision.releaseFreshWindow=async()=>{};
     let catalogNow=0;
     const {publishScopedTools}=await import('../src/toolkit/tool-visibility.js');
     off = registerYupingTools(ctx, { dataDir, store, pointers: hub,vision,
@@ -127,6 +129,8 @@ async function check(archive) {
     assert.deepEqual(names(agent), ['computer_find',entryName,'computer_wait'].sort());
     assert.deepEqual(names(second),[entryName]);
     assert.match(await open('pointer'),/CAPABILITY_DISABLED/);
+    assert.match(await open('vision'),/CAPABILITY_NEXT_STEP.*inside this running program.*next model step/);
+    await open('chat');
     await open('expert');
     assert.deepEqual(names(agent), [...expected.filter(n=>n!=='computer_mouse'),entryName].sort());
     store.setMultiPointer(true);
@@ -257,6 +261,110 @@ async function check(archive) {
     // dispatch authority after a chat reset. No native process or JS program execution required.
     const {PtcToolRegistry,renderToolsSdk} = await loadHost('dsh-tool-registry-ptc');
     const {projectToolSchema} = await import('@deepseek-ai/dsh-tools');
+    // A real dedicated entry, host pipeline and ToolSteps; only the program evaluator,
+    // native capture and OCR are fixtures. No direct execution of catalogue definitions.
+    {
+      const {includeProgramReads}=await import('../src/host/program-reads.js');
+      const {ToolStep}=await import(pathToFileURL(path.join(hostPackage(archive,'dsh-tools'),'lib/pipeline.js')).href);
+      const owner=createScope(ctx,reader);
+      reader.ctx=owner.ctx;
+      const dispatched=[];
+      reader.session.append=(type,event)=>{if(type==='tool/ptc-dispatch-start') dispatched.push(event.name);};
+      ctx.provide('workingDirectory',{ensure:async()=>dataDir});
+      let runs=0;
+      const runtime={language:'typescript',programFormat:'function-body',retainsState:false,
+        release:async()=>{},resolve:spec=>({...spec,timeoutMs:60000}),
+        async run({bindings,program}){
+          runs++;
+          const logs=[];
+          const tools=bindings.find(b=>b.global==='tools').functions;
+          await runInNewContext('(async()=>{'+program+'})()',{
+            tools,inspect:text=>logs.push({type:'text',text:String(text)}),
+          },{timeout:1000});
+          return {output:logs};
+        }};
+      const registry=new PtcToolRegistry(ctx,{name:'cua_run_code',runtime,config:{}});
+      const str={type:'string',required:true};
+      registry.register(defineTool({name:'cua',description:'Fixture window observation',
+        parameters:{method:str,params:{type:'object',required:true,additionalProperties:false,
+          properties:{appHandle:str,windowId:str}}},
+        output:{schema:{type:'string'},render:()=>[]},
+        execute({method,params}){
+          assert.equal(method,'getState');
+          assert.deepEqual(params,{appHandle:'fixture',windowId:'10'});
+          return 'fixture window';
+        }}));
+      const captureFresh=vision.captureWindowFresh;
+      let sequence=0;
+      vision.captureWindowFresh=async(hwnd,{lease,beforeSend})=>{
+        beforeSend();
+        return {ok:true,fresh:true,hwnd,leaseId:lease.id,sessionGeneration:'a'.repeat(32),
+          sequence:++sequence,hash:'1'.repeat(16),hashScheme:'wgc-bgra-mix64-v1',
+          method:'wgc',width:100,height:80,imageWidth:100,imageHeight:80,pngBase64:'fixture-only'};
+      };
+      const remove=includeProgramReads(registry,ctx.tools);
+      const mount=owner.ctx.inject(['tools'],c=>c.tools.include(registry));
+      await mount;
+      const select=group=>ctx.tools.get(entryName,reader).execute({group},{agent:reader});
+      const capture=()=>ToolStep.capture(ctx.tools,reader);
+      const list=step=>registry.bindings(reader,step).map(t=>t.name).filter(n=>n!=='cua').sort();
+      try {
+        const empty=capture();
+        assert.deepEqual(list(empty),[]);
+        await select('expert');
+        const ready=capture();
+        assert.deepEqual(list(ready),['computer_find','computer_parse','computer_wait']);
+        assert.equal(registry.binding('computer_find',reader,ready),ctx.tools.get('computer_find',reader));
+        assert.equal(registry.binding('computer_find',reader,empty),undefined);
+        assert.deepEqual(registry.bindings(agent).map(t=>t.name),['cua'],'no dedicated entry for sibling agent');
+        const code=`const target={appHandle:"fixture",windowId:"10"};
+          if(await tools.cua({method:"getState",params:target})!=="fixture window") throw Error("wrong target");
+          inspect(await tools.computer_find({...target,query:"SYNTHETIC",fresh:true}));
+          inspect(await tools.computer_wait({...target,until:"text",text:"SYNTHETIC",timeoutMs:1500}));
+          const p=await tools.computer_parse({...target,query:"SYNTHETIC",maxLines:5});
+          inspect(p.split("\\n").find(l=>l.includes("#1")));`;
+        const result=await registry.entry.execute({code,description:'two reads'},{
+          agent:reader,toolStep:ready,callId:'dedicated',rootCallId:'dedicated',token:Symbol(),
+          signal:new AbortController().signal,
+        });
+        assert.equal(runs,1);
+        assert.deepEqual(dispatched,['cua','computer_find','computer_wait','computer_parse']);
+        assert.equal(result.logs.length,3);
+        assert.match(result.logs[2],/SYNTHETIC/);
+        assert.match(result.logs[0],new RegExp(visibilityMarker));
+        assert.match(result.logs[1],/新帧已识别到文字 "SYNTHETIC"/);
+        // Same program can chain computer_parse -> observation paging (pure text, same grant/agent).
+        const historyResult=await registry.entry.execute({
+          code:`const a=await tools.computer_parse({appHandle:"fixture",windowId:"10"});
+            const ref=a.match(/obs_[a-f0-9-]+/)?.[0]; if(!ref) throw Error('missing observation ref: '+a);
+            inspect(await tools.computer_parse({appHandle:"fixture",windowId:"10",observation:ref}));`,
+          description:'parse and page within one program',
+        },{
+          agent:reader,toolStep:ready,callId:'dedicated-history',rootCallId:'dedicated-history',token:Symbol(),
+          signal:new AbortController().signal,
+        });
+        assert.match(historyResult.logs[0],new RegExp(visibilityMarker));
+        const pinned=registry.binding('computer_wait',reader,ready);
+        const partial={agent:reader,declarations:[registry.entry]};
+        assert.match(await pinned.execute({until:'text',text:'x',appHandle:'fixture',windowId:'10'},
+          {agent:reader,toolStep:partial}),/CAPABILITY_INACTIVE/,'missing outer declaration cannot use a nested binding');
+        const mask=owner.ctx.inject(['tools'],c=>c.tools.restrict({deny:['computer_find']}));
+        await mask;
+        assert.deepEqual(list(capture()),['computer_parse','computer_wait'].sort());
+        assert.equal(registry.binding('computer_find',reader,ready),undefined);
+        await mask.dispose();
+        await select('chat');
+        assert.equal(registry.binding('computer_wait',reader,ready),undefined);
+        await select('base');
+        assert.equal(registry.binding('computer_find',reader,ready),undefined,'reopening cannot revive a pinned read');
+        assert.deepEqual(list(capture()),['computer_find','computer_wait']);
+        await ctx.tools.get(entryName,reader).execute({group:'vision',mode:'add'},{agent:reader});
+        assert.deepEqual(list(capture()),['computer_find','computer_parse','computer_wait']);
+        assert.equal(registry.binding('computer_parse',reader,ready),undefined,'pinned step cannot gain computer_parse later');
+        remove();
+        assert.deepEqual(list(capture()),[]);
+      } finally { vision.captureWindowFresh=captureFresh; await mount.dispose(); await owner.dispose(); }
+    }
     ptcScope=createScope(ctx,second);
     let ptc;
     const ptcFiber=ptcScope.ctx.inject(['tools'], c=>{
@@ -304,7 +412,7 @@ async function check(archive) {
         const example = [...skill.matchAll(/\x60{3}js\r?\n([\s\S]*?)\r?\n\x60{3}/g)]
           .find(m=>m[1].includes('tools.computer_mouse('))?.[1];
         assert(example,'missing parallelInput example');
-        const fields=inputs.map(({appHandle,windowId,...rest})=>({app:{appHandle},win:{windowId},...rest}));
+        const fields=inputs.map(({appHandle,windowId,...rest})=>({win:{target:{appHandle,windowId}},...rest}));
         let request;
         await runInNewContext('(async()=>{\n'+example+'\n})()',{
           fields,inspect:()=>{},tools:{computer_mouse:args=>{

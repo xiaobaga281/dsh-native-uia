@@ -108,6 +108,15 @@ export async function readScopedFrame(vision, scope, hwnd, options, { needPng = 
   if (needPng) return null;
   const stale = vision.scopedStaleFrame?.(scope, hwnd, options);
   if (!stale) return null;
+  const read = (transport, maxDim = options.maxDim, onCapture) => revalidateScopedFrame(vision, scope, hwnd,
+    maxDim === options.maxDim ? options : { ...options, maxDim, allowUnscaled: true },
+    stale, timeoutMs, ocrTimeoutMs, transport, onCapture);
+  return stale.share ? stale.share({
+    ...options, captureTimeoutMs: timeoutMs, ocrTimeoutMs, signal: io?.signal, beforeSend: io?.beforeSend,
+  }, read) : read(io);
+}
+
+async function revalidateScopedFrame(vision, scope, hwnd, options, stale, timeoutMs, ocrTimeoutMs, io, onCapture) {
   const started = Date.now();
   let cap;
   const invalidated=()=>({ok:false,stage:"capture",code:"FRAME_INVALIDATED",error:"窗口画面或读取授权已变化，请重新观察。"});
@@ -122,7 +131,11 @@ export async function readScopedFrame(vision, scope, hwnd, options, { needPng = 
       if (!(stale.refresh ? stale.refresh() : vision.refreshScopedFrame?.(scope, hwnd))) return null;
       // Native pixel equality does not establish that the window kept its desktop origin.
       const { rect: _oldOrigin, ...capView } = stale.cap;
-      return { ok: true, cap: capView, ocr: stale.ocr, cached: true, validated: true, ageMs: stale.ageMs, totalMs: 0 };
+      const value = { ok: true, cap: capView, ocr: stale.ocr, cached: true, validated: true,
+        ageMs: stale.ageMs, totalMs: Date.now()-started };
+      return { ...value, recheck: () => !grantCurrent() ? null
+        : stale.current?.() !== false ? value
+        : vision.scopedFrame?.(scope, hwnd, options) ?? null };
     }
   } catch { return grantCurrent() ? null : invalidated(); }
   // A completed changed-hash CAP already returns its PNG. Reuse it only for
@@ -146,6 +159,9 @@ export async function readScopedFrame(vision, scope, hwnd, options, { needPng = 
   const latest=()=>grantCurrent() ? vision.scopedFrame?.(scope, hwnd, options) ?? null : null;
   const useLatest=()=>{ const value=latest(); return value ? { ...value, recheck:latest } : invalidated(); };
   if (!current()) return useLatest();
+  // A late, higher resolution consumer must see the NEW dimensions before
+  // joining this OCR. An unchanged hash already carries the prior dimensions.
+  onCapture?.(cap);
   const beforeSend=()=>{
     io?.beforeSend?.();
     if (!current()) throw Object.assign(new Error('窗口画面在识别期间已变化，请重新观察。'),{code:'FRAME_INVALIDATED'});

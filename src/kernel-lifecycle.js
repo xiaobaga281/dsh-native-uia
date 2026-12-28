@@ -24,6 +24,8 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
   const deps = new Set(Array.isArray(kernelPlugin?.inject) ? kernelPlugin.inject.filter(n=>typeof n==='string' && n!=='computerUse') : []);
   let heldRegistryService, gotRegistry, gotName, closed=false, blocked=false, closing, drain, timer, wake, busy=false, notified=false;
   let chain=Promise.resolve(), fault=null, preparation, lastReleasePhase, startupPhase, retryAt=0, failures=0, releaseUncertain=false;
+  let sharedFramePendingSince=0;
+  const SHARED_FRAME_WAIT_MS=Number.isFinite(timeouts.sharedFrameWait)&&timeouts.sharedFrameWait>=0?timeouts.sharedFrameWait:3000;
   const waiters = new Set(), logs = new Map(), offs=[];
   function set(state, detail, provider=null, owner='unknown', extra={}) {
     const next={state,detail,provider:typeof provider==='string'?provider.slice(0,100):null,owner,
@@ -152,10 +154,19 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
     return !closed && !fault && held.gate && fiberState(held.kernel)==='active' &&
       host.officialEnabled()===false && identity(reg)===gotRegistry && gotName!==undefined && reg?.providerName===gotName;
   }
+  // Apply the same grace decision at every mount checkpoint. A newly supplied
+  // service must still interrupt fallback, but an unchanged pending row must not.
+  function frameState() {
+    const state=host.sharedFrameState();
+    if(state!=='pending'){sharedFramePendingSince=0;return state;}
+    const now=Date.now();
+    if(!sharedFramePendingSince)sharedFramePendingSince=now;
+    return now-sharedFramePendingSince<SHARED_FRAME_WAIT_MS?'pending':'none';
+  }
   async function mountCompanions(frames) {
     const current = () => !closed && host.officialEnabled()===false &&
       identity(ctx.get('computerUse'))===gotRegistry && ctx.get('computerUse')?.providerName===gotName &&
-      host.sharedFrameState()===frames;
+      frameState()===frames;
     held.preview=await host.createCompanions();
     if(frames==='none'){
       if(!current() || ctx.get('frameForwarding',false)) return false;
@@ -176,6 +187,7 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
     if(closed || releaseUncertain) return;
     const official=host.officialEnabled();
     if(official!==false) {
+      sharedFramePendingSince=0;
       await release(); blocked=false; resetRetry();
       const provider=ctx.get('computerUse')?.providerName;
       if(official===true) {
@@ -204,8 +216,10 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
     }
     let service=ctx.get('computerUse');
     if(service?.providerName!==undefined){set('conflict','其他提供者正在使用操控内核',service.providerName,'other');return;}
-    const frames=host.sharedFrameState();
-    if(frames==='pending'){set('waiting','等待宿主共享画面转发服务就绪');return;}
+    const frames=frameState();
+    if(frames==='pending'){
+      set('waiting','等待宿主共享画面转发服务就绪');return;
+    }
     const occupied=()=>['appCast','cuaAccess','cuaAppCastHelperPath',...(frames==='shared'?[]:['frameForwarding'])].find(n=>ctx.get(n,false));
     const blocker=occupied();
     if(blocker){
@@ -236,7 +250,7 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
       if(closed || host.officialEnabled()!==false) {await release();return;}
       if(prepare.signal.aborted) throw Error('原生助手准备超时，未挂载内核');
       const ready=ctx.get('computerUse');
-      if(identity(ready)!==identity(service)||ready?.providerName!==undefined || host.sharedFrameState()!==frames || occupied()) {
+      if(identity(ready)!==identity(service)||ready?.providerName!==undefined || frameState()!==frames || occupied()) {
         await release();defer('准备期间注册表已更换或被占用，正在等待重新核验');return;
       }
       startupPhase='kernelMount';
@@ -248,7 +262,7 @@ export function superviseKernel(ctx, { registryPlugin, kernelPlugin, config, log
       if(fiberState(held.kernel)!=='active' || owner===undefined || identity(service)!==identity(current))
         throw Error('未能确认内核在预期的注册表中挂载');
       gotRegistry=identity(current);gotName=owner;
-      if(host.sharedFrameState()!==frames || (frames==='none' && ctx.get('frameForwarding',false))){
+      if(frameState()!==frames || (frames==='none' && ctx.get('frameForwarding',false))){
         await release();defer('画面转发服务已变化，正在重新核验');return;
       }
       // Runtime children are intentionally absent when another provider owns

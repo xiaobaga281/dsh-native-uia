@@ -12,6 +12,10 @@ dist/
 # Local caches and logs
 .npm-cache/
 *.log
+__pycache__/
+*.pyc
+.ptc-repl-*
+Microsoft/
 
 # Harness scratch space
 .test-output/

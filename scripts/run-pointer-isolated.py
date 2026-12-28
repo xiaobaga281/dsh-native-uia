@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Pointer and window-capture tests always run on a new, never-activated desktop.
-Only explicit scene-seat runs the focus fixture on the interactive Default desktop.
+"""Pointer and window-capture tests run on a new, never-activated desktop.
 Requires caller authorization to create an isolated desktop. No system mouse/keyboard steps run.
 """
 import ctypes as C
@@ -19,7 +18,7 @@ if os.name != "nt":
 K = C.WinDLL("kernel32", use_last_error=True)
 U = C.WinDLL("user32", use_last_error=True)
 ROOT = Path(__file__).resolve().parent.parent
-TESTS = {"scene-seat": "scene-private-focus-rc4.test.mjs", "host": "pointer-host.test.mjs", "e2e": "pointer-e2e.test.mjs", "layer": "pointer-layer-private.py", "scene": "scene-private-focus-rc4.test.mjs", "wait-region": "wait-region-private.test.mjs"}
+TESTS = {"host": "pointer-host.test.mjs", "e2e": "pointer-e2e.test.mjs", "layer": "pointer-layer-private.py", "wait-region": "wait-region-private.test.mjs"}
 
 
 def bind(lib, name, args, result):
@@ -118,9 +117,6 @@ def assert_private(winsta, private, active):
     require(name_is(name_of(thread_desktop(thread_id())), private),
             "Child thread did not enter the isolated test desktop")
     detected = active_name()
-    if os.environ.get("YUPING_SCENE_SEAT") == "1":
-        require(private == active == detected == "Default", "Default desktop required")
-        return
     require(not name_is(detected, private) and name_is(detected, active),
             "Input desktop changed or points at the test desktop")
 
@@ -223,7 +219,7 @@ def in_job(job):
 def main(node, which):
     node = str(Path(node).resolve(strict=True))
     if Path(node).name.casefold() not in {"node.exe", "deepseek harness.exe"} or which not in TESTS:
-        raise SystemExit("Usage: python scripts/run-pointer-isolated.py ABSOLUTE_NODE_EXE [host|e2e|layer|scene|scene-seat|wait-region]")
+        raise SystemExit("Usage: python scripts/run-pointer-isolated.py ABSOLUTE_NODE_EXE [host|e2e|layer|wait-region]")
     for k in ("DSH_UIA_QA_PRIVATE_DESKTOP", "POINTER_E2E_KEEP", "POINTERHOST_TEST_SLOW", "POINTERHOST_TEST_KEEP"):
         os.environ.pop(k, None)
     # This is an attestation for script logic, not an alternate way of granting desktop isolation.
@@ -236,18 +232,13 @@ def main(node, which):
     else:
         os.environ.pop("ELECTRON_RUN_AS_NODE", None)
         os.environ.pop("DSH_UIA_QA_REAL_TOOLS", None)
-    os.environ["YUPING_SCENE_SEAT"] = "1" if which == "scene-seat" else "0"
     winsta = name_of(window_station())
     active = active_name()
     private = "YuPingRelease_" + uuid.uuid4().hex
     require(not name_is(private, active), "Test desktop identifier equals input desktop")
     os.environ["YUPING_QA_EXPECTED_DESKTOP"] = private
     os.environ["YUPING_QA_EXPECTED_INPUT_DESKTOP"] = active
-    if which == "scene-seat":
-        require(active == "Default", "Default desktop required")
-        private = active
-        os.environ["YUPING_QA_EXPECTED_DESKTOP"] = private
-    hd = None if which == "scene-seat" else require(desktop_new(private, None, None, 0, 0x01FF, None), "Cannot create isolated desktop")
+    hd = require(desktop_new(private, None, None, 0, 0x01FF, None), "Cannot create isolated desktop")
     job, proc = None, None
     failed, code = None, W.DWORD(124)
     try:

@@ -101,7 +101,7 @@ try {
     assert.equal(isLegacyHostVersion(RC3_HOST), false);
   });
 
-  await test('engine and peer ranges admit rc.2/3/4 and alpha.1; exclude the next line in both modes', () => {
+  await test('engine and peer ranges cover supported DSH through 0.4.0-rc.1 in both modes', () => {
     const range = SUPPORTED_HOST_RANGE;
     const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
     assert.equal(pkg.engines.dsh, range);
@@ -115,8 +115,12 @@ try {
         for (const v of positives) assert.equal(versionSatisfiesRange(v,declared,{includePrerelease}),true,name+' rejects '+v);
         for (const v of negatives) assert.equal(versionSatisfiesRange(v,declared,{includePrerelease}),false,name+' admits '+v);
       }
-      for (const [name,versions] of [['@deepseek-ai/cordis',['4.2.0','4.2.1','4.2.2-alpha.3','4.2.2-alpha.4']],['@deepseek-ai/schemastery',['3.20.0','3.20.1','3.20.2-alpha.3','3.20.2-alpha.4']]]) {
+      for (const [name,versions,next] of [
+        ['@deepseek-ai/cordis',['4.2.0','4.2.1','4.2.2-alpha.3','4.2.2-alpha.4','4.3.0'],'4.4.0'],
+        ['@deepseek-ai/schemastery',['3.20.0','3.20.1','3.20.2-alpha.3','3.20.2-alpha.4','3.21.0'],'3.22.0'],
+      ]) {
         for(const v of versions) assert.equal(versionSatisfiesRange(v,pkg.peerDependencies[name],{includePrerelease}),true);
+        assert.equal(versionSatisfiesRange(next,pkg.peerDependencies[name],{includePrerelease}),false);
       }
     }
     // npm needs a prerelease comparator for the same tuple; DSH includes prereleases across tuples.

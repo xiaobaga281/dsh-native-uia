@@ -372,7 +372,7 @@ export function apply(ctx, config = {}) {
   };
   // A successful official write advances the window revision; warm the same-grant observation
   // cache so the next read does not pay a full capture + OCR. Read-only, coalesced, best-effort.
-  const postWritePrefetch = createPostWritePrefetch({ vision, ctx, shouldRun: (agent) => hasVisionTools(agent) });
+  const postWritePrefetch = createPostWritePrefetch({ vision, ctx, shouldRun: hasVisionTools });
   const recordOfficialDisposition = (request, evidence = {}, code) => {
     const op = officialByRequest.get(request);
     if (!op) return;
@@ -381,7 +381,8 @@ export function apply(ctx, config = {}) {
     completeOfficial(op, disposition, code, evidence);
     if (disposition.outcome === 'dispatched' && op.base.method !== undefined) {
       const exec = officialExecByRequest.get(request);
-      if (hasVisionTools(exec?.agent)) {
+      // The scheduler checks live vision visibility both here and when the debounce fires.
+      if (!exec?.inputLane) {
         postWritePrefetch.schedule(exec?.agent, op.base.params?.appHandle, op.base.windowId);
       }
     }
@@ -420,7 +421,7 @@ export function apply(ctx, config = {}) {
         if (!isObserve) {
           invalidateVisualState(auditBase.windowId);
           submitOfficial(request, auditBase, exec?.signal);
-        } else if (method === 'getState') {
+        } else if (method === 'getState' && !exec?.inputLane) {
           const binding = auditBase.windowId && request.params?.showDiff !== true && hasVisionTools(exec?.agent)
             ? await observationScope(ctx, vision, exec, request.params) : null;
           observedVersions.set(request, {
@@ -445,20 +446,30 @@ export function apply(ctx, config = {}) {
     ctx.provide('yupingNativeDisposition', recordOfficialDisposition);
     ctx.provide('yupingEnrich', async (request, result, exec) => {
       if (!OBSERVE_METHODS.has(request?.method)) return result;
+      // A private input channel never delivers its tree to the model. Keep its snapshot
+      // out of the public UIA cache, and leave OCR and memory hints for public observations.
+      if (officialExecByRequest.get(request)?.inputLane) return result;
+      if (!exec?.agent?.id || exec.signal?.aborted) return result;
       const observation = observedVersions.get(request);
+      const selected = request.method === 'getApp' ? exec.application : undefined;
+      const path = selected?.executablePath ?? observation?.appPath;
+      const exeBase = path ? String(path).split(/[\\/]/).pop().replace(/\.exe$/iu, '') : '';
+      const aliases = exeBase ? [exeBase] : [];
+      if (selected) return memoryHints.selection(result, { appName: selected.name, aliases });
       const windowId = request?.params?.windowId;
       const current = !observation || (windowId
         ? observation.frame === vision.frameVersion(windowId)
         : observation.mutation === vision.mutationVersion);
       if (!current) return result; // Do not cache or mix a stale UIA tree with post-write OCR.
       const withMemoryHint = (value) => {
-        const exeBase = observation?.appPath ? String(observation.appPath).split(/[\\/]/).pop().replace(/\.exe$/iu, '') : '';
         return memoryHints.decorate(value, {
           agentId: exec?.agent?.id,
           windowId: String(result?.windowId ?? windowId ?? ''),
+          appHandle: request.params?.appHandle,
+          tree: result?.tree,
           appName: observation?.appName,
           appId: observation?.appId || (typeof exec?.application?.id === 'string' ? exec.application.id : ''),
-          aliases: exeBase ? [exeBase] : [],
+          aliases,
         });
       };
       if (request?.method === 'getState'
@@ -470,15 +481,15 @@ export function apply(ctx, config = {}) {
         // The binding was issued before the native read. A replacement selection inside that
         // window must invalidate this result even when the frame version itself did not move.
         const bound = observation.binding;
-        if (!bound.current() || bound.version !== observation.frame || String(result?.windowId ?? windowId) !== bound.window) return withMemoryHint(result);
+        if (!bound.current() || bound.version !== observation.frame || String(result?.windowId ?? windowId) !== bound.window) return result;
         registry.rememberState(exec.agent.id, request, result, bound);
         const valid = () => !exec.signal?.aborted && bound.current() && bound.version === observation.frame;
         const enriched = await enrichSparseState(vision, request, result, { logger, current: valid, scope: bound,
           signal: exec.signal,
           confirm: async () => valid() && sameScope(bound, await observationScope(ctx, vision, exec, request.params)) });
-        return withMemoryHint(enriched);
+        return valid() ? withMemoryHint(enriched) : enriched;
       }
-      return withMemoryHint(result); // Preserve raw tree content; memory hint only adds one bracketed line.
+      return result; // Diffs and partial trees must not spend the next full observation's cue.
     });
   }
 
@@ -892,12 +903,13 @@ export function apply(ctx, config = {}) {
       if (kind === 'save_note') {
         const r = notes.save(body?.app, body?.note, {
           aliases: body?.aliases,
-          kind: body?.kind,
+          kind: body?.noteKind,
+          scene: body?.scene,
           tags: body?.tags,
         });
         if (!r.ok) return { ok: false, error: r.error };
         logger(`已添加应用笔记：${r.app}`);
-        return { ok: true, app: r.app, aliases: r.aliases, note: r.note, kind: r.kind, count: r.count };
+        return { ok: true, app: r.app, aliases: r.aliases, note: r.note, kind: r.kind, scene: r.scene, noteId: r.id, count: r.count };
       }
       if (kind === 'note_feedback') {
         const r = notes.feedback(body?.app, body?.index, body?.outcome, { aliases: body?.aliases, noteId: body?.noteId });

@@ -336,6 +336,8 @@ export class VisionDaemon {
     if (ageMs <= this.cacheTtlMs) return null; // still fresh → scopedFrame handles it
     const current = () => !this.disposed && this.scopedFrames.get(scope.binding) === entry && sameScope(scope, entry.scope);
     return { cap: cloneVisionResult(entry.cap), ocr: cloneVisionResult(entry.ocr), ageMs, current,
+      share: (settings, read) => this.#scopedFlight(Number(hwnd), scope, { ...settings, stale: entry },
+        (state, signal, beforeSend, maxDim) => read({ signal, beforeSend }, maxDim, state.onCapture)),
       refresh: () => current() && this.refreshScopedFrame(scope, hwnd) };
   }
 
@@ -361,7 +363,8 @@ export class VisionDaemon {
     const existing = this.scopedFrames.get(scope.binding);
     const existingHasImage = typeof existing?.cap?.pngBase64 === 'string' && existing.cap.pngBase64.length > 0;
     const storesImage = keepImage === true && typeof cap.pngBase64 === 'string' && cap.pngBase64.length > 0;
-    if (!replace && existingHasImage && !storesImage && existing.hwnd === h && sameScope(existing.scope, scope)) return false;
+    if (!replace && existingHasImage && !storesImage && existing.hwnd === h && sameScope(existing.scope, scope)
+      && Date.now() - existing.at <= this.cacheTtlMs) return false;
     if (replace) {
       if (typeof scope.grantCurrent !== 'function') return false;
       this.invalidateCache(h);
@@ -1170,7 +1173,7 @@ export class VisionDaemon {
       revalidate = false,
       region = null, query = '',
       // A visibility boundary may not borrow an HWND-only entry from another grant.
-      privateRead = false, scope = null, needPng = true, signal, beforeSend,
+      privateRead = false, scope = null, needPng = true, allowUnscaled = false, signal, beforeSend,
     } = options ?? {};
     const scopedRead = Boolean(scope) || privateRead || Boolean(signal) || typeof beforeSend === 'function';
     const h = Number(hwnd);
@@ -1202,106 +1205,7 @@ export class VisionDaemon {
         }
       }
     }
-    const wantPng = needPng !== false;
-    const canShareScoped = Boolean(scope?.binding) && !region
-      && !scope.signal?.aborted
-      && typeof scope.current === 'function' && scope.current() && scope.version === version;
-    if (canShareScoped && typeof beforeSend === 'function') {
-      try { beforeSend(); } catch { return interrupted(); }
-    }
-    const awaitScopedWaiter = async (entry) => {
-      const waiter = { signal, beforeSend };
-      entry.waiters.add(waiter);
-      let onAbort;
-      let result;
-      try {
-        if (!signal) {
-          result = await entry.promise;
-        } else if (signal.aborted) {
-          return interrupted();
-        } else {
-          const aborted = new Promise((resolve) => {
-            onAbort = () => {
-              entry.waiters.delete(waiter);
-              if (entry.waiters.size === 0 && !entry.settled) entry.cancelIfAbandoned();
-              resolve(interrupted());
-            };
-            signal.addEventListener('abort', onAbort, { once: true });
-          });
-          result = await Promise.race([entry.promise, aborted]);
-        }
-      } catch (error) {
-        if (signal?.aborted || !scope.current() || version !== this.frameVersion(h)) return interrupted();
-        throw error;
-      } finally {
-        if (onAbort && signal) signal.removeEventListener('abort', onAbort);
-        entry.waiters.delete(waiter);
-        if (entry.waiters.size === 0 && !entry.settled) entry.cancelIfAbandoned();
-      }
-      if (signal?.aborted || !scope.current() || version !== this.frameVersion(h)) return interrupted();
-      if (typeof beforeSend === 'function') {
-        try { beforeSend(); } catch { return interrupted(); }
-      }
-      return cloneVisionResult(result);
-    };
-    if (canShareScoped) {
-      const flights = this.scopedInflight.get(scope.binding);
-      if (flights) {
-        for (const existing of flights) {
-          if (existing.aborted || existing.settled || existing.hwnd !== h || existing.version !== version
-            || existing.lang !== effectiveLang || existing.maxDim < maxDim || existing.upscale < upscale
-            || existing.captureTimeoutMs !== captureTimeoutMs || existing.ocrTimeoutMs !== ocrTimeoutMs
-            || (wantPng && !existing.needPng) || !sameScope(existing.scope, scope)) continue;
-          return awaitScopedWaiter(existing);
-        }
-      }
-    }
-    const key = version + '|' + visionFlightKey(h, maxDim, effectiveLang, upscale, captureTimeoutMs, ocrTimeoutMs)
-      + (revalidate === true || revalidate === 'stale' ? '|revalidate' : '')
-      + (region || scopedRead ? '|unshared:' + randomUUID() : '');
-    let scopedEntry = null;
-    let execSignal = signal;
-    let execBeforeSend = beforeSend;
-    let onScopeAbort = null;
-    if (canShareScoped) {
-      const flightAbort = new AbortController();
-      const waiters = new Set();
-      scopedEntry = {
-        scope, hwnd: h, version, lang: effectiveLang, maxDim, upscale, needPng: wantPng,
-        captureTimeoutMs, ocrTimeoutMs,
-        promise: null, waiters, settled: false, aborted: false,
-        cancelIfAbandoned: () => {
-          if (scopedEntry.aborted || scopedEntry.settled) return;
-          scopedEntry.aborted = true;
-          const bucket = this.scopedInflight.get(scope.binding);
-          if (bucket?.delete(scopedEntry) && bucket.size === 0) this.scopedInflight.delete(scope.binding);
-          flightAbort.abort();
-        },
-      };
-      execSignal = flightAbort.signal;
-      execBeforeSend = () => {
-        if (flightAbort.signal.aborted || !scope.current() || version !== this.frameVersion(h)) {
-          throw Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), { code: 'CANCELLED' });
-        }
-        let anyLive = false;
-        let lastError;
-        for (const w of waiters) {
-          if (w.signal?.aborted) continue;
-          if (typeof w.beforeSend === 'function') {
-            try { w.beforeSend(); anyLive = true; break; }
-            catch (err) { lastError = err; }
-          } else {
-            anyLive = true; break;
-          }
-        }
-        if (!anyLive) {
-          throw lastError ?? Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), { code: 'CANCELLED' });
-        }
-      };
-      onScopeAbort = () => scopedEntry.cancelIfAbandoned();
-      scope.signal?.addEventListener?.('abort', onScopeAbort, { once: true });
-    }
-    const flightPromise = this.#joinFlight(key, async (state) => {
+    const read = async (state, execSignal, execBeforeSend, maxDim) => {
       // dispose() may run between scheduling this flight and its first microtask.
       if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
       if (version !== this.frameVersion(h)) return interrupted();
@@ -1341,6 +1245,7 @@ export class VisionDaemon {
       if (state.cancelled) { if (cap?.shm) this.releaseShm(cap.shm); return { ok: false, stage: 'capture', error: 'vision daemon disposed' }; }
       if (execSignal?.aborted || version !== this.frameVersion(h)) { if (cap?.shm) this.releaseShm(cap.shm); return interrupted(); }
       if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
+      state.onCapture?.(cap);
       let ocr;
       try {
         ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal: execSignal, beforeSend: execBeforeSend });
@@ -1351,6 +1256,7 @@ export class VisionDaemon {
           if (state.cancelled) return { ok: false, stage: 'capture', error: 'vision daemon disposed' };
           if (execSignal?.aborted || version !== this.frameVersion(h)) return interrupted();
           if (!cap.ok) return { ok: false, stage: 'capture', error: cap.error, cap };
+          state.onCapture?.(cap);
           ocr = await this.ocrWindowFrame(cap, { region, query, lang: effectiveLang, upscale, timeoutMs: ocrTimeoutMs, signal: execSignal, beforeSend: execBeforeSend });
         }
       } finally {
@@ -1371,23 +1277,164 @@ export class VisionDaemon {
         this.sparseCache.set(h, { at: Date.now(), lang: effectiveLang, maxDim, upscale, cap, ocr });
       }
       return { ok: true, cap, ocr, cached: false, ageMs: 0, totalMs };
-    });
-    if (scopedEntry) {
-      scopedEntry.promise = flightPromise;
-      const bucket = this.scopedInflight.get(scope.binding) ?? new Set();
-      bucket.add(scopedEntry);
-      this.scopedInflight.set(scope.binding, bucket);
-      void flightPromise.finally(() => {
-        scopedEntry.settled = true;
-        if (onScopeAbort) scope.signal?.removeEventListener?.('abort', onScopeAbort);
-        const current = this.scopedInflight.get(scope.binding);
-        if (current?.delete(scopedEntry) && current.size === 0) this.scopedInflight.delete(scope.binding);
-      }).catch(() => {});
-      return awaitScopedWaiter(scopedEntry);
+    };
+    const canShareScoped = Boolean(scope?.binding) && !region
+      && !scope.signal?.aborted
+      && typeof scope.current === 'function' && scope.current() && scope.version === version;
+    if (canShareScoped) {
+      return this.#scopedFlight(h, scope, {
+        lang: effectiveLang, maxDim, upscale, needPng, allowUnscaled, captureTimeoutMs, ocrTimeoutMs, signal, beforeSend,
+      }, read);
     }
-    const result = await flightPromise;
+    const key = region || scopedRead ? Symbol() : version + '|' +
+      visionFlightKey(h, maxDim, effectiveLang, upscale, captureTimeoutMs, ocrTimeoutMs)
+      + (revalidate === true || revalidate === 'stale' ? '|revalidate' : '');
+    const result = await this.#joinFlight(key, state => read(state, signal, beforeSend, maxDim));
     return !signal?.aborted && version === this.frameVersion(h)
       ? cloneVisionResult(result) : interrupted();
+  }
+
+  // One cancellation and delivery contract for both first observations and
+  // hash revalidation. A revalidation belongs to its exact prior cache entry.
+  async #scopedFlight(h, scope, {
+    lang: effectiveLang = 'auto', maxDim = 1440, upscale = 2, needPng: wantPng = false,
+    captureTimeoutMs, ocrTimeoutMs, signal, beforeSend, stale, allowUnscaled = false,
+  }, read) {
+    const version = scope.version;
+    const interrupted = () => ({ ok: false, stage: 'capture', code: 'FRAME_INVALIDATED',
+      error: '窗口画面在识别期间失效，请重新观察当前状态' });
+    const invalid = () => signal?.aborted || scope.signal?.aborted || !scope.current() || version !== this.frameVersion(h);
+    if (invalid()) return interrupted();
+    try { beforeSend?.(); } catch { return interrupted(); }
+    const incompatible = Symbol();
+    const awaitScopedWaiter = async (entry) => {
+      const waiter = { signal, beforeSend };
+      entry.waiters.add(waiter);
+      let onAbort;
+      let result;
+      try {
+        if (invalid()) return interrupted();
+        const pending = [entry.promise];
+        if (entry.maxDim < maxDim) {
+          // Authorization may finish after another reader started capturing.
+          // Leave on the first scaled frame, without waiting for its OCR.
+          pending.push(new Promise(resolve => {
+            waiter.checkSize = () => {
+              if (!entrySatisfiesDims(entry, maxDim, upscale, allowUnscaled)) resolve(incompatible);
+            };
+            if (entry.cap) waiter.checkSize();
+          }));
+        }
+        if (signal) {
+          pending.push(new Promise((resolve) => {
+            onAbort = () => {
+              entry.waiters.delete(waiter);
+              if (entry.waiters.size === 0 && !entry.settled) entry.cancelIfAbandoned();
+              resolve(interrupted());
+            };
+            signal.addEventListener('abort', onAbort, { once: true });
+          }));
+        }
+        result = pending.length === 1 ? await entry.promise : await Promise.race(pending);
+      } catch (error) {
+        if (invalid()) return interrupted();
+        throw error;
+      } finally {
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+        entry.waiters.delete(waiter);
+        if (entry.waiters.size === 0 && !entry.settled) entry.cancelIfAbandoned();
+      }
+      if (invalid()) return interrupted();
+      if (typeof beforeSend === 'function') {
+        try { beforeSend(); } catch { return interrupted(); }
+      }
+      if (result === incompatible) return incompatible;
+      const fits = value => entry.maxDim >= maxDim || entrySatisfiesDims(
+        { ...entry, cap: value?.cap }, maxDim, upscale, allowUnscaled);
+      if (result?.ok && !fits(result)) return incompatible;
+      const own = cloneVisionResult(result);
+      // A stale-frame recheck can run after another caller has published. Never
+      // hand out a shared mutable OCR object via the late validation callback.
+      if (result?.recheck) own.recheck = () => {
+        if (invalid()) return null;
+        const checked = result.recheck();
+        return fits(checked) ? cloneVisionResult(checked) : null;
+      };
+      return own;
+    };
+    for (const existing of this.scopedInflight.get(scope.binding) ?? []) {
+      if (existing.aborted || existing.settled || existing.hwnd !== h || existing.version !== version
+        || existing.stale !== stale || existing.lang !== effectiveLang || existing.upscale < upscale
+        || existing.captureTimeoutMs !== captureTimeoutMs || existing.ocrTimeoutMs !== ocrTimeoutMs
+        || (wantPng && !existing.needPng) || !sameScope(existing.scope, scope)) continue;
+      if (existing.maxDim < maxDim) {
+        // Concurrent find (1440) and parse (1600) can still choose the larger
+        // capture before the helper starts. Never enlarge a frame after capture.
+        if (existing.started) {
+          if (!allowUnscaled || (existing.cap && !entrySatisfiesDims(existing, maxDim, upscale, true))) continue;
+          const shared = await awaitScopedWaiter(existing);
+          if (shared !== incompatible) return shared;
+          if (invalid()) return interrupted();
+          continue;
+        }
+        existing.maxDim = maxDim;
+      }
+      return awaitScopedWaiter(existing);
+    }
+    const flightAbort = new AbortController();
+    const waiters = new Set();
+    const scopedEntry = {
+      scope, hwnd: h, version, lang: effectiveLang, maxDim, upscale, needPng: wantPng,
+      captureTimeoutMs, ocrTimeoutMs, stale, started: false,
+      promise: null, waiters, settled: false, aborted: false,
+      cancelIfAbandoned: () => {
+        if (scopedEntry.aborted || scopedEntry.settled) return;
+        scopedEntry.aborted = true;
+        const bucket = this.scopedInflight.get(scope.binding);
+        if (bucket?.delete(scopedEntry) && bucket.size === 0) this.scopedInflight.delete(scope.binding);
+        flightAbort.abort();
+      },
+    };
+    const execBeforeSend = () => {
+      if (flightAbort.signal.aborted || !scope.current() || version !== this.frameVersion(h)) {
+        throw Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), { code: 'CANCELLED' });
+      }
+      let anyLive = false;
+      let lastError;
+      for (const w of waiters) {
+        if (w.signal?.aborted) continue;
+        if (typeof w.beforeSend === 'function') {
+          try { w.beforeSend(); anyLive = true; break; }
+          catch (err) { lastError = err; }
+        } else {
+          anyLive = true; break;
+        }
+      }
+      if (!anyLive) {
+        throw lastError ?? Object.assign(new Error('当前窗口授权已失效，未派发新的读取。'), { code: 'CANCELLED' });
+      }
+    };
+    const onScopeAbort = () => scopedEntry.cancelIfAbandoned();
+    scope.signal?.addEventListener?.('abort', onScopeAbort, { once: true });
+    const flightPromise = this.#joinFlight(Symbol(), state => {
+      scopedEntry.started = true;
+      state.onCapture = cap => {
+        scopedEntry.cap = cap;
+        for (const waiter of waiters) waiter.checkSize?.();
+      };
+      return read(state, flightAbort.signal, execBeforeSend, scopedEntry.maxDim);
+    });
+    scopedEntry.promise = flightPromise;
+    const bucket = this.scopedInflight.get(scope.binding) ?? new Set();
+    bucket.add(scopedEntry);
+    this.scopedInflight.set(scope.binding, bucket);
+    void flightPromise.finally(() => {
+      scopedEntry.settled = true;
+      if (onScopeAbort) scope.signal?.removeEventListener?.('abort', onScopeAbort);
+      const current = this.scopedInflight.get(scope.binding);
+      if (current?.delete(scopedEntry) && current.size === 0) this.scopedInflight.delete(scope.binding);
+    }).catch(() => {});
+    return awaitScopedWaiter(scopedEntry);
   }
 
   dispose() {

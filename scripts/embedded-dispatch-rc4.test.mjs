@@ -185,7 +185,23 @@ if (!process.versions.electron) {
         if (park) await park.release.promise;
         if (nativeMode === 'adapter-no-evidence') throw new Error('adapter redacted evidence');
         wire?.enter(); assertDispatch?.(); wire?.request();
+        if (nativeMode === 'sequence') shape='- [42/100] Window "Fixture"\n  - [42/501] Text "Page '+_params.key+'"';
         if (nativeMode === 'cleanup-without-receipt') throw Object.assign(new Error('lost native settlement'), { code: 'NATIVE_CLEANUP' });
+        if (nativeMode === 'input-gap-timeout') {
+          const err = { code: 'INPUT_GAP_TIMEOUT', message: 'The input gap was not confirmed by the deadline. The requested action was not performed.' };
+          wire?.reply({ error: err });
+          throw new FixtureNativeError(err.code, err.message);
+        }
+        if (nativeMode === 'window-obscured-prepare') {
+          const err = { code: 'WINDOW_OBSCURED', message: 'Another window covers the target coordinate' };
+          wire?.reply({ error: err });
+          throw new FixtureNativeError(err.code, err.message);
+        }
+        if (nativeMode === 'ax-timeout-unknown') {
+          const err = { code: 'AX_TIMEOUT', message: 'A Windows accessibility call did not return within its configured deadline; its outcome is unknown' };
+          wire?.reply({ error: err });
+          throw new FixtureNativeError(err.code, err.message);
+        }
         const result = { dispatched: nativeMode !== 'no-dispatch' };
         wire?.reply({ result });
         return result;
@@ -204,6 +220,13 @@ if (!process.versions.electron) {
     const agent = { id: 'synthetic', ctx, session: { header: { origin: 'synthetic' } } };
     const sceneLedger = createSceneMutationLedger();
     ctx.provide('yupingSceneLedger', sceneLedger);
+    let countedSelections = 0;
+    ctx.provide('yupingEnrich', (req, result, exec) => {
+      if (req.method !== 'getApp' || exec.application?.id !== app.id) return result;
+      countedSelections++;
+      assert.equal(exec.application.executablePath, app.executablePath);
+      return { ...result, memoryHint:'[YuPing Memory: 1 note saved for this app.]' };
+    });
     ctx.on('cua/operation-submit', (ev) => { submittedMethods.push(ev.method); submittedEvents.push(ev); });
     ctx.provide('subprocess', { spawn() { throw Error('Native process forbidden'); } });
     ctx.provide('systemPrompt', { getSectionOrder: () => 0, section: () => () => {} });
@@ -244,7 +267,8 @@ if (!process.versions.electron) {
     const rawList = await execute(direct, 'listApps', {});
     assert.equal(rawList.length, 2, 'exact native duplicates collapse aliases');
     assert.deepEqual(rawList[0].aliases, ['Alias']);
-    const api = connectCua(() => ({ method, params }) => execute(direct, method, params));
+    const dispatch = ({ method, params }) => execute(direct, method, params);
+    const api = connectCua(() => dispatch);
     assert.deepEqual((await api.listApps()).map((row) => [row.id, row.discoverySource]), [['opaque-a', 'live'], ['opaque-b', 'live']]);
     assert((await api.findApps('Sample')).every((row) => row.discoverySource === 'catalog' && row.isRunning === false));
     await assert.rejects(api.getApp('fixture', { runningOnly: true }), { code: 'APP_NOT_RUNNING', next: 'stop_this_attempt' });
@@ -254,7 +278,10 @@ if (!process.versions.electron) {
     await api.getCapabilities();
     assert.equal(delivered.filter((m) => m === 'getCapabilities').length, capsStart + 1,
       'explicit getCapabilities issues a live query');
+    assert.equal(countedSelections,0,'neither discovery nor rejected selection gets a count');
     const appObj = await api.getApp('fixture');
+    assert.equal(countedSelections,1);
+    assert.match(appObj.memoryHint,/1 note saved/);
     assert.equal(delivered.filter((m) => m === 'getCapabilities').length, capsStart + 1,
       'first getApp reuses capabilities loaded by an earlier getCapabilities call');
     await api.getApp('fixture');
@@ -265,11 +292,20 @@ if (!process.versions.electron) {
       'explicit getCapabilities remains a live query');
     const winObj = await appObj.getWindow(target.windowId);
     nativeObservationFields = { scene: { status: 'ready', writable: true }, next: 'forged', decision: 'forged' };
-    const directRead = await execute(direct, 'getState', target);
+    guardImpl = (req, exec) => assert.equal(exec.inputLane, undefined, 'only provider-owned channels are private');
+    const directRead = await execute({ ...direct, inputLane:true }, 'getState', target);
+    guardImpl = null;
     nativeObservationFields = {};
     for (const key of ['scene', 'next', 'decision']) assert.equal(Object.hasOwn(directRead, key), false);
     const treeStr = await winObj.getAccessibilityTree();
     assert.equal(typeof treeStr, 'string');
+    const countTrees = () => delivered.filter(m => m === 'getState').length;
+    const treeStart = countTrees();
+    const batchTrees = await Promise.all([winObj.getAccessibilityTree(),winObj.getAccessibilityTree()]);
+    assert.deepEqual(batchTrees,[treeStr,treeStr]);
+    assert.equal(countTrees(),treeStart+1,'identical synchronous consumers share one real native read');
+    await winObj.getAccessibilityTree();
+    assert.equal(countTrees(),treeStart+2,'a subsequent read always requests a new snapshot');
     assert.equal((await appObj.waitForWindows(() => false, { timeoutMs: 0 })).matched, false);
     assert.equal((await winObj.waitForTree(({ tree }) => tree.includes('Status Ready'))).matched, true);
     assert.equal((await winObj.waitForTree(({ tree }) => tree.includes('Missing'), { timeoutMs: 40 })).matched, false);
@@ -292,6 +328,24 @@ if (!process.versions.electron) {
       assert.deepEqual(delivered.slice(waitStart),Array(4).fill('getState'));
     } finally {shape=originalShape;nativeObservationFields={};}
     console.log('PASS real mounted public CUA waitForTree: native incomplete-tree metadata, complete disappearance, diff request, positive partial match; read-only fixture.');
+    {
+      const start=delivered.length, guards=[];
+      try {
+        nativeMode='sequence';
+        guardImpl=(req,exec)=>{assert.equal(exec.inputLane,undefined);guards.push(req.method);};
+        const plan=['a','b','c','d'].map((key,i,keys)=>({
+          ready:t=>t.includes(i?'Page '+keys[i-1]:'Status Ready'),
+          act:()=>winObj.pressKey(key),done:t=>t.includes('Page '+key)
+        }));
+        const check=await winObj.sequence(plan,{timeoutMs:0});
+        assert(check.matched);
+        assert.deepEqual(check.results.map(r=>r.receipt.effectStatus),Array(4).fill('dispatched_unverified'));
+        const expected=['getState',...plan.flatMap(()=>['pressKey','getState'])];
+        assert.deepEqual(delivered.slice(start),expected);
+        assert.deepEqual(guards,expected,'no step bypasses the original public guard');
+        console.log('PASS mounted same-window sequence: 4 inputs, 5 trees, 9 guarded calls, synthetic sink.');
+      } finally {guardImpl=null;nativeMode='success';shape=originalShape;}
+    }
 
 
     // 2. Embedded parallelInput with 2 private channels + parkedInputChannels reuse + revocation cleanup (zero formProbe).
@@ -322,7 +376,13 @@ if (!process.versions.electron) {
         assert.deepEqual(parallelFixture.writes, []);
         rows[1].value = '';
 
-        const result = await run();
+        const privateCalls = [];
+        guardImpl = (req, exec) => privateCalls.push([req.method, exec.inputLane]);
+        let result;
+        try { result = await run(); } finally { guardImpl = null; }
+        assert.equal(privateCalls.filter(([method]) => method === 'setValue').length, 2);
+        assert.equal(privateCalls.filter(([method]) => method === 'getState').length, 4);
+        assert(privateCalls.every(([, lane]) => lane === true), 'private flag covers preparation, write and readback');
         assert.equal(result.ok, true, JSON.stringify(result));
         assert.deepEqual(result.results.map((r) => r.status), ['verified_value', 'verified_value']);
         assert.deepEqual(parallelFixture.writes.sort(), rows.map((x) => x.windowId));
@@ -416,6 +476,25 @@ if (!process.versions.electron) {
     nativeMode = 'adapter-no-evidence';
     await assert.rejects(execute(direct, 'pressKey', press), { code: 'NATIVE_OUTCOME_UNKNOWN' });
     assert.equal(outcomes.at(-1).disposition.phase, 'unknown');
+    // Pre-dispatch native refusals must surface the real error code, never NATIVE_OUTCOME_UNKNOWN,
+    // and must never quarantine the mutation ledger (so the next write proceeds).
+    for (const mode of ['input-gap-timeout', 'window-obscured-prepare']) {
+      nativeMode = mode;
+      await assert.rejects(execute(direct, 'pressKey', press), e => {
+        assert.notEqual(e.code, 'NATIVE_OUTCOME_UNKNOWN');
+        assert.ok(['INPUT_GAP_TIMEOUT', 'WINDOW_OBSCURED'].includes(e.code), 'expected real native code, got ' + e.code);
+        assert.equal(e.cause, undefined, 'pre-dispatch native error is not wrapped as NATIVE_OUTCOME_UNKNOWN');
+        return true;
+      });
+      assert.equal(outcomes.at(-1).disposition.phase, 'not-dispatched');
+    }
+    nativeMode = null;
+    assert.deepEqual(await execute(direct, 'pressKey', press), { dispatched: true, effectStatus: 'dispatched_unverified', next: 'verify_expected_effect' });
+    // AX timeout can happen mid-dispatch and must stay quarantined as uncertain.
+    nativeMode = 'ax-timeout-unknown';
+    await assert.rejects(execute(direct, 'pressKey', press), { code: 'NATIVE_OUTCOME_UNKNOWN' });
+    assert.equal(outcomes.at(-1).disposition.phase, 'unknown');
+    nativeMode = null;
 
     // 3b. 0.4 system-input implicit activate runs after the guard, is audited, and moveBy has no bogus visualHint.
     {
@@ -621,6 +700,38 @@ if (!process.versions.electron) {
           : mode === 'matched-after-cancel' ? { phase: 'terminal', posted: true }
           : mode === 'negative-plus-release' ? { phase: 'unknown', posted: true, releasePosted: true }
           : mode === 'partial-without-release' ? { phase: 'unknown', posted: true, partial: true } : { phase: 'unknown' });
+      } finally { await transport.client.dispose(); }
+    }
+
+    // A matching error frame alone must not erase dispatch or cancellation evidence.
+    for (const [mode, code, phase] of [
+      ['plain', 'USER_ACTIVE', 'not-dispatched'],
+      ['plain', 'STALE_SNAPSHOT', 'not-dispatched'],
+      ['held', 'WINDOW_OBSCURED', 'not-dispatched'],
+      ['released', 'WINDOW_OBSCURED', 'unknown'],
+      ['auto', 'INVALID_ARGUMENT', 'unknown'],
+      ['cancel', 'INPUT_GAP_TIMEOUT', 'unknown'],
+      ['plain', 'INPUT_BLOCKED', 'unknown'],
+      ['plain', 'INPUT_CLEANUP_FAILED', 'unknown'],
+    ]) {
+      const transport = wireClient();
+      const receipt = createNativeMutationReceipt('paste', {});
+      const controller = new AbortController();
+      const expected = mode === 'cancel' ? 'NATIVE_CANCELLED' : code;
+      try {
+        const task = transport.client.request('paste', {}, controller.signal, 'paste-fixture',
+          () => mode === 'held' ? new Promise(() => {}) : Promise.resolve(), undefined, receipt);
+        const check = assert.rejects(task, { code: expected });
+        await transport.frame('paste');
+        if (['held', 'released', 'auto'].includes(mode))
+          transport.reply({ type: 'prepare', requestId: 'paste-fixture', wait: mode !== 'auto' });
+        if (mode === 'released') await transport.frame('dispatch');
+        if (mode === 'cancel') { controller.abort(); await transport.frame('cancel'); }
+        transport.reply({ id: 'paste-fixture', error: { code, message: 'synthetic refusal' } });
+        await check;
+        const result = receipt.result(false, expected);
+        assert.equal(result.phase, phase, mode + ': ' + code);
+        assert.equal(!!result.preDispatchError, phase === 'not-dispatched');
       } finally { await transport.client.dispose(); }
     }
 

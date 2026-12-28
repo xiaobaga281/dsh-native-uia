@@ -379,7 +379,7 @@ const outerList=(w,flags='patterns=[Scroll] bounds=[50,350,800,120]',role='Other
 ];
 await test('nested real ScrollPattern viewport clips the content extent: overscan target is not found until visible',async()=>{
   for(const role of ['Other','Group']){
-    const f=nestedFixture(w=>outerList(w,undefined,role));
+    const f=nestedFixture(w=>outerList(w,role==='Group'?'patterns=["Scroll", "Selection"] bounds=[50,350,800,120]':undefined,role));
     const {found,win}=await f.run();assert.deepEqual(found,{status:'found',elementId:'42/1/13',steps:1});
     assert.equal(f.stats().wheels,1);assert.equal(f.stats().clicks,0);
     assert.ok(f.stats().options.every(o=>!Object.hasOwn(o,'includeMenus'))); // ordinary read unchanged
@@ -525,12 +525,22 @@ async function withPollClock(run) {
     assert(Number.isInteger(ms)&&ms>0,'poll delay must be positive whole ms');
     delays.push(ms);elapsed+=ms;queueMicrotask(()=>fn(...args));return 0;
   };
-  try { return await run({now:()=>elapsed,delays}); }
+  try { return await run({now:()=>elapsed,delays,advance:ms=>{elapsed+=ms;}}); }
   finally {
     Date.now=originalDateNow;globalThis.setTimeout=originalTimeout;
     if(ownNow) Object.defineProperty(performance,'now',ownNow);else delete performance.now;
   }
 }
+await test('slow UIA samples count towards the polling interval without skipping the independent stable observation',async()=>{
+  await withPollClock(async clock=>{
+    const f=fixture({frames:()=>{clock.advance(150);return ['a','target'];}});
+    const {found}=await f.run();
+    assert.equal(found.status,'found');
+    assert.equal(f.stats().reads,3);
+    assert.deepEqual(clock.delays,[1]);
+    assert.equal(clock.now(),451);
+  });
+});
 await test('stable visible target consumes exactly the original 220ms proof, not a 420ms poll overshoot',async()=>{
   await withPollClock(async clock=>{
     const f=fixture({frames:[['a','target']]});

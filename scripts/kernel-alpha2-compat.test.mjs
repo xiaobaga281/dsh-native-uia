@@ -1,8 +1,9 @@
 #!/usr/bin/env node
-// Regression tests for 0.4.0-alpha.2 kernel sync & cuaAppCastHelperPath compatibility.
+// Regression tests for the installed DSH component graph and cuaAppCastHelperPath.
 // Runs against DSH_UIA_QA_ASAR via DeepSeek Harness.exe (ELECTRON_RUN_AS_NODE=1);
 // launches zero native helpers, windows, or desktop input.
 import { findHost, checkHostVersion } from './qa-host.mjs';
+import { versionSatisfiesRange } from '../src/host-compat.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -26,6 +27,27 @@ if (!process.versions.electron) {
   const base = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
   const hostVersion = JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua', 'package.json'), 'utf8')).version;
   checkHostVersion(hostVersion);
+  // A mixed installation may satisfy our broad peer ranges but violate the
+  // desktop runtime's own pins. Read those pins, not a duplicated version table.
+  const runtime = JSON.parse(fs.readFileSync(path.join(archive, 'dsh', 'package.json'), 'utf8'));
+  const windows = JSON.parse(fs.readFileSync(path.join(base, 'dsh-cua-windows', 'package.json'), 'utf8'));
+  // Import hooks can make a package load even when the installer will reject its peer range.
+  const { peerDependencies } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const name of [...Object.keys(peerDependencies), '@deepseek-ai/dsh-cua-windows', '@deepseek-ai/dsh-computer-use']) {
+    const metadata = path.join(archive, 'dsh', 'node_modules', name, 'package.json');
+    const { version } = JSON.parse(fs.readFileSync(metadata, 'utf8'));
+    for (const owner of [runtime, windows]) {
+      const required = owner.dependencies?.[name];
+      if (required && name.startsWith('@deepseek-ai/dsh-'))
+        assert(versionSatisfiesRange(version, required), `${owner.name} requires ${name}@${required}, found ${version}`);
+    }
+    const range = peerDependencies[name];
+    if (!range) continue;
+    for (const includePrerelease of [false, true]) {
+      assert(versionSatisfiesRange(version, range, { includePrerelease }),
+        `${name}@${version} does not satisfy ${range} (includePrerelease=${includePrerelease})`);
+    }
+  }
   const requireHost = createRequire(pathToFileURL(path.join(archive, 'dsh', 'package.json')));
   const rootUrl = new URL('../', import.meta.url).href;
   const kernelCuaUrl = new URL('../kernel/cua/lib/index.js', import.meta.url).href;
@@ -336,18 +358,32 @@ if (!process.versions.electron) {
     // 6. cuaPrograms.registerExtension reloads program stack while keeping the same service reference.
     {
       const ctx = new Context();
+      const agent = {id:'program-reader',session:{id:'fixture'},ctx};
+      let mounted, visible=false;
+      const { markProgramRead } = await import('../src/host/program-reads.js');
+      const {defineTool}=await import('@deepseek-ai/dsh-tools');
+      const fixtureTool=name=>defineTool({name,description:'fixture',parameters:{},
+        output:{schema:{type:'string'},render:()=>[]},execute:()=>''});
+      const read=fixtureTool('computer_find');
+      markProgramRead(read);
+      // Mount the real private runtime without launching a program. With these
+      // dependencies absent only cuaPrograms exists and no registry is constructed.
+      for(const service of ['fs','subprocess','sandbox','sandboxPolicy']) ctx.provide(service,{});
       ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: () => () => {} });
-      ctx.provide('agents', { list: () => [], get: () => undefined, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: null }) });
+      ctx.provide('agents', { list: () => [agent], get: () => agent, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: null }) });
       ctx.provide('workingDirectory', { host: () => undefined, ensure: async () => os.tmpdir(), current: () => undefined });
       ctx.provide('tools', {
         register: () => () => {},
-        include: () => () => {},
-        get: () => undefined,
+        include: registry => {
+          mounted=registry;
+          return () => { if (mounted===registry) mounted=undefined; };
+        },
+        get: (name,who) => who===agent ? (name==='computer_find' && visible ? read : mounted?.get(name,agent)) : undefined,
         registered: () => undefined,
         getRegistration: () => undefined,
       });
-      const dummyTool = { name: 'cua', description: 'fixture', parameters: {}, output: { schema: {} }, execute: async () => ({}) };
-      const extTool = { name: 'yuping_ext_fixture', description: 'ext', parameters: {}, output: { schema: {} }, execute: async () => ({}) };
+      const dummyTool=fixtureTool('cua');
+      const extTool=fixtureTool('yuping_ext_fixture');
       const dispose = __testInstallCuaTools(
         ctx,
         {
@@ -364,15 +400,29 @@ if (!process.versions.electron) {
       await waitFor(() => ctx.get('cuaPrograms') !== undefined, 'cuaPrograms service available');
       const programs = ctx.get('cuaPrograms');
       assert.equal(typeof programs.registerExtension, 'function');
+      await ctx.parallel('agent/created',{agent});
+      await waitFor(()=>mounted?.entry?.name==='cua_run_code','dedicated registry');
+      const initial=mounted;
+      assert.equal(initial.binding(read.name,agent),undefined);
+      visible=true;
+      assert.equal(initial.binding(read.name,agent),read);
+      visible=false;
+      assert.equal(initial.binding(read.name,agent),undefined);
+      visible=true;
+      assert.equal(mounted,initial,'visibility must not rebuild a program');
       const offExt = programs.registerExtension({
         tool: extTool,
         initializer: 'globalThis.__yupingExtFixture = true;',
       });
-      await pause(30);
+      await waitFor(()=>mounted && mounted!==initial && mounted.binding(extTool.name,agent)===extTool,'static extension mounted');
+      const extended=mounted;
+      assert.equal(extended.binding(read.name,agent),read);
+      assert.equal(initial.binding(read.name,agent),undefined);
       assert.equal(ctx.get('cuaPrograms'), programs, 'cuaPrograms identity survives extension reload');
       offExt();
       offExt(); // idempotent disposer
-      await pause(30);
+      await waitFor(()=>mounted && mounted!==extended && !mounted.binding(extTool.name,agent),'static extension removed');
+      assert.equal(mounted.binding(read.name,agent),read);
       assert.equal(ctx.get('cuaPrograms'), programs, 'cuaPrograms identity survives extension removal');
       await dispose();
     }

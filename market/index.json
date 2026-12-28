@@ -65,6 +65,18 @@
       },
       "versions": [
         {
+          "version": "1.0.2",
+          "publishTimestamp": 1798430000,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/xiaobaga281/dsh-native-uia",
+            "commit": "8bbf2160afc5df116875e4a5c2e1b16b7177cda2"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.2 <0.4.0-0 || >=0.4.0-0 <0.5.0-0"
+          }
+        },
+        {
           "version": "1.0.1",
           "publishTimestamp": 1798296501,
           "source": {

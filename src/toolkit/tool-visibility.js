@@ -1,5 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { currentGainBinding, gainRootOf, resolveGainPresetPolicy } from '../host/preset-adapter.js';
+import { markProgramRead } from '../host/program-reads.js';
 import { STR, text } from './shared.js';
 
 const ENTRY = 'computer_use_capability';
@@ -111,7 +112,14 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
         groups.add(group); names.add(name);
       }
     }
-    return { pointerAvailable:policy.level==='scoped' && available('pointer', provider), popupAvailable:policy.level==='scoped' && available('popup', provider), mode: groups.size === 0 ? 'chat' : s.expert ? 'expert' : groups.size === 1 && groups.has('base') ? 'base' : 'specialized', groups, names };
+    const scoped=policy.level==='scoped';
+    return {
+      sequenceAvailable:scoped && provider?.embedded===true && provider.ready && !provider.signal.aborted,
+      pointerAvailable:scoped && available('pointer', provider),
+      popupAvailable:scoped && available('popup', provider),
+      mode:groups.size===0?'chat':s.expert?'expert':groups.size===1 && groups.has('base')?'base':'specialized',
+      groups,names,
+    };
   };
   const registered = (name, agent, tool, execution) => currentGainBinding(ctx, name, agent, tool, execution);
   const canCall = (agent, execution) =>
@@ -119,7 +127,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
   function buildEntry() {
     const entry = defineTool({
     name: ENTRY,
-    description: 'Load desktop gains (base/vision/desktop/popup/pointer/memory/expert). Popups/pickers/menus outside listWindows: popup; multi-window: pointer; saved tips/recipes: memory. 2m idle, 10m max. No permissions. chat resets.',
+    description: 'Load desktop gains (base/vision/desktop/popup/pointer/memory/expert) for the NEXT model step, not inside the current program. Popups/pickers/menus or self-drawn panels outside listWindows: popup; multi-window: pointer; before trial or after verified workaround: memory. 2m idle, 10m max. No permissions. chat resets.',
     parameters: {
       group: { type: 'string', enum: CHOICES, required: true },
       mode: { type: 'string', enum: MODES },
@@ -183,11 +191,11 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
         pointers?.preparePointerTurn?.(agent.session?.header?.id ?? agent.session?.id ?? agent.id);
       }
       return mode === 'release' ? 'Released '+group+' for the next step.'
-        : 'Requested '+group+' for the next step. Host restrictions and consent still apply.' +
+        : 'Requested '+group+' for the next step. [CAPABILITY_NEXT_STEP] Not bound inside this running program: return from this program first and call it on the next model step. Host restrictions and consent still apply.' +
           (group === 'pointer' && store?.parallelWindows ? ' computer_mouse parallelInput fills writable value controls, including multiline text, without sending (replace:true overwrites); parallel is for gestures.' : '') +
           (group === 'desktop' && !next.has('vision') ? ' desktop: computer_screen. For computer_parse/annotate request group=vision first, then use the next step.' : '') +
           (group === 'popup' && mode !== 'release' ? ' popup: call computer_popup({action:"list",appHandle,windowId}) to find visible same-process popups/child surfaces, then capture and act in popup client px.' : '') +
-          (group === 'memory' && mode !== 'release' ? ' memory: search notes/recipes with app + display/process aliases; query miss returns best tied items; note feedback by noteId/index; recipe get only counts views, report worked after verified reuse or stale if broken; save only reusable UI tips.' : '');
+          (group === 'memory' && mode !== 'release' ? ' memory: before acting search computer_note by app + aliases + scene query; verify live. Save new proven workarounds with scene + check, no user data. Feedback by noteId: helpful/stale; recipe worked only after verified reuse.' : '');
     },
     });
     return entry;
@@ -320,6 +328,7 @@ export function publishScopedTools(ctx, defs, { store, pointers, minimalModePoli
           if (finishing.delete(exec)) releaseHeld();
         }
       };
+      markProgramRead(wrapper);
       s.wrappers.set(name,wrapper);
     }
     return s.wrappers.get(name);

@@ -1753,6 +1753,153 @@ await testCase('scopedInflight 按超时预算与 needPng 分桶，不覆盖在�
   } finally { v.dispose(); }
 });
 
+await testCase('并发定位与整窗解析可在采帧前合并，已开始的低分辨率帧不冒充高分辨率', async () => {
+  const v = new VisionDaemon({ ocrWorkers: 1 });
+  const scope = {binding:Symbol(), signal:new AbortController().signal, window:'42',
+    version:v.frameVersion(42), current:()=>true};
+  const sizes=[];
+  const gate=Promise.withResolvers();
+  v.captureWindow=async(h,opts)=>{
+    opts.beforeSend();
+    sizes.push(opts.maxDim);
+    await gate.promise;
+    return {ok:true, width:2200, imageWidth:opts.maxDim};
+  };
+  v.ocrWindowFrame=async()=>({ok:true,lines:[{text:'OK'}]});
+  const observe=maxDim=>v.captureAndOcr(42,{scope,maxDim,needPng:false});
+  try {
+    const both=Promise.all([observe(1440),observe(1600)]);
+    await waitFor(()=>sizes.length>0,'first flight');
+    assert.deepEqual(sizes,[1600]);
+    gate.resolve();
+    const [a,b]=await both;
+    a.ocr.lines[0].text='changed';
+    assert.equal(b.ocr.lines[0].text,'OK');
+    const first=observe(1440);
+    await Promise.resolve();
+    const next=observe(1600);
+    assert.equal((await first).cap.imageWidth,1440);
+    assert.equal((await next).cap.imageWidth,1600);
+    assert.deepEqual(sizes,[1600,1440,1600]);
+  } finally { gate.resolve(); v.dispose(); }
+});
+
+await testCase('解析晚于定位授权时按实际像素复用，降采样帧无需等识别完成即分流', async () => {
+  for (const scaled of [false,true]) {
+    const v=new VisionDaemon({ocrWorkers:1});
+    const scope={binding:Symbol(),signal:new AbortController().signal,window:'42',
+      version:v.frameVersion(42),current:()=>true};
+    const captured=Promise.withResolvers(), recognized=Promise.withResolvers();
+    const sizes=[];
+    let ocr=0;
+    v.captureWindow=async(_h,{maxDim})=>{
+      sizes.push(maxDim);
+      await captured.promise;
+      const width=scaled?1900:520;
+      return {ok:true,width,height:300,imageWidth:Math.min(width,maxDim),imageHeight:300};
+    };
+    v.ocrWindowFrame=async()=>{ocr++;await recognized.promise;return {ok:true};};
+    const parse=signal=>v.captureAndOcr(42,{scope,signal,maxDim:1600,needPng:false,allowUnscaled:true});
+    try {
+      const a=v.captureAndOcr(42,{scope,maxDim:1440,needPng:false});
+      await waitFor(()=>sizes.length===1,'capture started');
+      const b=parse(), controller=new AbortController(), cancelled=parse(controller.signal);
+      controller.abort();
+      assert.equal((await cancelled).code,'FRAME_INVALIDATED');
+      captured.resolve();
+      await waitFor(()=>ocr===(scaled?2:1),'do not wait on a lower quality OCR');
+      const late=parse();
+      recognized.resolve();
+      const results=await Promise.all([a,b,late]);
+      assert.deepEqual(sizes,scaled?[1440,1600]:[1440]);
+      assert.equal(ocr,sizes.length);
+      assert.deepEqual(results.map(r=>r.cap.imageWidth),scaled?[1440,1600,1600]:[520,520,520]);
+    } finally { captured.resolve();recognized.resolve();v.dispose(); }
+  }
+});
+
+await testCase('同一过期快照仅核对一次，单方取消独立，变化帧回查不共享可变内容', async () => {
+  const { readScopedFrame }=await import('../src/ocr-policy.js');
+  const v=new VisionDaemon({cacheTtlMs:1000});
+  const binding=new AbortController();
+  const scope={binding:Symbol(),signal:binding.signal,window:'42',version:v.frameVersion(42),
+    current:()=>!binding.signal.aborted};
+  const pngBase64='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const cap={ok:true,hwnd:42,method:'wgc',hash:'a'.repeat(16),rect:{x:1,y:1,w:1,h:1},
+    width:1,height:1,imageWidth:1,imageHeight:1,pngBase64};
+  const seed=()=>{
+    assert(v.seedScopedFrame(scope,42,{cap,ocr:{ok:true,lines:[{text:'prior'}]}}));
+    v.scopedFrames.get(scope.binding).at-=2000;
+  };
+  const read=signal=>readScopedFrame(v,scope,42,{maxDim:1440,upscale:2,lang:'auto'},
+    {timeoutMs:8000,io:{signal}});
+  let captures=0,recognitions=0,requestedDim;
+  v.captureWindow=async(h,opts)=>{
+    opts.beforeSend(); captures++; requestedDim=opts.maxDim;
+    await sleep(5);
+    return captures===1 ? {ok:true,unchanged:true,hash:cap.hash} : {...cap,hash:'b'.repeat(16)};
+  };
+  v.ocrWindowFrame=async()=>{recognitions++;return {ok:true,lines:[{text:'changed'}]};};
+  try {
+    seed();
+    const abort=new AbortController();
+    const first=read(abort.signal),second=read();
+    abort.abort();
+    assert.equal((await first).code,'FRAME_INVALIDATED');
+    assert.equal((await second).validated,true);
+    assert.equal(captures,1);
+    assert.equal(recognitions,0);
+    seed();
+    const parse=()=>readScopedFrame(v,scope,42,{maxDim:1600,upscale:2,lang:'auto',allowUnscaled:true},
+      {timeoutMs:8000});
+    const [a,b]=await Promise.all([read(),parse()]);
+    assert.equal(requestedDim,1600,'expired mixed reads promote the actual hash probe before capture');
+    assert.equal(captures,2);
+    assert.equal(recognitions,1);
+    a.recheck().ocr.lines[0].text='mutated';
+    assert.equal(b.recheck().ocr.lines[0].text,'changed');
+    assert(v.seedScopedFrame(scope,42,{...b.recheck(),keepImage:false}));
+    assert.equal(v.scopedFrame(scope,42).cap.pngBase64,undefined);
+    assert.equal((await read()).ocr.lines[0].text,'changed');
+    assert.equal(v.scopedInflight.size,0);
+    seed();
+    const started=Promise.withResolvers(),resume=Promise.withResolvers();
+    v.captureWindow=async(h,opts)=>{
+      captures++;
+      started.resolve();
+      await resume.promise;
+      return {ok:true,unchanged:true,hash:cap.hash};
+    };
+    const early=read();
+    await started.promise;
+    const late=parse();
+    resume.resolve();
+    assert((await Promise.all([early,late])).every(r=>r.validated && r.recheck()?.ok));
+    assert.equal(captures,3,'a late consumer of a proven unscaled frame shares the hash probe');
+    binding.abort();
+    assert.equal(b.recheck(),null);
+  } finally {v.dispose();}
+});
+
+await testCase('未变化的过期像素核对若遇到同授权兼容新快照，回查取得新结果', async () => {
+  const { readScopedFrame }=await import('../src/ocr-policy.js');
+  const v=new VisionDaemon({cacheTtlMs:1000});
+  const scope={binding:Symbol(),signal:new AbortController().signal,window:'42',
+    version:v.frameVersion(42),current:()=>true};
+  const cap={ok:true,method:'wgc',hash:'a'.repeat(16),width:1,height:1,imageWidth:1,imageHeight:1};
+  const ocr=text=>({ok:true,lines:[{text,x:1,y:1,w:1,h:1}]});
+  try {
+    assert(v.seedScopedFrame(scope,42,{cap,ocr:ocr('old')}));
+    v.scopedFrames.get(scope.binding).at-=2000;
+    v.captureWindow=async()=>({ok:true,unchanged:true,hash:cap.hash});
+    const hit=await readScopedFrame(v,scope,42,{maxDim:1440,upscale:2,lang:'auto'},{timeoutMs:8000});
+    assert.equal(hit.ocr.lines[0].text,'old');
+    assert(v.seedScopedFrame(scope,42,{cap:{...cap,hash:'b'.repeat(16)},ocr:ocr('new')}));
+    assert.equal(hit.recheck()?.ocr.lines[0].text,'new');
+    assert.equal(v.scopedInflight.size,0);
+  } finally {v.dispose();}
+});
+
 await testCase('全程没有未处理的 Promise 拒绝（迟到取消/预热失败均已被吞掉）', async () => {
   await sleep(10);
   assert.equal(unhandledRejections.length, 0, `存在 ${unhandledRejections.length} 个 unhandledRejection: ${unhandledRejections.map(String).join('; ')}`);

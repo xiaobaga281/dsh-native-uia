@@ -32,6 +32,23 @@ function makeEnv({ ttl = 60000 } = {}) {
   return { vision, ctx, calls, entries, abort: () => { abort = true; controller.abort(); } };
 }
 
+// Check visibility both when scheduling and when the debounce fires.
+{
+  const env = makeEnv();
+  let visible = false;
+  const p = createPostWritePrefetch({ ...env, enabled: true, debounceMs: 0, shouldRun: () => visible });
+  const schedule = () => p.schedule({ id: 'agent-1' }, 'h', '42');
+  assert.equal(schedule(), false);
+  assert.equal(p.pendingCount(), 0);
+  visible = true;
+  assert.equal(schedule(), true);
+  visible = false;
+  await sleep(10);
+  assert.equal(p.pendingCount(), 0);
+  assert.equal(env.calls.length, 0);
+  p.dispose();
+}
+
 // 1) a scheduled prefetch reads once, seeds the same-grant scoped cache.
 {
   const env = makeEnv();

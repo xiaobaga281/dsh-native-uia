@@ -252,6 +252,7 @@ operation("permissionStatus", {}), operation("applicationIcons", { paths: z.arra
 /** Application selection returned only after a successful app selection. */
 const AppResult = z.object({
 	appHandle: z.string().min(1).transform((value) => value),
+	memoryHint: z.string().optional(),
 	name: z.string(),
 	bundleId: z.string().optional(),
 	running: z.boolean()
@@ -404,7 +405,7 @@ function pointerIssue(method, field, message) {
 	return /* @__PURE__ */ new Error(`${method} ${field}: ${message}`);
 }
 function validatedCall(dispatch) {
-	return (method, params, options) => {
+	return (method, params, options, shareTree) => {
 		const request = (method === "mouseMove" && params.moveBy === true ? MouseMotionRequest : Request).safeParse({
 			method,
 			params
@@ -414,17 +415,17 @@ function validatedCall(dispatch) {
 			const extra = Object.entries(options).filter(([key, value]) => key !== "relative" && value !== void 0 && !MouseMoveTargets.some((target) => Object.hasOwn(target.shape, key)));
 			Object.assign(request.data.params, Object.fromEntries(extra));
 		}
-		return dispatch(request.data);
+		return dispatch(request.data, shareTree);
 	};
 }
 /** JavaScript methods available in cua_run_code. These are object APIs, not wire `methods`. */
 const CUA_API_METHODS = Object.freeze([
-	"cua.getCapabilities", "cua.listApps", "cua.findApps", "cua.getState", "cua.getApp",
+	"cua.getCapabilities", "cua.listApps", "cua.waitForApps", "cua.findApps", "cua.getState", "cua.getApp",
 	"app.show", "app.getAccessibilityTree", "app.waitForTree", "app.listActions", "app.getActionSchema",
 	"app.performAction", "app.invoke", "app.setValue", "app.selectText", "app.typeText", "app.paste",
 	"app.pressKey", "app.sendKeyEvent", "app.launch", "app.activate", "app.getWindows",
 	"app.waitForWindows", "app.getWindow",
-	"window.show", "window.getAccessibilityTree", "window.waitForTree", "window.listActions", "window.getActionSchema",
+	"window.show", "window.getAccessibilityTree", "window.waitForTree", "window.sequence", "window.listActions", "window.getActionSchema",
 	"window.performAction", "window.invoke", "window.setValue", "window.selectText", "window.typeText", "window.paste",
 	"window.pressKey", "window.sendKeyEvent", "window.getScreenshot", "window.mouseMove", "window.toggleMouse",
 	"window.click", "window.revealListItem", "window.scroll", "window.drag"
@@ -436,21 +437,24 @@ const CUA_API_METHODS = Object.freeze([
 */
 function createCuaApi(dispatch, getMouse) {
 	const call = validatedCall(dispatch);
-	const objects = createCuaObjects(call, getMouse);
 	let cachedCapabilities;
 	const api = {
 		async getCapabilities() {
-			const previous = cachedCapabilities;
 			const pending = call("getCapabilities", {}).then((result) => ({
 				...CapabilitiesResult.parse(result),
 				apiMethods: [...CUA_API_METHODS]
 			}));
 			cachedCapabilities = pending;
-			pending.catch(() => {
-				if (cachedCapabilities === pending) cachedCapabilities = previous;
-			});
-			const resolved = await pending;
-			return { ...resolved, apiMethods: [...resolved.apiMethods] };
+			try {
+				const resolved = await pending;
+				return { ...resolved, keyboard: [...resolved.keyboard], methods: [...resolved.methods],
+					apiMethods: [...resolved.apiMethods], permissions: { ...resolved.permissions } };
+			} catch (error) {
+				// Another refresh may have failed too. Never restore a rejected
+				// promise or invalidate a newer in-flight provider query.
+				if (cachedCapabilities === pending) cachedCapabilities = undefined;
+				throw error;
+			}
 		},
 		async listApps() {
 			return NativeAppsResult.parse(await call("listApps", {})).map(({ id, name, bundleId, ...state }) => {
@@ -461,6 +465,11 @@ function createCuaApi(dispatch, getMouse) {
 					discoverySource: "live"
 				};
 			});
+		},
+		async waitForApps(matches, {timeoutMs=2000}={}) {
+			// A launcher can hand off to another owner. Never resolve a selector,
+			// request access or launch anything while waiting for live evidence.
+			return waitForObservation(api.listApps, matches, timeoutMs);
 		},
 		async findApps(query) {
 			// Compatibility at this read-only object boundary; the native query is still a string/null.
@@ -489,64 +498,81 @@ function createCuaApi(dispatch, getMouse) {
 			// appLevelAccessibility) are fixed for one mounted provider. Reuse one capability
 			// round trip per bridge instead of issuing one before every getApp call.
 			const current = await (cachedCapabilities === void 0 ? api.getCapabilities() : cachedCapabilities);
-			const { appHandle } = AppResult.parse(await call("getApp", request.data.params));
-			return objects.createCuaApp(appHandle, current);
+			const { appHandle, memoryHint } = AppResult.parse(await call("getApp", request.data.params));
+			return createCuaApp(call, getMouse, appHandle, current, memoryHint);
 		}
 	};
 	return api;
 }
+function checkObservationTimeout(timeoutMs) {
+	if (!Number.isInteger(timeoutMs) || timeoutMs<0 || timeoutMs>10000)
+		throw new TypeError("Expected timeoutMs to be an integer of 0..10000 ms (got "+String(timeoutMs)+"); for longer waits poll across separate calls with smaller timeoutMs instead of one large timeout");
+}
+function observationMatch(predicate, value) {
+	const matched=predicate(value);
+	if (typeof matched!=="boolean") {
+		// An accidental async predicate must not also leak an unhandled rejection.
+		if (typeof matched?.then==="function") Promise.resolve(matched).catch(()=>{});
+		throw new TypeError("Expected a boolean observation predicate (synchronous, not async)");
+	}
+	return matched;
+}
 // Poll only read operations. A timeout never repeats or upgrades an action receipt.
 async function waitForObservation(read, matches, timeoutMs, canMatch, nextDelayCap) {
-	if (typeof matches!=="function" || !Number.isInteger(timeoutMs) || timeoutMs<0 || timeoutMs>10000)
-		throw new TypeError("Expected a synchronous predicate and a timeout of 0..10000 ms");
+	if (typeof matches!=="function")
+		throw new TypeError("Expected a synchronous predicate function (received "+typeof matches+"); do not pass a Promise-returning callback");
+	checkObservationTimeout(timeoutMs);
 	const until=Date.now()+timeoutMs;
 	for (let delay=60;;delay=Math.min(400,delay*2)) {
+		const started=Date.now();
 		const value=await read();
-		const matched=canMatch && !canMatch(value) ? false : matches(value);
-		if (typeof matched!=="boolean") throw new TypeError("Expected a boolean observation predicate");
+		const matched=canMatch && !canMatch(value) ? false : observationMatch(matches,value);
 		if (matched)
 			return {matched,value};
-		const left=until-Date.now();
+		const now=Date.now(), left=until-now;
 		if (left<=0) return {matched:false,value};
 		// An internal settle hint only shortens the next read interval; it never matches by itself.
 		const cap=nextDelayCap?.();
-		const next=Number.isFinite(cap) && cap>0 ? Math.min(delay,Math.ceil(cap)) : delay;
+		// A slow UIA read already consumed part of the polling interval. Always
+		// yield, never overlap reads, and leave the independent settle test intact.
+		const pause=Math.max(1,delay-Math.max(0,now-started));
+		const next=Number.isFinite(cap) && cap>0 ? Math.min(pause,Math.ceil(cap)) : pause;
 		await new Promise(resolve=>setTimeout(resolve,Math.min(next,left)));
 		if (Date.now()>=until) return {matched:false,value};
 	}
 }
-function createCuaObjects(call, getMouse) {
+function createCuaApp(call, getMouse, appHandle, capabilities, memoryHint) {
+	// One selection owns its window observations. Nothing on the persistent
+	// bridge retains discarded handles or lends snapshots to another selection.
 	const observed = /* @__PURE__ */ new Map();
 	function observation(target) {
-		return observed.get(target.appHandle)?.get(target.windowId);
+		return observed.get(target.windowId);
 	}
 	function remember(target, view) {
-		let windows = observed.get(target.appHandle);
-		if (!windows) observed.set(target.appHandle, windows = new Map());
-		windows.delete(target.windowId);
-		windows.set(target.windowId, view);
-		if (windows.size > 64) windows.delete(windows.keys().next().value);
+		observed.delete(target.windowId);
+		observed.set(target.windowId, view);
+		if (observed.size > 64) observed.delete(observed.keys().next().value);
 	}
 	function currentSnapshot(target) {
 		const view = observation(target);
 		if (!view?.snapshotId) throw new Error("Read getAccessibilityTree on this exact window before using an element ID. Use the ID from that window's latest successful read.");
 		return view.snapshotId;
 	}
-	function coordinateParams(appHandle, windowId, visualClick = false) {
-		const view = observation({ appHandle, windowId });
+	function coordinateParams(target, visualClick = false) {
+		const view = observation(target);
 		// If this facade has a screenshot for this window, the host binds coordinate input
 		// against the admitted image itself, not the unrelated UIA snapshot namespace.
 		return view?.snapshotId !== void 0 && !(visualClick && view.image) ? { snapshotId: view.snapshotId } : {};
 	}
-	function createCuaSurface(target, capabilities, paramsFor, requireAccessibility, requireKeyboard) {
-		const scopedCall = (method, params, options) => call(method, paramsFor(params), options);
+	function createCuaSurface(target, requireAccessibility, requireKeyboard) {
+		const scopedCall = (method, params, options, shareTree) => call(method, { ...params, ...target }, options, shareTree);
 		const action = async (method, params, options) => ActionResult.parse(await scopedCall(method, params, options));
 		function systemInputOptions(method, useSystemInput) {
 			if (useSystemInput !== void 0 && !capabilities.systemInput) throw new Error(`${method} useSystemInput: not accepted for these arguments`);
 			return { useSystemInput };
 		}
 		const elementParams = () => ({ snapshotId: currentSnapshot(target) });
-		async function readTree(options, includeRevealProof=false) {
+		async function readTree(options, includeRevealProof=false, shareTree=false) {
 			requireAccessibility();
 			const token = {};
 			remember(target, token);
@@ -556,13 +582,13 @@ function createCuaObjects(call, getMouse) {
 				...options?.includeMenus === void 0 ? {} : { includeMenus: options.includeMenus },
 				...options?.details === void 0 ? {} : { details: options.details },
 				...options?.showDiff === void 0 ? {} : { showDiff: options.showDiff }
-			}));
+			}, undefined, shareTree));
 			if (state.appHandle !== target.appHandle || state.windowId !== (target.windowId ?? null)) throw new Error("Native observation belongs to another application or window");
 			if (observation(target) === token) {
 				token.snapshotId = state.snapshotId;
 			}
 			if (observation(target)!==token) return {...state,superseded:true};
-			// Private opt-in reveal proof, not projected by the public tree API.
+			// Private observation proof for list positioning and same-window sequences.
 			return includeRevealProof ? {...state,revealProof:token} : state;
 		}
 		return {
@@ -570,7 +596,7 @@ function createCuaObjects(call, getMouse) {
 				async show() {
 					return ShowResult.parse(await scopedCall("show", {}));
 				},
-				async getAccessibilityTree(options) { return (await readTree(options)).tree; },
+				async getAccessibilityTree(options) { return (await readTree(options,false,true)).tree; },
 				async waitForTree(matches, {timeoutMs=1500,...options}={}) {
 					return waitForObservation(async () => {
 						const {tree,truncated,hasUnreadableElements,superseded}=await readTree(options);
@@ -655,22 +681,51 @@ function createCuaObjects(call, getMouse) {
 			systemInputOptions
 		};
 	}
-	function createCuaWindow(appHandle, windowId, capabilities) {
-		const base = createCuaSurface({
-			appHandle,
-			windowId
-		}, capabilities, (params) => ({
-			...params,
-			appHandle,
-			windowId
-		}), () => void 0, () => {
+	function createCuaWindow(windowId) {
+		const target = Object.freeze({ appHandle, windowId });
+		const base = createCuaSurface(target, () => void 0, () => {
 			if (!capabilities.keyboard.includes("window")) throw new Error("Window-scoped keyboard input is not supported on current platform.");
 		});
 		function currentRevealProof({snapshotId,revealProof}={}) {
 			// Pair the exact accepted facade token with the native snapshot ID:
 			// a provider may reuse an opaque snapshot ID across concurrent reads.
-			return !!revealProof && observation({appHandle,windowId})===revealProof &&
+			return !!revealProof && observation(target)===revealProof &&
 				revealProof.snapshotId===snapshotId;
+		}
+		// The program supplies predicates and one ordinary Window call per step.
+		// No second dispatcher, provider lock, write retry or guessed control IDs.
+		async function sequence(plan, {timeoutMs=2000, ...options}={}) {
+			checkObservationTimeout(timeoutMs);
+			if (!Array.isArray(plan) || !plan.length || options.showDiff)
+				throw new TypeError("sequence requires steps and a full tree, not showDiff");
+			const steps=Array.from(plan, step=>{
+				const {ready,act,done}=step??{};
+				if (![ready,act,done].every(fn=>typeof fn==="function"))
+					throw new TypeError("Each step requires ready(tree), act(tree) and done(tree)");
+				return {ready,act,done};
+			});
+			const read=()=>base.readTree({details:true,...options},true);
+			const complete=view=>currentRevealProof(view) && !view.truncated && !view.hasUnreadableElements;
+			const results=[];
+			const stop=(status,receipt)=>({matched:false,results:[...results,{status,...receipt && {receipt}}]});
+			let view=await read();
+			for (const {ready,act,done} of steps) {
+				if (!complete(view)) return stop("incomplete");
+				if (observationMatch(done,view.tree)) {
+					results.push({status:"already_matched"});
+					continue;
+				}
+				if (!observationMatch(ready,view.tree) || !currentRevealProof(view)) return stop("not_ready");
+				const receipt=await act(view.tree);
+				if (receipt?.dispatched!==true || receipt.foregroundChanged===true ||
+					!["dispatched_unverified","verified_effect"].includes(receipt.effectStatus))
+					return stop("interrupted",receipt);
+				const check=await waitForObservation(read,v=>observationMatch(done,v.tree),timeoutMs,complete);
+				if (!check.matched || !currentRevealProof(check.value)) return stop("unconfirmed",receipt);
+				results.push({status:"matched",receipt});
+				view=check.value;
+			}
+			return {matched:true,results};
 		}
 		async function bringIntoView(proof) {
 			const {elementId,snapshotId}=proof;
@@ -684,7 +739,7 @@ function createCuaObjects(call, getMouse) {
 		async function scroll(options) {
 			if (options.deltaLinesX === 0 && options.deltaLinesY === 0) throw new Error("At least one scroll delta must be nonzero");
 			return base.action("scroll", {
-				...coordinateParams(appHandle, windowId),
+				...coordinateParams(target),
 				x: options.x,
 				y: options.y,
 				deltaLinesX: options.deltaLinesX,
@@ -695,10 +750,12 @@ function createCuaObjects(call, getMouse) {
 		return {
 			...base.surface,
 			windowId,
+			sequence,
+			get target() { return target; },
 			async getScreenshot() {
 				const value = await base.call("screenshot", {});
 				if (value === null || typeof value !== "object" || Array.isArray(value) || typeof value.attachmentId !== "string" || typeof value.path !== "string" || typeof value.width !== "number" || typeof value.height !== "number") throw new Error("The CUA program binding must return an Image for screenshots");
-				const target = { appHandle, windowId }, view = observation(target);
+				const view = observation(target);
 				if (view) view.image = true;
 				else remember(target, { image: true });
 				return value;
@@ -723,7 +780,7 @@ function createCuaObjects(call, getMouse) {
 				}, options));
 				const [x, y] = targetPoint;
 				return HoverResult.parse(await base.call("mouseMove", {
-					...coordinateParams(appHandle, windowId),
+					...coordinateParams(target),
 					x,
 					y,
 					...normalized
@@ -753,7 +810,7 @@ function createCuaObjects(call, getMouse) {
 				}, base.systemInputOptions("click", options?.useSystemInput));
 				const [x, y] = targetPoint;
 				return base.action("click", {
-					...coordinateParams(appHandle, windowId, true),
+					...coordinateParams(target, true),
 					x,
 					y,
 					mouseButton,
@@ -800,7 +857,7 @@ function createCuaObjects(call, getMouse) {
 				scroll,
 			async drag(from, to, options) {
 				return ActionResult.parse(await base.call("drag", {
-					...coordinateParams(appHandle, windowId),
+					...coordinateParams(target),
 					fromX: from[0],
 					fromY: from[1],
 					toX: to[0],
@@ -812,38 +869,43 @@ function createCuaObjects(call, getMouse) {
 			}
 		};
 	}
-	function createCuaApp(appHandle, capabilities) {
-		const base = createCuaSurface({ appHandle }, capabilities, (params) => ({
-			...params,
-			appHandle
-		}), () => {
-			if (!capabilities.appLevelAccessibility) throw new Error("Application-level accessibility is not supported on current platform; observe a window instead.");
-		}, () => {
-			if (!capabilities.keyboard.includes("app")) throw new Error("App-scoped keyboard input is not supported on current platform.");
-		});
-		return {
-			...base.surface,
-			appHandle,
-			async launch() {
-				return base.action("launchApp", {});
-			},
-			async activate() {
-				return base.action("activate", {});
-			},
-			async getWindows() {
-				return WindowsResult.parse(await base.call("listWindows", {}));
-			},
-			async waitForWindows(matches, {timeoutMs=2000}={}) {
-				return waitForObservation(()=>this.getWindows(),matches,timeoutMs);
-			},
-			getWindow(windowId) {
-				const result = WindowsResult.element.shape.windowId.safeParse(windowId);
-				if (!result.success) return Promise.reject(/* @__PURE__ */ new Error(`getWindow ${requestIssueMessage(result.error.issues, ["params", "windowId"])}`));
-				return Promise.resolve(createCuaWindow(appHandle, result.data, capabilities));
-			}
-		};
+	const base = createCuaSurface({ appHandle }, () => {
+		if (!capabilities.appLevelAccessibility) throw new Error("Application-level accessibility is not supported on current platform; observe a window instead.");
+	}, () => {
+		if (!capabilities.keyboard.includes("app")) throw new Error("App-scoped keyboard input is not supported on current platform.");
+	});
+	async function getWindows() {
+		// Match the provider's complete-inventory semantics. A recycled HWND
+		// needs a fresh tree. Do not erase a newer, concurrent observation.
+		const previous = observed.size ? [...observed] : null;
+		const rows = WindowsResult.parse(await base.call("listWindows", {}));
+		if (previous) {
+			const present = new Set(rows.map(row => row.windowId));
+			for (const [id, view] of previous)
+				if (id !== undefined && !present.has(id) && observed.get(id) === view) observed.delete(id);
+		}
+		return rows;
 	}
-	return { createCuaApp };
+	return {
+		...base.surface,
+		appHandle,
+		...memoryHint ? { memoryHint } : {},
+		async launch() {
+			return base.action("launchApp", {});
+		},
+		async activate() {
+			return base.action("activate", {});
+		},
+		getWindows,
+		async waitForWindows(matches, {timeoutMs=2000}={}) {
+			return waitForObservation(getWindows,matches,timeoutMs);
+		},
+		getWindow(windowId) {
+			const result = WindowsResult.element.shape.windowId.safeParse(windowId);
+			if (!result.success) return Promise.reject(/* @__PURE__ */ new Error(`getWindow ${requestIssueMessage(result.error.issues, ["params", "windowId"])}`));
+			return Promise.resolve(createCuaWindow(result.data));
+		}
+	};
 }
 //#endregion
 //#region lib/types/bridge.js
@@ -853,7 +915,23 @@ function createCuaObjects(call, getMouse) {
 * @returns Application and window objects using the current tool binding. Rejections propagate without retries.
 */
 function connectCua(getTool, getMouse) {
-	return createCuaApi((operation) => getTool()(operation), getMouse);
+	// Coalesce only adjacent plain tree consumers in the same synchronous turn.
+	// Every call resolves its live authority. Never cache across await, a write,
+	// a diff, or a polling/settling observation requiring independent snapshots.
+	let pending;
+	return createCuaApi((operation, shareTree) => {
+		const tool = getTool();
+		const key = shareTree && operation.method === "getState" && !operation.params.showDiff
+			? JSON.stringify(operation.params) : null;
+		if (key && pending?.tool === tool && pending.key === key) return pending.response;
+		pending = undefined;
+		const response = tool(operation);
+		if (key) {
+			const entry = pending = { tool, key, response };
+			Promise.resolve().then(() => { if (pending === entry) pending = undefined; });
+		}
+		return response;
+	}, getMouse);
 }
 //#endregion
 export { connectCua };

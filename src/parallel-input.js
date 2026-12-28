@@ -52,6 +52,19 @@ const unconfirmed=()=>{throw Object.assign(new Error('unconfirmed'),{code:'TARGE
 // normalized for readback; all other characters must still match exactly.
 const sameText=(observed,expected)=>typeof observed==='string' &&
   observed.replace(/\r\n?/g,'\n')===expected.replace(/\r\n?/g,'\n');
+// RangeValue providers may render "052.00" as "52". Never round through a JS
+// number, normalize a text edit, or interpret locale separators or units.
+function decimal(value) {
+  const m=/^([+-]?)([0-9]+)(?:\.([0-9]+))?$/.exec(value);
+  if(!m) return null;
+  const whole=m[2].replace(/^0+(?=\d)/,''), fraction=(m[3]??'').replace(/0+$/,'');
+  return (m[1]==='-' && (whole!=='0'||fraction) ? '-' : '')+whole+'.'+fraction;
+}
+function rangeOnly(role,tail) {
+  if(role!=='Slider' && role!=='Spinner') return false;
+  const patterns=/ patterns=\[("[A-Za-z0-9]+"(?:, *"[A-Za-z0-9]+")*)\]$/.exec(tail)?.[1];
+  return !!patterns && patterns.includes('"RangeValue"') && !patterns.includes('"Value"');
+}
 const rowSpace=/[^\S\n]/u;
 const rowValue=/^\s+([A-Za-z][A-Za-z0-9]*) ((?:(?:focused|disabled|expanded=(?:true|false)|selected=(?:true|false)|valueWritable=(?:true|false|unknown)|selectionWritable=(?:true|false|unknown)) )*)("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")(?= |$)/u;
 // Roles whose native value is directly editable through setValue. Controls
@@ -62,8 +75,10 @@ const rowValue=/^\s+([A-Za-z][A-Za-z0-9]*) ((?:(?:focused|disabled|expanded=(?:t
 // controls). Buttons stay outside this fill operation even if valueWritable.
 const writableTypes=new Set(['Edit','Document','Spinner','Slider']);
 // A posted write may become observable slightly later. Poll only independent
-// reads for a bounded period; never repeat the write. Each read is cancelled
-// when its remaining budget expires, so a hung observation cannot extend it.
+// reads for a bounded period; never repeat the write. The bounded period adds
+// the settle window to this batch's measured read latency: private channels
+// share a helper whose UIA reads can queue behind siblings. Each read is
+// cancelled when the budget expires, so a hung observation cannot extend it.
 const READBACK_SETTLE_MS=1000;
 const READBACK_INTERVAL_MS=40;
 function waitForReadback(ms,signal){
@@ -80,7 +95,7 @@ function field(view,id,name,signal){
   if(signal.aborted || typeof view?.tree!=='string' || typeof view.snapshotId!=='string' || !view.snapshotId ||
      view.truncated!==false || view.hasUnreadableElements || view.superseded===true ||
      view.diffRequested===true || view.scene?.status==='uncertain') unconfirmed();
-  let found;
+  let found, range=false;
   const tree=view.tree, needle='['+id+']';
   // Locate exact IDs without splitting/allocating every unrelated row.
   // A header is optional whitespace, '-', whitespace, then the exact ID;
@@ -99,13 +114,14 @@ function field(view,id,name,signal){
     if(found || !m || !writableTypes.has(m[1]) ||
        !/(?:^| )valueWritable=true /.test(m[2]) || /(?:^| )disabled /.test(m[2])) unconfirmed();
     found=m;
+    range=rangeOnly(m[1],line.slice(m[0].length));
   }
   if(!found) unconfirmed();
   let label, value;
   try { label=JSON.parse(found[3]); value=JSON.parse(found[4]); }
   catch { unconfirmed(); }
   if(label!==name) unconfirmed();
-  return {value,role:found[1]};
+  return {value,role:found[1],range};
 }
 const valid=items=>Array.isArray(items) && items.length>=2 && items.length<=4 &&
   items.every(x=>x && Object.keys(x).length>=5 &&
@@ -137,6 +153,7 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
   // a provider. A refusal before release cancels all waiting writers.
   const checks=[];
   let released=false,expected=items.length,sharedBatch=false;
+  let observedBatchReadMs=0;
   let barrierStart=0;
   const measureBarrier=()=>{if(state) measurePhase(state,'barrierMs',barrierStart);};
   const ready=Promise.withResolvers();
@@ -177,35 +194,40 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
       const call={...exec,signal:callSignal,callId:exec.callId+'-'+(++sequence)};
       return tool.execute({method,params},call);
     };
-    const read=phase=>{
-      if(state) last=clock();
-      return call('getState',{...target,maxDepth:75,maxElements:3500}).finally(()=>mark(phase));
-    };
-    let snapshotId, initialValue, role;
+    const treeParams={...target,maxDepth:75,maxElements:3500};
+    const read=readSignal=>call('getState',{...treeParams},readSignal);
+    let snapshotId, initialValue, role, expectedDecimal;
     async function observeTarget(refresh=false){
-      const view=await read('prepareReadMs');
+      const started=performance.now();
+      if(state) last=clock();
+      const view=await read().finally(()=>mark('prepareReadMs'));
+      observedBatchReadMs=Math.max(observedBatchReadMs,performance.now()-started);
       if(view.windowId!==windowId || view.appHandle!==appHandle) unconfirmed();
       const item=field(view,elementId,name,signal);
+      // UIA can expose a placeholder or genuine content identical to the label.
+      // Only an empty string proves the field is blank before a default fill.
       if(refresh ? item.role!==role || item.value!==initialValue :
-        (item.value!=='' && item.value!==name && replace!==true)) unconfirmed();
+        (item.value!=='' && replace!==true)) unconfirmed();
       snapshotId=view.snapshotId; initialValue=item.value; role=item.role;
+      expectedDecimal=item.range ? decimal(text) : null;
     }
-    const matchesObserved=value=>value!==null &&
-      (sameText(value,text) || (text==='' && initialValue!==name && value===name));
-    async function confirmReadback(){
+    const matchesObserved=item=>!sameText(item.value,name) && (
+      sameText(item.value,text) ||
+      (expectedDecimal!==null && item.range && decimal(item.value)===expectedDecimal));
+    async function confirmReadback(labelTarget){
       const started=state?clock():0;
-      const deadline=performance.now()+READBACK_SETTLE_MS;
+      const budget=READBACK_SETTLE_MS+Math.ceil(observedBatchReadMs);
+      const deadline=performance.now()+budget;
       const deadlineController=new AbortController();
-      const deadlineTimer=setTimeout(()=>deadlineController.abort(new Error('Readback deadline')),READBACK_SETTLE_MS);
-      const deadlineSignal=deadlineController.signal;
+      const deadlineTimer=setTimeout(()=>deadlineController.abort(new Error('Readback deadline')),budget);
+      const readSignal=AbortSignal.any([signal,deadlineController.signal]);
       try{
         for(;;){
           const remaining=deadline-performance.now();
           if(remaining<=0) return false;
-          const readSignal=AbortSignal.any([signal,deadlineSignal]);
           let view;
           try{
-            const pending=call('getState',{...target,maxDepth:75,maxElements:3500},readSignal);
+            const pending=read(readSignal);
             view=await new Promise((resolve,reject)=>{
               if(readSignal.aborted) return reject(readSignal.reason??new Error('aborted'));
               const onAbort=()=>{cleanup();reject(readSignal.reason??new Error('aborted'));};
@@ -218,15 +240,16 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
             if(readSignal.aborted || performance.now()>=deadline) return false;
             throw error;
           }
-          let observed=null;
           try{
             if(view.windowId===windowId && view.appHandle===appHandle){
               const item=field(view,elementId,name,signal);
-              if(item.role===role) observed=item.value;
+              if(item.role===role && matchesObserved(item)) return true;
             }
           }catch{ /* A redraw or unreadable tree is not evidence of failure; poll again. */ }
-          if(observed!==null && matchesObserved(observed)) return true;
           if(signal.aborted || !current()) throw cancelledInput();
+          // A literal label can never pass matchesObserved. Keep one independent
+          // read, but only a RangeValue can settle to a distinct equivalent form.
+          if(labelTarget && expectedDecimal===null) return false;
           const left=deadline-performance.now();
           if(left<=0) return false;
           await waitForReadback(Math.min(READBACK_INTERVAL_MS,left),signal);
@@ -244,7 +267,8 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
         if(state) last=clock();
         try{scene.finishProgram({agent:exec.agent,token:parent.token});}finally{await channel?.close();mark('closeMs');}
       },
-      async prepare(){
+      observeTarget,
+      async connect(){
         if(state) last=clock();
         channel=await open(exec,target,async check=>{
           if(state) barrierStart=clock();
@@ -253,13 +277,12 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
         },participants);
         mark('openMs');
         if(!channel?.application) throw Object.assign(new Error('missing application lease'),{code:'WINDOW_PROVIDER_UNSUPPORTED'});
-        await observeTarget();
       },
-      async write(shared){
+      async write(shared,refresh){
         let status='not_dispatched';
         try {
           if(!current()){stop();return {windowId,status};}
-          if(shared) await observeTarget(true);
+          if(refresh) await observeTarget(true);
           if(state) last=clock();
           const r=await call('setValue',{...target,snapshotId,elementId,value:text});
           mark('writeMs');
@@ -268,13 +291,17 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
           status='unknown';
           if(r.dispatched!==true) return {windowId,status:r.effectStatus==='not_dispatched'?'not_dispatched':'unknown'};
           status='inspect_without_replay';
-          const changed=!(sameText(initialValue,text) || (text==='' && initialValue===name));
-          if(!shared && r.effectStatus==='verified_effect') status='verified_value';
-          else if((r.effectStatus==='dispatched_unverified' || r.effectStatus==='verified_effect') && changed && await confirmReadback()) status='verified_value';
+          const changed=!(sameText(initialValue,text)
+            || (expectedDecimal!==null && decimal(initialValue)===expectedDecimal));
+          // A provider's effect flag alone cannot disambiguate placeholder text.
+          const labelTarget=sameText(text,name);
+          if(!shared && text!=='' && !labelTarget && r.effectStatus==='verified_effect') status='verified_value';
+          else if((r.effectStatus==='dispatched_unverified' || r.effectStatus==='verified_effect') && changed && await confirmReadback(labelTarget)) status='verified_value';
           return {windowId,status};
         } catch(error){
           if(!released)stop();
           const code=typeof error?.code==='string' && /^[A-Z_]{1,60}$/.test(error.code)?error.code:'UNCONFIRMED';
+          if(error?.preDispatchRefusal===true) return {windowId,status:'not_dispatched',code};
           if(admitted && code==='NATIVE_INPUT_SENT') status='inspect_without_replay';
           return {windowId,status:admitted && status==='not_dispatched'?'unknown':status,code};
         }
@@ -284,24 +311,39 @@ export async function parallelInput(items,execution,{store,pointers,resolve}) {
   for(const x of items) windows.add(x.windowId);
   let outcome;
   try {
-    const prepared=await Promise.allSettled(lanes.map(l=>l.prepare().catch(error=>{stop();throw error;})));
-    if(!current() || prepared.some(r=>r.status!=='fulfilled'))
-      outcome={...reject('INPUT_NOT_READY'),unready:prepared.flatMap((r,i)=>r.status==='rejected'?[{windowId:items[i].windowId,code:/^[A-Z_]{1,60}$/.test(r.reason?.code)?r.reason.code:'TARGET_MISMATCH'}]:[])};
-    else {
-      // Group by the provider's authorized identity, never the UI label or caller handle.
-      // Only different identities rendezvous inside their native application locks.
-      const groups=new Map();
+    const unready=[];
+    const prepare=async(lane,operation)=>{
+      try{ await operation(); }
+      catch(error){
+        stop();
+        unready.push({windowId:lane.windowId,code:/^[A-Z_]{1,60}$/.test(error?.code)?error.code:'TARGET_MISMATCH'});
+      }
+    };
+    await Promise.all(lanes.map(lane=>prepare(lane,lane.connect)));
+    const groups=new Map();
+    if(current() && !unready.length){
+      // Use only the provider's authorized identity. Qualify each application head
+      // LAST so its initial observation is also its latest pre-write snapshot.
+      // The other windows still need a new snapshot after each preceding write.
       for(const lane of lanes){
         const id=lane.application();
         if(!groups.has(id))groups.set(id,[]);
         groups.get(id).push(lane);
       }
+      await Promise.all([...groups.values()].map(async ([head,...rest])=>{
+        if(rest.length) await Promise.all(rest.map(lane=>prepare(lane,lane.observeTarget)));
+        if(current() && !unready.length) await prepare(head,head.observeTarget);
+      }));
+    }
+    if(!current() || unready.length)
+      outcome={...reject('INPUT_NOT_READY'),unready};
+    else {
       expected=groups.size; sharedBatch=expected<lanes.length;
       const results=new Array(lanes.length);
       await Promise.all([...groups.values()].map(async group=>{
         let proceed=true;
         for(const l of group){
-          const entry=proceed ? await l.write(group.length>1) :
+          const entry=proceed ? await l.write(group.length>1,l!==group[0]) :
             {windowId:l.windowId,status:'not_dispatched',code:'INPUT_GROUP_STOPPED'};
           results[l.index]=entry;
           proceed=entry.status==='verified_value';

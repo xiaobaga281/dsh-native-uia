@@ -20,7 +20,7 @@ function render(names, store) {
   let section;
   registerYupingPrompt({ systemPrompt: { section(value) { section = value; } } }, {
     store,
-    toolVisibility: (agent) => ({ mode: 'expert', names: agent === scope ? new Set(names) : new Set() }),
+    toolVisibility: (agent) => ({ mode: 'expert', sequenceAvailable:true, names: agent === scope ? new Set(names) : new Set() }),
   });
   return section.text({ scope });
 }

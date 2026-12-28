@@ -52,7 +52,7 @@ export async function enrichSparseState(vision, request, result, {
       if (!valid()) throw Object.assign(new Error('window grant changed'), { code: 'CANCELLED' });
     };
     const hit = await readScopedFrame(vision, scope, hwnd, { lang: 'auto', ...findOcrOptions() }, {
-      timeoutMs: 4000, ocrTimeoutMs: 6000, io: { beforeSend },
+      timeoutMs: 4000, ocrTimeoutMs: 6000, io: { beforeSend, signal },
     });
     let res = hit ?? await vision.captureAndOcr(hwnd, {
       ...findOcrOptions(),

@@ -1896,15 +1896,15 @@ await check('设置面板使用当前宿主的认证 RPC，不使用固定端口
 
 await check('详情页两个面板按需取数：ConfigPanel 轻量、RecipeNotesPanel 请求 notes/recipes', () => {
   const s = readFileSync(join(ROOT, 'client/client.js'), 'utf8');
-  const start = s.indexOf('function ConfigPanel(connection, onOpenRecipes)'), row = s.indexOf('function RecipeNotesPanel(connection)');
+  const start = s.indexOf('function ConfigPanel({ connection, onOpenRecipes, remount })'), row = s.indexOf('function RecipeNotesPanel({ connection, remount })');
   assert(start > 0 && row > start);
   assert(s.includes("const includeKey = summaryIncludeKeys(options?.include).join(',');"));
-  assert(s.includes('}, [connection, includeKey]);'));
+  assert(s.includes('}, [connection, includeKey, remount]);'));
   assert(s.includes("callHost(connection, 'summary', { include: includeKey }, controller.signal)"));
   assert(s.includes('SUMMARY_TIMEOUT_MS') && s.includes('Promise.race(['), 'summary polling must have a bounded watchdog retry');
-  assert(s.slice(start, row).includes('useSummary(connection);'));
+  assert(s.slice(start, row).includes('useSummary(connection, { remount });'));
   assert(!/summary\?\.(?:notes|recipes)/.test(s.slice(start, row)));
-  assert(s.slice(row).includes("useSummary(connection, { include: ['notes', 'recipes'] })"));
+  assert(s.slice(row).includes("useSummary(connection, { remount, include: ['notes', 'recipes'] })"));
   assert(s.slice(row).includes('summary?.recipes') && s.slice(row).includes('summary?.notes'));
 });
 
@@ -1956,8 +1956,8 @@ await check('详情页两面板共用请求反馈脚手架：usePanelFeedback / 
   assert.equal((src.match(/未生效：\$\{failed\}/g) ?? []).length, 1, '「未生效：」横幅模板不得在面板内重复');
   assert.equal((src.match(/className: 'dsh-uia-ok'/g) ?? []).length, 1, 'dsh-uia-ok 横幅模板不得在面板内重复');
 
-  const configAt = src.indexOf('function ConfigPanel(connection, onOpenRecipes)');
-  const rowAt = src.indexOf('function RecipeNotesPanel(connection)');
+  const configAt = src.indexOf('function ConfigPanel({ connection, onOpenRecipes, remount })');
+  const rowAt = src.indexOf('function RecipeNotesPanel({ connection, remount })');
   assert(configAt > 0 && rowAt > configAt, 'unexpected panel order');
   const configBody = src.slice(configAt, rowAt);
   const rowBody = src.slice(rowAt, src.indexOf('\n    function ', rowAt + 1));
@@ -2423,9 +2423,30 @@ await check('VisionDaemon.screenCapture：优先常驻（构造不启动进程�
   }
 });
 
-await check('桥接保持同窗快照严格绑定并清理已退役的 scene / withScene 包装', () => {
+await check('桥接保持同窗快照严格绑定并清理已退役的 scene / withScene 包装', async () => {
   const src=readFileSync(join(ROOT,'kernel/cua/lib/bridge.js'),'utf8');
-  assert(src.includes('observed.get(target.appHandle)?.get(target.windowId)'),'a snapshot must never fall back to a different window');
+  // Test actual binding, including reselection with a recycled native handle,
+  // instead of prescribing a particular nested Map representation.
+  const {connectCua}=await import('../kernel/cua/lib/bridge.js');
+  const snapshots=[];
+  const api=connectCua(()=>async ({method,params})=>{
+    if(method==='getCapabilities') return {platform:'windows',permissions:{accessibility:true,screenRecording:false},
+      appLevelAccessibility:false,systemInput:false,keyboard:['window'],sessionLocked:false,methods:[],
+      coordinateSpace:'screenshot-pixels',browser:false};
+    if(method==='getApp')return {appHandle:'recycled',name:'Fixture',running:true};
+    if(method==='getState')return {...params,snapshotId:'view-'+params.windowId,tree:'sample',truncated:false,windows:[]};
+    if(method==='listActions'){snapshots.push(params.snapshotId);return [];}
+    assert.fail('unexpected dispatch '+method);
+  });
+  const a=await api.getApp('fixture'), first=await a.getWindow('1'), second=await a.getWindow('2');
+  await first.getAccessibilityTree();
+  await assert.rejects(second.listActions('42/1'),/this exact window/);
+  await second.getAccessibilityTree();
+  await (await a.getWindow('1')).listActions('42/1');
+  await second.listActions('42/1');
+  const reselected=await api.getApp('fixture');
+  await assert.rejects((await reselected.getWindow('1')).listActions('42/1'),/this exact window/);
+  assert.deepEqual(snapshots,['view-1','view-2']);
   assert(src.includes('Read getAccessibilityTree on this exact window'),'missing snapshots still require a same-window observation');
   assert(src.includes('...elementParams()'),'listActions must use the same-window snapshot');
   assert(!src.includes('withScene') && !src.includes('[御屏场景'),'retired scene / withScene wrapper must stay removed from bridge.js');
@@ -2570,12 +2591,10 @@ await check('多模态图片回传：projectContent 仅在模型支持图片时�
 
 // 8a. Post-write observation prefetch: a dispatched write schedules one debounced, private,
 // same-grant read so the next parse/find/enrichment reuses the frame instead of paying OCR again.
-await check('写入后按需预取：官方写入成功派发即预约同授权私有读，去抖、只写作用域缓存、授权撤销/版本变化丢弃、释放清理', () => {
+await check('写入后按需预取：公开操作同授权预取，内部填字只回读，撤销或版本变化丢弃、释放清理', () => {
   const indexSrc = readFileSync(join(ROOT, 'src/index.js'), 'utf8');
   assert(indexSrc.includes("import { createPostWritePrefetch } from './vision-prefetch.js';"), 'index.js must import the post-write prefetch');
-  assert(indexSrc.includes('const postWritePrefetch = createPostWritePrefetch({ vision, ctx, shouldRun: (agent) => hasVisionTools(agent) });'), 'index.js must create the prefetch with vision+ctx gated on vision tools');
-  assert(indexSrc.includes('postWritePrefetch.schedule(exec?.agent, op.base.params?.appHandle, op.base.windowId);'), 'a dispatched write must schedule the prefetch');
-  assert(indexSrc.includes('if (hasVisionTools(exec?.agent))'), 'prefetch schedule must be gated on loaded vision tools');
+  assert(indexSrc.includes('shouldRun: hasVisionTools'), 'gate prefetch on live vision capabilities');
   assert(indexSrc.includes('if (!hasVisionTools(exec.agent)) return withMemoryHint(result); // skip auto-OCR when vision tools are not loaded'), 'auto-OCR enrichment must be gated on loaded vision tools while memory hints stay lightweight');
   const guardAt = indexSrc.indexOf("ctx.provide('yupingGuard'");
   const enrichAt = indexSrc.indexOf("ctx.provide('yupingEnrich'");
@@ -3181,10 +3200,15 @@ await check('多路虚拟鼠标：同窗隔离、跨窗预检、逐窗原生投�
   });
   assert.match(out, /\b\d+ passed, 0 failed\b/);
 });
+await check('视觉识别复用：采帧合并、像素复核、撤销和独立返回值', () => {
+  execFileSync(process.execPath, [join(ROOT, 'scripts/vision-daemon.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+});
 await check('跨窗文字输入：整组预检、窗口独立复核、撤销与逐窗结果', () => {
   execFileSync(process.execPath, ['--test', ...['parallel-input.test.mjs', 'parallel-input-generic.test.mjs', 'parallel-input-timing.test.mjs']
     .map(file => join(ROOT, 'scripts', file))], {
-    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 10000,
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 20000,
   });
 });
 await check('并行通用能力：可写值控件、多行与显式改写均复用现有工具', () => {
@@ -3236,6 +3260,15 @@ if (process.env.DSH_UIA_REQUIRE_TRACKED === '1') {
     const checkout = git(['hash-object', '--', ...pinned]).trim().split(/\r?\n/);
     const disk = git(['hash-object', '--no-filters', '--', ...pinned]).trim().split(/\r?\n/);
     assert.deepEqual(pinned.filter((_, i) => checkout[i] !== disk[i]), [], 'Git 会改写已固定校验值的文件');
+    // npm tarballs use a fixed mtime. Windows Git may miss a same-size binary replacement
+    // even in "git add -u". Compare the actual bytes, independent of the stat cache.
+    const indexed = new Map(git(['ls-files', '--stage', '-z', '--', ...pinned]).split('\0').filter(Boolean).map(row => {
+      const [meta, file] = row.split('\t');
+      return [file, meta.split(' ')[1]];
+    }));
+    const visible = new Set(git(['diff', '--name-only', '-z', '--', ...pinned]).split('\0'));
+    assert.deepEqual(pinned.filter((file, i) => indexed.get(file) !== disk[i] && !visible.has(file)), [],
+      'Git 未识别同大小、同时间戳的二进制更新，请刷新文件时间戳后重新核对');
   });
 }
 

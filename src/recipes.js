@@ -85,6 +85,7 @@ export function toSummaryRecipe(r) {
  * version history rollback, explicit legacy cleanup, and LRU eviction by `updatedAt`.
  */
 export class RecipeLibrary {
+  revision = 0;
   #countCache = null;
 
   constructor(dataDir, { maxKeep } = {}) {
@@ -227,6 +228,7 @@ export class RecipeLibrary {
     };
     writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8');
     this.#cacheMeta(slug, recipe);
+    this.revision++;
     if (deferEvict) {
       this.#countCache = null;
       return { ok: true, recipe };
@@ -297,6 +299,7 @@ export class RecipeLibrary {
     writeFileSync(this.#file(slug), `${JSON.stringify(recipe, null, 2)}\n`, 'utf8');
     this.#countCache = null;
     this.#cacheMeta(slug, recipe);
+    this.revision++;
     return { ok: true, recipe };
   }
 
@@ -394,6 +397,7 @@ export class RecipeLibrary {
     const f = this.#file(slug);
     if (!existsSync(f)) return { ok: false, error: `未找到配方「${nameOrSlug}」` };
     unlinkSync(f);
+    this.revision++;
     this.#countCache = null;
     this.#searchMetadata.delete(slug);
     return { ok: true, slug };

@@ -810,6 +810,7 @@ window.__ModuleLoader__.load({
       // Snapshot the include request as a primitive: callers pass a fresh array literal, and using
       // the array itself as an effect dependency would re-arm the poll on every render.
       const includeKey = summaryIncludeKeys(options?.include).join(',');
+      const remount = options.remount;
       const [summary, setSummary] = react.useState(null);
       const [error, setError] = react.useState('');
       const pullRef = react.useRef(null);
@@ -860,7 +861,15 @@ window.__ModuleLoader__.load({
               if (alive && seq === genRef.current && order >= settled) {
                 settled = order;
                 if (typeof data?.instanceId !== 'string' || !/^[a-f0-9]{48}$/.test(data.instanceId)) throw new Error('当前宿主未确认御屏实例。');
-                if (instanceRef.current !== null && data.instanceId !== instanceRef.current) throw new Error('御屏实例已更换，请重新打开插件详情页。');
+                if (instanceRef.current !== null && data.instanceId !== instanceRef.current) {
+                  // Retire the old callbacks and drafts. The new panel obtains its own
+                  // summary and protection feed; never replay a write across instances.
+                  instanceRef.current = null;
+                  alive = false;
+                  setSummary(null);
+                  remount();
+                  return;
+                }
                 instanceRef.current = data.instanceId;
                 setSummary(data);
                 setError('');
@@ -909,7 +918,7 @@ window.__ModuleLoader__.load({
           }
           document.removeEventListener('visibilitychange', onVisible);
         };
-      }, [connection, includeKey]);
+      }, [connection, includeKey, remount]);
       const apply = (patch) => {
         genRef.current += 1;
         setSummary((prev) => (prev === null ? prev : { ...prev, ...patch }));
@@ -1876,8 +1885,8 @@ window.__ModuleLoader__.load({
      * here is a fact read back from the process -- printing it as a disabled control would suggest
      * it can be edited from here.
      */
-    function ConfigPanel(connection, onOpenRecipes) {
-      const { summary, error, apply, refresh, send } = useSummary(connection);
+    function ConfigPanel({ connection, onOpenRecipes, remount }) {
+      const { summary, error, apply, refresh, send } = useSummary(connection, { remount });
       const mode = summary?.pointerMode ?? 'background';
       const cfg = summary?.config ?? null;
       const protection = useProtection(connection, summary?.instanceId);
@@ -2266,7 +2275,7 @@ window.__ModuleLoader__.load({
                   }, '同窗连续多步执行'),
                   h('span', { className: 'dsh-uia-tag' }, '提示词偏好')),
                 h('span', { className: 'dsh-uia-note' }, scenarioOn
-                  ? '连续多步（默认）：提示模型将同一窗口已确定的可逆步骤在一次 cua_run_code 中连续完成，减少来回观察；结果未知、需确认或不可逆动作仍停下核对'
+                  ? '连续多步（默认）：提示模型将同一窗口已确定的可逆步骤在一次 cua_run_code 中连续完成。填表、筛选、展开与选择按顺序执行，复用上一步回读；未确认即停，不自动补点。'
                   : '保守单步：提示模型每次写入后先读取窗口核对实际变化再做下一步，不做连续多步批量派发；运行时安全守卫与授权检查仍照常生效')),
               h(PillSwitch, {
                 on: scenarioOn,
@@ -2455,10 +2464,10 @@ window.__ModuleLoader__.load({
       general: '通用',
     };
 
-    function RecipeNotesPanel(connection) {
+    function RecipeNotesPanel({ connection, remount }) {
       // Only this panel needs the full payload: recipe code (up to 32 KiB per entry) is what makes
       // `/api/summary` heavy, and the bundle config panel never reads it.
-      const { summary, error, refresh, send } = useSummary(connection, { include: ['notes', 'recipes'] });
+      const { summary, error, refresh, send } = useSummary(connection, { remount, include: ['notes', 'recipes'] });
       /** Same feedback scaffold as ConfigPanel: one success/failure/network-error state. */
       const fb = usePanelFeedback(error);
       const [expanded, setExpanded] = react.useState(null);
@@ -2483,7 +2492,7 @@ window.__ModuleLoader__.load({
               : (g.notes ?? []).map((t) => ({ text: t, kind: 'general', tags: [], hits: 0, stale: false }));
             const filteredItems = appMatch
               ? rawItems
-              : rawItems.map((it, i) => ({ ...it, storedIndex: i + 1 })).filter((it) => [it.text, NOTE_KIND_LABELS[it.kind], ...(it.tags ?? [])]
+              : rawItems.map((it, i) => ({ ...it, storedIndex: i + 1 })).filter((it) => [it.scene, it.text, NOTE_KIND_LABELS[it.kind], ...(it.tags ?? [])]
                 .some((s) => String(s ?? '').toLowerCase().includes(q)));
             return { ...g, items: filteredItems, partial: filteredItems.length < rawItems.length, notes: filteredItems.map((it) => it.text) };
           })
@@ -2578,7 +2587,8 @@ window.__ModuleLoader__.load({
           kind: 'save_note',
           app: noteForm.app,
           aliases: noteForm.aliases,
-          kind: noteForm.kind,
+          noteKind: noteForm.kind,
+          scene: noteForm.scene,
           tags: noteForm.tags,
           note: noteForm.note,
         }), {
@@ -2785,7 +2795,7 @@ window.__ModuleLoader__.load({
                     type: 'button',
                     className: 'dsh-uia-btn',
                     title: '手动为指定应用添加一条经验笔记',
-                    onClick: () => setNoteForm(noteForm ? null : { app: '', aliases: '', kind: 'general', tags: '', note: '' }),
+                    onClick: () => setNoteForm(noteForm ? null : { app: '', aliases: '', kind: 'general', scene: '', tags: '', note: '' }),
                   }, noteForm ? '收起' : '+ 新增笔记'))),
               noteForm ? h('div', { className: 'dsh-uia-form' },
                 h('div', { className: 'dsh-uia-form-row' },
@@ -2820,8 +2830,17 @@ window.__ModuleLoader__.load({
                 h('input', {
                   type: 'text',
                   className: 'dsh-uia-input',
+                  value: noteForm.scene,
+                  placeholder: '适用场景（如「导出预览 → 选择格式」，可选，最多 64 字）',
+                  maxLength: 64,
+                  onChange: (e) => setNoteForm({ ...noteForm, scene: e.target.value }),
+                }),
+                h('input', {
+                  type: 'text',
+                  className: 'dsh-uia-input',
                   value: noteForm.note,
-                  placeholder: '可复用的控件规律 / 快捷键 / 避坑要点（3–240 字）',
+                  maxLength: 240,
+                  placeholder: '已验证的做法 → 如何确认成功（3–240 字，不含业务数据）',
                   onChange: (e) => setNoteForm({ ...noteForm, note: e.target.value }),
                 }),
                 h('div', { className: 'dsh-uia-act-bar', style: { justifyContent: 'flex-end' } },
@@ -2862,6 +2881,7 @@ window.__ModuleLoader__.load({
                           item.kind && item.kind !== 'general'
                             ? h('span', { className: 'dsh-uia-tag' }, NOTE_KIND_LABELS[item.kind] ?? item.kind)
                             : null,
+                          item.scene ? h('strong', null, item.scene + '：') : null,
                           h('span', null, item.text),
                           (item.tags ?? []).map((t) => h('span', { key: `nt-${t}`, className: 'dsh-uia-tag' }, `#${t}`)),
                           Number(item.hits) > 0 ? h('span', { className: 'dsh-uia-tag' }, `有帮助 ${item.hits}`) : null,
@@ -2884,12 +2904,10 @@ window.__ModuleLoader__.load({
         h(PanelFeedback, { notice: fb.notice, error: fb.error, failed: fb.failed }));
     }
 
-    function ConfigView({ connection, onOpenRecipes }) {
-      return ConfigPanel(connection, onOpenRecipes);
-    }
-
-    function RecipeNotesView({ connection }) {
-      return RecipeNotesPanel(connection);
+    function InstanceView({ panel, connection, onOpenRecipes }) {
+      const [key, setKey] = react.useState(0);
+      const remount = react.useCallback(() => setKey(n => n + 1), []);
+      return h(panel, { key, connection, onOpenRecipes, remount });
     }
 
     // The host exposes bundle/item/section navigation, but no row-navigation API.
@@ -2902,8 +2920,8 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dsh-uia-head' },
             h('button', { type: 'button', className: 'dsh-uia-btn', onClick: () => setRecipesOpen(false) }, '返回插件详情'),
             h('span', { className: 'dsh-uia-section', role: 'heading', 'aria-level': 3 }, '配方与应用笔记')),
-          h(RecipeNotesView, { connection }))
-        : h(ConfigView, { connection, onOpenRecipes: () => setRecipesOpen(true) });
+          h(InstanceView, { panel: RecipeNotesPanel, connection }))
+        : h(InstanceView, { panel: ConfigPanel, connection, onOpenRecipes: () => setRecipesOpen(true) });
     }
 
     const inject = ['slots', 'connection'];
@@ -2918,7 +2936,7 @@ window.__ModuleLoader__.load({
         name: 'plugins.row.config',
         key: ROW_KEY,
       }, (props) => props?.view === 'summary' ? '管理自动化配方与应用经验笔记。'
-        : h(RecipeNotesView, { connection: ctx.connection })));
+        : h(InstanceView, { panel: RecipeNotesPanel, connection: ctx.connection })));
       // Take over the embedded CUA kernel's one-time first-use question with 御屏's own card.
       // The host's official dsh-cua client registers the same selector at priority -1; chain
       // selectors run in ascending priority order, so -10 is evaluated first and wins.

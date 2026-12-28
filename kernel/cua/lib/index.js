@@ -1,4 +1,5 @@
 import { bindInputProvider, bindInputProgram } from "../../../src/parallel-input.js";
+import { includeProgramReads } from "../../../src/host/program-reads.js";
 import { extname, join } from "node:path";
 import { Buffer as Buffer$1 } from "node:buffer";
 import { tmpdir } from "node:os";
@@ -36,7 +37,7 @@ export { Config, CuaAccess, CuaConfig, apply, installCua };
 function createNativeMutationReceipt(method, params) {
 	const expectedAppHandle = method === "launchApp" ? params.appHandle : void 0;
 	let entered = false, requestAttempted = false, prepare = null, dispatchAttempted = false;
-	let terminal;
+	let terminal, refusalCode;
 	return {
 		enter() { entered = true; },
 		request() { requestAttempted = true; },
@@ -48,6 +49,10 @@ function createNativeMutationReceipt(method, params) {
 		dispatch() { dispatchAttempted = true; },
 		reply(reply) {
 			if (!("result" in reply)) {
+				// wait:false allows automatic dispatch. A released wait:true frame is
+				// equally inconclusive, even when the eventual error looks like a refusal.
+				if (entered && requestAttempted && prepare !== false && !dispatchAttempted &&
+					NATIVE_PREDISPATCH_ERROR_CODES.has(reply.error?.code)) refusalCode = reply.error.code;
 				// NativeClient called this only for a decoded reply matching the active request.
 				// Windows ends activate with this exact refusal. It can have altered the window
 				// surface, so it is a settled rejection, not a no-dispatch or success receipt.
@@ -92,12 +97,26 @@ function createNativeMutationReceipt(method, params) {
 			if (terminal?.posted === true && (!requestAttempted || prepare === true && !dispatchAttempted))
 				return { phase: "unknown" };
 			if (terminal !== void 0) return terminal;
+			if (refusalCode && failureCode === refusalCode)
+				return { phase: "not-dispatched", preDispatchError: true };
 			if (notCalled || entered && !requestAttempted || prepare === true && !dispatchAttempted)
 				return { phase: "not-dispatched" };
 			return { phase: "unknown" };
 		}
 	};
 }
+
+// Only request/target validation and explicit pre-input refusals. INPUT_BLOCKED
+// can indicate incomplete OS input; clipboard cleanup and AX errors can follow a write.
+const NATIVE_PREDISPATCH_ERROR_CODES = new Set([
+	"INVALID_REQUEST", "INVALID_ARGUMENT", "UNSUPPORTED", "NOT_IMPLEMENTED", "INVALID_CONFIG",
+	"SESSION_LOCKED", "APP_NOT_FOUND", "APP_IDENTITY_UNAVAILABLE", "PERMISSION_DENIED",
+	"WINDOW_NOT_FOUND", "WINDOW_OBSCURED", "WINDOW_MINIMIZED", "OBSERVATION_REQUIRED",
+	"FOREGROUND_REQUIRED", "CLIPBOARD_LIMIT", "INPUT_BUSY",
+	"STALE_SNAPSHOT", "INVALID_ELEMENT", "ELEMENT_DISABLED",
+	"SELECTION_CHANGED", "STALE_APP", "AMBIGUOUS_WINDOW",
+	"DESKTOP_QUEUE_TIMEOUT", "INPUT_GAP_TIMEOUT", "USER_ACTIVE",
+]);
 
 /** These are positively known host-side denials only when no input was dispatched. */
 function isBlockedNativeDisposition(code) {
@@ -3038,7 +3057,7 @@ const CuaConfigFields = {
 //#endregion
 //#region lib/types/tool-registration.js
 /** Agent-scoped raw CUA and persistent program tool registrations. */
-const programDescription = "Run a TypeScript program to observe and operate desktop applications. The global cua object is ready to use; retain application and window objects across calls. Call other session tools directly outside cua_run_code. Use inspect(...values) to display selected text and images.";
+const programDescription = "Run TypeScript with global cua; retain app/window objects. Combine CUA with bound tools.computer_find, computer_wait or computer_parse (text reads) in one program. Image-first and write gains stay outside. Use inspect(...values) for results.";
 /**
 * Project a configured screenshot target onto one stored image.
 * @param configured - Validated `screenshotTarget`.
@@ -3396,6 +3415,7 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 									});
 									consumer.effect(() => registry.register(tool), "cua.program-binding");
 									consumer.effect(() => bindInputProgram(registry,tool), "cua.input-binding");
+									consumer.effect(() => includeProgramReads(registry, consumer.tools), "cua.scoped-reads");
 									for (const extension of activeExtensions) consumer.effect(() => registry.register(extension.tool), "cua.program-extension");
 									consumer.effect(function* () {
 										yield () => {
@@ -4127,8 +4147,14 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 				return method === "activate" ? action : evidenceResult;
 			} catch (error) {
 				code = error?.code;
-				if (lane && (method !== "getState" || client.disposed)) lane.failed = true;
 				disposition ??= wire?.result(!nativeCalled, code);
+				// Mark proven pre-dispatch native refusals for host-internal batch adapters so they
+				// report not_dispatched with the real code, without relaxing model replay guidance.
+				if (disposition?.phase === "not-dispatched" && disposition.preDispatchError && error && typeof error === "object")
+					error.preDispatchRefusal = true;
+				// Even a pre-dispatch refusal disposes a private lane (its native session state is no
+				// longer trusted), but it never marks the scene ledger uncertain.
+				if (lane && (method !== "getState" || client.disposed)) lane.failed = true;
 				if (disposition?.phase === "unknown" && code !== "NATIVE_OUTCOME_UNKNOWN") {
 					throw new NativeError("NATIVE_OUTCOME_UNKNOWN", "输入可能已发出，但没有可靠的结束回执。"+
 						describeDesktopNext({status:"uncertain"}), { cause: error });
@@ -4368,6 +4394,9 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 							if (typeof backend.beforeDispatch === "function") await backend.beforeDispatch(request, {
 								agent,
 								signal,
+								// Private field readbacks consume the native tree only. This hint is
+								// derived from the provider's live channel, never from tool parameters.
+								...inputLanes.has(execution.parent) ? { inputLane: true } : {},
 								...application ? { application } : {}
 							});
 							guarded = true;
@@ -4411,7 +4440,13 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					};
 					const targetAppHandle = "appHandle" in request.params ? request.params.appHandle : void 0;
 					const implicitActivate = Boolean(route?.prepare && targetAppHandle !== void 0 && backend.capabilities.methods.includes("activate"));
-					const result = await (targetAppHandle !== void 0 ? access.run(nativeClient, targetAppHandle, signal, (authorized, authorization) => dispatch(authorized, authorization, { implicitActivate }), route?.prepare) : dispatch(signal)).finally(() => {
+					const privateLane = inputLanes.get(execution.parent);
+					const runDispatch = (authorized, authorization) => dispatch(authorized, authorization, { implicitActivate });
+					const result = await (targetAppHandle !== void 0
+						? privateLane && request.method === "getState" && !route?.prepare
+							? access.readCached(nativeClient, targetAppHandle, signal, runDispatch)
+							: access.run(nativeClient, targetAppHandle, signal, runDispatch, route?.prepare)
+						: runDispatch(signal)).finally(() => {
 						if (nativeClient.cleanupSettled) retire(agent, nativeClient);
 					});
 					signal.throwIfAborted();
@@ -4420,7 +4455,10 @@ function installCuaRuntime(ctx, config, backend, native, access, systemInput) {
 					if (typeof backend.afterDispatch === "function") {
 						const delivery = observationAccess?.signal ?? signal;
 						delivery.throwIfAborted();
-						const next = await backend.afterDispatch(request, result, { agent, signal: delivery });
+						// Only a completed public selection can identify the app for a saved-tips count.
+						const selected = request.method === "getApp" && !privateLane
+							? access.selectedApplication(nativeClient, result.appHandle) : void 0;
+						const next = await backend.afterDispatch(request, result, { agent, signal: delivery, ...selected ? { application: selected } : {} });
 						// A revocation can now complete while OCR is working. Do not leak even
 						// the original tree if the enrichment hook falls back to the raw result.
 						if (observationAccess) await observationAccess.authorization.requireAccess();

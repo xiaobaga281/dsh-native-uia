@@ -288,6 +288,20 @@ if (!process.versions.electron) {
       assert.equal(counts.k,0);
       await loader.root.update(official);
       await otherFrame.dispose();
+      // Visibility does not prove ownership: a live but inert Office row can
+      // resolve the service provided by a different fiber in the same root.
+      const foreign=await root.plugin(contribution('frameForwarding'));
+      const detached=structuredClone(official);
+      detached[0].config.enabled=false;
+      detached[1].config.find(r=>r.id==='frame-forwarding').inject=[];
+      modules['@deepseek-ai/dsh-frame-forwarding']={apply(){}};
+      await loader.root.update([...detached,...structuredClone(packagedAddon)]);
+      await wait(()=>loader.store['frame-forwarding']?.fiber?.state===FiberState.ACTIVE &&
+        snapshot()?.detail?.includes('（frameForwarding）'),'foreign frame visible from detached official fiber');
+      assert.equal(counts.k,0);
+      assert.equal(root.get('yupingEmbeddedProvider'),undefined);
+      await loader.root.update([]);
+      await foreign.dispose();
     }
     await loader.root.update([]); await wait(()=>counts.k===0 && counts.officialAnimation===0 && counts.frameForwarding===0 && counts.appCast===0,'fresh host teardown');
     if(run===0) {
@@ -317,5 +331,62 @@ if (!process.versions.electron) {
     }
     await loaderFiber.dispose();snapshot=undefined;
   }
-  console.log(`PASS: ${hostVersion} actual Cordis Loader/ui-cua/runtime-group/registry, two fresh hosts; install, both handoffs, disable/re-enable, uninstall, foreign release, startup failure, disposal race, registry/mount/companion/kernel deadlines, foreign registry ownership, manual restart guidance without forced release, late recovery, same-profile reload and dependency backoff. OS/transport providers use inert fixtures.`);
+  // Dedicated isolated scenario: a pending 'frame-forwarding' row that never provides
+  // frameForwarding (e.g. detached by an experimental bundle) must not deadlock takeover.
+  {
+    const ctx2=new Context();
+    const baseUrl=pathToFileURL(path.join(asar,'dsh/package.json')).href;
+    const lf=await ctx2.plugin(Loader,{baseUrl});
+    const loader2=ctx2.get('loader');
+    const origImport=loader2.import.bind(loader2);
+    const loaderPkg=await import('@deepseek-ai/cordis-plugin-loader');
+    const uiMod=await import('@deepseek-ai/dsh-cua');
+    const GroupMod=(await import('@deepseek-ai/dsh-cua/runtime-group')).default;
+    const RegMod=await import('@deepseek-ai/dsh-computer-use');
+    let snap, sawPending=false, mountCount=0;
+    const framePlugin={apply(c){
+      // Only the official row never settles; a YuPing-owned private row mounts normally.
+      if(c.fiber.entry?.options?.id==='frame-forwarding')return new Promise(()=>{});
+      c.provide('frameForwarding',{});
+    }};
+    const castPlugin={apply(c){c.provide('appCast',{});}};
+    const kernelPlugin={inject:['computerUse'],apply(c){mountCount++;c.effect(function*(){yield c.computerUse.register('embedded');});}};
+    loader2.import=async(name)=>{
+      if(name==='@deepseek-ai/cordis-plugin-loader')return loaderPkg;
+      if(name==='@deepseek-ai/dsh-cua')return uiMod;
+      if(name==='@deepseek-ai/dsh-cua/runtime-group')return GroupMod;
+      if(name==='@deepseek-ai/dsh-computer-use')return RegMod.default;
+      if(name==='@deepseek-ai/dsh-frame-forwarding')return framePlugin;
+      if(name==='@deepseek-ai/dsh-app-cast')return castPlugin;
+      if(name==='@deepseek-ai/dsh-cua-animations')return {apply(){}};
+      if(name==='dsh-native-uia')return {inject:['cuaInputPreference'],apply(c){superviseKernel(c,{registryPlugin:RegMod.default,kernelPlugin,interval:20,
+        config:()=>({}),timeouts:{sharedFrameWait:80},logger:(m,l)=>{if(l==='error')console.error('SUPERVISOR ERR', m);},
+        onChange:s=>{snap=s;if(s.detail.includes('等待宿主共享画面'))sawPending=true;}});}};
+      return origImport(name);
+    };
+    const row=[[
+      {id:'ui-cua',name:'@deepseek-ai/dsh-cua',config:{enabled:false}},
+      {id:'cua-runtime',name:'@deepseek-ai/dsh-cua/runtime-group',group:true,config:[
+        {id:'frame-forwarding',name:'@deepseek-ai/dsh-frame-forwarding',inject:['cuaInputPreference']},
+      ]},
+    ],[
+      {id:'ui-cua',name:'@deepseek-ai/dsh-cua',config:{enabled:false}},
+      {id:'cua-runtime',name:'@deepseek-ai/dsh-cua/runtime-group',group:true,config:[
+        {id:'frame-forwarding',name:'@deepseek-ai/dsh-frame-forwarding',inject:['cuaInputPreference']},
+      ]},
+      {id:'native-uia',name:'dsh-native-uia'},
+    ]];
+    await loader2.root.update(row[0]);
+    await loader2.root.update(row[1]);
+    const dl=Date.now()+4000;
+    while(Date.now()<dl && !(ctx2.get('yupingEmbeddedProvider')===true && snap?.state==='active'))await pause(20);
+    assert(sawPending,'test must exercise the pending grace interval, not immediate fallback');
+    assert.equal(ctx2.get('yupingEmbeddedProvider'),true,'must activate despite permanently pending official frame-forwarding');
+    assert.equal(mountCount,1,'timeout fallback must survive all pre/post-mount rechecks');
+    assert.equal(snap.owner,'embedded');
+    assert(ctx2.get('frameForwarding'),'fallback mounted own frame companion');
+    // A deliberately never-settling fixture fiber blocks Cordis drain; verify first, then exit cleanly.
+  }
+  console.log(`PASS: ${hostVersion} actual Cordis Loader/ui-cua/runtime-group/registry, two fresh hosts; install, both handoffs, disable/re-enable, uninstall, foreign release, startup failure, disposal race, registry/mount/companion/kernel deadlines, foreign registry ownership, manual restart guidance without forced release, late recovery, same-profile reload and dependency backoff, bounded shared-frame pending grace fallback. OS/transport providers use inert fixtures.`);
+  process.exit(0);
 }

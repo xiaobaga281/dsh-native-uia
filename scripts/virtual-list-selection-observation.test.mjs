@@ -52,6 +52,29 @@ async function found(config,selection,extra={}){
 }
 let n=0;
 async function check(label,fn){await fn();n++;console.log('PASS '+label);}
+await check('only identical synchronous tree consumers on one current binding may coalesce',async()=>{
+  let issued=0;
+  const makeTool=()=>async({method,params})=>{
+    if(method==='getCapabilities')return caps;
+    if(method==='getApp')return {appHandle:'app',name:'Fixture',running:true};
+    assert.equal(method,'getState');
+    return {...params,tree:'r'+(++issued),snapshotId:'s'+issued,windows:[],truncated:false};
+  };
+  let tool=makeTool();
+  const app=await connectCua(()=>tool).getApp('Fixture'),w=await app.getWindow('31');
+  const read=o=>w.getAccessibilityTree(o);
+  assert.deepEqual(await Promise.all([read(),read()]),['r1','r1']);
+  assert.deepEqual(await Promise.all([read({details:true}),read()]),['r2','r3']);
+  assert.deepEqual(await Promise.all([read({showDiff:true}),read({showDiff:true})]),['r4','r5']);
+  const first=read();
+  tool=makeTool();
+  assert.deepEqual(await Promise.all([first,read()]),['r6','r7']);
+  const next=read();
+  await Promise.resolve();
+  assert.deepEqual(await Promise.all([next,read()]),['r8','r9']);
+  await Promise.all([read(),w.waitForTree(()=>true,{timeoutMs:0})]);
+  assert.equal(issued,11);
+});
 await check('selected true allows pure selection consumer to omit write',async()=>{
   const {f,value}=await found({flags:'selected=true patterns=[SelectionItem]'}, {selected:true,pattern:'SelectionItem'});
   assert.equal(value.selection.selected,true);
@@ -65,6 +88,11 @@ await check('selected false is observed not success; caller may consult existing
 await check('no selection fields => no selected fact, no sibling influence',()=>found({},null));
 await check('selected without action advertisement stays a state fact',()=>found({flags:'selected=true'},{selected:true}));
 await check('pattern without selected state does not guess selected false',()=>found({flags:'patterns=[SelectionItem]'}, {pattern:'SelectionItem'}));
+await check('rc.1 quoted native pattern arrays retain exact capabilities, never quoted data',async()=>{
+  await found({flags:'selected=false patterns=["SelectionItem", "ScrollItem"]'}, {selected:false,pattern:'SelectionItem'});
+  await found({flags:'helpText='+JSON.stringify('sample patterns=["SelectionItem"]')},null);
+  await found({flags:'patterns=["SelectionItem"] patterns=["ScrollItem"]'},null);
+});
 await check('native values quoted and embedded property labels never become selection evidence',async()=>{
   await found({flags:'helpText="selected=true patterns=[SelectionItem]" selected="true" patterns=[SelectionItemExtra]'},null);
   await found({name:'Item selected=true patterns=[SelectionItem]'},null,{name:'Item selected=true patterns=[SelectionItem]'});

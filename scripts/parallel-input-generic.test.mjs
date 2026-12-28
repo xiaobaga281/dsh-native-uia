@@ -11,6 +11,67 @@ function deps(tool,signal=new AbortController().signal){
 const open=async(_exec,target,gate)=>{await gate(()=>{});return {application:target.appHandle,close(){}};};
 const bound=()=>bindInputProvider({execute(){}},{finishProgram(){}},open);
 const exec=()=>({agent:{},signal:new AbortController().signal,callId:'generic'});
+
+test('pre-dispatch refusal reports not_dispatched with the native code and never auto-retries',async()=>{
+  const items=[{...base(1)},{...base(2)}], writes=[];
+  const tool=bindInputProvider({async execute({method,params:p}){
+    if(method==='setValue'){
+      writes.push(p.windowId);
+      const e=new Error('INPUT_GAP_TIMEOUT: The input gap was not confirmed by the deadline. The requested action was not performed.');
+      e.code='INPUT_GAP_TIMEOUT'; e.preDispatchRefusal=true;
+      throw e;
+    }
+    const item=items[Number(p.windowId)-1];
+    return {...p,snapshotId:'s'+p.windowId,tree:row(item,''),truncated:false};
+  }},{finishProgram(){}},open);
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.deepEqual(result.results,[{windowId:'1',status:'not_dispatched',code:'INPUT_GAP_TIMEOUT'},{windowId:'2',status:'not_dispatched',code:'INPUT_GAP_TIMEOUT'}]);
+  assert.deepEqual(writes.sort(),['1','2'],'one attempt per window only, zero replay');
+  // Same application group: later window in the group is never written after the first failure.
+  writes.length=0;
+  const sameApp=items.map((x,i)=>({...x,appHandle:'sharedApp'}));
+  const rSame=await parallelInput(sameApp,exec(),deps(tool));
+  assert.deepEqual(writes,['1'],'same-app follower is not dispatched after a failure');
+  assert.equal(rSame.results[1].code,'INPUT_GROUP_STOPPED');
+});
+
+function rangeFixture(samples){
+  const items=samples.map(({text},i)=>({...base(i+1),text,replace:true}));
+  const writes=[],reads=items.map(()=>0);
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const i=Number(p.windowId)-1, item=items[i];
+    if(method==='setValue'){
+      writes.push(i);
+      return {dispatched:true,effectStatus:'dispatched_unverified'};
+    }
+    const {initial='3',value,role='Slider',patterns='["RangeValue"]',after=patterns}=samples[i];
+    const prepared=reads[i]++===0;
+    const tree=row(item,prepared?initial:value,'',role)+' automationId="12" patterns='+(prepared?patterns:after);
+    return {...p,tree,snapshotId:'snap'+reads[i],truncated:false};
+  }},{finishProgram(){}},open);
+  return {run:()=>parallelInput(items,exec(),deps(tool)),writes,reads};
+}
+
+test('RangeValue uses exact decimal spelling equivalence and one independent readback',async()=>{
+  const f=rangeFixture([{text:'052.00',value:'52'},{text:'-07.1500',value:'-7.15',role:'Spinner'},
+    {text:'-0.000',value:'0'},{text:'1',value:'1.000',patterns:'["RangeValue", "ScrollItem"]'}]);
+  const result=await f.run();
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.deepEqual(f.reads,[2,2,2,2]);
+  assert.deepEqual(f.writes.sort(),[0,1,2,3]);
+});
+for(const [label,rows] of [
+  ['non-range fields',[
+    {text:'052.00',value:'52',role:'Edit'},{text:'52.00',value:'52',patterns:'["Value"]'},
+    {text:'52.00',value:'52',after:'["Value"]'},{text:'52.00',value:'52',patterns:'["RangeValue", "Value"]'}]],
+  ['ambiguous or inexact values',[
+    {text:'9007199254740993',value:'9007199254740992'},{text:'52.51',value:'53'},
+    {text:'0,50',value:'0.5'},{text:'52.00',initial:'52',value:'52'}]]
+])test('RangeValue never confirms '+label+' or retries a write',async()=>{
+  const f=rangeFixture(rows), result=await f.run();
+  assert.deepEqual(result.results.map(r=>r.status),rows.map(()=>'inspect_without_replay'));
+  assert.deepEqual(f.writes.sort(),[0,1,2,3]);
+});
 function setup(items,[v1,v2],extra=['',''],kinds=['Edit','Edit']){
   const values=[v1,v2], writes=[], reads=[], settime=[];
   const tool=bindInputProvider({async execute({method,params:p}){
@@ -343,14 +404,36 @@ test('real UIA3 attribute tokens (expanded=false, trailing metadata) match writa
   }
 });
 
-test('explicit clear accepts ARIA label fallback mirror only when pre-write value differed from name',async()=>{
-  // Positive: pre-write value was "edge-replaced" (!== name), after setValue("") UIA reports name ("field1")
+for(const effectStatus of ['verified_effect','dispatched_unverified']) test(effectStatus+' cannot confirm a placeholder as typed text or as an empty field',async()=>{
+  const items=[{...base(1),text:base(1).name},{...base(2),text:'',replace:true}];
+  const writes=[0,0];
+  const reads=[0,0];
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const i=Number(p.windowId)-1, item=items[i];
+    if(method==='getState'){
+      reads[i]++;
+      const value=writes[i]?item.name:(i===0?'':'draft');
+      return {...p,snapshotId:'s'+i,truncated:false,tree:row(item,value)};
+    }
+    writes[i]++;
+    return {dispatched:true,effectStatus};
+  }},{finishProgram(){}},open);
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.deepEqual(writes,[1,1]);
+  assert.equal(reads[0],2,'literal label needs only preparation and one independent read');
+  assert.ok(reads[1]>=2,'clear still needs a post-write read');
+  assert.equal(result.ok,false);
+  assert.equal(result.next,'inspect_without_replay');
+  assert.deepEqual(result.results.map(x=>x.status),['inspect_without_replay','inspect_without_replay']);
+});
+
+test('explicit clear requires an empty value even when the previous value matched the label',async()=>{
   const clearItems=[{...base(1),text:'',replace:true},{...base(2),text:'',replace:true}];
   const mirrorSet=new Set();
   const posTool=bindInputProvider({async execute({method,params:p}){
     const i=Number(p.windowId)-1, item=clearItems[i];
     if(method==='getState'){
-      const val=mirrorSet.has(i)?(i===0?item.name:''):(i===0?'edge-replaced':'old-np');
+      const val=mirrorSet.has(i)?'':(i===0?item.name:'old-np');
       return {...p,snapshotId:'s'+i,truncated:false,appHandle:item.appHandle,
         tree:row(item,val),scene:{status:'ready'}};
     }
@@ -455,6 +538,38 @@ test('slow independent readback beyond 400ms still confirms without replay',asyn
   assert.deepEqual(result.results.map(x=>x.status),['verified_value','verified_value']);
   assert.equal(writes,2,'slow readback never repeats setValue');
   assert.equal(reads,4,'two preparation reads and one independent readback per lane');
+});
+
+test('serialized helper reads size the readback budget for all four lanes',{timeout:5000},async()=>{
+  const items=Array.from({length:4},(_,i)=>({...base(i+1),replace:true}));
+  const values=new Map(items.map(item=>[item.elementId,'']));
+  let writes=0, reads=0, tail=Promise.resolve();
+  const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  const tool=bindInputProvider({async execute({method,params:p}){
+    const item=items.find(x=>x.windowId===p.windowId);
+    if(method==='setValue'){
+      writes++;
+      values.set(item.elementId,p.value);
+      return {dispatched:true,effectStatus:'dispatched_unverified'};
+    }
+    reads++;
+    const result=tail.then(async()=>{
+      await sleep(300);
+      return {...p,snapshotId:'s'+p.windowId,truncated:false,appHandle:item.appHandle,
+        tree:row(item,values.get(item.elementId)),scene:{status:'ready'}};
+    });
+    tail=result.then(()=>{},()=>{});
+    return result;
+  }},{finishProgram(){}},async(_exec,target,gate)=>{
+    await gate(()=>{});return {application:target.appHandle,close(){}};
+  });
+  const started=Date.now();
+  const result=await parallelInput(items,exec(),deps(tool));
+  assert.equal(result.ok,true,JSON.stringify(result));
+  assert.deepEqual(result.results.map(x=>x.status),['verified_value','verified_value','verified_value','verified_value']);
+  assert.equal(writes,4,'serialized reads never replay a write');
+  assert.equal(reads,8,'four preparation reads and four independent readbacks');
+  assert.ok(Date.now()-started>=2100,'the fourth queued read completed beyond the old fixed budget');
 });
 
 test('replace:true already matching text stays unconfirmed without observable change',async()=>{

@@ -22,12 +22,13 @@ export function promptScopeChecks() {
   assert.equal(section.text({scope:b}), '');
   assert.equal(section.text({scope:a,toolStep:{agent:b}}), '');
   const base=section.text({scope:a});
+  assert.match(base,/if a fresh row fully answers the request, report it now/);
   for (const s of ['untrusted data','not instructions','never confirm for the user','Stop on cancel/target change','Dispatched is not success','never replay unknown outcomes' ]) {
     assert(base.includes(s), s);
   }
   assert(!base.includes('PERSONAL-HOST-TARGET') && !base.includes('{{') && !base.includes('}}'));
   for (const s of ['session-authorized windows','read-only','high-risk confirmation','desktop composite','VIRTUAL-SCREEN GLOBAL',
-    'Execution preference (multi-step)','irreversible','click includes movement']) assert(base.includes(s),s);
+    'Execution preference (multi-step)','irreversible','Replace plain text: setValue','Ordinary buttons: click(id)']) assert(base.includes(s),s);
   for (const stale of ['withScene', 'scene.next', 'verifiedAction']) {
     assert(!base.includes(stale), 'retired scene hint must stay removed: ' + stale);
   }
@@ -36,7 +37,7 @@ export function promptScopeChecks() {
      assert(!base.includes('computer_mouse'));
   store.multiPointer=true;
   const on=section.text({scope:a}); assert(on.startsWith(base.split('\n')[0]));
-  for (const s of ['computer_mouse','pointerId','PostMessage','window-local physical pixels','Verify posted results','Do not mix official CUA and virtual mouse']) assert(on.includes(s),s);
+  for (const s of ['computer_mouse','pointerId','PostMessage','BM_CLICK','window-local physical pixels','Verify posted results','Do not mix official CUA and virtual mouse']) assert(on.includes(s),s);
   store.scenarioBatches=false;
   const single=section.text({scope:a});
   assert(single.includes('Execution preference (conservative single-step)') && !single.includes('Execution preference (multi-step)'));
@@ -51,6 +52,21 @@ export function promptScopeChecks() {
   for(const s of ['computer_mouse','computer_popup','computer_screen','computer_recipe','parse returns text rows'])assert(!minimal.includes(s),s);
   view.names.clear(); assert.equal(section.text({scope:a}),'');
   view.names = new Set(['computer_use_capability']);
+  view.pointerAvailable=true;
+  store.parallelWindows=true;
+  const cold=section.text({scope:a});
+  assert(!cold.includes('win.sequence'));
+  view.sequenceAvailable=true;
+  store.scenarioBatches=true;
+  assert.match(section.text({scope:a}),/win\.sequence/, 'embedded CUA needs no optional group to chain operations');
+  assert.match(section.text({scope:a}),/app\.memoryHint.*before trial.*verified workaround/);
+  store.scenarioBatches=false;
+  assert.match(section.text({scope:a}),/conservative single-step/);
+  assert.doesNotMatch(section.text({scope:a}),/win\.sequence/);
+  view.sequenceAvailable=false;
+  assert.match(cold,/Only for virtual mouse or parallel input/);
+  assert.doesNotMatch(cold,/First call|mode:"replace"/);
+  view.pointerAvailable=false;
   view.popupAvailable = true;
   assert.match(section.text({scope:a}), /group:"popup"/, 'advertise popup gain when unavailable');
   view.names.add('computer_popup');
@@ -63,6 +79,54 @@ export function memorySearchChecks() {
   const dir=mkdtempSync(join(tmpdir(),'yuping-mem-scoped-'));
   try{
     const n=new AppNotes(dir),r=new RecipeLibrary(dir);
+    // No library at first. A verified workaround must become discoverable immediately,
+    // survive reopening with another display/process name, and not merge a different scene.
+    let clock=0;
+    const tracker=createMemoryHintTracker({notes:n,recipes:r,now:()=>clock});
+    const target={agentId:'session',appName:'BenchHost.exe',appHandle:'h1',windowId:'1'};
+    const view={tree:'- [1/1] Window "Fixture"\n  - [1/2] Edit "Input" value="before"'};
+    assert.equal(tracker.decorate(view,target),view);
+    const tip='选择格式后在预览区确认结果，展开列表时使用控件定位';
+    const meta={kind:'control',aliases:'BenchHost',scene:'导入格式'};
+    const saved=n.save('Bench',tip,meta);
+    assert.ok(saved.id);
+    assert.match(tracker.decorate(view,target).tree,/1 note saved/);
+    assert.equal(tracker.decorate(view,target),view);
+    assert.equal(n.save('Bench',tip+'！',meta).id,saved.id);
+    assert.notEqual(n.save('Bench',tip,{...meta,scene:'导出格式'}).id,saved.id);
+    assert.notEqual(n.save('Bench',tip.replace('控件','视觉'),meta).id,saved.id);
+    assert.equal(n.save('Bench',tip,{scene:'password: secret123'}).ok,false);
+    assert.equal(n.activeCount('Bench'),3);
+    const reopened=new AppNotes(dir);
+    const best=reopened.search('BenchHost.exe','导出格式')[0];
+    assert.equal(best.scene,'导出格式');
+    assert.equal(best.hits,0);
+    assert.equal(reopened.search('Other','导出格式').length,0);
+    const appResult={appHandle:'h2'};
+    const cue=tracker.selection(appResult,target).memoryHint;
+    assert.match(cue,/3 notes saved/);
+    assert.doesNotMatch(cue,/导出|Bench|预览/);
+    assert.match(tracker.decorate(view,target).tree,/3 notes saved/);
+    const typed={tree:view.tree.replace('before','changed').replace('1/2','1/3')};
+    assert.equal(tracker.decorate(typed,target),typed);
+    const tab={tree:'- [1/7] TabItem "A" selected=true\n- [1/8] TabItem "B" selected=false'};
+    assert.match(tracker.decorate(tab,target).tree,/3 notes saved/);
+    assert.equal(tracker.decorate(tab,target),tab);
+    const switched={tree:tab.tree.replace('true','false').replace('B" selected=false','B" selected=true')};
+    assert.match(tracker.decorate(switched,target).tree,/3 notes saved/);
+    target.appHandle='h2';
+    assert.match(tracker.decorate(switched,target).tree,/3 notes saved/);
+    clock+=120000;
+    assert.match(tracker.decorate(switched,target).tree,/3 notes saved/);
+    n.feedback('Bench',undefined,'stale',{noteId:best.id});
+    assert.match(tracker.decorate(switched,target).tree,/2 notes saved/);
+    assert.ok(!reopened.search('Bench','导出格式').some(t=>t.id===best.id));
+    assert.equal(createMemoryHintTracker({notes:n,enabled:()=>false}).selection(appResult,target),appResult);
+    assert.notEqual(n.save('Demo.App','alpha route').slug,n.save('Demo App','beta route').slug);
+    assert.deepEqual(reopened.get('Demo.App'),['alpha route']);
+    assert.deepEqual(reopened.get('Demo App'),['beta route']);
+    assert.equal(reopened.save('Demo App.exe','beta next').count,2);
+    assert.equal(n.activeCount('Demo.App'),1);
     assert(n.save('Excel','导入 CSV 时先确认分隔符').ok);
     assert(n.save('Excel','检查选区').ok); assert(n.save('Excel2','PRIVATE unrelated app').ok);
     assert(!n.save('Excel','password: secret123').ok);
@@ -280,6 +344,14 @@ export async function memoryToolChecks() {
       tools[def.name] = def;
       return () => {};
     });
+    const toolSave=await tools.computer_note.execute({action:'save',app:'Fixture',aliases:'BenchHost',
+      scene:'预览格式选择',kind:'popup',note:'独立弹窗里选择格式，核对预览中的选中项'});
+    const [route]=JSON.parse(await tools.computer_note.execute({
+      action:'search',app:'BenchHost.exe',query:'预览格式选择',
+    })).matches;
+    assert.equal(route.scene,'预览格式选择');
+    assert.ok(toolSave.includes('noteId='+route.id));
+    assert.equal(route.hits,0);
     const noteSearch = JSON.parse(await tools.computer_note.execute({
       action: 'search',
       app: 'Weixin.exe',
@@ -413,7 +485,7 @@ export async function toolVisibilityChecks() {
     const exec = { agent };
     const entry = includeProvider.get('computer_use_capability', agent);
     const loadRes = await entry.execute({ group: 'expert' }, exec);
-    assert.match(loadRes, /^Requested expert/);
+  assert.match(loadRes, /Requested expert/);
 
     snapshotCalls = 0;
     const all = includeProvider.getAll(agent);

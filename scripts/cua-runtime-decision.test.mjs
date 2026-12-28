@@ -82,6 +82,15 @@ assert.match(COMMON_GUIDANCE,/'autoDown'\/'autoUp'/);
 assert.match(COMMON_GUIDANCE,/official scroll uses the system pointer; no useSystemInput argument/);
 const indexSource=readFileSync(new URL('../kernel/cua/lib/index.js',import.meta.url),'utf8');
 const skill=readFileSync(new URL('../kernel/cua/assets/computer-use.md',import.meta.url),'utf8');
+// Preserve the official distinction between an in-use window and ordinary task activity.
+assert.match(skill,/work in a window in use,.*an activity notice.*stop and ask whether to continue/);
+assert.match(skill,/If their action conflicts with your task, stop and ask; otherwise continue from the state they left/);
+assert.match(skill,/Do not ask again for what the user spelled out or approved for the same scope, except for a new handover and the confirm-every-time actions/);
+assert.match(skill,/when the user spelled out both, proceed directly after checking the live destination/);
+assert.doesNotMatch(skill,/Window given explicitly:|use UIA only on the front window/);
+assert.match(skill,/foregroundChanged:true.*could have caused it.*busy elsewhere.*ask before continuing/);
+assert.match(skill,/User-only:.*sign-in\/authorization/);
+assert.match(skill,/Confirm immediately every time.*deleting/);
 // DSH spill-policy (default maxInlineTokens=12500) elides the middle of oversized tool
 // results. Keep the full skill plus its API guidance/render wrapper under the inline limit.
 const skillInlineTokens=Math.ceil((skill.length+COMMON_GUIDANCE.length+6100+120)/4)+8;
@@ -90,7 +99,14 @@ assert.match(indexSource,/registerEnvironmentInitializer\([\s\S]*?connectCua\(\(
 assert.match(indexSource,/var cua = connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
 assert.match(indexSource,/const initializerSource = \[`globalThis\.cua = \(await import\(\$\{programBridgeUrl\}\)\)\.connectCua\(\(\) => tools\.cua\);`,[\s\S]*?owner\.ptcRuntime\.registerEnvironmentInitializer\(initializerSource\)/);
 assert.match(skill,/connectCua\(\(\) => tools\.cua, \(\) => tools\.computer_mouse\)/);
-assert.match(skill,/Dedicated `cua_run_code` has no gain resolver/);
+assert.match(skill,/Dedicated `cua_run_code`.*computer_find.*computer_wait.*computer_parse/);
+assert.match(skill,/Only these 3 text reads are nested/);
+assert.match(skill,/Pick ONE route\./);
+assert.match(skill,/Custom-drawn buttons/);
+assert.match(skill,/paste` accepts text or HTML, not images/);
+assert.match(skill,/Never switch routes to repeat an unconfirmed action/);
+assert.doesNotMatch(skill,/read field to clear IME|rich text\/images|switch to coordinate click on a fresh observation/);
+assert.match(indexSource,/includeProgramReads\(registry, consumer\.tools\)/);
 assert.doesNotMatch(skill,/has no preinstalled `cua` global|connectCua\(\(\) => tools\.cua\)/);
 const enabled=withSystemInputGuidance(COMMON_GUIDANCE);
 assert.match(enabled,/You can request system input/);
@@ -107,7 +123,32 @@ const cuaApi=connectCua(()=>async request=>{
 const capabilities=await cuaApi.getCapabilities();
 assert.deepEqual(capabilityRequest,{method:'getCapabilities',params:{}});
 assert.deepEqual(capabilities.methods,['getCapabilities','getState','listWindows','screenshot']);
-for(const name of ['window.getAccessibilityTree','window.getScreenshot','app.getWindows','cua.getApp']) {
+// Two concurrent refresh failures must not leave a rejected Promise pinned
+// to this persistent program. Mutating a returned list must not change the bridge.
+{
+  let probes=0, writes=0;
+  const bridge=connectCua(()=>async ({method})=>{
+    if(method==='getCapabilities'){
+      if(++probes<=2) throw new Error('temporary provider failure');
+      return capabilities;
+    }
+    if(method==='getApp') return {appHandle:'handle',name:'Fixture',running:true};
+    if(method==='paste'){writes++;return {dispatched:true};}
+    assert.fail('unexpected call '+method);
+  });
+  const failed=await Promise.allSettled([bridge.getCapabilities(),bridge.getCapabilities()]);
+  assert(failed.every(r=>r.status==='rejected'));
+  await bridge.getApp('fixture');
+  assert.equal(probes,3,'a later call can recover without retrying the failed operation');
+  const publicCaps=await bridge.getCapabilities();
+  publicCaps.keyboard.length=0;
+  const w=await (await bridge.getApp('fixture')).getWindow('123');
+  await assert.rejects(w.paste('x',{format:'image'}),/format/);
+  await w.paste('<b>x</b>',{format:'html'});
+  assert.equal(writes,1);
+  assert.equal(probes,4);
+}
+for(const name of ['window.getAccessibilityTree','window.getScreenshot','window.sequence','app.getWindows','cua.getApp','cua.waitForApps']) {
   assert(capabilities.apiMethods.includes(name),`object API name missing from apiMethods: ${name}`);
   assert(!capabilities.methods.includes(name),'object API name must not be mixed into low-level methods');
 }
@@ -158,19 +199,80 @@ assert.match(skill,/APP_NOT_FOUND means refresh discovery, not guess/);
 
 // Execute the shipped examples, not separate copies. No desktop or native input.
 const examples = [...skill.matchAll(/```js\r?\n([\s\S]*?)\r?\n```/g)].map(m=>m[1]);
-assert.equal(examples.length,4,'Exercise every skill example when adding or removing one');
+assert.equal(examples.length,5,'Exercise every skill example when adding or removing one');
 const run = (index,scope,tail='')=>runInNewContext('(async()=>{\n'+examples[index]+'\n'+tail+'\n})()',scope,{timeout:1000});
 const calls=[];
 const row={id:'catalog-selector'};
 const windowId='1234';
 const sample={windowId,appName:'Fixture',title:'Settings',bounds:{x:0,y:0,width:400,height:200},
   isOnScreen:true,onCurrentSpace:true};
+// A launcher disappears, then two same-name processes appear. Polling the
+// original handle cannot find the new owner; global discovery must stay read-only.
+{
+  const events=[];
+  const live=id=>({id,name:'Same label',identity:null,isRunning:true});
+  const pages=[[live('launcher')],[],[live('other'),live('main')]];
+  let visible=true, opened=0, rejectRead=false;
+  const client=connectCua(()=>async ({method,params})=>{
+    events.push(method);
+    if(method==='listApps'){
+      if(rejectRead)throw accessDenied;
+      return pages.shift()??[live('other'),live('main')];
+    }
+    if(method==='getCapabilities')return {...capabilities,systemInput:false};
+    if(method==='getApp'){
+      assert.deepEqual(params,{selector:'main',runningOnly:true});
+      return {appHandle:'selection-'+(++opened),name:'Same label',running:true};
+    }
+    if(method==='listWindows')return visible?[sample]:[];
+    if(method==='getState')return {...params,tree:'Ready',windows:[sample],truncated:false,snapshotId:'s-'+params.appHandle};
+    if(method==='listActions')return ['Invoke.Invoke'];
+    assert.fail('unexpected action: '+method);
+  });
+  await assert.rejects(client.waitForApps(()=>true,{timeoutMs:10001}),/timeoutMs/);
+  assert.deepEqual(events,[]);
+  const result=await client.waitForApps(rows=>rows.some(r=>r.id==='main'),{timeoutMs:2000});
+  assert(result.matched);
+  assert.deepEqual(events,['listApps','listApps','listApps']);
+  assert.deepEqual(result.value.map(r=>r.id),['other','main']);
+  assert(result.value.every(r=>r.discoverySource==='live'));
+  const ambiguous=await client.waitForApps(rows=>rows.filter(r=>r.displayName==='Same label').length===1,{timeoutMs:0});
+  assert(!ambiguous.matched);
+  assert.equal(events.length,4);
+  rejectRead=true;
+  await assert.rejects(client.waitForApps(()=>true),e=>e===accessDenied);
+  assert.equal(events.length,5,'no retry on provider refusal');
+  const select=()=>client.getApp(result.value.find(r=>r.id==='main').id,{runningOnly:true});
+  const first=await select(), w1=await first.getWindow(windowId);
+  await w1.getAccessibilityTree();
+  const second=await select(), w2=await second.getWindow(windowId);
+  assert.notEqual(second.appHandle,first.appHandle);
+  assert.deepEqual(w2.target,{appHandle:second.appHandle,windowId});
+  assert(Object.isFrozen(w2.target));
+  assert.throws(()=>{w2.target.appHandle=first.appHandle;},TypeError);
+  await assert.rejects(w2.listActions('42/8'),/latest successful read/);
+  await w2.getAccessibilityTree();
+  visible=false;
+  await second.waitForWindows(rows=>!rows.length,{timeoutMs:0});
+  visible=true;
+  await second.getWindows();
+  await assert.rejects(w2.listActions('42/8'),/latest successful read/);
+  assert.deepEqual(await w1.listActions('42/8'),['Invoke.Invoke'],'no cross-handle eviction');
+  await w2.getAccessibilityTree();
+  assert.deepEqual(await w2.listActions('42/8'),['Invoke.Invoke']);
+  assert.equal(opened,2);
+}
+const motions=[];
 const cua=connectCua(()=>async ({method,params})=>{
   calls.push(method);
+  if(method==='mouseMove'){
+    motions.push(params);
+    return {dispatched:true,hoverRoute:'window-message',systemPointerMoved:false};
+  }
   if(method==='getCapabilities')return capabilities;
   if(method==='getApp'){
     assert.deepEqual(params,{selector:row.id,runningOnly:true});
-    return {appHandle:'granted-handle',name:'Fixture',running:true};
+    return {appHandle:'granted-handle',name:'Fixture',running:true,memoryHint:'[YuPing Memory: 1 note saved for this app.]'};
   }
   if(method==='listWindows')return [sample];
   if(method==='getState'){
@@ -179,12 +281,30 @@ const cua=connectCua(()=>async ({method,params})=>{
   }
   assert.fail('Unexpected call from read example: '+method);
 });
-const observed=await run(0,{cua,row,windowId},'return {target,app,tree}');
+const cues=[];
+const showCue=value=>{ cues.push(value); assert(!calls.includes('getState')); };
+const observed=await run(0,{cua,row,windowId,inspect:showCue},'return {target,app,tree}');
+assert.deepEqual(cues,['[YuPing Memory: 1 note saved for this app.]'],'the skill exposes saved counts before tree use');
 assert.equal(observed.target.appHandle,'granted-handle');
 assert.equal(observed.target.windowId,windowId);
 assert.equal(observed.tree,'fixture tree');
-await assert.rejects(run(0,{cua,row,windowId:'999'}),/Refresh windows/);
+await assert.rejects(run(0,{cua,row,windowId:'999',inspect:()=>{}}),/Refresh windows/);
 assert.equal(calls.filter(m=>m==='getState').length,1);
+// Signed motion must not borrow the last tree's snapshot or become a normalized point.
+{
+  const win=await observed.app.getWindow(windowId);
+  const [move]=skill.match(/win\.mouseMove\(\[40,-20\], \{moveBy:true\}\)/);
+  for(let i=0;i<2;i++){
+    const receipt=await runInNewContext(move,{win},{timeout:1000});
+    assert.equal(receipt.hoverRoute,'window-message');
+    assert.equal(receipt.systemPointerMoved,false);
+    assert.deepEqual(motions[i],{...observed.target,x:40,y:-20,moveBy:true});
+  }
+  await assert.rejects(win.mouseMove([1,2],{moveBy:true,normalized:false}),/normalized/);
+  await assert.rejects(win.mouseMove('id',{moveBy:true}),/pair/);
+  await assert.rejects(win.mouseMove([2**31,0],{moveBy:true}),/mouseMove/);
+  assert.equal(motions.length,2);
+}
 // A delayed/ambiguous receipt must not trigger another write or even report a match.
 for(const [effectStatus,foregroundChanged,reads] of [
   [undefined,false,0],['unknown',false,0],['partial_unverified',false,0],['not_dispatched',false,0],
@@ -219,7 +339,45 @@ await run(2,{app:{async waitForWindows(predicate){
 }},expectedTitle:sample.title,inspect:value=>shown.push(value)});
 assert.equal(shown[1].matched,false,'ambiguous dialog must not be selected');
 assert.equal(shown[1].windowCount,2);
+// Exercise the published same-window example with IDs that change at each redraw.
+{
+  let reads=0, writes=0, result;
+  const rows=['','B','',''];
+  const fixture=connectCua(()=>async ({method,params})=>{
+    if(method==='getCapabilities')return {...capabilities,systemInput:false};
+    if(method==='getApp')return {appHandle:'granted',name:'Fixture',running:true};
+    if(method==='getState'){
+      const n=++reads;
+      return {...params,tree:JSON.stringify(rows.map((value,i)=>({value,id:'42/'+n+i}))),
+        windows:[sample],snapshotId:'s'+n,truncated:false};
+    }
+    assert.equal(method,'setValue');
+    assert.equal(params.snapshotId,'s'+reads);
+    const i=['A','B','C','D'].indexOf(params.value);
+    assert.equal(params.elementId,'42/'+reads+i);
+    assert.equal(rows[i],'');
+    rows[i]=params.value; writes++;
+    return {dispatched:true,effectStatus:'dispatched_unverified'};
+  });
+  const win=await (await fixture.getApp('owner')).getWindow(windowId);
+  const fields=['A','B','C','D'].map((value,i)=>({value,
+    blank:t=>JSON.parse(t)[i].value==='',id:t=>JSON.parse(t)[i].id,
+    matches:t=>JSON.parse(t)[i].value===value}));
+  await run(3,{win,fields,inspect:v=>{result=v;}});
+  assert(result.matched);
+  assert.deepEqual(result.results.map(v=>v.status),['matched','already_matched','matched','matched']);
+  assert.deepEqual(rows,['A','B','C','D']);
+  assert.deepEqual({reads,writes},{reads:4,writes:3});
+}
 assert.match(invokeUnverified.note,/unchanged view alone does not prove failure/i);
+const apiApp = await (await import('../kernel/cua/lib/bridge.js')).connectCua(() => async ({method,params}) => {
+  if(method === 'getCapabilities') return {...capabilities};
+  if(method === 'getApp') return {appHandle:'h',name:'App',running:true};
+  if(method === 'listWindows') return [];
+  throw new Error('unexpected ' + method);
+}).getApp('row', {runningOnly:true});
+await assert.rejects(apiApp.waitForWindows(() => false, {timeoutMs:15000}),/timeoutMs.*0\.\.10000.*15000/);
+await assert.rejects(apiApp.waitForWindows(null),/synchronous predicate/);
 for (const status of [...CUA_EFFECT_STATUSES,CUA_NEXT.inspectWithoutReplay])
   assert(skill.includes(status),'missing outcome guidance: '+status);
 assert(skill.includes('FOREGROUND_DENIED'),'missing FOREGROUND_DENIED guidance');

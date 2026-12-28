@@ -136,3 +136,56 @@ test('waitForTree validates malformed predicates before reading and never dispat
   await assert.rejects(win.waitForTree(()=>Promise.resolve(true),{timeoutMs:0}),/boolean observation predicate/);
   assert.deepEqual(methods(),['getState']);
 });
+
+test('sequence: expand, select, fill, filter and click with fresh evidence and no duplicate reads',async()=>{
+  const {win,calls,methods}=await fixture(['closed','closed','open','selected','filled','filtered','checked']);
+  const step=(a,b,act)=>({ready:t=>t===a,done:t=>t===b,act});
+  const result=await win.sequence([
+    step('closed','open',()=>win.performAction('42/1','ExpandCollapse.Expand')),
+    step('open','selected',()=>win.performAction('42/2','SelectionItem.Select')),
+    step('selected','filled',()=>win.setValue('42/3','value')),
+    step('filled','filtered',()=>win.pressKey('Tab')),
+    step('filtered','checked',()=>win.click('42/5')),
+  ]);
+  assert(result.matched);
+  assert.equal(result.results.length,5);
+  assert(result.results.every(r=>r.receipt.effectStatus==='dispatched_unverified'));
+  assert.deepEqual(methods(),['getState','performAction','getState','getState','performAction','getState',
+    'setValue','getState','pressKey','getState','click','getState']);
+  assert.deepEqual(calls.filter(c=>c.params.elementId).map(c=>c.params.snapshotId),['s1','s3','s4','s6']);
+});
+
+test('sequence: incomplete, changed, refused and ambiguous outcomes stop without replay or later writes',async()=>{
+  for(const [initial,receipt,status,expected] of [
+    [{tree:'ready',truncated:true},undefined,'incomplete',['getState']],
+    [{tree:'ready',hasUnreadableElements:true},undefined,'incomplete',['getState']],
+    ['other',undefined,'not_ready',['getState']],
+    ['ready',{dispatched:false,effectStatus:'not_dispatched'},'interrupted',['getState','invoke']],
+    ['ready',{dispatched:true,effectStatus:'partial_unverified'},'interrupted',['getState','invoke']],
+    ['ready',{dispatched:true,effectStatus:'unknown'},'interrupted',['getState','invoke']],
+    ['ready',{dispatched:true,effectStatus:'dispatched_unverified',foregroundChanged:true},'interrupted',['getState','invoke']],
+    ['ready',undefined,'unconfirmed',['getState','invoke','getState']],
+  ]){
+    const {win,methods}=await fixture([initial],receipt);
+    const result=await win.sequence([
+      {ready:t=>t==='ready',done:t=>t==='done',act:()=>win.invoke(field)},
+      {ready:()=>true,done:()=>false,act:()=>win.typeText('must not run')},
+    ],{timeoutMs:0});
+    assert(!result.matched);
+    assert.deepEqual(result.results.map(r=>r.status),[status]);
+    assert.deepEqual(methods(),expected);
+  }
+});
+
+test('sequence: validate whole plan first and preserve native failures',async()=>{
+  const err=Object.assign(new Error('interrupted'),{code:'NATIVE_OUTCOME_UNKNOWN'});
+  const {win,methods}=await fixture(['ready','ready'],err);
+  const step={ready:()=>true,done:()=>false,act:()=>win.typeText('test')};
+  await assert.rejects(win.sequence([step,null]),/Each step/);
+  await assert.rejects(win.sequence([step],{showDiff:true}),/full tree/);
+  await assert.rejects(win.sequence([step],{timeoutMs:10001}),/timeoutMs/);
+  assert.deepEqual(methods(),[]);
+  await assert.rejects(win.sequence([{...step,ready:async()=>true}]),/synchronous/);
+  await assert.rejects(win.sequence([step,step]),e=>e===err);
+  assert.deepEqual(methods(),['getState','getState','typeText']);
+});

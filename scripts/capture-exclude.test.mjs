@@ -183,6 +183,7 @@ function renderNode(vnode, path) {
   const { type, props } = vnode;
   if (type === Fragment) return renderNode(props.children, `${path}.f`);
   if (typeof type === 'function') {
+    if (props.key != null) path += ':key:' + props.key;
     let inst = instances.get(path);
     if (!inst || inst.type !== type) {
       if (inst) cleanupInstance(inst);
@@ -530,6 +531,17 @@ assert(textOf(tree).includes('自动化配方库') && textOf(tree).includes('应
 assert(!textOf(tree).includes('只读观察模式') && !textOf(tree).includes('截屏排除'), 'ConfigPanel must be unmounted in manager view');
 assert.equal(descendants(tree).filter(n=>n.type==='section'&&n.props['aria-label']==='御屏配方与笔记').length,1);
 assert.equal(summaryRequests[readsAtEntry],heavy,'first full payload only on explicit navigation');
+assert.equal(actionRequests.length,0);
+buttonByText(tree,'+ 新增笔记').props.onClick(); tree=renderRoot(root,state);
+for (const [field,value] of [['应用名','Bench'],['select','popup'],['适用场景','格式选择'],['已验证','在弹层选择格式并核对预览']]) {
+  const node=findNode(tree,n=>field==='select' ? n.type==='select' && n.props.value==='general'
+    : n.props.placeholder?.startsWith(field));
+  node.props.onChange({target:{value}});
+  tree=renderRoot(root,state);
+}
+buttonByText(tree,'保存笔记').props.onClick(); await settle(); tree=renderRoot(root,state);
+assert.deepEqual(actionRequests.shift(),{kind:'save_note',noteKind:'popup',app:'Bench',aliases:'',tags:'',
+  scene:'格式选择',note:'在弹层选择格式并核对预览'});
 const protectionWhileManaging=protectionRequests, readsWhileManaging=summaryRequests.length;
 emitDocumentEvent('visibilitychange',{}); await settle(); tree=renderRoot(root,state);
 assert(summaryRequests.slice(readsWhileManaging).length>0);
@@ -843,15 +855,22 @@ tree = renderRoot(root, state);
 assert(!textOf(tree).includes('御屏状态请求超时'), 'a successful retry must clear the timeout error');
 accelerateSummaryTimeout = false;
 const writesBeforeReconnect = actionRequests.length;
+const staleToggle = readOnlyToggle();
+const reloadReads = summaryRequests.length;
 uiGeneration = 'b'.repeat(48);
 emitDocumentEvent('visibilitychange', {});
 await settle();
 tree = renderRoot(root, state);
-assert(textOf(tree).includes('御屏实例已更换'));
 assert(!textOf(tree).includes('测试提供者正在使用内核'), 'stale instance details are dropped');
-readOnlyToggle().props.onClick();
+staleToggle.props.onClick();
 await settle();
 assert.equal(actionRequests.length, writesBeforeReconnect, 'a stale page must not dispatch to the replacement');
+tree = renderRoot(root,state);
+await settle();
+tree = renderRoot(root,state);
+assert.equal(summaryRequests.length,reloadReads+2,'a replacement must fetch its own new summary exactly once');
+assert.equal(readOnlyToggle().props['aria-pressed'],String(serverReadOnly));
+assert(!textOf(tree).includes('状态未确认'), 'new panel must reconnect without navigation');
 
 for (const inst of instances.values()) cleanupInstance(inst);
 for (const timer of timers) originalClearTimeout(timer);

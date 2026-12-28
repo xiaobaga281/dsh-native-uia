@@ -28,14 +28,15 @@ export function registerMemoryTools(ctx, { notes, recipes }, register = (tool) =
   if (notes) {
     disposers.push(register(defineTool({
       name: 'computer_note',
-      description: 'Saved app tips (fallbacks, focus quirks, popup paths): search by exact app (+aliases); feedback by noteId/index. Load via memory group.',
+      description: 'Before trial, search by app + aliases + scene query. Save verified non-obvious routes with scene and proof. Feedback by noteId/index.',
       parameters: {
         action: { ...STR, required: true, description: 'search | list | save | delete | feedback' },
         app: { ...STR, description: 'Exact app for search/save/delete/feedback; list may omit.' },
         aliases: { ...STR, description: 'Optional process/display aliases (comma-separated).' },
         query: { ...STR, description: 'Optional search keywords.' },
         offset: { ...INT, description: 'list page offset.' },
-        note: { ...STR, description: 'Reusable UI tip to save (max 240 chars).' },
+        scene: { ...STR, description: 'Save: reusable UI context + goal (max 64 chars).' },
+        note: { ...STR, description: 'Verified route → observable result; no user data or temporary IDs (max 240 chars).' },
         kind: { ...STR, description: 'control | shortcut | popup | focus | quirk | general' },
         tags: { ...STR, description: 'Optional short tags (comma-separated).' },
         index: { ...INT, description: 'Stored 1-based index if noteId unavailable. No bulk deletion.' },
@@ -74,13 +75,14 @@ export function registerMemoryTools(ctx, { notes, recipes }, register = (tool) =
         if (action === 'save') {
           const r = notes.save(args.app, args.note, {
             aliases: args.aliases,
+            scene: args.scene,
             kind: args.kind,
             tags: args.tags,
           });
           if (!r.ok) return `保存笔记失败：${r.error}`;
           const aliasNote = Array.isArray(r.aliases) && r.aliases.length ? `，别名 ${r.aliases.join('/')}` : '';
           const mergedNote = r.merged ? ' [已合并相似条目]' : '';
-          return `已保存「${r.app}」应用笔记（${r.kind ?? 'general'}，共 ${r.count} 条${aliasNote}）：${r.note}${mergedNote}`;
+          return `已保存「${r.app}」应用笔记（${r.kind ?? 'general'}，共 ${r.count} 条${aliasNote}）：${r.scene ? r.scene + '：' : ''}${r.note}${mergedNote} noteId=${r.id}`;
         }
         if (action === 'list') {
           if (args.app) {
@@ -91,6 +93,7 @@ export function registerMemoryTools(ctx, { notes, recipes }, register = (tool) =
                 id: item.id,
                 index: i + 1,
                 kind: item.kind,
+                ...(item.scene ? { scene: safe(item.scene, 64) } : {}),
                 note: safe(item.text, 240),
                 ...(item.tags?.length ? { tags: item.tags.map((t) => safe(t, 32)) } : {}),
                 ...(item.hits > 0 ? { hits: item.hits } : {}),

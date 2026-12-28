@@ -234,7 +234,10 @@ await test('scoped changed-hash image: ordinary parse/find/sparse reuse one capt
       assert.doesNotMatch(ok.value,/win\.click|可验证采帧凭据/);
     }
     const two=await exercise(mode,'parallel');
-    assert.equal(two.calls.capture.length,2);assert(two.calls.ocr.length>=1 && two.calls.ocr.length<=2);
+    assert.equal(two.calls.capture.length,1,mode+': one shared pixel check');
+    assert.equal(two.calls.capture[0].expectedHash,'a'.repeat(16));
+    assert.equal(two.calls.ocr.length,1,mode+': one recognition of the changed frame');
+    assert.equal(two.seed,'Changed');
     for(const f of ['revokedAfterCap','versionAfterCap','incompatibleBeforeOcr','incompatibleDuringOcr','incompatibleAtPublish','versionDuringOcr','revokedDuringOcr','ocrError']){
       const bad=await exercise(mode,f);
       assert.doesNotMatch(bad.value,/Changed.*px=|Old.*px=|win\.click/,mode+':'+f);

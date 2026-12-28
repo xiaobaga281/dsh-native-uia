@@ -9,8 +9,10 @@ import { setImmediate } from 'node:timers/promises';
 const dataDir = mkdtempSync(join(tmpdir(), 'uia-dispatch-safety-'));
 const oldProfile = process.env.USERPROFILE;
 const oldHome = process.env.HOME;
+const oldPrefetch = process.env.DSH_NATIVE_UIA_PREFETCH;
 process.env.USERPROFILE = dataDir;
 process.env.HOME = dataDir;
+process.env.DSH_NATIVE_UIA_PREFETCH = '1';
 writeFileSync(join(dataDir, 'settings.json'), JSON.stringify({ readOnly: false, winAnim: false }));
 const stubs = {
   '@deepseek-ai/schemastery': 'const chain = { default: () => chain, description: () => chain }; export default { boolean: () => chain, object: () => chain, union: () => chain, const: () => chain };',
@@ -334,6 +336,66 @@ try {
     await registry.get('computer_use_capability', obsAgent).execute({ group: 'base', mode: 'add' }, obsExec);
     assert(registry.get('computer_find', obsAgent), 'computer_find must be visible after enabling base group');
 
+    // Private form reads are consumed by the field parser. They must not spend the
+    // public memory hint or pull visual work into the independent readback window.
+    const savedTip = await action({kind:'save_note', noteKind:'control', scene:'Details view', app:app.name,
+      aliases:'BenchAlias', note:'Use the details tab for field verification.'});
+    assert.equal(savedTip.kind,'control');
+    assert.equal(savedTip.scene,'Details view');
+    const select = { method:'getApp', params:{selector:'fixture'} };
+    const selection = {appHandle:'synthetic-handle', name:'Other display', running:true};
+    const aliasExec = {...obsExec, application:{...app, name:selection.name, executablePath:'D:\\BenchAlias.exe'}};
+    await guard(select, {...obsExec, application:undefined});
+    const selected = await enrich(select,selection,aliasExec);
+    assert.match(selected.memoryHint,/1 note saved/);
+    assert.doesNotMatch(selected.memoryHint,/verification|Details view|BenchAlias/);
+    assert.equal(await enrich(select,selection,{...obsExec, application:undefined}),selection);
+    const entry = registry.get('computer_use_capability',obsAgent);
+    assert.equal(registry.get('computer_note',obsAgent),undefined);
+    await entry.execute({group:'memory'},obsExec);
+    const recall = JSON.parse(await registry.get('computer_note',obsAgent).execute({
+      action:'search',app:'BenchAlias.exe',query:'Details view',
+    },obsExec));
+    assert.equal(recall.matches[0].id,savedTip.noteId);
+    assert.equal(recall.matches[0].scene,'Details view');
+    assert.equal(recall.matches[0].hits,0);
+    assert.equal(recall.untrusted,true);
+    console.log('PASS panel command → authorized app count → scoped alias/scene search before first write');
+    const privateExec = { ...obsExec, inputLane: true };
+    const target = { windowId: '47', appHandle: 'synthetic-handle' };
+    const observe = async (exec) => {
+      const req = { method:'getState', params: target };
+      await guard(req, exec);
+      return enrich(req, { ...sparseResult, windowId: target.windowId }, obsExec);
+    };
+    const write = async (exec) => {
+      const req = { method:'setValue', params:{ ...target, elementId:'42/47', value:'test' } };
+      await guard(req, exec);
+      provided.get('yupingNativeDisposition')(req, { phase:'terminal', posted:true });
+      assert.equal(dashboard.store.steps.at(-1).status, 'dispatched');
+    };
+    const prepare = await observe(privateExec);
+    await write(privateExec);
+    const verify = await observe(privateExec);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const laneOcr = ocrCalls;
+    assert.equal(bindingCalls, 0, 'private reads never request an unused visual observation binding');
+    const publicView = await observe(obsExec);
+    console.log('Sparse prepare/write/readback: private OCR calls=' + laneOcr +
+      ', next public hint=' + publicView.tree.includes('[YuPing Memory:'));
+    assert.equal(laneOcr, 0);
+    assert.equal(prepare.tree, sparseResult.tree);
+    assert.equal(verify.tree, sparseResult.tree);
+    assert(publicView.tree.includes('[YuPing Memory:'));
+    assert(publicView.tree.includes('[YuPing Auto-OCR Fallback'));
+    assert.equal(ocrCalls, 1);
+    assert(!(await observe(obsExec)).tree.includes('[YuPing Memory:'));
+    const beforeWrite = ocrCalls;
+    await write(obsExec);
+    await new Promise(resolve => setTimeout(resolve, 80));
+    assert.equal(ocrCalls, beforeWrite + 1, 'ordinary writes still prefetch');
+    assert.equal((await action({kind:'delete_note', app:app.name, index:1})).count, 0);
+
     // 3. Dense getState authorizes once before native read and skips OCR.
     bindingCalls = 0; ocrCalls = 0;
     const denseReq = stateReq();
@@ -426,5 +488,6 @@ try {
   hook.deregister();
   if (oldProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = oldProfile;
   if (oldHome === undefined) delete process.env.HOME; else process.env.HOME = oldHome;
+  if (oldPrefetch === undefined) delete process.env.DSH_NATIVE_UIA_PREFETCH; else process.env.DSH_NATIVE_UIA_PREFETCH = oldPrefetch;
   rmSync(dataDir, { recursive: true, force: true });
 }

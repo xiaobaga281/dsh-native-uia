@@ -37,6 +37,9 @@ for (const name of names) {
   assert.equal(upstreamHash, upstream.files[name], 'upstream SHA-256 mismatch: ' + name);
 }
 assert.equal(files[upstream.executable], upstream.sha256);
+const cast = JSON.parse(readFileSync(join(root, 'dsh-app-cast-helper.json'), 'utf8'));
+assert.equal(cast.platform, 'win32-' + upstream.architecture);
+assert.equal(files['dsh-app-cast-helper.exe'], cast.sha256, 'app-cast companion metadata mismatch');
 const value = JSON.stringify({ schema: 1, arch: upstream.architecture, version: upstream.version, files }, null, 2) + '\n';
 if (process.argv[2] === '--write') writeFileSync(dest, value, 'utf8');
 else {

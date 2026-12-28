@@ -4,7 +4,19 @@ const row = /^(\s*)-\s+\[([^\]\r\n]+)\]\s+(\w+)(.*)$/u;
 const quoted = /"(?:[^"\\]|\\.)*"/u;
 const ownerRoles = new Set(['List','ListBox','Tree','Table','DataGrid','Grid','Menu','ComboBox']);
 
-const patternsField = /(?:^|\s)patterns=\[([^\]\r\n]*)\](?=\s|$)/u;
+// rc.1 quotes pattern names. Match the entire native field before removing
+// data strings so labels, help text and escaped quotes cannot supply flags.
+const dataOrPatterns = /"(?:[^"\\]|\\.)*"|(?:^|\s)patterns=\[("[A-Za-z0-9]+"(?:, *"[A-Za-z0-9]+")*)\](?=\s|$)/gu;
+function nativeFlags(tail) {
+  return tail.replace(dataOrPatterns, (_, names) =>
+    names === undefined ? '' : ' patterns=[' + names.replaceAll('"','') + ']');
+}
+function advertisedPatterns(flags) {
+  const matches=flags.match(/(?:^|\s)patterns=/gu);
+  if (matches?.length!==1) return [];
+  const names=/(?:^|\s)patterns=\[([A-Za-z0-9]+(?:, *[A-Za-z0-9]+)*)\](?=\s|$)/u.exec(flags)?.[1];
+  return names ? names.split(/, */u) : [];
+}
 const boundsField = /(?:^|\s)bounds=\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*,\s*(\d+(?:\.\d+)?)\s*\](?=\s|$)/u;
 function bounds(flags) {
   const m = boundsField.exec(flags);
@@ -22,13 +34,12 @@ function intersection(a,b) {
 const area = b => !b || b[2]>0 && b[3]>0;
 // Read only explicit fields of the current native row (quoted data removed).
 // The selected flag is an observation, not completion of activation or a write.
-function selectionEvidence(flags) {
+function selectionEvidence(flags,patterns) {
   const result={};
   const top=flags.replace(/\[[^\]\r\n]*\]/gu,'');
   const selected=[...top.matchAll(/(?:^|\s)selected=([^\s]*)(?=\s|$)/gu)];
   if (selected.length===1 && ['true','false'].includes(selected[0][1])) result.selected=selected[0][1]==='true';
-  const advertised=[...flags.matchAll(/(?:^|\s)patterns=\[([^\]\r\n]*)\](?=\s|$)/gu)];
-  if (advertised.length===1 && [...top.matchAll(/(?:^|\s)patterns=/gu)].length===1 && advertised[0][1].split(',').some(p=>p.trim()==='SelectionItem'))
+  if (patterns.includes('SelectionItem'))
     result.pattern='SelectionItem';
   return Object.keys(result).length ? result : undefined;
 }
@@ -58,12 +69,12 @@ function scan(state, o, identity) {
     }
     while (stack.length && stack.at(-1).depth >= depth) stack.pop();
     // Ignore all quoted data (including a value or description), not trailing flags.
-    const flags = tail.replace(/"(?:[^"\\]|\\.)*"/gu, '');
-    const scrollView=patternsField.exec(flags)?.[1].split(',').some(p=>p.trim()==='Scroll') ?? false;
+    const flags = nativeFlags(tail);
+    const patterns=advertisedPatterns(flags), scrollView=patterns.includes('Scroll');
     const parent=stack.at(-1), scrollAncestor=parent?.scrollView ? parent : parent?.scrollAncestor;
     const n = {depth,id,role,name,parent,scrollAncestor, scrollView, offscreen:/(?:^|\s)(?:isOffscreen=true|offscreen(?:=true)?)(?=\s|$)/iu.test(flags)};
     if (role === leaf.role || role === o.role || role === 'Window' || scrollView) n.box = bounds(flags);
-    if (role===o.role && name===o.name) n.selection=selectionEvidence(flags);
+    if (role===o.role && name===o.name) n.selection=selectionEvidence(flags,patterns);
     if (n.parent?.offscreen) n.offscreen = true;
     rows.push(n); stack.push(n);
   }

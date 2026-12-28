@@ -12,7 +12,7 @@ function fixture(mode='ok', hooks={}){
     const gate=active.get(exec.parent);
     assert(gate);
     if(method==='getState'){
-      const mirrored=mode==='mirrored' || mode==='unverified_mirror';
+      const mirrored=i===2 && (mode==='mirrored' || mode==='unverified_mirror');
       const value=values.get(i)??(mirrored?item.name:i===2 && mode==='busy'?'draft':'');
       return {...p,snapshotId:'v'+i,truncated:mode==='truncated'&&i===2,scene:{status:'ready',writable:true,
         ...(mode==='mirrored' && !values.has(i) && {empty:[item.elementId]})},
@@ -59,9 +59,13 @@ test('one guard rejection stops peers before either write',async()=>{
   assert.equal(r.results.find(l=>l.windowId==='1')?.code,'INPUT_GROUP_STOPPED');
   assert.equal(x.active.size,0);
 });
-for(const mode of ['mirrored','unverified_mirror']) test(mode+' empty Edit may mirror its label without a special scene adapter',async()=>{
+for(const mode of ['mirrored','unverified_mirror']) test(mode+' label-valued Edit blocks the entire batch unless explicitly replaced',async()=>{
   const x=fixture(mode);
-  assert.equal((await x.run()).ok,true);
+  const blocked=await x.run();
+  assert.equal(blocked.code,'INPUT_NOT_READY');
+  assert.equal(blocked.posted,false);
+  assert.deepEqual(x.writes,[]);
+  assert.equal((await x.run([inputs[0],{...inputs[1],replace:true}])).ok,true);
   assert.deepEqual(x.writes.sort(),[1,2]);
 });
 test('window reservation survives until all private channels are closed',async()=>{
@@ -148,7 +152,8 @@ function sameAppFixture(groups,mode='ok'){
         if(i===1 && n>=2 && mode==='edit')value='user changed';
         if(mode==='wrong-readback' && i===0 && writes.includes(0))windowId='999';
         if(mode==='revoked-during-prepare' && i===1 && n===1)validBindings[i]=false;
-        if(mode==='stale-first' && i===0 && n===2)throw failure('STALE_SNAPSHOT');
+        // Fail the last pre-write snapshot of the head (after sibling qualification).
+        if(mode==='stale-first' && i===0 && counts[1]>0 && !writes.length)throw failure('STALE_SNAPSHOT');
         const sid='snap-'+(++serial);tape.push('r'+i);snap.set(id,sid);
         return {appHandle:p.appHandle,windowId,snapshotId:sid,truncated:false,
           scene:{status:'ready'},tree:'- ['+runtimeId+'] '+role+' valueWritable=true '+JSON.stringify(label)+' = '+JSON.stringify(value)};
@@ -186,13 +191,16 @@ for(const n of [2,3,4])test(n+' same-app windows reread and verify each unique H
   assert.deepEqual(f.writes,Array.from({length:n},(_,i)=>i));assert.equal(f.peak(),1);
   assert.deepEqual(f.values,f.rows.map(x=>x.text));
   assert.deepEqual(res.results.map(x=>[x.windowId,x.status]),f.rows.map(x=>[x.windowId,'verified_value']));
-  assert.deepEqual(f.counts,Array(n).fill(3),'initial qualification, current snapshot, independent readback');
+  assert.deepEqual(f.counts,[2,...Array(n-1).fill(3)],'head qualifies last; every successor refreshes after the preceding write');
+  assert.equal(f.tape[n-1],'r0');
+  assert.equal(f.tape[n],'w0');
   for(let i=0;i<n;i++)assert.ok(f.tape.join(' ').includes('r'+i+' w'+i+' r'+i),'whole window verified before moving on');
   assert.equal(f.closed.length,n);assert.equal(f.active.size,0);
 });
 test('mixed groups overlap native writes across apps only; preserve caller result order and unique HWNDs',{timeout:1800},async()=>{
   const f=sameAppFixture(['app-a','app-b','app-a','app-b']);
   const r=await f.run();assert.equal(r.ok,true,JSON.stringify(r));assert.equal(f.peak(),2);
+  assert.deepEqual(f.counts,[2,2,3,3]);
   assert.ok(f.writes.indexOf(0)<f.writes.indexOf(2));assert.ok(f.writes.indexOf(1)<f.writes.indexOf(3));
   assert.deepEqual(r.results.map(x=>x.windowId),['1','2','3','4']);
   const dup=sameAppFixture(['app-a','app-b']);assert.equal((await dup.run([dup.rows[0],dup.rows[0]])).code,'INVALID_ARGUMENT');
