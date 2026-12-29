@@ -2,9 +2,9 @@
 
 **Windows 电脑操控增强 · 鲸息折光状态视觉**
 
-御屏为 DeepSeek Harness（DSH）增强通用电脑操控体验，以随包 DSH 官方 CUA 为执行内核。当前版本 **1.0.2**。市场清单已更新 1.0.2 条目，安装来源固定到对应 Git 提交。
+御屏为 DeepSeek Harness（DSH）增强通用电脑操控体验，以随包 DSH 官方 CUA 为执行内核。当前版本 **1.1.0**。市场清单已更新 1.1.0 条目，安装来源固定到对应 Git 提交。
 
-1.0.2 已同步 [0.4.0-rc.1 原生助手](src/cua-helper-win-x64.json)，补齐新宿主的组件依赖范围。跨窗填字默认只写入空字符串字段，覆盖或清空需显式指定 `replace:true`。回读与控件名称相同时保留未确认状态，不重复写入。内部回读使用 UIA 原值，普通观察仍按需提供 OCR 和笔记提示。详见[兼容性验收](docs/README.md#dsh-040-rc1)。
+1.1.0 同步 [DSH 0.4.0-rc.2 的 Windows x64 助手与投屏组件](src/cua-helper-win-x64.json)，保留 rc.1 兼容声明。能力目录显示对象方法，实际可用范围取决于提供者、当前授权和已加载的工具组。详见[验收说明](docs/README.md#dsh-040-rc2)。
 
 独立 `cua_run_code` 可在同一程序内观察窗口、定位文字、整窗 OCR 或等待结果。先在程序外请求 `computer_use_capability` 加载所需组（如 `base` 含定位/等待，`vision` 含 `computer_parse`），下一步按实际可用绑定调用 `tools.computer_find`、`tools.computer_wait`、`tools.computer_parse`。未绑定时仍单独调用，不重复此前已派发的操作。需要直接看图（`computer_annotate`）或写操作时仍在程序外进行。共享 `run_code` 继续使用原 SDK。
 
@@ -57,7 +57,7 @@
 
 DSH 插件市场索引 [`market/index.json`](./market/index.json) 已改用 GitHub 固定提交作为安装与更新来源，不依赖 npm。
 
-1. 1.0.2 已发布：可按 DSH 插件市场条目安装，也可从 GitHub Release 下载 `dsh-native-uia-1.0.2.tgz` 按正常插件加载流程安装；1.0.1 与 1.0.0 安装包仍保留在对应 Release。npm 暂未发布。
+1. 1.1.0 已发布：可按 DSH 插件市场条目安装，也可从 GitHub Release 下载 `dsh-native-uia-1.1.0.tgz` 按正常插件加载流程安装；1.0.2、1.0.1 与 1.0.0 安装包仍保留在对应 Release。npm 暂未发布。
 2. 需要御屏内嵌内核时，关闭官方电脑操控设置的启用开关（`ui-cua.config.enabled=false`），**不要停用整条插件行**，保留官方 ui-cua 偏好服务；同一时间只运行一个操控提供者。
 3. 详情页管理外观、截屏排除、同窗连续多步执行（提示词偏好）及「多路虚拟鼠标与跨窗并行」。后者由同一保存值 `multiPointer` 恢复，旧 `parallelWindows` 字段不独立控制重启后的开关。无旧场景栅栏模式。
 4. `simulateUserInput` 保留官方语义：默认 `false`，仅双独立 Harness 输入干扰测试时设置 native-uia 组件 config，作用于该测试提供者的会话，不是前端开关，不改变日常授权。
@@ -68,7 +68,7 @@ DSH 插件市场索引 [`market/index.json`](./market/index.json) 已改用 GitH
 
 ## 验证与交付边界
 
-- 当前检查数量、实际宿主版本与通过情况由 `npm run check` 输出。历史验收见[1.0.2 文档](docs/1.0.2/README.md)、[1.0.1 文档](docs/1.0.1/README.md)与[1.0.0 文档](docs/1.0.0/README.md)。
+- 当前检查数量、实际宿主版本与通过情况由 `npm run check` 输出。历史验收见[1.1.0 文档](docs/1.1.0/README.md)、[1.0.2 文档](docs/1.0.2/README.md)、[1.0.1 文档](docs/1.0.1/README.md)与[1.0.0 文档](docs/1.0.0/README.md)。
 - 早期受控 Windows/Edge 验收 100 次为 70 次真实业务回执与独立回读、30 次预期负对照。后续通用路线首次停在应用发现，续验先取得两个专用程序的真实公开发现，随后在用户单独批准的 WinForms 新会话中正式授权并读完整树（1/1）。原生展开回执尚未取得时前台或自然鼠标守卫中止（原因未区分），无选择派发证据、业务提交0；该会话 WPF 未获应用授权。见[前次续验分层证据](docs/1.0.0/selection-edge-20261224/P0-evidence-session-redacted.md)。前次双专用新会话完成 WinForms/WPF 正式会话许可、唯一窗口绑定与完整树读取2/2；验收临时脚本在操作分支前因变量初始化错误终止，0真实展开或选择派发、0业务提交，均已清理。验收器修复经过离线预演；[前次双会话证据及边界](docs/1.0.0/selection-edge-20261224/P0-dual-session-preflight-redacted.md)。用户随后另行批准的 V3 双新会话复验同样完成正式许可/绑定/树2/2，并在实际 WF 原生展开调用开始后检测到前台变化（鼠标及输入桌面未变）立即停止；展开回执未知、没有后续选择或 WPF 写，0业务提交。时间近邻不足证明由展开导致。[V3 前次真实证据](docs/1.0.0/selection-edge-20261224/P0-V3-foreground-guard-redacted.md)。最新另行批准的可见内联 ListBox 复验同样真实授权、绑定、完整树及唯一可见动作公告2/2；无需展开的 WF 原生 Select 公开调用开始后仍检测到前台进入测试自有主窗（身份角色未记录），立即停止。原生回执未知、没有确认派发/业务提交证据；不能将该关联归因于控件或产品，也不视作下拉专属。[内联选择真实证据](docs/1.0.0/selection-edge-20261224/P1-list-real-foreground-guard-redacted.md)。随后另行批准的官方 stock 单臂使用同原生 helper、系统输入禁用、0 prepare，Select 公开提交后也检测同类自有主窗置前并停止，0确认完成/业务提交。独立检查实际本机 Windows legacy UIA Select/Expand 的前置自动焦点机制，说明 `systemInput=false` 不保证 UIA 不改变前台；两次旧实机未获原生回执/调用栈，不能断言具体 provider 或历史焦点因果，也未改helper。[根因及边界](docs/1.0.0/selection-edge-20261224/P1-select-autofocus-root-cause-final-redacted.md)。不能把发现/树读取、未知动作或离线回归写成实机业务成功率改善。
 
 - 2026-12-25 最近续轮详细见[坐标与通用能力记录](docs/1.0.0/general-capability-plan-20261225/README.md)：已确认原官方后台点击在 150% DPI 的紧凑列表有错行，已保留独立 DPI 接收夹具和根因证据，未改签名原生 helper。按最终路线，只对已有增益层改进，不再维护私有 COM/无焦点或原生补丁候选路线，旧任意助手覆盖配置不影响随包官方助手的清单部署；本轮没有完成新的实机 DPI 矩阵。操控技能明确区分全局 UIA bounds、最新同窗截图像素及 0–999 归一化坐标；这些说明不改变原生派发语义。同续轮已有通用观察改善：`computer_find` 历史 UIA 精确控件名优先，精简模式不查询历史树；旧行仍仅供定位参考，写操作前刷新，合成搜索性能不等同真实宿主速度。另增强已有 `revealListItem` 的同一稳定树选择观察：明确已选中可在纯选择任务省去多余点击；未选中仍由官方动作广告和业务回读明确完成。无额外原生读取或自动写入，不等于 DPI 或前台聚焦缺陷已修复。最新增益入口兼容明确的 `findApps({query:"..."})` 并直接转为原只读查询；并行值输入按逐行唯一 ID 识别值，修复正常多行树误判和歧义回读。仍依赖真实授权、官方原动作及业务证据，不新增工具或第二套解析/执行路径。Windows 已有显式指针单击可按同一当前列表观察返回的 `screenPoint`（全局物理点与窗口框；同窗 pointerId/appHandle/windowId，不带 x/y）经原队列执行一次；原点统一换算、实际窗口框与命中子窗口复核，同框不代表页面内容不变，结果仍需独立读回。不把它作为默认官方点击的替代/重试，也未完成真实四档 DPI 验收。

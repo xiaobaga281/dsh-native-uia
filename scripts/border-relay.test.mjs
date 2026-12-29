@@ -116,10 +116,14 @@ await test('external cuaAnimationPreference.onChange syncs store.winAnimOn and p
     },
     get(name) { return name === 'cuaAnimationPreference' ? pref : undefined; },
   };
-  const store = { winAnimOn: true };
+  const store = { winAnimOn: true, setWinAnim(value) { this.winAnimOn = value; } };
   const relay = new BorderRelay({ ctx, store, exePath: 'dsh-cua-animator.exe', spawn: spawnFake });
+  const {createPreferenceBridge} = await import('../src/preferences.js');
+  const prefs = createPreferenceBridge(ctx,store,ctx.get,{onExternalChange:()=>relay.configure()});
+  const listener = pref.listener;
   const before = spawned.length;
   relay.attach();
+  assert.equal(pref.listener, listener, 'relay must not install another preference listener');
   relay.settle('owner-ext', '42');
   assert.equal(spawned.length, before + 1);
   const p = spawned.at(-1);
@@ -128,6 +132,8 @@ await test('external cuaAnimationPreference.onChange syncs store.winAnimOn and p
   pref.listener();
   assert.equal(store.winAnimOn, false);
   assert.deepEqual(messages(p).at(-1), { id: 3, method: 'configure', reducedMotion: true });
+  prefs.dispose();
+  assert.equal(pref.listener,null);
   await relay.dispose();
 });
 

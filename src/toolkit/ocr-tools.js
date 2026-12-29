@@ -471,7 +471,8 @@ export function registerOcrTools(ctx, {
                   if (!canPublish() || !res.scope?.current()) return false;
                   const image = await windowImage(res.cap, region, context.signal);
                   if (!image || !canPublish()) return false;
-                  return images.attachBase64({ ...execution, signal: context.signal }, image.base64, {
+                  return images.attachBase64(execution, image.base64, {
+                    signal: context.signal,
                     width: image.width, height: image.height, name: `window-${hwnd}${region ? '-region' : ''}.png`, canPublish, deferPublish: true,
                     canProject:()=>!execution?.signal?.aborted && res.scope.grantCurrent() && vision.frameVersion(hwnd) === res.projectedVersion,
                   });

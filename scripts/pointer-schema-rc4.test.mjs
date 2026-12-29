@@ -101,7 +101,7 @@ async function check(archive) {
     hub = new PointerHub(ctx, { store });
     const visibilityMarker = 'SYNTHETIC-PRIVATE-GAIN-RESULT';
     const {VisionDaemon}=await import('../src/vision-daemon.js');
-    vision=new VisionDaemon({ocrWorkers:1});
+    vision=new VisionDaemon({ocrConcurrency:1});
     let delayRead=false, simulatedNativeSends=0;
     const queuedRead=Promise.withResolvers(), releaseRead=Promise.withResolvers();
     vision.wgc = { stop(){}, async call(_payload,_ms,{beforeSend}={}) {
@@ -566,7 +566,7 @@ async function check(archive) {
     await fakePortal.execute({group:'base'},fakeExec);
     const fakeFind=ctx.tools.get('computer_find',third); assert.ok(fakeFind);
     const {currentGainBinding}=await import('../src/host/preset-adapter.js');
-    assert.equal(currentGainBinding({tools:{registered:()=>fakeFind}},'computer_find',third,fakeFind,fakeExec),false);
+    assert.equal(currentGainBinding({tools:{getRegistration:()=>fakeFind}},'computer_find',third,fakeFind,fakeExec),false);
     rejectGains=true;
     assert.equal(ctx.tools.get('run_code',third),fakePtc);
     assert.match(await fakePortal.execute({group:'vision'},fakeExec),/CAPABILITY_INACTIVE/);

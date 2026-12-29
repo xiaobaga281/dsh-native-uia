@@ -143,6 +143,12 @@ assert.deepEqual(capabilities.methods,['getCapabilities','getState','listWindows
   const publicCaps=await bridge.getCapabilities();
   publicCaps.keyboard.length=0;
   const w=await (await bridge.getApp('fixture')).getWindow('123');
+  const app=await bridge.getApp('fixture');
+  const methods=Object.entries({cua:bridge,app,window:w}).flatMap(([scope,obj])=>
+    Object.keys(obj).filter(key=>typeof obj[key]==='function').map(key=>`${scope}.${key}`));
+  assert.deepEqual([...publicCaps.apiMethods].sort(),methods.sort(),'object catalog must match every exposed method');
+  await assert.rejects(app.getAccessibilityTree(),/observe a window/);
+  await assert.rejects(app.typeText('fixture'),/App-scoped keyboard/);
   await assert.rejects(w.paste('x',{format:'image'}),/format/);
   await w.paste('<b>x</b>',{format:'html'});
   assert.equal(writes,1);

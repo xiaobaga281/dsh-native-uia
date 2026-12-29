@@ -67,7 +67,12 @@ try {
     return originalRevoke.call(this, id, updateAuthority);
   };
   let authorityRevokes = 0;
+  let previewBlocked = false;
+  const entry = { options: {id:'ui-cua'} };
   const services = {
+    cuaInputPreference: {entry},
+    cuaPreviewPreference: {blocked:{get:()=>previewBlocked}},
+    configEditor: {async edit(row,update) { assert.equal(row,entry); previewBlocked=update({}).blockPreview; }},
     cuaAccess: { revoke: async () => { authorityRevokes += 1; } },
     userQuestions: { ask(request) {
       const answer = Promise.withResolvers();
@@ -81,7 +86,7 @@ try {
     effect: (callback) => callback,
     tools: {
       include(source) { registry=source; return () => { registry=undefined; }; },
-      registered(name, agent) { return registry?.get(name, agent); },
+      getRegistration(name, agent) { return registry?.get(name, agent); },
       get(name, agent) { return registry?.get(name, agent); },
     },
     on: (name, callback) => {
@@ -141,10 +146,12 @@ try {
   assert.equal(indicatorCalls.length, idleCalls);
   // GPU app-cast is a separate host preference; removal of screen demos must not remove it.
   assert.equal((await action({ kind: 'preview', livePreview: false })).ok, true);
-  assert.equal(settings().livePreview, false);
-  assert.equal(provided.get('cuaPreviewPreference').blocked.get(), true);
+  assert.equal(settings().livePreview, undefined);
+  assert.equal(settings().winAnim, undefined);
+  assert.equal(previewBlocked, true);
+  assert.equal(provided.has('cuaPreviewPreference'), false);
   assert.equal((await action({ kind: 'preview', livePreview: true })).ok, true);
-  assert.equal(provided.get('cuaPreviewPreference').blocked.get(), false);
+  assert.equal(previewBlocked, false);
   assert.equal(indicatorCalls.length, idleCalls);
   console.log('PASS six appearance RPCs save without idle screen preview; legacy styles, invalid settings and GPU app-cast retained');
   const guard = provided.get('yupingGuard');

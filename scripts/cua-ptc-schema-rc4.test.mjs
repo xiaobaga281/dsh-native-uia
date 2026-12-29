@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Installed-rc.4 regression for cua's generated PTC SDK argument type.
+// Check every public CUA request against the installed provider and its PTC SDK.
 // Run: node scripts/cua-ptc-schema-rc4.test.mjs <resources/app.asar>
 // Or set DSH_UIA_QA_ASAR. It uses the installed zod/DSH type renderer and no model/native action.
 import { findHost } from './qa-host.mjs';
@@ -21,6 +21,7 @@ if (!process.versions.electron) {
   const hostBase = path.join(archive, 'dsh', 'node_modules', '@deepseek-ai');
   const requireHost = createRequire(pathToFileURL(path.join(archive, 'dsh', 'package.json')));
   const embedded = new URL('../kernel/cua/lib/index.js', import.meta.url).href;
+  const official = pathToFileURL(path.join(hostBase, 'dsh-cua/lib/native-schema.js')).href;
   const kernelRoot = new URL('../kernel/', import.meta.url).href;
   registerHooks({
     resolve(spec, ctx, next) {
@@ -30,13 +31,27 @@ if (!process.versions.electron) {
     },
     load(url, ctx, next) {
       const result = next(url, ctx);
+      if (url === official) return {...result, source: String(result.source) +
+        '\nexport const schemas = [requestSchema({}), SystemInputRequest, MouseMotionRequest].map(s => z.toJSONSchema(s));\n'};
       return url === embedded
-        ? {...result, source: String(result.source) + '\nexport { Request as ProbeRequest, SystemInputRequest as ProbeSystemInputRequest };\n'}
+        ? {...result, source: String(result.source) + '\nexport { Request as ProbeRequest, SystemInputRequest as ProbeSystemInputRequest, MouseMotionRequest };\n'}
         : result;
     },
   });
-  const {ProbeRequest, ProbeSystemInputRequest} = await import(embedded);
+  const {ProbeRequest, ProbeSystemInputRequest, MouseMotionRequest} = await import(embedded);
   const z = await import('../kernel/zod/index.js');
+  const {schemas} = await import(official);
+  for (const [i, request] of [ProbeRequest, ProbeSystemInputRequest, MouseMotionRequest].entries()) {
+    const actual = z.toJSONSchema(request);
+    // Only this optional host-side selection constraint extends the upstream request.
+    if (i < 2) {
+      const app = actual.oneOf.find(op => op.properties.method.const === 'getApp');
+      const fields = app.properties.params.properties;
+      assert.equal(fields.runningOnly.type, 'boolean');
+      delete fields.runningOnly;
+    }
+    assert.deepEqual(actual, schemas[i], `CUA request contract drift in schema ${i}`);
+  }
   const {toPtcParameterSchema} = await import('../kernel/cua/lib/ptc-schema.js');
   const {jsonSchemaToTs} = await import(pathToFileURL(path.join(hostBase, 'dsh-tool-registry-ptc/lib/types/ts-types.js')).href);
   const {assertSupportedJsonSchema} = await import(pathToFileURL(path.join(hostBase, 'dsh-tools/lib/index.js')).href);

@@ -98,6 +98,33 @@ if (!process.versions.electron) {
     const { createSceneMutationLedger } = await import('../src/scene-fence.js');
     const { assertCurrentGuard } = await import('../src/guard.js');
 
+    // Exercise the installed service in a private context. No live session or UI answerer.
+    {
+      const { UserQuestionService, UserQuestionError } = await import('@deepseek-ai/dsh-user-questions');
+      const ctx = new Context();
+      const fiber = ctx.plugin(UserQuestionService);
+      await fiber.await();
+      let forwarded;
+      const off = ctx.on('user-questions/request', req => {
+        forwarded = req;
+        return new Promise(resolve => req.signal.addEventListener('abort', () => resolve({ answers: [] }), { once: true }));
+      });
+      try {
+        const questions = [{ id:'test', question:'Fixture', detail:'Isolated test',
+          options:[{label:'Yes'},{label:'No'}], intent:{kind:'approval',approve:'Yes',reject:'No'} }];
+        const code = expected => err => err instanceof UserQuestionError && err.code === expected;
+        await assert.rejects(ctx.userQuestions.ask({questions, timeoutMs:0}), code('BAD_TIMEOUT'));
+        assert.equal(forwarded, undefined);
+        await assert.rejects(ctx.userQuestions.ask({questions, timeoutMs:25}), code('ASK_TIMED_OUT'));
+        assert.ok(forwarded.timeout.id && forwarded.signal.aborted);
+        assert.equal(forwarded.wait, undefined);
+        await assert.rejects(ctx.userQuestions.ask({questions, signal:AbortSignal.abort()}), code('ASK_ABORTED'));
+      } finally {
+        off();
+        await fiber.dispose();
+      }
+    }
+
     // 1. Static import safety: removed subpath must not appear in kernel/ or src/.
     {
       const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
@@ -142,7 +169,7 @@ if (!process.versions.electron) {
         ctx.provide('subprocess', { spawn() { throw new Error('must not spawn'); } });
         ctx.provide('systemPrompt', { getSectionOrder: () => 0, section: () => () => {} });
         ctx.provide('agents', { list: () => [], get: () => undefined, turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: null }) });
-        ctx.provide('tools', { register: () => () => {}, include: () => () => {}, get: () => undefined, registered: () => undefined });
+        ctx.provide('tools', { register: () => () => {}, include: () => () => {}, get: () => undefined, getRegistration: () => undefined });
         const reg = ctx.plugin(Registry);
         await reg.await();
         const fiber = ctx.plugin(embeddedWin, embeddedWin.Config({
@@ -252,12 +279,12 @@ if (!process.versions.electron) {
       access.dispose?.();
     }
 
-    // 5. progressiveDisclosure ON/OFF, rc.4 registered() fallback, and registerProvider-less fallback.
+    // 5. progressiveDisclosure ON/OFF with the host SkillRegistry.
     {
       const dummyTool = { name: 'cua', description: 'fixture', parameters: {}, output: { schema: {} }, execute: async () => ({}) };
       const skillTool = { name: 'skill', description: 'load skill', parameters: {}, output: { schema: {} }, execute: async () => ({}) };
       const body = fs.readFileSync(new URL('../kernel/cua/assets/computer-use.md',import.meta.url),'utf8').trimEnd();
-      for (const lookupStyle of ['getRegistration', 'registered']) {
+      {
         const ctx = new Context();
         const skillFiber = ctx.plugin(SkillRegistry);
         await skillFiber.await();
@@ -267,7 +294,7 @@ if (!process.versions.electron) {
           register: () => () => {},
           include: () => () => {},
           get: (name) => (name === 'skill' ? skillTool : undefined),
-          [lookupStyle]: (name) => (name === 'skill' ? skillTool : undefined),
+          getRegistration: (name) => (name === 'skill' ? skillTool : undefined),
         });
         const dispose = __testInstallCuaTools(
           ctx,
@@ -279,10 +306,10 @@ if (!process.versions.electron) {
         );
         await pause(20);
         const text = section.text({ agent: undefined, scope: undefined });
-        assert.match(text, /skill\(\{ name: "computer-use" \}\)/, lookupStyle + ': expected short disclosure hint');
-        assert.doesNotMatch(text, /RAW_API_GUIDANCE_SENTINEL/, lookupStyle + ': full API must be deferred');
+        assert.match(text, /skill\(\{ name: "computer-use" \}\)/, 'expected short disclosure hint');
+        assert.doesNotMatch(text, /RAW_API_GUIDANCE_SENTINEL/, 'full API must be deferred');
         const skillDoc = await ctx.skills.get('computer-use');
-        assert.ok(skillDoc, lookupStyle + ': computer-use skill must resolve');
+        assert.ok(skillDoc, 'computer-use skill must resolve');
         assert.match(skillDoc.content, /# CUA API reference and platform rules/);
         assert.match(skillDoc.content, /RAW_API_GUIDANCE_SENTINEL/);
         assert.match(skillDoc.content, /# YuPing — Acting on the user/);
@@ -325,34 +352,6 @@ if (!process.versions.electron) {
         await skillFiber.dispose();
       }
 
-      // Legacy skills registry without registerProvider -> graceful registerComputerUseSkill fallback.
-      {
-        const ctx = new Context();
-        const registered = [];
-        let section = null;
-        ctx.provide('skills', { register: (entry) => { registered.push(entry); return () => {}; } });
-        ctx.provide('systemPrompt', { getSectionOrder: () => 1, section: (s) => { section = s; return () => {}; } });
-        ctx.provide('tools', {
-          register: () => () => {},
-          include: () => () => {},
-          get: (name) => (name === 'skill' ? skillTool : undefined),
-          registered: (name) => (name === 'skill' ? skillTool : undefined),
-        });
-        const dispose = __testInstallCuaTools(
-          ctx,
-          { agentPreset: false, offerSkill: true, progressiveDisclosure: true },
-          dummyTool,
-          'RAW_API_GUIDANCE_SENTINEL',
-          'PROGRAM_GUIDANCE_SENTINEL',
-          async () => {},
-        );
-        await pause(20);
-        assert.equal(section.text({ agent: undefined, scope: undefined }), 'RAW_API_GUIDANCE_SENTINEL');
-        assert.equal(registered.length, 1);
-        assert.equal(registered[0].name, 'computer-use');
-        assert.equal(registered[0].content, body, 'legacy registration must include all operating rules');
-        await dispose();
-      }
     }
 
     // 6. cuaPrograms.registerExtension reloads program stack while keeping the same service reference.
@@ -379,7 +378,6 @@ if (!process.versions.electron) {
           return () => { if (mounted===registry) mounted=undefined; };
         },
         get: (name,who) => who===agent ? (name==='computer_find' && visible ? read : mounted?.get(name,agent)) : undefined,
-        registered: () => undefined,
         getRegistration: () => undefined,
       });
       const dummyTool=fixtureTool('cua');
@@ -427,7 +425,7 @@ if (!process.versions.electron) {
       await dispose();
     }
 
-    console.log(`PASS kernel alpha.2 compat (${hostVersion}): imports clean, cuaAppCastHelperPath staged/fallback/dispose, superviseKernel guard, ptcConfiguration/enablePersistentPtc RemoteError, progressiveDisclosure + rc.4 registered() + legacy skills fallback, cuaPrograms.registerExtension.`);
+    console.log(`PASS kernel alpha.2 compat (${hostVersion}): imports clean, cuaAppCastHelperPath staged/fallback/dispose, superviseKernel guard, ptcConfiguration/enablePersistentPtc RemoteError, progressiveDisclosure + getRegistration(), cuaPrograms.registerExtension.`);
   } finally {
     hooks.deregister();
     for (const dir of tempDirs) {

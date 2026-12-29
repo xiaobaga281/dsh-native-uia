@@ -126,6 +126,27 @@ if (!process.versions.electron) {
     await wait(()=>snapshot().state==='active' && counts.frameForwarding===1 && counts.appCast===1 && counts.officialAnimation===0,'official release → embedded takeover');
     noPendingOwnRows();
     assert.ok(root.get('cuaInputPreference') && root.get('cuaPreviewPreference'));
+    {
+      const {createPreferenceBridge}=await import('../src/preferences.js');
+      const {Store}=await import('../src/state.js');
+      const store=new Store(), events=[];
+      const editor={edit:(entry,change)=>entry.update({config:change(entry.options.config ?? {})})};
+      const prefs=createPreferenceBridge(root,store,name=>name==='configEditor'?editor:root.get(name),{
+        onExternalChange:field=>events.push(field),
+      });
+      const preview=store.livePreview, animation=store.winAnimOn;
+      try {
+        assert(await prefs.setPreview(!preview));
+        assert.equal(root.get('cuaPreviewPreference').blocked.get(),preview);
+        assert(await prefs.setAnimation(!animation));
+        assert.equal(root.get('cuaAnimationPreference').blocked.get(),animation);
+        assert.equal(store.livePreview,!preview);
+        assert.equal(store.winAnimOn,!animation);
+        assert.deepEqual(events,['blockPreview','blockAnimations']);
+        assert(await prefs.setPreview(preview));
+        assert(await prefs.setAnimation(animation));
+      } finally { prefs.dispose(); }
+    }
     assert.deepEqual(previewRows(),['native-uia:native-uia-app-cast','native-uia:native-uia-frame-forwarding'], 'embedded client graph can enumerate both named runtime rows');
     checkPreviewClients();
     await pause(90);assert.equal(ownMounts,1,'no duplicate mount on repeated probes');

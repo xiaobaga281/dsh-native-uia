@@ -31,8 +31,6 @@ import { createPerfMetrics } from './perf-metrics.js';
 import { buildDoctorReport } from './doctor.js';
 import { readAppGrants, invalidateAppIconCache } from './application-grants.js';
 import { createEscWatchdog } from './esc-watchdog.js';
-import { UserQuestionError as HostUserQuestionError } from '@deepseek-ai/dsh-user-questions';
-import { installHostCompat, RC3_HOST, RC4_HOST, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
 import { PointerHub } from './pointers/hub.js';
 import { BorderRelay, resolveBorderAnimator } from './pointers/border-relay.js';
 import { resolveRuntimeExe } from './line-daemon.js';
@@ -124,8 +122,6 @@ export function apply(ctx, config = {}) {
         brandSignatureFont: store.brandSignatureFont,
         takeoverMotion: store.takeoverMotion,
         captureExclude: store.captureExclude === true,
-        livePreview: store.livePreview === true,
-        winAnim: store.winAnimOn === true,
         scenarioBatches: store.scenarioBatches === true,
         multiPointer: store.multiPointer === true,
         parallelWindows: store.parallelWindows === true,
@@ -150,8 +146,6 @@ export function apply(ctx, config = {}) {
     if (saved) store.setBrandSignatureFont(saved.brandSignatureFont);
     if (saved) store.setTakeoverMotion(saved.takeoverMotion);
     if (saved && typeof saved.captureExclude === 'boolean') store.captureExclude = saved.captureExclude;
-    if (saved && typeof saved.livePreview === 'boolean') store.livePreview = saved.livePreview;
-    if (saved && typeof saved.winAnim === 'boolean') store.winAnimOn = saved.winAnim;
     if (saved && typeof saved.scenarioBatches === 'boolean') store.setScenarioBatches(saved.scenarioBatches);
     if (saved && typeof saved.multiPointer === 'boolean') {
       store.setPointerCapability(saved.multiPointer);
@@ -166,21 +160,6 @@ export function apply(ctx, config = {}) {
     try { return typeof ctx.get === 'function' ? ctx.get(svc) : undefined; } catch { return undefined; }
   };
 
-  let hostCompat = null;
-  try {
-    const hostVersion = detectHostVersion(ctx);
-    const uq = optional('userQuestions');
-    const nativeAsk = hasNativeQuestionTimeout(uq);
-    if (hostVersion === RC3_HOST || hostVersion === RC4_HOST || nativeAsk) {
-      hostCompat = installHostCompat({ ctx, optional, logger, errorClass: null });
-    } else {
-      // rc.2: keep the host's own UserQuestionError so instanceof checks in the
-      // embedded kernel and the host service keep matching after wrapping.
-      hostCompat = installHostCompat({ ctx, optional, logger, errorClass: HostUserQuestionError });
-    }
-  } catch (error) {
-    logger(`宿主兼容补偿安装失败（不影响其它功能）：${error?.message ?? error}`, 'warn');
-  }
   let borderRelay = null;
   // ---- Desktop whale capsule + ambient glow overlay (indicator-server.ps1) ----
   const perfMetrics = createPerfMetrics();
@@ -693,8 +672,10 @@ export function apply(ctx, config = {}) {
   });
 
   syncExternalPreference = (field) => {
-    saveSettings();
-    if (field === 'blockSystemInput') void activity.refresh();
+    if (field === 'blockSystemInput') {
+      saveSettings();
+      void activity.refresh();
+    }
     if (field === 'blockAnimations') {
       pointers.syncMotion?.();
       try { borderRelay?.configure?.(); } catch (error) { logger(`窗口边框动效配置失败：${error?.message ?? error}`, 'warn'); }
@@ -707,10 +688,14 @@ export function apply(ctx, config = {}) {
       const kind = String(body?.kind ?? '');
       if (kind === 'mode') {
         const m = String(body?.mode ?? '');
-        if (!store.setPointerMode(m)) return { ok: false, error: `未知模式 "${m}"（background|auto|foreground）` };
-        saveSettings();
-        prefs.notifyInput();
-        await activity.refresh();
+        if (!['background','auto','foreground'].includes(m)) return { ok: false, error: `未知模式 "${m}"（background|auto|foreground）` };
+        if (!await prefs.setInput(m)) return { ok: false, error: '宿主未确认系统键鼠设置，请检查官方偏好。' };
+        // Background and auto share a single host switch but differ in the local UI.
+        if (store.pointerMode !== m) {
+          store.setPointerMode(m);
+          saveSettings();
+          await activity.refresh();
+        }
         logger(`桌面操控模式已切换为 ${store.pointerMode}（系统键鼠接管：${store.pointerMode === 'foreground' ? '允许' : '禁止'}）`);
         return { ok: true, mode: store.pointerMode };
       }
@@ -794,19 +779,13 @@ export function apply(ctx, config = {}) {
       }
       if (kind === 'preview') {
         if (typeof body?.livePreview !== 'boolean') return { ok: false, error: 'livePreview 需要一个布尔值' };
-        store.setLivePreview(body.livePreview);
-        saveSettings();
-        prefs.notifyPreview();
+        if (!await prefs.setPreview(body.livePreview)) return { ok: false, error: '宿主未确认投屏设置。' };
         logger(`GPU 实时投屏已${store.livePreview ? '开启' : '关闭'}`);
         return { ok: true, livePreview: store.livePreview, gpuCastAvailable: prefs.gpuCastAvailable() };
       }
       if (kind === 'anim') {
         if (typeof body?.winAnim !== 'boolean') return { ok: false, error: 'winAnim 需要一个布尔值' };
-        store.setWinAnim(body.winAnim);
-        pointers.syncMotion?.();
-        saveSettings();
-        prefs.notifyAnim();
-        try { if (borderRelay) borderRelay.configure(); } catch (error) { logger(`窗口边框动效配置失败：${error?.message ?? error}`, 'warn'); }
+        if (!await prefs.setAnimation(body.winAnim)) return { ok: false, error: '宿主未确认动效设置。' };
         logger(`逐窗与点击动效已${store.winAnimOn ? '开启（完整动效）' : '切为低动态模式'}`);
         return { ok: true, winAnim: store.winAnimOn, winAnimAvailable: prefs.winAnimAvailable() };
       }
@@ -1222,7 +1201,6 @@ export function apply(ctx, config = {}) {
       windowGainProvider.close();
       protection.close();
       for (const op of activeOfficial) completeOfficial(op, classifyDispatch(), 'PLUGIN_DISPOSED');
-      try { hostCompat?.dispose?.(); } catch { /* best effort */ }
       prefs.dispose?.();
       clearHalt();
       escWatchdog.stop();

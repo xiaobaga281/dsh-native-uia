@@ -23,7 +23,7 @@ Prefer non-UI file/API/CLI work. Use CUA for discovery, launch, windows and inpu
 - Dedicated `cua_run_code`: global `cua`. Load `base`/`vision` outside, then chain CUA with `tools.computer_find`/`computer_wait`/`computer_parse`. Only these 3 text reads are nested; `computer_annotate`/`computer_screen` images and write gains stay outside.
 - A shared PTC session exposes only `run_code`. If missing `cua`, import `connectCua` via provider URL (never search workspace); call `connectCua(() => tools.cua, () => tools.computer_mouse)` per program. Use `inspect(...)`.
 - All methods are async: always await them. `tools.cua` takes `{method, params}` (`params:{}` if empty). Concurrent writes fail `NATIVE_BUSY`; use `computer_mouse` for parallelism.
-- Check `cua.getCapabilities()` if unknown/changed (`methods`, `apiMethods`, permissions, keyboard, `sessionLocked`, `systemInput`). Windows UIA, screenshots and input require a window.
+- On first use or provider change, `inspect(await cua.getCapabilities())`. `methods` lists raw operations, `apiMethods` lists JS methods. Neither grants access. Check `sessionLocked`, permissions and `systemInput`. With `appLevelAccessibility:false` or `keyboard:['window']`, select the exact window before UIA or typing. Screenshots require a window. Check gain bindings separately after loading a group.
 
 ## 2. Respect the user’s workspace
 
@@ -174,9 +174,9 @@ Standard/creative: `computer_use_capability({group, mode?})` directly. Shared PT
 | `desktop` | `computer_screen` |
 | `popup` | `computer_popup` |
 | `pointer` | `computer_mouse` |
-| `memory` | `computer_note`, `computer_recipe` |
+| `memory` | `computer_note`, `computer_recipe` (`replace` for these alone) |
 | `expert` | all available groups |
-| `chat` | none; clears groups and is used alone |
+| `chat` | use alone to reset |
 
 `add` default keeps groups and adds `base`; `replace` keeps only requested; `release` drops one. `CAPABILITY_INACTIVE`: re-request if needed. `CAPABILITY_BUSY`: let in-flight settle, inspect. `CAPABILITY_CHANGED`: withheld result may follow dispatch; inspect without replay. `CAPABILITY_DISABLED`: honor preset. `WINDOW_PROVIDER_UNSUPPORTED`: use authorized native capabilities if suitable; desktop OCR alone isn't window control.
 

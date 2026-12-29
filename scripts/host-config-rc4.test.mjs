@@ -30,7 +30,7 @@ async function test(asar) {
   const semver=requireHost('semver');
   const manifest=JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8'));
   const {versionSatisfiesRange}=await import('../src/host-compat.js');
-  const probes=[['0.3.0-rc.1',false,false],['0.3.0-rc.2',true,true],['0.3.0-rc.3',true,true],['0.3.0-rc.4',true,true],['0.3.0',true,true],['0.3.1-alpha.1',false,true],['0.4.0-alpha.1',true,true],['0.4.0-alpha.2',true,true],['0.4.0',true,true],['0.4.1',true,true],['0.4.1-alpha.1',false,true],['0.4.9',true,true],['0.5.0-0',false,false],['0.5.0-alpha.1',false,false],['0.5.0',false,false]];
+  const probes=[['0.3.0-rc.1',false,false],['0.3.0-rc.2',false,false],['0.3.0-rc.3',false,false],['0.3.0-rc.4',false,false],['0.3.0',false,false],['0.3.1-alpha.1',false,false],['0.4.0-alpha.1',false,false],['0.4.0-alpha.2',false,false],['0.4.0-rc.1',true,true],['0.4.0-rc.2',true,true],['0.4.0',true,true],['0.4.1',true,true],['0.4.1-alpha.1',false,true],['0.4.9',true,true],['0.5.0-0',false,true],['0.5.0-alpha.1',false,true],['0.5.0',true,true],['1.0.0',true,true]];
   for (const [v,npm,dsh] of probes) for(const includePrerelease of [false,true]) {
     const expected=includePrerelease?dsh:npm;
     assert.equal(semver.satisfies(v,manifest.engines.dsh,{includePrerelease}),expected,'host range '+v);

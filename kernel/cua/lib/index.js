@@ -3184,12 +3184,8 @@ var { connectCua } = await import(${ptcBridgeUrl});
 var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 \`\`\``;
 	};
-	const hasSkillRegistration = (scope, target) => {
-		if (typeof scope.tools?.getRegistration === "function") return scope.tools.getRegistration("skill", target) !== void 0;
-		if (typeof scope.tools?.registered === "function") return scope.tools.registered("skill", target) !== void 0;
-		return false;
-	};
-	const canDisclose = (scope, target) => config.progressiveDisclosure && scope.get("skills") !== void 0 && typeof scope.get("skills")?.registerProvider === "function" && hasSkillRegistration(scope, target);
+	const hasSkillRegistration = (scope, target) => scope.tools?.getRegistration?.("skill", target) !== void 0;
+	const canDisclose = (scope, target) => config.progressiveDisclosure && scope.get("skills") !== void 0 && hasSkillRegistration(scope, target);
 	const skillCallHint = (scope, target) => scope.tools?.get?.("skill", target) !== void 0 ? "skill({ name: \"computer-use\" })" : "inspect(await tools.skill({ name: \"computer-use\" }))";
 	const rawInstructions = (scope) => ({
 		...prompt,
@@ -3212,10 +3208,6 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 	const mountCuaSkill = (scope, getContent, agent) => {
 		if (!config.progressiveDisclosure) return void 0;
 		return scope.inject(["skills"], (skillCtx) => {
-			if (typeof skillCtx.skills?.registerProvider !== "function") {
-				if (config.offerSkill && agent === void 0 && typeof skillCtx.skills?.register === "function") registerComputerUseSkill(skillCtx);
-				return;
-			}
 			const computerUseRules = config.offerSkill ? readComputerUseRules() : void 0;
 			skillCtx.effect(() => registerComputerUseProvider(skillCtx, computerUseRules, getContent, () => canDisclose(scope, agent), agent === void 0), "cua.skill");
 			skillCtx.on("system-prompt/assemble", async (_assembly, context, next) => {
@@ -3371,12 +3363,7 @@ var cua = connectCua(() => tools.cua, () => tools.computer_mouse);
 				const activeExtensions = [...registrations.keys()];
 				const initializerSource = [`globalThis.cua = (await import(${programBridgeUrl})).connectCua(() => tools.cua);`, ...activeExtensions.map((extension) => extension.initializer)].join("\n");
 				const runtimeCtx = base.isolate("ptcRuntime");
-				const runtimeConfig = {
-					...config.standaloneRunCode.runtime,
-					...(NodePtcRuntime.Config?.dict?.executionMode ? { executionMode: "persistent-in-memory" } : {}),
-					...(NodePtcRuntime.Config?.dict?.scriptPersistence ? { scriptPersistence: false } : {})
-				};
-				const runtime = runtimeCtx.plugin(NodePtcRuntime, runtimeConfig);
+				const runtime = runtimeCtx.plugin(NodePtcRuntime, config.standaloneRunCode.runtime);
 				let programs;
 				const initializer = runtimeCtx.plugin({
 					name: "cua-program-initializer",

@@ -85,7 +85,7 @@ await test('pending images cannot leak to other agent or replay using original v
   const ir=createImageReturn({get:n=>n==='llm'?{resolveModelInfo:()=>({inputModalities:['image']})}:n==='attachments'?{saveImage:()=>({attachmentId:'id'})}:null});
   const s={callId:'same',agent:{options:{model:'m',provider:'p'}}};const o={isError:false,content:[]};
   assert(await ir.attachBase64(s,cap.pngBase64));assert.equal(ir.project({...s,agent:{...s.agent}},o),undefined);
-  assert.equal(ir.project({...s},o)?.length,1);assert.equal(ir.project(s,o),undefined);
+  assert.equal(ir.project({...s},o),undefined);assert.equal(ir.project(s,o)?.length,1);assert.equal(ir.project(s,o),undefined);
 });
 await test('revoking while current OCR or SoM is pending never publishes old text/image/path',async()=>{
   const prev=vision.captureAndOcr;vision.captureAndOcr=async(...a)=>{const r=await prev(...a);token=Symbol();return r;};

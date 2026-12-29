@@ -62,10 +62,6 @@ export function currentGainBinding(ctx, name, agent, definition, execution) {
   } catch { return false; }
 }
 
-// DSH 0.4 renamed ToolsService.registered to getRegistration; rc.4 exposes registered.
 export function lookupScopeRegistration(ctx, name, agent) {
-  const tools = ctx?.tools;
-  if (typeof tools?.getRegistration === 'function') return tools.getRegistration(name, agent);
-  if (typeof tools?.registered === 'function') return tools.registered(name, agent);
-  return undefined;
+  return ctx?.tools?.getRegistration?.(name, agent);
 }

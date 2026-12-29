@@ -15,7 +15,7 @@ async function run(label,name,args,recognize,check,{staticFrame=false,scoped=tru
   const binding=Symbol(),life=new AbortController();
   const provider={authorizeWindowRead:async()=>valid?target:null};
   if(scoped)provider.authorizeObservationBinding=async()=>valid?{identity:target,binding,signal:life.signal,current:()=>valid}:null;
-  const vision=new VisionDaemon({ocrWorkers:1,ocrWorkerFactory:()=>({running:true,stop(){},dispose(){},async call(q,timeout,options){
+  const vision=new VisionDaemon({ocrConcurrency:1,ocrWorkerFactory:()=>({running:true,stop(){},dispose(){},async call(q,timeout,options){
     options?.beforeSend?.();calls.push(q);assert(Number.isFinite(timeout)&&timeout>0);
     const result=recognize(q,calls.length); if(revokedOn===calls.length)valid=false;
     return {...result,...(q.roi?{roi:q.roi}:{})};
@@ -75,7 +75,7 @@ await run('revoking during ROI OCR suppresses old result and never seeds cache',
   ({result,seed})=>{assert(!result.includes('新帧已识别到文字'));assert.equal(seed,0);},{revokedOn:1});
 {
   const calls=[];
-  const vision=new VisionDaemon({ocrWorkers:1,ocrWorkerFactory:()=>({
+  const vision=new VisionDaemon({ocrConcurrency:1,ocrWorkerFactory:()=>({
     running:true,stop(){},dispose(){},async call(q){calls.push(q);return {ok:true,roi:q.roi,roiHash:q.expectedRoiHash==='1'.repeat(16)?q.expectedRoiHash:'2'.repeat(16)};}
   })});
   try {

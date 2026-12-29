@@ -234,7 +234,7 @@ if (!process.versions.electron) {
     ctx.provide('tools', {
       register(tool) { tools.set(tool.name, tool); return () => tools.delete(tool.name); },
       get: (name) => tools.get(name),
-      registered: (name) => tools.get(name),
+      getRegistration: (name) => tools.get(name),
     });
     ctx.provide('yupingGuard', async (request, exec) => { guardCalls.push(request.method); return guardImpl?.(request, exec); });
     ctx.provide('userQuestions', {

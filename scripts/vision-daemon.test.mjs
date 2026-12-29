@@ -131,7 +131,7 @@ await testCase('window capture APIs reject fractional and out-of-range HWND befo
 });
 
 await testCase('post-write prefetch and sparse-UIA OCR share one in-flight capture and recognition', async () => {
-  const vision = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const vision = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   const controller = new AbortController();
   const binding = Symbol('prefetch-scope');
   const identity = { id: 'a'.repeat(64), name: 'Fixture', executablePath: 'C:\\Fixture\\fixture.exe' };
@@ -168,7 +168,7 @@ await testCase('post-write prefetch and sparse-UIA OCR share one in-flight captu
 });
 
 await testCase('并发 3 个相同参数 captureAndOcr(useCache:false)：一次 wgc.call + 一次 ocr.call，结果一致且独立', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 25, ocrDelayMs: 25 });
     // Same effective parameters, spelled three ways: default/explicit fields and whitespace lang.
@@ -247,7 +247,7 @@ await testCase('并发 3 个相同参数 captureAndOcr(useCache:false)：一次 
 });
 
 await testCase('不同 maxDim 各自执行（各触发一次 wgc/ocr）；hwnd/lang/upscale 不同也各自执行，等价写法合并', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 20, ocrDelayMs: 20 });
     const [a, b] = await Promise.all([
@@ -295,7 +295,7 @@ await testCase('不同 maxDim 各自执行（各触发一次 wgc/ocr）；hwnd/l
 });
 
 await testCase('wgc 返回 ok:false 的共享失败清理 inflight 且不写缓存，下一次调用重新执行并成功', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     let fail = true;
     const calls = instrument(v, {
@@ -334,7 +334,7 @@ await testCase('wgc 返回 ok:false 的共享失败清理 inflight 且不写缓�
 });
 
 await testCase('抓帧抛异常：所有等待者收到拒绝，inflight 清理后下一次调用可重新执行', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     let explode = true;
     const calls = instrument(v, {
@@ -367,7 +367,7 @@ await testCase('抓帧抛异常：所有等待者收到拒绝，inflight 清理�
 });
 
 await testCase('OCR 返回 ok:false 不写入缓存，下一次调用重新抓帧+OCR并成功', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     let fail = true;
     const calls = instrument(v, {
@@ -395,7 +395,7 @@ await testCase('OCR 返回 ok:false 不写入缓存，下一次调用重新抓�
 });
 
 await testCase('useCache:false 与在途 useCache:true 未命中请求合并；缓存命中直接返回、绕过在途 flight', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 30, ocrDelayMs: 30 });
     // No cache yet: useCache:true misses and starts a flight; useCache:false must join it.
@@ -440,7 +440,7 @@ await testCase('useCache:false 与在途 useCache:true 未命中请求合并；�
 });
 
 await testCase('缓存命中：cached:true / ageMs>=0 / totalMs:0，不再调用 wgc/ocr，命中结果也是克隆；TTL 过期后重算', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 50 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 50 });
   try {
     const calls = instrument(v, { wgcDelayMs: 5, ocrDelayMs: 5 });
     const first = await v.captureAndOcr(501, { maxDim: 800, lang: 'auto', upscale: 2, useCache: false });
@@ -490,7 +490,7 @@ await testCase('缓存命中：cached:true / ageMs>=0 / totalMs:0，不再调用
 });
 
 await testCase('cacheTtlMs:0 禁用缓存：useCache:true 仍每次重新计算，sparseCache 保持为空', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
   try {
     const calls = instrument(v);
     const r1 = await v.captureAndOcr(601, { maxDim: 800, useCache: true });
@@ -514,7 +514,7 @@ await testCase('cacheTtlMs:0 禁用缓存：useCache:true 仍每次重新计算�
 });
 
 await testCase('抓帧在途时 dispose()：所有等待者 settle（收到 VISION_DAEMON_DISPOSED），迟到抓帧不 OCR、不写缓存', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 40, ocrDelayMs: 10 });
     const p1 = v.captureAndOcr(701, { maxDim: 800, useCache: false });
@@ -541,7 +541,7 @@ await testCase('抓帧在途时 dispose()：所有等待者 settle（收到 VISI
 });
 
 await testCase('OCR 在途时 dispose()：等待者 settle，迟到 OCR 成功结果也不写入缓存', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   try {
     const calls = instrument(v, { wgcDelayMs: 5, ocrDelayMs: 40 });
     const p1 = v.captureAndOcr(702, { maxDim: 800, useCache: false });
@@ -563,7 +563,7 @@ await testCase('OCR 在途时 dispose()：等待者 settle，迟到 OCR 成功�
 });
 
 await testCase('prewarm()：后台触发 wgc.start 与 ocr.start、不阻塞、重复调用与启动失败均安全、disposed 后不再启动', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
   try {
     const starts = { wgc: 0, ocr: 0 };
     v.wgc.start = async () => { starts.wgc += 1; return { ready: true }; };
@@ -602,7 +602,7 @@ await testCase('prewarm()：后台触发 wgc.start 与 ocr.start、不阻塞、�
 });
 
 await testCase('revalidate：过期缓存经原生像素哈希校验一致后免 OCR 复用；帧变化时复用同一次抓取重新 OCR', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 25 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 25 });
   try {
     let frame = 'A';
     const wgcCalls = [];
@@ -648,7 +648,7 @@ await testCase('revalidate：过期缓存经原生像素哈希校验一致后免
 });
 
 await testCase('revalidate 关闭时过期条目仍按原语义重新抓取 + OCR；无 hash 的旧条目自动退化为普通抓取', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 25 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 25 });
   try {
     let ocrCalls = 0;
     const wgcCalls = [];
@@ -726,7 +726,7 @@ await testCase('resolveRuntimeExe：目标被占用时改跑版本化副本并�
 });
 
 await testCase('real ROI protocol crop retains full-window physical/relative coordinates and falls back if unsupported', async () => {
-  const vision = new VisionDaemon({ ocrWorkers: 1 });
+  const vision = new VisionDaemon({ ocrConcurrency: 1 });
   const cap = { width: 1280, height: 720, imageWidth: 640, imageHeight: 360, pngBase64: 'synthetic' };
   const region = { x: 300, y: 100, w: 220, h: 160 };
   const calls = [];
@@ -753,7 +753,7 @@ await testCase('real ROI protocol crop retains full-window physical/relative coo
 });
 
 await testCase('word spans retain real full-window coordinates after native ROI translation and fallback', async () => {
-  const vision = new VisionDaemon({ ocrWorkers: 1 });
+  const vision = new VisionDaemon({ ocrConcurrency: 1 });
   const cap = { width: 1280, height: 720, imageWidth: 640, imageHeight: 360, pngBase64: 'synthetic' };
   const region = { x: 300, y: 100, w: 220, h: 160 };
   const calls = [];
@@ -783,7 +783,7 @@ await testCase('word spans retain real full-window coordinates after native ROI 
 
 await testCase('explicit dual worker preserves FIFO admission, cancels queued work, and caps active jobs at two', async () => {
   const sent = [], active = new Map(), created = [];
-  const vision = new VisionDaemon({ ocrWorkers: 2, ocrWorkerFactory(name) {
+  const vision = new VisionDaemon({ ocrConcurrency: 2, ocrWorkerFactory(name) {
     created.push(name);
     return { running: true, stop() {}, call(payload, ms, options) {
       options.beforeSend?.();
@@ -866,12 +866,12 @@ await testCase('OCR auto starts a second worker only on actual contention and su
   }
 });
 
-await testCase('OCR explicit modes and legacy options override auto resource selection', () => {
+await testCase('OCR config and environment settings override auto resource selection', () => {
   assert.deepEqual(resolveOcrWorkerPolicy({}),{mode:'auto',source:'config'});
+  for (const mode of [1,2]) assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:mode}),{mode,source:'config'});
   assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:2,envWorkers:'1'}),{mode:1,source:'environment'});
   assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:1,envWorkers:'2'}),{mode:2,source:'environment'});
   assert.deepEqual(resolveOcrWorkerPolicy({ocrConcurrency:2,envWorkers:'garbage'}),{mode:1,source:'environment'});
-  assert.deepEqual(resolveOcrWorkerPolicy({ocrWorkers:2,ocrConcurrency:1,envWorkers:'1'}),{mode:2,source:'legacy-option'});
 });
 
 await testCase('OCR secondary startup failure retries only a never-sent read on primary within its original budget', async () => {
@@ -992,7 +992,7 @@ await testCase('fresh capture rejects stale/unbound replies and drops only the e
 });
 
 await testCase('private vision reads neither reuse nor publish HWND-only cache or concurrent flights', async () => {
-  const vision = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 60000 });
+  const vision = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 60000 });
   let seq = 0;
   vision.captureWindow = async (_h, options) => {
     assert.equal(options.expectedHash, undefined); const n = ++seq;
@@ -1153,7 +1153,7 @@ await testCase('prewarm 式的 start()-only 世代就绪后也会被空闲回收
 });
 
 await testCase('single-flight 键包含超时预算：不同预算的并发请求各自执行，同预算的仍合并', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1 });
+  const v = new VisionDaemon({ ocrConcurrency: 1 });
   try {
     const calls = instrument(v, { wgcDelayMs: 5, ocrDelayMs: 5 });
     const [a, b] = await Promise.all([
@@ -1188,7 +1188,7 @@ await testCase('dispose 之后迟到的 captureAndOcr / captureWindow 不再重�
 });
 
 await testCase('动作切换画面版本：迟到识别不回填，新读不加入旧 flight，别的窗口保留缓存', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 2, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 2, cacheTtlMs: 5000 });
   v.makeOcrWorker = () => ({ call: (...args) => v.ocr.call(...args), stop() {} });
   try {
     const slow = Promise.withResolvers();
@@ -1268,7 +1268,7 @@ await testCase('popup writes never replay ambiguous input; startup and read fall
 });
 
 await testCase('scopedFrame: same grant reuses the frame, other grants / stale version / invalidated cache miss', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 60000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 60000 });
   const mk = (binding, version = v.frameVersion(42)) => {
     const controller = new AbortController();
     return { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version,
@@ -1303,7 +1303,7 @@ await testCase('scopedFrame: same grant reuses the frame, other grants / stale v
 });
 
 await testCase('scopedStaleFrame: only the same grant sees an expired frame; refreshScopedFrame re-arms the TTL', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 30 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 30 });
   const controller = new AbortController();
   const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version: v.frameVersion(42),
     binding: Symbol('grant'), signal: controller.signal, current: () => true };
@@ -1325,7 +1325,7 @@ await testCase('scopedStaleFrame: only the same grant sees an expired frame; ref
 await testCase('hash revalidation cannot publish revoked, replaced, mismatched, or wrong-HWND frames', async () => {
   const { readScopedFrame } = await import('../src/ocr-policy.js');
   const { atFrameVersion } = await import('../src/observation-results.js');
-  const v = new VisionDaemon({ ocrWorkers:1, cacheTtlMs:30 });
+  const v = new VisionDaemon({ ocrConcurrency:1, cacheTtlMs:30 });
   const c = new AbortController(), h = 42, version = v.frameVersion(h);
   const grant = {binding:Symbol(), app:'test', handle:'h', window:'42', agent:{}, provider:{},
     signal:c.signal, grantCurrent:()=>!c.signal.aborted};
@@ -1358,7 +1358,7 @@ await testCase('hash revalidation cannot publish revoked, replaced, mismatched, 
 });
 
 await testCase('scopedFrame allowUnscaled: 未缩放小窗支持 find(1440)→parse(1600) 复用，已缩放窗口与默认调用仍未命中', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 30 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 30 });
   const controller = new AbortController();
   const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version: v.frameVersion(42),
     binding: Symbol('grant'), signal: controller.signal, current: () => true };
@@ -1380,7 +1380,7 @@ await testCase('scopedFrame allowUnscaled: 未缩放小窗支持 find(1440)→pa
 });
 
 await testCase('scopedInflight: 同授权预取与紧接读取合并为一次抓帧+OCR，跨授权不共享，单路取消不连累预取', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   const mk = (binding) => {
     const controller = new AbortController();
     return { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '77', version: v.frameVersion(77),
@@ -1412,7 +1412,7 @@ await testCase('scopedInflight: 同授权预取与紧接读取合并为一次抓
 
 await testCase('keepImage:false 与 OCR_SECONDARY_IDLE_MS：作用域缓存剥离 pngBase64，双路 OCR 空闲回收为 120s', async () => {
   assert.equal(OCR_SECONDARY_IDLE_MS, 120_000, 'secondary OCR idle reap should stay warm for 120s');
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 5000 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 5000 });
   const controller = new AbortController();
   const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '42', version: v.frameVersion(42),
     binding: Symbol('g'), signal: controller.signal, current: () => true };
@@ -1429,7 +1429,7 @@ await testCase('keepImage:false 与 OCR_SECONDARY_IDLE_MS：作用域缓存剥�
 });
 
 await testCase('captureAndOcr SHM 直传与回退：支持 shm 时走 CAPRAW→SHM 并释放句柄，shm_open_failed 自动回退 PNG', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
   const wgcCalls = [], ocrCalls = [];
   const validShm = { id: '0123456789abcdef', name: 'Local\\yp_bgra_10_1_0123456789abcdef', width: 800, height: 600, stride: 3200, bytes: 1920016 };
   v.wgc.readyInfo = { ready: true, capRaw: true };
@@ -1469,7 +1469,7 @@ await testCase('captureAndOcr SHM 直传与回退：支持 shm 时走 CAPRAW→S
 
 await testCase('审计回归：scopedInflight 区分 needPng 且带 signal 调用不外泄；SHM 取消/unknown mode 清理且 #onExit 清空 readyInfo', async () => {
   // 1) needPng:true must NOT join an in-flight needPng:false prefetch; signal-bearing callers must not publish.
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
   const controller = new AbortController();
   const scope = { agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: '91', version: v.frameVersion(91),
     binding: Symbol('s91'), signal: controller.signal, current: () => !controller.signal.aborted };
@@ -1540,7 +1540,7 @@ await testCase('审计回归：scopedInflight 区分 needPng 且带 signal 调�
 });
 
 await testCase('scopedInflight: 双路带 signal 并发合并为一次抓帧+OCR；单路取消不连累同伴，全员取消或撤权立刻中止并释放 SHM', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
   const makeScope = (binding) => {
     const controller = new AbortController();
     return {
@@ -1674,7 +1674,7 @@ await testCase('scopedInflight: 双路带 signal 并发合并为一次抓帧+OCR
 });
 
 await testCase('scopedInflight 按超时预算与 needPng 分桶，不覆盖在途槽，且预取不能降级带图缓存', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+  const v = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
   const controller = new AbortController();
   const makeScope = (vision, hwnd, binding) => ({
     agent: {}, provider: {}, app: 'a'.repeat(64), handle: 'h', window: String(hwnd), version: vision.frameVersion(hwnd),
@@ -1709,7 +1709,7 @@ await testCase('scopedInflight 按超时预算与 needPng 分桶，不覆盖在�
 
     // needPng:false and needPng:true coexist; a third no-PNG reader still joins the first bucket,
     // and completion of the PNG flight must not delete the still-running no-PNG entry.
-    const v2 = new VisionDaemon({ ocrWorkers: 1, cacheTtlMs: 0 });
+    const v2 = new VisionDaemon({ ocrConcurrency: 1, cacheTtlMs: 0 });
     const sendGates = [];
     let captures = 0;
     v2.captureWindow = async (h, opts) => {
@@ -1742,7 +1742,7 @@ await testCase('scopedInflight 按超时预算与 needPng 分桶，不覆盖在�
     v2.dispose();
 
     // A no-image seed must not overwrite an existing scoped PNG cache unless replace:true.
-    const v3 = new VisionDaemon({ ocrWorkers: 1 });
+    const v3 = new VisionDaemon({ ocrConcurrency: 1 });
     const scope3 = makeScope(v3, 101, Symbol('seed-protect'));
     assert.equal(v3.seedScopedFrame(scope3, 101, { lang: 'auto', cap: cap('d'.repeat(16), true), ocr, keepImage: true }), true);
     assert.equal(v3.seedScopedFrame(scope3, 101, { lang: 'auto', cap: cap('e'.repeat(16), false), ocr, keepImage: false }), false);
@@ -1754,7 +1754,7 @@ await testCase('scopedInflight 按超时预算与 needPng 分桶，不覆盖在�
 });
 
 await testCase('并发定位与整窗解析可在采帧前合并，已开始的低分辨率帧不冒充高分辨率', async () => {
-  const v = new VisionDaemon({ ocrWorkers: 1 });
+  const v = new VisionDaemon({ ocrConcurrency: 1 });
   const scope = {binding:Symbol(), signal:new AbortController().signal, window:'42',
     version:v.frameVersion(42), current:()=>true};
   const sizes=[];
@@ -1786,7 +1786,7 @@ await testCase('并发定位与整窗解析可在采帧前合并，已开始的�
 
 await testCase('解析晚于定位授权时按实际像素复用，降采样帧无需等识别完成即分流', async () => {
   for (const scaled of [false,true]) {
-    const v=new VisionDaemon({ocrWorkers:1});
+    const v=new VisionDaemon({ocrConcurrency:1});
     const scope={binding:Symbol(),signal:new AbortController().signal,window:'42',
       version:v.frameVersion(42),current:()=>true};
     const captured=Promise.withResolvers(), recognized=Promise.withResolvers();

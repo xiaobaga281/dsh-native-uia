@@ -1,7 +1,7 @@
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostRangeCoversTestedHosts, versionSatisfiesRange, detectHostVersion, hasNativeQuestionTimeout } from './host-compat.js';
+import { hostRangeCoversTestedHosts, versionSatisfiesRange, detectHostVersion } from './host-compat.js';
 import { bundledHelperVersion } from './cua-helper-stage.js';
 import { resolveAnimatorExe } from './pointers/border-relay.js';
 
@@ -44,16 +44,12 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   add('随包操控内核', !!bundled, bundled || '未找到当前架构的版本清单');
   const hostVersion = detectHostVersion(ctx);
   const uq = optional('userQuestions');
-  const uqNative = hasNativeQuestionTimeout(uq);
-  const uqShim = uq?.ask?.__yupingRc2Compat === true;
+  const uqNative = typeof uq?.ask === 'function' && typeof uq?.holdTimeout === 'function' && typeof uq?.watchTimeout === 'function';
   add('宿主版本探测', hostVersion !== undefined,
     hostVersion ?? '未知（profileContext/DSH_INSTALL_DIR 不可用；服务探测不等于版本探测）', true);
   add('宿主版本匹配', hostVersion !== undefined && versionSatisfiesRange(hostVersion, declared),
     hostVersion === undefined ? '未探测到版本，无法核对兼容范围' : `${hostVersion} / ${declared}`, hostVersion === undefined);
-  add('审批超时能力', uqNative || uqShim,
-    uqNative ? '宿主原生 userQuestions.timeoutMs'
-      : uqShim ? 'rc.2 补偿：增益层计时并自动撤回授权卡'
-        : '等待 userQuestions（rc.2 将无法超时）', true);
+  add('审批超时能力', uqNative, uqNative ? '宿主原生 userQuestions.timeoutMs' : '宿主审批超时接口未就绪', true);
 
   const required = [
     ['WGC 采集助手', 'worker/bin/wgc.exe'],

@@ -105,7 +105,7 @@ if (!process.versions.electron) {
     ctx.provide('yupingGuard', async () => {});
     ctx.provide('agents', { get: (id) => (id === agent.id ? agent : undefined), turnBoundaryOf: () => ({ openTurnStartSeq: null, lastTurn: null }) });
     const tools = new Map();
-    ctx.provide('tools', { register: (t) => { tools.set(t.name, t); return () => tools.delete(t.name); }, get: (n) => tools.get(n), registered: (n) => tools.get(n) });
+    ctx.provide('tools', { register: (t) => { tools.set(t.name, t); return () => tools.delete(t.name); }, get: (n) => tools.get(n), getRegistration: (n) => tools.get(n) });
     ctx.provide('systemPrompt', { getSectionOrder: () => 0, section: () => () => {} });
     ctx.provide('subprocess', { spawn() { throw new Error('forbidden'); } });
     ctx.provide('userQuestions', { async ask() { return { answers: [{ id: 'cua-app-access', selected: ['Allow for this session'] }] }; } });

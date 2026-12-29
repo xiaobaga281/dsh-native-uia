@@ -143,17 +143,7 @@ export class BorderRelay {
         const off = pref.register();
         if (typeof off === 'function') this.offs.push(off);
       }
-      if (pref && typeof pref.onChange === 'function') {
-        const off = pref.onChange(() => {
-          const blocked = pref.blocked?.get?.();
-          if (typeof blocked === 'boolean' && this.store) {
-            if (typeof this.store.setWinAnim === 'function') this.store.setWinAnim(!blocked);
-            else this.store.winAnimOn = !blocked;
-          }
-          this.configure();
-        });
-        if (typeof off === 'function') this.offs.push(off);
-      }
+      // The preference bridge owns onChange and updates both motion consumers once.
     } catch { /* optional preference service */ }
 
     on('cua/operation-submit', ev => {

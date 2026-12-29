@@ -128,7 +128,7 @@ function isShmFallbackError(err) {
  * (Live window streaming is owned exclusively by `@deepseek-ai/dsh-app-cast` via GPU shared textures.)
  */
 export class VisionDaemon {
-  constructor({ idleTimeoutMs, cacheTtlMs, screenIdleTimeoutMs, screenSpawnImpl, ocrWorkers, ocrConcurrency, ocrResources = detectedOcrResources, ocrWorkerFactory, metrics } = {}) {
+  constructor({ idleTimeoutMs, cacheTtlMs, screenIdleTimeoutMs, screenSpawnImpl, ocrConcurrency, ocrResources = detectedOcrResources, ocrWorkerFactory, metrics } = {}) {
     this.metrics = metrics;
     this.cacheTtlMs = resolveCacheTtlMs(cacheTtlMs);
     this.sparseCache = new Map();
@@ -164,7 +164,7 @@ export class VisionDaemon {
       const base = `${cmd}|${p.hwnd}|${p.maxDim}|${p.timeoutMs}`;
       return p.expectedHash ? `${base}|${p.expectedHash}` : base;
     }, { idleTimeoutMs });
-    this.ocrPolicy = resolveOcrWorkerPolicy({ ocrWorkers, ocrConcurrency, envWorkers: process.env.DSH_NATIVE_UIA_OCR_WORKERS });
+    this.ocrPolicy = resolveOcrWorkerPolicy({ ocrConcurrency, envWorkers: process.env.DSH_NATIVE_UIA_OCR_WORKERS });
     this.ocrWorkerLimit = this.ocrPolicy.mode === 1 ? 1 : 2;
     this.ocrReadResources = ocrResources;
     this.ocrResourceCheckUntil = 0;

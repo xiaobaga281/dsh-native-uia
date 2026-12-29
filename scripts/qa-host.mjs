@@ -37,7 +37,9 @@ if ($running) {
 export function findHost(archive = process.env.DSH_UIA_QA_ASAR, { optional = false } = {}) {
   if (archive) return resolve(archive);
   const configured = process.env.DSH_INSTALL_DIR && resolve(process.env.DSH_INSTALL_DIR);
-  const roots = configured ? [configured, ...(configured.endsWith(join('app.asar', 'dsh')) ? [resolve(configured, '..', '..', '..')] : [])]
+  // Desktop exports the CLI package inside app.asar/dsh/node_modules/@deepseek-ai/dsh.
+  const archiveRoot = configured?.match(/^(.*)[\\/]resources[\\/]app\.asar[\\/]dsh(?:[\\/]node_modules[\\/]@deepseek-ai[\\/]dsh)?$/i)?.[1];
+  const roots = configured ? [archiveRoot ?? configured]
     : process.versions.electron ? [dirname(process.execPath)] : installedRoots();
   if (!configured && !roots.length) {
     for (const dir of [process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, 'Programs'), process.env.ProgramFiles]) {

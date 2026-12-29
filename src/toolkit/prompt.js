@@ -30,7 +30,7 @@ export function registerYupingPrompt(ctx, { store, toolVisibility }) {
       const ptc = Boolean(currentGainProgram(ctx, agent, context.toolStep));
       const has = (name) => {
         if (!view.names.has(name)) return false;
-        if (typeof ctx.tools?.getRegistration !== 'function' && typeof ctx.tools?.registered !== 'function') return true; // standalone prompt tests, no host registry
+        if (!ctx.tools) return true; // standalone prompt tests, no host registry
         const definition = lookupScopeRegistration(ctx, name, agent);
         return Boolean(definition && currentGainBinding(ctx, name, agent, definition, context));
       };

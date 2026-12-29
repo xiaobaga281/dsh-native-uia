@@ -1,167 +1,73 @@
-/**
- * Single preference bridge between 御屏's settings (`Store`) and the official `ui-cua`
- * (`@deepseek-ai/dsh-cua`) host preferences (`cuaInputPreference`, `cuaPreviewPreference`,
- * `cuaAnimationPreference`).
- *
- * - In DSH Desktop (`ui-cua` provided by the host web-app, not re-declared by 御屏): edits `ui-cua`'s volatile
- *   profile config through `configEditor` — zero duplicate Cordis service registration.
- * - `cuaPreviewPreference` / `cuaAnimationPreference` are optional, so standalone and test
- *   contexts register lightweight local fallbacks via `ctx.provide(...)` and every consumer keeps
- *   working. `cuaInputPreference` is declared in `cordis.patch.yml` as a hard `inject`, so the
- *   plugin cannot load without it and its fallback only serves those same contexts.
- * - DSH 0.4 changed the official `blockSystemInput` default from true to false. At startup the
- *   saved 御屏 pointer mode therefore wins for the input policy (so a saved background mode is not
- *   overwritten into foreground); once the embedded kernel takes ownership, reconcileInput()
- *   writes that policy to the official preference. Runtime external edits still backfill 御屏.
- */
+/** ui-cua owns the three preference services. Only mirror them into YuPing's view. */
 export function createPreferenceBridge(ctx, store, optional, hooks = {}) {
-  const channels = {};
   const disposers = [];
-
-  function bindChannel(serviceName, configField, getBlocked, applyBlocked, { registerable = false, startup = 'host' } = {}) {
-    const listeners = new Set();
-    const consumers = new Set();
-    const existing = optional(serviceName);
-    if (existing) {
-      const syncFromHost = (emit) => {
-        let blocked;
-        try { blocked = existing.blocked?.get?.(); } catch { blocked = undefined; }
-        if (typeof blocked !== 'boolean') return;
-        if (emit) {
-          if (applyBlocked(blocked)) {
-            try { hooks.onExternalChange?.(configField, blocked); } catch { /* 外部监听回调失败不影响主同步 */ }
-          }
-          return;
-        }
-        if (startup !== 'store') applyBlocked(blocked);
-      };
-      syncFromHost(false);
-      if (typeof existing.onChange === 'function') {
-        const off = existing.onChange(() => syncFromHost(true));
-        if (typeof off === 'function') disposers.push(off);
-      }
-    } else if (typeof ctx.provide === 'function') {
-      const impl = {
-        blocked: { get: getBlocked },
-        onChange: (listener) => {
-          listeners.add(listener);
-          return () => { listeners.delete(listener); };
-        },
-        ...(registerable
-          ? {
-            register: () => {
-              const token = Symbol(serviceName);
-              consumers.add(token);
-              return () => { consumers.delete(token); };
-            },
-            available: () => consumers.size > 0,
-          }
-          : {}),
-      };
-      ctx.provide(serviceName, impl);
+  const services = {
+    blockSystemInput: 'cuaInputPreference',
+    blockPreview: 'cuaPreviewPreference',
+    blockAnimations: 'cuaAnimationPreference',
+  };
+  const read = field => optional(services[field])?.blocked?.get?.();
+  const modeBlocked = () => store.pointerMode !== 'foreground';
+  function mirror(field, blocked, emit) {
+    if (typeof blocked !== 'boolean') return;
+    if (field === 'blockSystemInput') {
+      if (modeBlocked() === blocked) return;
+      store.setPointerMode(blocked ? 'background' : 'foreground');
+    } else if (field === 'blockPreview') {
+      if (store.livePreview === !blocked) return;
+      store.setLivePreview(!blocked);
+    } else {
+      if (store.winAnimOn === !blocked) return;
+      store.setWinAnim(!blocked);
     }
-    channels[configField] = { serviceName, getBlocked, applyBlocked, listeners, consumers };
+    if (emit) hooks.onExternalChange?.(field, blocked);
+  }
+  for (const [field, service] of Object.entries(services)) {
+    // Preserve the saved input mode until the embedded provider owns the slot.
+    if (field !== 'blockSystemInput') mirror(field, read(field), false);
+    const off = optional(service)?.onChange?.(() => mirror(field, read(field), true));
+    if (typeof off === 'function') disposers.push(off);
   }
 
-  bindChannel(
-    'cuaInputPreference',
-    'blockSystemInput',
-    () => store.pointerMode !== 'foreground',
-    (blocked) => {
-      if (blocked === false && store.pointerMode !== 'foreground') return store.setPointerMode('foreground');
-      if (blocked === true && store.pointerMode === 'foreground') return store.setPointerMode('background');
-      return false;
-    },
-    { startup: 'store' },
-  );
-  bindChannel(
-    'cuaPreviewPreference',
-    'blockPreview',
-    () => store.livePreview !== true,
-    (blocked) => {
-      const next = !blocked;
-      if (store.livePreview === next) return false;
-      return store.setLivePreview(next);
-    },
-    { registerable: true },
-  );
-  bindChannel(
-    'cuaAnimationPreference',
-    'blockAnimations',
-    () => store.winAnimOn !== true,
-    (blocked) => {
-      const next = !blocked;
-      if (store.winAnimOn === next) return false;
-      return store.setWinAnim(next);
-    },
-    { registerable: true },
-  );
-
-  async function editUiCua(patch) {
-    const editor = optional('configEditor');
-    if (!editor || typeof editor.entries !== 'function' || typeof editor.edit !== 'function') return false;
-    const rows = editor.entries();
-    const entry = rows.find((e) => e?.options?.id === 'ui-cua');
-    if (!entry) return false;
+  // All three switches share one profile row. Compare only after earlier edits settle.
+  let pending = Promise.resolve(), disposed = false;
+  function write(field, blocked) {
+    return pending = pending.then(() => commit(field, blocked));
+  }
+  async function commit(field, blocked) {
     try {
-      await editor.edit(entry, (current) => ({ ...(current ?? {}), ...patch }));
+      if (disposed || typeof read(field) !== 'boolean') return false;
+      if (read(field) !== blocked) {
+        const editor = optional('configEditor');
+        const entry = optional('cuaInputPreference')?.entry;
+        if (!entry || typeof editor?.edit !== 'function') return false;
+        await editor.edit(entry, current => ({ ...current, [field]: blocked }));
+        if (disposed || read(field) !== blocked) return false;
+      }
+      mirror(field, blocked, true);
       return true;
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   }
-
-  function notify(configField) {
-    const ch = channels[configField];
-    if (!ch) return;
-    for (const fn of ch.listeners) { try { fn(); } catch { /* 单个监听器抛错不应阻断其它监听器 */ } }
-    void editUiCua({ [configField]: ch.getBlocked() });
-  }
-
-  function syncAll() {
-    const patch = {};
-    for (const [field, ch] of Object.entries(channels)) patch[field] = ch.getBlocked();
-    return editUiCua(patch);
-  }
-
-  /** Align the official input switch with 御屏's saved mode before the embedded kernel mounts. */
   async function reconcileInput() {
-    const ch = channels.blockSystemInput;
-    if (!ch) return 'unavailable';
-    const existing = optional('cuaInputPreference');
-    if (!existing) return 'unavailable';
-    let blocked;
-    try { blocked = existing.blocked?.get?.(); } catch { blocked = undefined; }
+    const blocked = read('blockSystemInput');
     if (typeof blocked !== 'boolean') return 'unavailable';
-    const desired = ch.getBlocked();
-    if (blocked === desired) return 'aligned';
-    if (await editUiCua({ blockSystemInput: desired })) return 'updated';
-    // Unwritable official profile: mirror the live official value so the UI pointer mode and
-    // the kernel system-input policy never diverge.
-    ch.applyBlocked(blocked);
+    if (blocked === modeBlocked()) return 'aligned';
+    if (await write('blockSystemInput', modeBlocked())) return 'updated';
+    mirror('blockSystemInput', read('blockSystemInput'), false);
     return 'mirrored';
   }
-
-  function available(configField) {
-    const ch = channels[configField];
-    if (!ch) return false;
-    return optional(ch.serviceName)?.available?.() === true || ch.consumers.size > 0;
-  }
-
-  function dispose() {
-    for (const off of disposers.splice(0)) {
-      try { off(); } catch { /* 单个注销抛错不应阻断其它清理 */ }
-    }
-  }
-
   return {
-    notifyInput: () => notify('blockSystemInput'),
-    notifyPreview: () => notify('blockPreview'),
-    notifyAnim: () => notify('blockAnimations'),
-    syncAll,
+    setInput: mode => write('blockSystemInput', mode !== 'foreground'),
+    setPreview: enabled => write('blockPreview', !enabled),
+    setAnimation: enabled => write('blockAnimations', !enabled),
     reconcileInput,
-    gpuCastAvailable: () => available('blockPreview'),
-    winAnimAvailable: () => available('blockAnimations'),
-    dispose,
+    gpuCastAvailable: () => optional('cuaPreviewPreference')?.available?.() === true,
+    winAnimAvailable: () => optional('cuaAnimationPreference')?.available?.() === true,
+    dispose() {
+      disposed = true;
+      for (const off of disposers.splice(0)) {
+        try { off(); } catch { /* Continue releasing independent subscriptions. */ }
+      }
+    },
   };
 }
