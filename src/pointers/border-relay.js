@@ -405,9 +405,19 @@ export class BorderRelay {
   #onStdout(chunk) {
     this.partial += String(chunk);
     const last = this.partial.lastIndexOf('\n');
-    if (last < 0) return;
+    if (last < 0) {
+      if (this.partial.length > 1024 * 1024) {
+        this.logger?.('官方 border animator stdout 单行超过 1 MiB，已丢弃缓冲', 'warn');
+        this.partial = '';
+      }
+      return;
+    }
     const lines = this.partial.slice(0, last).split('\n');
     this.partial = this.partial.slice(last + 1);
+    if (this.partial.length > 1024 * 1024) {
+      this.logger?.('官方 border animator stdout 单行超过 1 MiB，已丢弃缓冲', 'warn');
+      this.partial = '';
+    }
     for (const line of lines) {
       if (!line.trim()) continue;
       let reply;

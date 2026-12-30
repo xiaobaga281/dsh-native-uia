@@ -1,6 +1,6 @@
 {
   "name": "dsh-native-uia",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "displayName": "御屏",
   "description": "Windows 通用电脑操控增强插件：以官方原生 CUA 为执行内核，扩展多路后台虚拟鼠标、跨应用并行填字、窗口与整屏截图、OCR 与标注、有界等待、独立弹窗，以及本地应用笔记与配方。保留官方 ui-cua 偏好服务；同一时间只启用一个操控提供者。",
   "type": "module",
@@ -53,7 +53,10 @@
   "author": "xiaobaga281",
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": "./cordis.patch.yml",
+      "platforms": [
+        "win32"
+      ]
     },
     "client": {
       "platform": "web",
@@ -110,7 +113,7 @@
     "@deepseek-ai/schemastery": "3.21.0"
   },
   "engines": {
-    "node": ">=22.0.0",
+    "node": ">=22.2.0",
     "dsh": ">=0.4.0-rc.1"
   },
   "scripts": {

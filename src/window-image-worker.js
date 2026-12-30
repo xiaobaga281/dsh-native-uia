@@ -1,7 +1,7 @@
 // Bounded PNG crop for internally generated Windows captures. Reject unsupported formats rather than sending the original.
-import { workerData,parentPort } from 'node:worker_threads';
+import { parentPort } from 'node:worker_threads';
 import { inflateSync,deflateSync,crc32 } from 'node:zlib';
-export function cropPng({png,w,h,box:[x,y,cw,ch]}) {
+function cropPng({png,w,h,box:[x,y,cw,ch]}) {
   if (![w,h,x,y,cw,ch].every(Number.isSafeInteger)||w<=0||h<=0||w*h>16e6||x<0||y<0||cw<1||ch<1||x+cw>w||y+ch>h) return null;
   const raw=Buffer.from(png,'base64');
   if (raw.length>24*1024*1024 || !raw.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) return null;
@@ -32,4 +32,11 @@ export function cropPng({png,w,h,box:[x,y,cw,ch]}) {
   const hdr=Buffer.from(head);hdr.writeUInt32BE(cw);hdr.writeUInt32BE(ch,4);
   return Buffer.concat([raw.subarray(0,8),chunk('IHDR',hdr),chunk('IDAT',deflateSync(out,{level:2})),chunk('IEND',Buffer.alloc(0))]).toString('base64');
 }
-if(parentPort){try{parentPort.postMessage(cropPng(workerData));}catch{parentPort.postMessage(null);}}
+if(parentPort){
+  parentPort.on('message',msg=>{
+    const id=msg?.id;
+    let result=null;
+    try{result=cropPng(msg);}catch{result=null;}
+    parentPort.postMessage({id,result});
+  });
+}

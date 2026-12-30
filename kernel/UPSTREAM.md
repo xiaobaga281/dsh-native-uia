@@ -4,6 +4,8 @@
 
 2026-12-27 续轮仅调整程序桥和御屏增益。桥接层按当前工具绑定合并同步相邻、参数相同的普通完整树调用，任何等待、差分、后续步骤都重新读取。慢读计入轮询间隔，保留列表稳定性验证。技能补充列表选择、数字框及表单回读复用。官方助手、原生协议、权限和回执流程保持原样。
 
+2026-12-30 增益层与自研助手强化：仅修改插件增益层（`package.json`、`src/`、`client/`、`worker/bin/` 四个自研 C# 助手源码及重编译产物）与本文件/`computer-use.md` 技能说明；`kernel/cua/lib/*`、`kernel/cua-windows/*`、`kernel/computer-use/*`、`kernel/zod/*` 及随包官方 `kernel/cua-windows/native/bin/win-x64/*` 全部 30 个文件（`cua-helper.json`）与 `worker/screen-capture.ps1` 保持原样未动。官方内核侧已核实的既有边界（如 `scene.startWrite` 排序、`connectCua` 读排队与官方 `cua-windows` 回退）继续保留，未做任何改写。
+
 `kernel/` 包含 DSH 官方电脑操控包的 MIT 授权源码副本，涉及 `@deepseek-ai/dsh-cua`、`@deepseek-ai/dsh-cua-windows`、`@deepseek-ai/dsh-computer-use` 及随附的 `zod`。当前开发基线为 `0.4.0-rc.2`。宿主开发依赖同步该版本。四份原始 `LICENSE` 与 `kernel/cua/assets/computer-use.md` 一并保留。
 
 对照官方 npm 的 `@deepseek-ai/dsh-cua` 和 `@deepseek-ai/dsh-cua-windows`，0.4.0-rc.1 到 0.4.0-rc.2 的 lib 目录及官方技能正文无变化。御屏保留本地扩展，并在技能中区分对象目录、作用域和动态绑定。Windows x64 制品来自 [官方 Windows 包](https://www.npmjs.com/package/@deepseek-ai/dsh-cua-windows/v/0.4.0-rc.2)。

@@ -58,7 +58,7 @@ export function createPostWritePrefetch({ vision, ctx, debounceMs = 50, enabled 
       });
       if (!isLatest(hwnd, gen) || !res?.ok || !scope.current()) return;
       if (vision.frameVersion(hwnd) !== scope.version) return; // a newer write invalidated this frame
-      vision.seedScopedFrame(scope, hwnd, { lang: 'auto', cap: res.cap, ocr: res.ocr, maxDim, upscale, keepImage: false });
+      vision.seedScopedFrame(scope, hwnd, { lang: 'auto', cap: res.cap, ocr: res.ocr, maxDim, upscale, keepImage: false, requireRevalidate: true });
     } catch { /* best-effort warm-up; never affects the write result or the audit */ }
   }
 

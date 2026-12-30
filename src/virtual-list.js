@@ -73,7 +73,7 @@ function scan(state, o, identity) {
     const patterns=advertisedPatterns(flags), scrollView=patterns.includes('Scroll');
     const parent=stack.at(-1), scrollAncestor=parent?.scrollView ? parent : parent?.scrollAncestor;
     const n = {depth,id,role,name,parent,scrollAncestor, scrollView, offscreen:/(?:^|\s)(?:isOffscreen=true|offscreen(?:=true)?)(?=\s|$)/iu.test(flags)};
-    if (role === leaf.role || role === o.role || role === 'Window' || scrollView) n.box = bounds(flags);
+    if (role === leaf.role || role === o.role || role === 'Window' || scrollView || (leaf.role === 'ComboBox' && (role === 'List' || role === 'ListBox'))) n.box = bounds(flags);
     if (role===o.role && name===o.name) n.selection=selectionEvidence(flags,patterns);
     if (n.parent?.offscreen) n.offscreen = true;
     rows.push(n); stack.push(n);
@@ -99,27 +99,37 @@ function scan(state, o, identity) {
   if (!owners.length) return {status:identity ? 'container_changed' : 'container_missing'};
   const anchor = owners[0], scope = identity ?? path(anchor);
   const frame=windowViewport(state);
-  let clip=intersection(anchor.box,frame), missingViewport=false;
+  let parentClip=frame, missingViewport=false;
   // A supported ScrollPattern is viewport evidence even if the provider calls
   // the control Other. Do not clip to arbitrary Group/Other layout rectangles.
   for (let p=anchor.parent;p;p=p.parent) {
-    if (p.role==='Window' || p.scrollView) clip=intersection(clip,p.box);
+    if (p.role==='Window' || p.scrollView) parentClip=intersection(parentClip,p.box);
 
     if (p.scrollView && !p.box) missingViewport=true;
   }
+  const clip=intersection(anchor.box,parentClip);
   if (anchor.offscreen || !area(clip)) return {status:'container_offscreen'};
   // Scroll capability proves clipping geometry, not an independent collection:
   // some providers put all rows under an anonymous scroll presenter. Only
   // recognized nested collection owners retain the pre-existing exclusion.
   const anchorViewport={rect:clip,missing:missingViewport,key:null};
   const viewportCache=new Map();
-  const viewportFor=n=>{
+  const viewportFor=(n,comboList)=>{
     const first=n.scrollAncestor;
+    if (comboList && (!first || first.depth<=comboList.depth)) {
+      let v=viewportCache.get(comboList);
+      if (!v) {
+        v={rect:intersection(comboList.box,parentClip),missing:missingViewport || !comboList.box,key:path(comboList)};
+        viewportCache.set(comboList,v);
+      }
+      return v;
+    }
     if (!first || first.depth<=anchor.depth) return anchorViewport;
     let v=viewportCache.get(first);
     if (!v) {
-      let rect=clip,missing=missingViewport;
-      for (let p=first;p && p.depth>anchor.depth;p=p.scrollAncestor) {
+      let rect=comboList ? intersection(comboList.box,parentClip) : clip;
+      let missing=missingViewport || (comboList ? !comboList.box : false);
+      for (let p=first;p && p.depth>(comboList ? comboList.depth : anchor.depth);p=p.scrollAncestor) {
         rect=intersection(rect,p.box);
         missing ||= !p.box;
       }
@@ -128,17 +138,20 @@ function scan(state, o, identity) {
     }
     return v;
   };
-  let skipDepth, hit, hitViewport, matches = 0, commonViewport;
+  let skipDepth, activeComboList, hit, hitViewport, matches = 0, commonViewport;
   let mixedViewports=false;
   const names = [], boxes = [];
   for (let i = rows.indexOf(anchor) + 1; i < rows.length; i++) {
     const n = rows[i];
     if (n.depth <= anchor.depth) break;
+    if (activeComboList && n.depth <= activeComboList.depth) activeComboList = undefined;
     if (skipDepth !== undefined && n.depth > skipDepth) continue;
     skipDepth = undefined;
-    if (ownerRoles.has(n.role) || n.offscreen) { skipDepth = n.depth; continue; }
+    const comboList = anchor.role === 'ComboBox' && (n.role === 'List' || n.role === 'ListBox') && n.parent === anchor;
+    if (comboList) activeComboList = n;
+    if ((ownerRoles.has(n.role) && !comboList) || n.offscreen) { skipDepth = n.depth; continue; }
     if (n.role!==o.role) continue;
-    const b=n.box, a=anchor.box, v=viewportFor(n);
+    const b=n.box, a=anchor.box, v=viewportFor(n, activeComboList);
     if (!area(intersection(b,v.rect))) continue;
     if (!commonViewport) commonViewport=v;
     else if (commonViewport!==v) mixedViewports=true;
@@ -156,7 +169,7 @@ function scan(state, o, identity) {
     for (const n of rows) {
       if (n.role!==o.role || n.name!==o.name) continue;
       let p=n.parent;
-      while (p && p!==anchor && !ownerRoles.has(p.role)) p=p.parent;
+      while (p && p!==anchor && (!ownerRoles.has(p.role) || (anchor.role==='ComboBox' && (p.role==='List' || p.role==='ListBox') && p.parent===anchor))) p=p.parent;
       if (p===anchor) allMatches++;
     }
     if (allMatches!==1) return;
@@ -224,6 +237,29 @@ function advances(old, fresh, down) {
   const prior = new Set(old);
   return (down ? fresh.slice(n) : fresh.slice(0,i)).some(name => name && !prior.has(name));
 }
+const inside = (r,p) => !!r && !!p && r[0]>=p[0]-1 && r[1]>=p[1]-1 && r[0]+r[2]<=p[0]+p[2]+1 && r[1]+r[3]<=p[1]+p[3]+1;
+// Horizontal wheels usually keep the same rows and only move them along x. Progress needs a
+// consistent x shift inside the same viewport (or, when columns enter/leave, the name-order
+// advance in the wheel's direction); a plain names-only comparison would misread it as no progress.
+function horizontalAdvance(old, fresh, positive) {
+  if (!old || !fresh || old.viewportKey !== fresh.viewportKey || !old.names?.length || !fresh.names?.length) return false;
+  const oldIndex = new Map();
+  old.names.forEach((name, i) => { if (!name) return; if (oldIndex.has(name)) oldIndex.set(name, -1); else oldIndex.set(name, i); });
+  let moved = 0, low = Infinity, high = -Infinity;
+  for (let i = 0; i < fresh.names.length; i++) {
+    const name = fresh.names[i], j = oldIndex.get(name);
+    if (j === undefined || j < 0) continue;
+    const p = old.boxes[j], q = fresh.boxes[i];
+    if (!p || !q || !inside(p, old.viewport) || !inside(q, fresh.viewport)) continue;
+    if (Math.abs(p[1]-q[1]) > 1 || Math.abs(p[2]-q[2]) > 1 || Math.abs(p[3]-q[3]) > 1) return false;
+    const d = q[0] - p[0];
+    if (Math.abs(d) < 1) continue;
+    if ((d > 0) !== positive) return false;
+    low = Math.min(low, d); high = Math.max(high, d); moved++;
+  }
+  if (moved >= 1 && high - low <= 1) return true;
+  return advances(old.names, fresh.names, !positive);
+}
 // A wheel may move less than one rendered row. Compare multiple uniquely named,
 // fully visible rows relative to their own container, not to the desktop or to IDs.
 function subrowAdvance(old, fresh, down) {
@@ -232,7 +268,6 @@ function subrowAdvance(old, fresh, down) {
       Math.abs(a[2]-b[2])>1 || Math.abs(a[3]-b[3])>1) return false;
   const counts=new Map();
   for (const s of old.names) counts.set(s,(counts.get(s)??0)+1);
-  const inside=(r,p)=>r && p && r[0]>=p[0]-1 && r[1]>=p[1]-1 && r[0]+r[2]<=p[0]+p[2]+1 && r[1]+r[3]<=p[1]+p[3]+1;
   let low=Infinity, high=-Infinity, count=0;
   for (let i=0;i<old.names.length;i++) {
     const p=old.boxes[i], q=fresh.boxes[i];
@@ -272,27 +307,32 @@ function rowMotion(old, fresh, down) {
   const span=Math.min(endY,v[1]+v[3])-Math.max(firstY,v[1]);
   return {distance:high, travel:dense ? Math.max(0,span-2*height) : 0};
 }
-const key = v => JSON.stringify([v.names,v.boxes.map(b=>b && Math.round(b[1]))]);
+const key = v => JSON.stringify([v.names,v.boxes.map(b=>b && [Math.round(b[0]),Math.round(b[1])])]);
 
 /** Locate, never click. Official scroll uses normalized thousandths; an explicit bound pointer uses physical window pixels. */
 export async function revealListItem(win, opts, readTree, waitForObservation) {
-  const o = {...opts,physicalScreenPoint:win.physicalScreenPoint===true}, {container, role, name, x, y, normalized = true, deltaLinesY = -1, maxSteps = 48, pointerId} = o;
+  const o = {...opts,physicalScreenPoint:win.physicalScreenPoint===true}, {container, role, name, x, y, normalized = true, deltaLinesX = 0, deltaLinesY = -1, maxSteps = 48, maxDepth, maxElements, pointerId} = o;
   const boundPointer = pointerId !== undefined;
   if (boundPointer && (typeof pointerId !== 'string' || !pointerId || pointerId.trim() !== pointerId || pointerId.length > 128 || normalized !== false)) throw new TypeError('revealListItem pointerId requires an existing bound pointer and normalized:false with window-local physical pixels');
   if (o.moveBy !== undefined) throw new TypeError('revealListItem moveBy: Only mouseMove accepts moveBy');
   if (o.relative !== undefined) throw new TypeError('revealListItem relative: Use normalized instead of relative for window coordinates');
   const adaptive=deltaLinesY==='autoDown' || deltaLinesY==='autoUp';
+  const validDx = Number.isInteger(deltaLinesX) && Math.abs(deltaLinesX) <= 10;
   const chain = Array.isArray(container) ? container : [container];
   if (!chain.length || chain.some(c => !c || typeof c.role !== 'string' || !c.role || typeof c.name !== 'string') ||
       typeof role !== 'string' || !role ||
       typeof name !== 'string' || !name || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 ||
       (boundPointer ? x > 2147483647 || y > 2147483647 : normalized !== true || x > 999 || y > 999) ||
-      (!adaptive && (!Number.isInteger(deltaLinesY) || deltaLinesY === 0 || Math.abs(deltaLinesY)>10)) ||
-      !Number.isInteger(maxSteps) || maxSteps < 0 || maxSteps > 128) throw new TypeError('Expected a container role/name, item role, exact name and a valid normalized (0..999) or explicitly bound physical scroll point; maxSteps: 0..128.');
+      !validDx ||
+      (!adaptive && (!Number.isInteger(deltaLinesY) || (deltaLinesY === 0 && deltaLinesX === 0) || Math.abs(deltaLinesY)>10)) ||
+      (maxDepth !== undefined && (!Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 100)) ||
+      (maxElements !== undefined && (!Number.isInteger(maxElements) || maxElements < 10 || maxElements > 10000)) ||
+      !Number.isInteger(maxSteps) || maxSteps < 0 || maxSteps > 128) throw new TypeError('Expected a container role/name, item role, exact name and a valid normalized (0..999) or explicitly bound physical scroll point; maxSteps: 0..128; maxDepth: 1..100; maxElements: 10..10000.');
   // Native traversal omits Menu descendants by default; an explicit menu
   // target needs that existing read option, not an extra input or tool.
   const menus=role==='MenuItem' || chain.some(c=>c.role==='Menu' || c.role==='MenuBar');
-  const read = () => readTree({details:true, showDiff:false,...menus && {includeMenus:true}});
+  const read = () => readTree({details:true, showDiff:false,...menus && {includeMenus:true},
+    ...(maxDepth !== undefined && {maxDepth}), ...(maxElements !== undefined && {maxElements})});
   let view = scan(await read(), o);
   const identity = view.scope, seen = new Set(), until = performance.now() + 60_000, pending = Symbol();
   // Only explicit auto modes tune a wheel; existing omitted and numeric deltas stay fixed.
@@ -385,17 +425,19 @@ export async function revealListItem(win, opts, readTree, waitForObservation) {
     if (seen.has(before)) return {status:'repeated_view', steps};
     seen.add(before);
     if (steps >= maxSteps || performance.now() >= until) return {status:'limit', steps};
-    const receipt = await win.scroll({x, y, normalized, deltaLinesX:0, deltaLinesY:wheelLines});
+    const receipt = await win.scroll({x, y, normalized, deltaLinesX, deltaLinesY:wheelLines});
     if (receipt.dispatched !== true || receipt.effectStatus && !['dispatched_unverified','verified_effect'].includes(receipt.effectStatus))
       return {status:'scroll_unconfirmed', steps:steps + 1};
     preparePostDispatchRead();
     const enlarged=adaptive && Math.abs(wheelLines)>1;
+    const horizontal = deltaLinesX !== 0, horizontalForward = deltaLinesX > 0;
     let sampled, next, motion;
     const result = await waitForObservation(currentRead, state => {
       if (state === pending) return false;
       sampled=state; next=scan(state,o,identity); motion=undefined;
       if (next.status && !(enlarged && next.status==='candidate')) return ['candidate','target_geometry_unavailable','ambiguous_item','incomplete_tree','observation_changed'].includes(next.status);
-      if (!advances(view.names,next.names,wheelLines<0) && !subrowAdvance(view,next,wheelLines<0)) return false;
+      const vertical = wheelLines !== 0 && (advances(view.names,next.names,wheelLines<0) || subrowAdvance(view,next,wheelLines<0));
+      if (!vertical && !(horizontal && horizontalAdvance(view,next,horizontalForward))) return false;
       if (adaptive) motion=rowMotion(view,next,wheelLines<0);
       return !enlarged || !!motion;
     }, Math.max(0, Math.floor(Math.min(900, until - performance.now()))));

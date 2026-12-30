@@ -1,6 +1,14 @@
 # 御屏更新记录
 
-版本号沿用当前 `package.json`。2026-12-30 通过 GitHub Release 正式发布 1.1.0 并附 `dsh-native-uia-1.1.0.tgz`；2026-12-28 发布 1.0.2，2026-12-26 发布 1.0.1，2026-12-25 发布 1.0.0。npm 暂未发布，市场清单以固定 Git 提交作为安装来源。历史 0.10.10 为 npm 未发布的研发阶段（仅通过 GitHub Release 与 Git 来源条目发布）。
+版本号沿用当前 `package.json`。2026-12-30 通过 GitHub Release 正式发布 1.2.0 并附 `dsh-native-uia-1.2.0.tgz`；同日发布 1.1.0，2026-12-28 发布 1.0.2，2026-12-26 发布 1.0.1，2026-12-25 发布 1.0.0。npm 暂未发布，市场清单以固定 Git 提交作为安装来源。历史 0.10.10 为 npm 未发布的研发阶段（仅通过 GitHub Release 与 Git 来源条目发布）。
+
+## 1.2.0 · 已发布（2026-12-30）
+
+- 自研助手 `wgc`、`ocr`、`popup`、`pointerhost` 增强并经能力标志协商：`wgc` 增加 WARP 回退、`CAPROIH` 等；`ocr` 增加 `SHMSOM`/`SHMRH`/`FILER`、词行号与有界引擎缓存；`popup` 增加 `INSPECT`、`DRAG_BOUND`、修饰键、原生 `hoverMs` 与 `SCREEN`；`pointerhost` 增加 `dragModifiers`、`batchScroll`、`independentHold`、`screenPoint` 扩展与目标复核。
+- 后台虚拟鼠标在 `pointerMode="foreground"` 下仍可用（仅窗口消息，不移动系统光标）；`parallelInput` 单字段上限扩至 4096 UTF-16 单位；`computer_wait` 新增 `anyTexts`、`text_changed`、`includeImage` 及静止画面核验；`computer_annotate`、`computer_screen`、`computer_popup` 和虚拟列表定位能力扩展；`window-image` 改为按需常驻可回收 Worker。
+- 审查修复：标注图例标号严格对应图上所画编号，`query` 过滤不改号，SHMSOM 与回退路径坐标统一补偿 ROI 偏移；`SOM2` 协议在能力标志门控下支持非 SHM 路径的 `maxMarks` 和区域裁剪，旧助手回退如实提示。`computer_wait` 的 `includeImage` 覆盖全部 `until` 模式，`text_gone` 静态确认不再回填旧窗口原点。`computer_screen` 区域 OCR 加余量并对越界/边缘截断回退全图，采集中途取消立即响应并清理晚到文件。
+- 指针与列表审查修复：未确认指针隔离达到 64 窗口上限后 fail-closed 拒绝新写入而不再逐出旧隔离；无窗口官方 `typeText`/`paste` 等系统输入计入全局在途协调；旧助手长按并行仅在声明 `independentHold` 时进 cohort；部分失败 JSON 回执保留 `partial`/`outcome`/`error`；`revealListItem` 支持横向多步进度，`maxDepth`/`maxElements` 对齐官方 `100`/`10000` 上限。弹窗 `drag` 明确仅后台消息模式，旧常驻助手不支持 `drag`/`modifiers` 时派发前拒绝不误报未知；一次性 `popup.exe` 与 daemon 共用解析。
+- 审查清理与文档：移除 DSH 不识别的 `dsh.manifestVersion`、未使用的客户端 `ui-session` 注入和官方树序列化中不存在的正则标志分支；ASCII 助手暂存只使用当前用户私有目录，自检复用同一解析；自研 EXE 暂存按内容 SHA-256 识别新旧并清理旧版本副本。技能手册恢复完整官方安全与隐私条款并保持在宿主内联 token 预算内，同步更新版本为 `1.2.0`。
 
 ## 1.1.0 · 已发布（2026-12-30）
 

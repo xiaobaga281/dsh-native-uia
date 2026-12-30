@@ -3,6 +3,10 @@
 const providers=new WeakMap();
 const programs=new WeakMap();
 const windows=new Set();
+export function isParallelInputWindow(windowId){
+  const key=String(windowId??'').trim();
+  return key!=='' && windows.has(key);
+}
 
 // Anonymous phase totals for the existing pointer-timing env. Each phase is
 // the wall-clock span of one stage (max across lanes); phase spans may overlap
@@ -66,7 +70,10 @@ function rangeOnly(role,tail) {
   return !!patterns && patterns.includes('"RangeValue"') && !patterns.includes('"Value"');
 }
 const rowSpace=/[^\S\n]/u;
-const rowValue=/^\s+([A-Za-z][A-Za-z0-9]*) ((?:(?:focused|disabled|expanded=(?:true|false)|selected=(?:true|false)|valueWritable=(?:true|false|unknown)|selectionWritable=(?:true|false|unknown)) )*)("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")(?= |$)/u;
+// Official CuaProtocol AccessibilityText.Format emits only these flags before the quoted
+// label: disabled, focused, selected=, expanded=, valueWritable=, selectionWritable=.
+// ReadOnly is already reflected as valueWritable=false; there is no offscreen token.
+const rowValue=/^\s+([A-Za-z][A-Za-z0-9]*) ((?:(?:focused|disabled|selected=(?:true|false)|expanded=(?:true|false)|valueWritable=(?:true|false|unknown)|selectionWritable=(?:true|false|unknown)) )*)("(?:[^"\\]|\\.)*") = ("(?:[^"\\]|\\.)*")(?= |$)/u;
 // Roles whose native value is directly editable through setValue. Controls
 // such as ComboBox can advertise valueWritable=true while only offering
 // ExpandCollapse/Selection actions; accepting them would pass preparation but
@@ -130,7 +137,7 @@ const valid=items=>Array.isArray(items) && items.length>=2 && items.length<=4 &&
     (x.replace===undefined || typeof x.replace==='boolean') &&
     x.appHandle.length>0 && x.appHandle.length<=256 && /^[1-9]\d{0,9}$/.test(x.windowId) &&
     Number(x.windowId)<=0xffffffff && /^-?\d+(?:\/-?\d+){1,20}$/.test(x.elementId) &&
-    x.name.length>0 && x.name.length<=256 && (x.text.length>0 || x.replace===true) && x.text.length<=1024 &&
+    x.name.length>0 && x.name.length<=256 && (x.text.length>0 || x.replace===true) && x.text.length<=4096 &&
     !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u2028\u2029\ufffc]/.test(x.text)) &&
   new Set(items.map(x=>x.windowId)).size===items.length;
 

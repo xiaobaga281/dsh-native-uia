@@ -35,6 +35,7 @@ import { PointerHub } from './pointers/hub.js';
 import { BorderRelay, resolveBorderAnimator } from './pointers/border-relay.js';
 import { resolveRuntimeExe } from './line-daemon.js';
 import { createPostWritePrefetch } from './vision-prefetch.js';
+import { isParallelInputWindow } from './parallel-input.js';
 
 export const name = 'dsh-native-uia';
 export const Config = z.object({
@@ -1135,8 +1136,10 @@ export function apply(ctx, config = {}) {
         const isObserve = OBSERVE_METHODS.has(method);
         const label = METHOD_LABELS[method] ?? method;
         if (isObserve) {
-          store.step({ label, kind: 'observe', status: 'passed', detail: target?.appName ?? '' });
-          activity.observe();
+          if (!(method === 'getState' && isParallelInputWindow(target?.windowId))) {
+            store.step({ label, kind: 'observe', status: 'passed', detail: target?.appName ?? '' });
+            activity.observe();
+          }
         } else {
           invalidateVisualState(target?.windowId);
           const key = officialKey(ev?.sessionId, method, target?.appId, target?.windowId);

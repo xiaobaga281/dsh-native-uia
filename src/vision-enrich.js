@@ -15,17 +15,30 @@ import { formatOcrRows } from './vision-format.js';
  * background and append local WinRT OCR coordinates onto `result.tree` in-place, saving an extra
  * LLM round-trip while staying 100% compatible with official `StateResult` Zod parsing.
  */
-function countNonEmptyLines(text, limit) {
-  let count = 0;
-  let pos = 0;
-  const len = text.length;
-  while (pos < len && count < limit) {
-    const nl = text.indexOf('\n', pos);
-    const end = nl === -1 ? len : nl;
-    if (text.slice(pos, end).trim() !== '') count += 1;
-    pos = end + 1;
+const CHROME_LINE_RE = /^(?:-\s+(?:\[[^\]]+\]\s+)?)?(?:Window|TitleBar|MenuBar)\b/i;
+const CHROME_BUTTON_RE = /^(?:-\s+(?:\[[^\]]+\]\s+)?)?Button\s+"(?:Minimize|Maximize|Restore|Close|最小化|最大化|还原|关闭)"(?:\s|$)/i;
+// Roles that only lay out content. A tree made of chrome plus these still has no
+// accessible content (custom-drawn canvas), so auto-OCR remains useful there.
+const CONTAINER_ROLES = new Set(['pane', 'group', 'custom', 'scrollbar', 'separator', 'image', 'thumb', 'toolbar', 'statusbar']);
+const ROLE_RE = /^(?:-\s+)?(?:\[[^\]]+\]\s+)?([A-Za-z][\w.-]*)/;
+
+/**
+ * Decide whether a UIA tree is sparse enough to need the auto-OCR fallback.
+ * Chrome-only trees (window frame plus caption buttons) and trees that contain only
+ * empty layout containers are sparse. As soon as a real control or text line exists,
+ * the original non-empty line count is used, so a small dialog with OK/Cancel is not
+ * mistaken for a canvas just because its title bar was excluded.
+ */
+function countContentLines(text, limit) {
+  const lines = String(text ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+  let substantive = 0;
+  for (const line of lines) {
+    if (CHROME_LINE_RE.test(line) || CHROME_BUTTON_RE.test(line)) continue;
+    const role = ROLE_RE.exec(line)?.[1]?.toLowerCase() ?? '';
+    if (!CONTAINER_ROLES.has(role)) substantive += 1;
   }
-  return count;
+  if (substantive > 0) return Math.min(lines.length, limit);
+  return 0;
 }
 
 export async function enrichSparseState(vision, request, result, {
@@ -39,7 +52,7 @@ export async function enrichSparseState(vision, request, result, {
   if (request?.method !== 'getState' || request?.params?.showDiff === true) return result;
   if (!result || typeof result !== 'object' || typeof result.tree !== 'string' || result.truncated === true) return result;
 
-  const nodeCount = countNonEmptyLines(result.tree, minNodes);
+  const nodeCount = countContentLines(result.tree, minNodes);
   if (nodeCount >= minNodes) return result;
 
   const hwnd = Number(result.windowId ?? request.params?.windowId ?? result.focusedWindowId ?? 0);

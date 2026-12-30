@@ -10,9 +10,11 @@
 
 私有通道的纯只读 `getState` 不进入按应用加锁的写入队列，改走保留权限复查、撤权取消和在途操作跟踪的 `access.readCached`；写入仍走原应用锁。官方共享画面须核实实际提供服务的 fiber，不能只判断上下文是否可见。依赖已关闭的 `cuaEnabled` 的普通行无需等待；待就绪共享服务使用同一个 3 秒等待窗口，超时后各挂载阶段均按原占用规则复核，不能抢占其他提供者。
 
-1.1.0 版本沿用单一官方执行内核。场景账本修订 3 对普通指针共享应用通道并独占物理窗口，焦点写入独占应用，系统输入独占全局。热重载须同时核实无在途操作、无未确认记录。原生并行组未到齐不得降级单发，开始派发后按窗口记录实际结果。标准按钮以接收端业务 Click 验收，取消和拒绝均要求无新增业务事件。笔记 ID 失效不得回退到行号，清空需详情页显式请求。
+1.2.0 版本沿用单一官方执行内核。场景账本修订 3 对普通指针共享应用通道并独占物理窗口，焦点写入独占应用，系统输入独占全局。热重载须同时核实无在途操作、无未确认记录。原生并行组未到齐不得降级单发，开始派发后按窗口记录实际结果。标准按钮以接收端业务 Click 验收，取消和拒绝均要求无新增业务事件。笔记 ID 失效不得回退到行号，清空需详情页显式请求。
 
 2026-12-26 [桌面操控对照验收](docs/1.0.0/desktop-acceptance-20261226/README.md)记录单窗、双窗和四窗实测。四窗接收时间差、输入即时确认和前台切换仍须跟踪。
+
+2026-12-30 增益层与自研助手强化（保持官方内核与 30 份官方原生制品字节不变）：清单声明 `dsh.bundle.platforms: ["win32"]` 与 `engines.node >= 22.2.0`；未显式传入 `runtimeTemp` 时仅在当前用户私有 ASCII 目录（临时目录、`LOCALAPPDATA`、`APPDATA`）探测可写暂存路径并在自检中复用同一解析。四枚自研助手（`wgc.exe`、`ocr.exe`、`popup.exe`、`pointerhost.exe`）完成重编译并经 `ready`/`hello` 标志向后兼容协商：`wgc` 补齐 WARP 回退、SourceCopy、`printwindow_blank` 检测、SHM/PNG 回退与 `CAPROIH`；`ocr` 补齐 `SHMSOM`/`SHMRH`/`FILER`、IHDR 预检、RTL/词行号与有界引擎缓存；`popup` 补齐 `PW_CLIENTONLY` 回退、双击消息、`INSPECT`、`DRAG_BOUND`、修饰键、原生 `hoverMs` 与编译版 `SCREEN`；`pointerhost` 补齐 `dragModifiers`、`batchScroll`、`independentHold`、最小化拒绝、`screenPoint` 双击/滚轮/并行支持与 `PostGesture` 目标复核。`computer_mouse` 后台虚拟消息在 `foreground` 模式下同样可用（不移动真实光标，仍保留授权、守卫与官方写协调）；`parallelInput` 单字段上限扩至 4096 UTF-16 单位并继续保持 `ComboBox` 排除及占位符保护；`computer_wait` 新增 `anyTexts`、`text_changed`、`includeImage` 及静止窗口 `text_gone` 像素核验；`computer_annotate` 支持 `region`/`query`/`maxMarks` 与 `SHMSOM`；`computer_screen` 支持 `FILER` 区域 OCR 与裁剪附图；`computer_popup` 支持 `drag`、修饰键与锁外悬停等待；`window-image` 改为单一懒加载可回收常驻 Worker。
 
 > 本文件是 `dsh-native-uia` 的最高优先级开发标准。以后修改代码、写文档和验收功能，都以这里的约束为准。README 说明怎么使用，本文件说明这个项目只做什么、不做什么、做到什么程度。
 >

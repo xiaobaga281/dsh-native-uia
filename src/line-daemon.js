@@ -9,7 +9,8 @@
  * `vision-daemon.js` composes these into `VisionDaemon` and re-exports both classes, so no caller
  * has to know the transport lives in its own module.
  */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,10 +25,10 @@ const RUNTIME_BIN_DIR = join(homedir(), '.dsh', 'native-uia', 'bin');
 /** Delete versioned helper copies left behind by a locked-destination staging (best effort). */
 function pruneVersionedCopies(runtimeDir, stem, keepName = '') {
   try {
-    // Only `<stem>.<size>-<mtime>.exe` copies — never the plain `<stem>.exe`, whose name also
-    // starts with `<stem>.` and ends with `.exe`.
+    // Legacy `<stem>.<size>-<mtime>.exe` and current `<stem>.<size>-<sha12>.exe` copies — never
+    // the plain `<stem>.exe`, whose name also starts with `<stem>.` and ends with `.exe`.
     const escaped = stem.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`^${escaped}\\.\\d+-\\d+\\.exe$`, 'i');
+    const pattern = new RegExp(`^${escaped}\\.\\d+-[0-9a-f]+\\.exe$`, 'i');
     for (const name of readdirSync(runtimeDir)) {
       if (name !== keepName && pattern.test(name)) {
         try { unlinkSync(join(runtimeDir, name)); } catch { /* still running: keep */ }
@@ -36,39 +37,65 @@ function pruneVersionedCopies(runtimeDir, stem, keepName = '') {
   } catch { /* cleanup is optional */ }
 }
 
+function sha256File(path) {
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
 /**
- * Copy a precompiled helper into `~/.dsh/native-uia/bin/` when newer so it launches at normal
- * Medium Integrity even if the plugin repo directory carries an inherited Low Mandatory Level
- * (which would otherwise cause Windows UIPI to block WGC and PrintWindow with E_ACCESSDENIED).
+ * Copy a precompiled helper into `~/.dsh/native-uia/bin/` when its content differs so it launches
+ * at normal Medium Integrity even if the plugin repo directory carries an inherited Low Mandatory
+ * Level (which would otherwise cause Windows UIPI to block WGC and PrintWindow with E_ACCESSDENIED).
+ * Content hashes, not size/mtime, decide freshness so same-size rebuilds and rollbacks are exact.
  */
 export function resolveRuntimeExe(srcPath, runtimeDir = RUNTIME_BIN_DIR) {
   if (process.platform !== 'win32' || !existsSync(srcPath)) return srcPath;
   try {
     mkdirSync(runtimeDir, { recursive: true });
     const base = basename(srcPath);
+    const stem = base.replace(/\.exe$/i, '');
     const dest = join(runtimeDir, base);
     const srcSt = statSync(srcPath);
+    const srcHash = sha256File(srcPath);
     let needCopy = true;
     if (existsSync(dest)) {
-      const dstSt = statSync(dest);
-      needCopy = dstSt.size !== srcSt.size || dstSt.mtimeMs < srcSt.mtimeMs;
+      try { needCopy = sha256File(dest) !== srcHash; }
+      catch { needCopy = true; }
     }
     if (needCopy) {
+      const tmp = join(runtimeDir, `.${base}.${process.pid}-${randomUUID()}.tmp`);
       try {
-        copyFileSync(srcPath, dest);
+        copyFileSync(srcPath, tmp);
+        renameSync(tmp, dest);
         // The old helper has exited or been replaced: drop any versioned copies staged while it
         // was still locking `dest`, so the runtime directory does not accumulate them.
-        pruneVersionedCopies(runtimeDir, base.replace(/\.exe$/i, ''));
+        pruneVersionedCopies(runtimeDir, stem);
         return dest;
       } catch {
+        try { unlinkSync(tmp); } catch { /* temp may not exist or may be locked */ }
         // A helper of the previous generation may still be running from `dest` (Windows keeps a
-        // running image locked). Stage this generation beside it under a content-stable name and
-        // launch that copy; otherwise the caller would fall back to the repo path, which can sit
-        // at Low Mandatory Level and be denied WGC/UIA access by UIPI.
-        const stem = base.replace(/\.exe$/i, '');
-        const versioned = join(runtimeDir, `${stem}.${srcSt.size}-${Math.round(srcSt.mtimeMs)}.exe`);
-        let staged = existsSync(versioned) && statSync(versioned).size === srcSt.size;
-        if (!staged) copyFileSync(srcPath, versioned);
+        // running image locked). Stage this generation beside it under a content-addressed name
+        // and launch that copy; otherwise the caller would fall back to the repo path, which can
+        // sit at Low Mandatory Level and be denied WGC/UIA access by UIPI.
+        const versioned = join(runtimeDir, `${stem}.${srcSt.size}-${srcHash.slice(0, 12)}.exe`);
+        let staged = false;
+        if (existsSync(versioned)) {
+          try { staged = sha256File(versioned) === srcHash; }
+          catch { staged = false; }
+        }
+        if (!staged) {
+          const vtmp = join(runtimeDir, `.${stem}.${process.pid}-${randomUUID()}.tmp`);
+          try {
+            copyFileSync(srcPath, vtmp);
+            renameSync(vtmp, versioned);
+          } catch (error) {
+            let usable = false;
+            try { usable = existsSync(versioned) && sha256File(versioned) === srcHash; }
+            catch { usable = false; }
+            if (!usable) throw error;
+          } finally {
+            try { unlinkSync(vtmp); } catch { /* renamed or never created */ }
+          }
+        }
         // Best-effort cleanup of older versioned copies (locked ones are simply skipped).
         pruneVersionedCopies(runtimeDir, stem, basename(versioned));
         return versioned;
@@ -124,7 +151,7 @@ export class LineDaemon {
     // (one request in flight, ready line first, idle reaping, timeout → stop + restart) stays here.
     this.transport = new LineProcess({
       spawnImpl,
-      stderrLimit: 0,
+      stderrLimit: 2000,
       onLine: (line) => this.#onLine(line),
       onExit: (kind, info) => this.#onExit(kind, info),
     });
@@ -253,9 +280,11 @@ export class LineDaemon {
   #onExit(kind, info) {
     this.#disarmIdle();
     this.readyInfo = null;
+    const tail = typeof this.transport?.stderrTail === 'string' ? this.transport.stderrTail.trim().slice(-300) : '';
+    const suffix = tail ? `; stderr: ${tail}` : '';
     this.#failAll(kind === 'error'
       ? info.error
-      : new Error(`${this.label} daemon exited (${info.code ?? 'signal'})`));
+      : new Error(`${this.label} daemon exited (${info.code ?? 'signal'})${suffix}`));
   }
 
   #failAll(error) {
@@ -448,9 +477,28 @@ export class PopupDaemon extends LineDaemon {
       'popup',
       (p) => {
         const cmd = String(p?.cmd ?? '').toUpperCase();
+        const modStr = Array.isArray(p?.modifiers) && p.modifiers.length > 0 ? p.modifiers.join('+') : '';
+        if (cmd === 'INSPECT') {
+          return `INSPECT|${p.hwnd}|${p.popupHwnd}`;
+        }
+        if (cmd === 'SCREEN') {
+          const encodedPath = Buffer.from(String(p?.outPath ?? ''), 'utf8').toString('base64');
+          return `SCREEN|${p.maxDim ?? 2560}|${p.monitor ?? 'primary'}|${encodedPath}`;
+        }
         if (cmd === 'MOVE') {
           if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
-          return ['MOVE_BOUND', p.hwnd, p.x, p.y, p.system ? 'system' : 'message', p.binding].join('|');
+          const fields = ['MOVE_BOUND', p.hwnd, p.x, p.y, p.system ? 'system' : 'message', p.binding];
+          if (Number.isInteger(p.hoverMs) && p.hoverMs > 0) fields.push(p.hoverMs);
+          return fields.join('|');
+        }
+        if (cmd === 'DRAG') {
+          if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
+          const btn = p.button === undefined || p.button === 'left' ? 'left' : String(p.button);
+          if (btn !== 'left' && btn !== 'right' && btn !== 'middle') throw new Error('Invalid popup button');
+          const fields = ['DRAG_BOUND', p.hwnd, p.fromX, p.fromY, p.toX, p.toY, p.durationMs ?? 300, p.system ? 'system' : 'message', p.binding];
+          if (modStr) fields.push(btn, modStr);
+          else if (btn !== 'left') fields.push(btn);
+          return fields.join('|');
         }
         if (cmd === 'CLICK') {
           // New opcode prevents a stale resident helper from executing an unbound click.
@@ -461,13 +509,16 @@ export class PopupDaemon extends LineDaemon {
           if (p.anchor !== undefined && btn) throw new Error('Scoped popup click only supports left button');
           const fields = [p.hwnd, p.x, p.y, p.count ?? 1, p.system ? 'system' : 'message', p.binding];
           if (p.anchor !== undefined) fields.push(p.anchor);
+          else if (modStr) fields.push(btn ?? 'left', p.waitClose === false ? '0' : '1', modStr);
           else if (p.waitClose === false) { fields.push(btn ?? 'left', '0'); }
           else if (btn) fields.push(btn);
           return (p.anchor === undefined ? 'CLICK_BOUND' : 'CLICK_SCOPED') + '|' + fields.join('|');
         }
         if (cmd === 'SCROLL') {
           if (!/^[0-9a-f]{64}$/.test(p.binding)) throw new Error('Missing popup target binding');
-          return ['SCROLL_BOUND', p.hwnd, p.x, p.y, p.deltaLinesX ?? 0, p.deltaLinesY ?? 0, p.system ? 'system' : 'message', p.binding].join('|');
+          const fields = ['SCROLL_BOUND', p.hwnd, p.x, p.y, p.deltaLinesX ?? 0, p.deltaLinesY ?? 0, p.system ? 'system' : 'message', p.binding];
+          if (modStr) fields.push(modStr);
+          return fields.join('|');
         }
         if (cmd === 'CAP') {
           if (!Number.isSafeInteger(p.pid) || p.pid <= 0 || p.pid > 0x7fffffff || !/^[0-9a-f]{64}$/.test(p.binding))

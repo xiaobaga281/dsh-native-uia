@@ -4,6 +4,8 @@
 
 rc.1 续轮回归覆盖同应用首窗最后观察和逐窗回读（`parallel-input.test.mjs`）、私有观察不请求视觉绑定（`dispatch-safety.test.mjs`）、带引号的原生滚动与选择模式、相邻读树合并边界（`virtual-list*.test.mjs`）、过期帧迟到复核（`vision-daemon.test.mjs`）及旧面板退役与重挂（`capture-exclude.test.mjs`）。[真机对照](../docs/README.md#dsh-040-rc1)区分同应用、多应用、控件类型和冷热状态。
 
+2026-12-30 增益强化新增回归覆盖：ASCII 暂存回退、并行填字 4096 长度与官方 `disabled`/`valueWritable=false` 标记、虚拟列表 `deltaLinesX`/`maxDepth`/`maxElements`/`ComboBox`、`foreground` 下后台虚拟鼠标可用与 `screenPoint` 扩展、`computer_wait` 的 `anyTexts`/`text_changed`/`includeImage`/区域稳定双哈希/静止窗 `text_gone`、`computer_annotate` 的 `region`/`query`/`maxMarks`、`computer_screen` 区域 OCR 与裁剪附图、`computer_popup` 的 `INSPECT`/`drag`/修饰键/锁外悬停、`scopedFrames` 取消与 byte 上限、常驻 `window-image` Worker、以及 4 个自研助手重编译协议探测。
+
 `scripts/` 放御屏的验收、测试、安装与夹具。统一入口在根目录：`npm run check` → `node scripts/verify.mjs`。脚本默认从仓库根目录运行；`qa-host.mjs` 优先采用参数或 `DSH_UIA_QA_ASAR`，其次使用 `DSH_INSTALL_DIR`、当前 Electron 或运行中的 DSH、Windows 卸载注册信息，最后检查常规安装目录。多份候选需显式选择。无宿主时总验收标明跳过，`pointer-e2e.test.mjs` 可设 `DSH_UIA_QA_REAL_TOOLS=1` 强制真实编译器。
 
 `node scripts/artifact-report.mjs` 只读报告内核版本、视觉清单、离屏记录、指针限制、动效、字体与文件摘要。它不会重写发布校验值。

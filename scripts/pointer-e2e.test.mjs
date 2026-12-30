@@ -324,6 +324,8 @@ function makeFakeCtx({ cuaAccess, userQuestions }) {
     _prompts: prompts,
     _handlers: handlers,
     tools: {
+      get: (name) => byName.get(name),
+      getRegistration: (name) => byName.get(name),
       register(def) {
         registered.push(def);
         byName.set(def.name, def);

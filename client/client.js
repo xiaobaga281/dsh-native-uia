@@ -2224,11 +2224,11 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-uia-title-row' },
                   h('span', {
                     className: 'dsh-uia-label',
-                    title: '与内置官方操控内核 cuaInputPreference 双向实时同步：开启允许会话确认后接管系统键鼠，并让独立弹窗改用系统输入；开启期间背景多路虚拟鼠标消息不可用',
+                    title: '与内置官方操控内核 cuaInputPreference 双向实时同步：开启允许会话确认后接管系统键鼠，并让独立弹窗改用系统输入；背景多路虚拟鼠标（PostMessage）在此模式下仍可用，不移动真实光标',
                   }, '允许请求使用系统鼠标和键盘'),
                   h('span', { className: 'dsh-uia-tag' }, '双向同步内核')),
                 h('span', { className: 'dsh-uia-note' }, allowSysInput
-                  ? '已允许在会话中申请接管系统键鼠（每次会话仍需手动确认；独立弹窗同步改用系统输入，多路虚拟鼠标消息在此模式下不可用）'
+                  ? '已允许在会话中申请接管系统键鼠（每次会话仍需手动确认；独立弹窗同步改用系统输入，背景多路虚拟鼠标仍可用且不移动真实光标）'
                   : '已禁止接管系统键鼠：默认仅后台操控，不抢焦点、不动真实鼠标（多路虚拟鼠标可用）')),
               h(PillSwitch, {
                 on: allowSysInput,
@@ -2288,18 +2288,14 @@ window.__ModuleLoader__.load({
                 h('div', { className: 'dsh-uia-title-row' },
                   h('span', {
                     className: 'dsh-uia-label',
-                    title: '开启后可同时使用两项纯后台能力：① computer_mouse 创建彩色虚拟指针，向目标窗口投递真实后台窗口消息（PostMessage）完成点击、移动、拖拽、滚轮与修饰键操作；② 2–4 个已授权窗口并行鼠标与批量填字（parallelInput：不同应用并行、同应用顺序写入并回读）。不移动系统光标、不抢焦点；开启系统键鼠接管时多路鼠标消息暂不可用。默认关闭',
+                    title: '开启后可同时使用两项纯后台能力：① computer_mouse 创建彩色虚拟指针，向目标窗口投递真实后台窗口消息（PostMessage）完成点击、移动、拖拽、滚轮与修饰键操作；② 2–4 个已授权窗口并行鼠标与批量填字（parallelInput：不同应用并行、同应用顺序写入并回读）。不移动系统光标、不抢焦点；允许系统键鼠接管时后台虚拟鼠标消息仍可用。默认关闭',
                   }, '多路虚拟鼠标与跨窗并行'),
                   allowSysInput && multiPointerOn ? h('span', {
                     className: 'dsh-uia-tag',
-                    style: {
-                      color: 'var(--dsw-alias-state-warn-primary)',
-                      borderColor: 'color-mix(in srgb,var(--dsw-alias-state-warn-primary) 45%,transparent)',
-                    },
-                  }, '系统键鼠已开，鼠标消息暂不可用') : null),
+                  }, '系统键鼠已开，后台虚拟鼠标仍可用') : null),
                 h('span', { className: 'dsh-uia-note' }, multiPointerOn
                   ? (allowSysInput
-                    ? '已开启，但当前允许请求系统键鼠导致多路鼠标消息暂被拦截（关闭上方系统键鼠后恢复）；支持统一彩色指针层真实后台窗口消息（PostMessage 点击/移动/拖拽/滚轮/修饰键）与 2–4 窗并行填字'
+                    ? '已开启（允许请求系统键鼠时后台虚拟鼠标消息仍可用且不移动真实光标；独立弹窗与官方 CUA 仍按会话确认接管系统输入）：支持统一彩色指针层真实后台窗口消息（PostMessage 点击/移动/拖拽/滚轮/修饰键）与 2–4 窗并行填字'
                     : '已开启：统一彩色指针层，使用真实后台窗口消息（PostMessage）点击、移动、拖拽、滚轮及修饰键，并开放 2–4 窗并行鼠标与批量填字（parallelInput：不同应用并行，同应用顺序写入）；posted 不代表控件已响应，请读树/OCR/截图复核')
                   : '已关闭：computer_mouse 与跨窗并行均禁用（MULTI_POINTER_DISABLED / PARALLEL_WINDOWS_DISABLED）；默认关闭，开启后才创建虚拟指针层')),
               h(PillSwitch, {

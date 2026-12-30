@@ -18,13 +18,24 @@ const NUM = { type: 'number' };
 const BOOL = { type: 'boolean' };
 
 const MOUSE_ACTIONS = ['create', 'list', 'move', 'click', 'drag', 'scroll', 'close', 'parallel', 'parallelInput'];
+const SCREEN_POINT_SCHEMA = {
+  type:'object', additionalProperties:false, description:'Bound global physical point with current window frame.',
+  properties:{
+    x:{...INT,required:true}, y:{...INT,required:true},
+    windowBounds:{type:'object',required:true,additionalProperties:false,properties:{
+      x:{...INT,required:true},y:{...INT,required:true},width:{...INT,required:true},height:{...INT,required:true}
+    }}
+  }
+};
 const PARALLEL_STEP = {
   type: 'object',
   additionalProperties: false,
   properties: {
     action: { type: 'string', enum: ['move', 'click', 'drag', 'scroll'], required: true },
     pointerId: { ...STR, required: true },
+    appHandle: STR, windowId: STR,
     x: NUM, y: NUM, fromX: NUM, fromY: NUM, toX: NUM, toY: NUM,
+    screenPoint: SCREEN_POINT_SCHEMA,
     button: { type: 'string', enum: ['left', 'right', 'middle'] },
     clickCount: INT, holdMs: INT, hoverMs: INT, durationMs: INT, deltaLinesX: INT, deltaLinesY: INT,
     modifiers: { type: 'array', items: { type: 'string', enum: ['ctrl', 'shift'] } },
@@ -101,7 +112,7 @@ export function formatMouseResult(action, result, grouped = false) {
   return lines.join('\n');
 }
 
-const MOUSE_DESCRIPTION = 'parallelInput fills 2-4 authorized windows (apps in parallel, same app in order). Give exact writable value control IDs and labels. Fills blanks by default and accepts multiline. replace:true rewrites or clears (text:""). Exact readback, no replay. Use create for mouse gestures. PostMessage uses raw window-local physical pixels. Single click or move accepts same-window global screenPoint. Background delivery does not move the system cursor or request foreground focus. Verify actual result. MULTI_POINTER_DISABLED when off.';
+const MOUSE_DESCRIPTION = 'parallelInput fills 2-4 authorized windows (apps in parallel, same app in order). Give exact writable value control IDs and labels. Fills blanks by default and accepts multiline. replace:true rewrites or clears (text:""). Exact readback, no replay. Use create for mouse gestures. PostMessage uses raw window-local physical pixels. click, move or scroll accepts same-window global screenPoint. Background delivery does not move the system cursor or request foreground focus (even when pointerMode is foreground). Verify actual result. MULTI_POINTER_DISABLED when off.';
 
 /**
  * Register `computer_mouse` on `ctx`; returns its disposers. Returns `[]` when no pointer hub
@@ -136,12 +147,7 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
       pointerId: { ...STR, description: 'Session-owned pointer from create.' },
       x: { ...NUM, description: 'move/click/scroll x (physical px).' },
       y: { ...NUM, description: 'move/click/scroll y (physical px).' },
-      screenPoint: {type:'object', additionalProperties:false, description:'Single click or move with the exact bound appHandle/windowId. Global physical point with current window frame. Pass revealListItem.screenPoint unchanged when available. Omit x/y.', properties:{
-        x:{...INT,required:true}, y:{...INT,required:true},
-        windowBounds:{type:'object',required:true,additionalProperties:false,properties:{
-          x:{...INT,required:true},y:{...INT,required:true},width:{...INT,required:true},height:{...INT,required:true}
-        }}
-      }},
+      screenPoint: { ...SCREEN_POINT_SCHEMA, description:'click, move or scroll with the exact bound appHandle/windowId. Global physical point with current window frame. Pass revealListItem.screenPoint unchanged when available. Omit x/y.' },
       fromX: { ...NUM, description: 'drag start x.' },
       fromY: { ...NUM, description: 'drag start y.' },
       toX: { ...NUM, description: 'drag end x.' },
@@ -153,7 +159,7 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
       durationMs: { ...INT, description: 'drag only: gesture duration, 60..5000 ms (default 300)' },
       deltaLinesX: { ...INT, description: 'scroll: horizontal lines, -10..10 (+ reveals left).' },
       deltaLinesY: { ...INT, description: 'scroll: vertical lines, -10..10 (+ reveals above).' },
-      modifiers: { type: 'array', items: { type: 'string', enum: ['ctrl', 'shift'] }, description: 'click/scroll: ctrl/shift flags.' },
+      modifiers: { type: 'array', items: { type: 'string', enum: ['ctrl', 'shift'] }, description: 'click/drag/scroll: ctrl/shift flags.' },
     },
     output: { schema: STR, render: (_args, value) => text(value) },
     timeoutMs: 30000,
@@ -171,7 +177,12 @@ export function registerPointerTools(ctx, deps = {}, register = (tool) => ctx.to
         const dispatched = r?.ok === true && r.posted === true && effectStatus === 'dispatched_unverified';
         const pointer = dispatched ? r.pointer : args;
         return JSON.stringify({ pointerId: pointer?.pointerId, appHandle: pointer?.appHandle, windowId: pointer?.windowId,
-          dispatched, effectStatus, ...(r?.hoverPosted === true && { hoverPosted: true }), ...(r?.code ? { code: r.code } : {}) });
+          dispatched, effectStatus, ...(r?.hoverPosted === true && { hoverPosted: true }), ...(r?.code ? { code: r.code } : {}),
+          ...(r?.ok !== true && typeof r?.outcome === 'string' && { outcome: r.outcome }),
+          ...(r?.partial === true && { partial: true }),
+          ...(r?.ok !== true && Number.isFinite(Number(r?.messages)) && Number(r.messages) > 0 && { messages: Number(r.messages) }),
+          ...(r?.ok !== true && typeof r?.releasePosted === 'boolean' && { releasePosted: r.releasePosted }),
+          ...(typeof r?.error === 'string' && r.error !== '' && { error: r.error }) });
       }
       return formatMouseResult(args?.action, r);
     },

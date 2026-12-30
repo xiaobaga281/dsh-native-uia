@@ -2739,7 +2739,8 @@ await check('多路虚拟鼠标开关：默认关闭、布尔严格、settings �
   assert(clientSrc.includes('统一彩色指针层'), 'the switch note must explain the unified colored pointer layer');
   assert(clientSrc.includes('真实后台窗口消息（PostMessage）'), 'the switch note must explain real background window-message clicks without overclaiming');
   assert(clientSrc.includes('默认关闭'), 'the switch note must state that multi-pointer is off by default');
-  assert(clientSrc.includes('系统键鼠已开，鼠标消息暂不可用'), 'the UI must surface the foreground-input conflict on multi-pointer');
+  assert(clientSrc.includes('系统键鼠已开，后台虚拟鼠标仍可用'), 'the UI must clarify that background virtual mice remain available in foreground mode');
+  assert(!clientSrc.includes('鼠标消息暂不可用') && !clientSrc.includes('鼠标消息暂被拦截'), 'the UI must not carry stale copy claiming virtual mouse messages are blocked in foreground mode');
 });
 
 // 8c. Pointer guard + additive audit fields.
@@ -3218,6 +3219,22 @@ await check('视觉识别复用：采帧合并、像素复核、撤销和独立�
     cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 30000,
   });
 });
+await check('增益与自研助手强化：协议兼容、参数边界、并发与未知回执保护', () => {
+  execFileSync(process.execPath, [join(ROOT, 'scripts/phase1-enhancements.test.mjs')], {
+    cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 60000,
+  });
+});
+for (const [label, file] of [
+  ['原生助手与 ASCII 暂存审查回归', 'review-fixes-native.test.mjs'],
+  ['指针、并行填字与虚拟列表审查回归', 'review-fixes-pointer.test.mjs'],
+  ['视觉、等待、弹窗与图像审查回归', 'review-fixes-vision.test.mjs'],
+]) {
+  await check(label, () => {
+    execFileSync(process.execPath, [join(ROOT, 'scripts', file)], {
+      cwd: ROOT, encoding: 'utf8', windowsHide: true, timeout: 90000,
+    });
+  });
+}
 await check('跨窗文字输入：整组预检、窗口独立复核、撤销与逐窗结果', () => {
   execFileSync(process.execPath, ['--test', ...['parallel-input.test.mjs', 'parallel-input-generic.test.mjs', 'parallel-input-timing.test.mjs']
     .map(file => join(ROOT, 'scripts', file))], {

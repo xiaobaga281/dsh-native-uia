@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { constants, createReadStream, readFileSync } from 'node:fs';
-import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, readdir, rename, rm } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, readdir, rename, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -145,20 +145,103 @@ export async function stageNativeTree({ source, pin, dataDir, arch, signal }) {
   throw mismatch('too many damaged generations in ' + base);
 }
 
-async function asciiStageRoot(dataDir, { signal, runtimeTemp = tmpdir() } = {}) {
+/** Current-user private ASCII candidates; explicit runtimeTemp is tried alone. */
+export function asciiStageCandidates({ runtimeTemp } = {}) {
+  return runtimeTemp !== undefined
+    ? [runtimeTemp]
+    : [tmpdir(), process.env.LOCALAPPDATA, process.env.APPDATA].filter(Boolean);
+}
+
+/** Resolve existing private ASCII directories once for both staging and diagnostics. */
+export async function asciiStageBases({ runtimeTemp, signal } = {}) {
+  const bases = [];
+  for (const candidate of asciiStageCandidates({ runtimeTemp })) {
+    signal?.throwIfAborted();
+    try {
+      const temp = await realpath(candidate);
+      if (ascii(temp) && (await lstat(temp)).isDirectory()) bases.push(temp);
+    } catch { /* try next private candidate */ }
+  }
+  return bases;
+}
+
+/** Non-mutating diagnostic mirror of asciiStageRoot, shared by doctor.js. */
+export async function probeAsciiStageRoot(dataDir, { runtimeTemp } = {}) {
+  if (typeof dataDir !== 'string' || dataDir.trim() === '') {
+    return { ok: false, reason: 'dataDir 未配置' };
+  }
+  let physical;
+  try {
+    physical = await realpath(dataDir);
+    const st = await lstat(physical);
+    if (!st.isDirectory()) return { ok: false, reason: 'dataDir 不是目录' };
+    if (ascii(physical)) {
+      try {
+        await access(physical, constants.W_OK);
+        return { ok: true, root: physical, dataDir: true };
+      } catch {
+        return { ok: false, reason: 'dataDir 是 ASCII 路径但不可写' };
+      }
+    }
+  } catch {
+    const configured = resolve(dataDir);
+    if (ascii(configured)) {
+      try {
+        const parent = dirname(configured);
+        if (!(await lstat(parent)).isDirectory()) return { ok: false, reason: 'dataDir 父路径不是目录' };
+        await access(parent, constants.W_OK);
+        return { ok: true, root: configured, dataDir: true, pending: true };
+      } catch {
+        return { ok: false, reason: 'dataDir 尚不存在且父目录不可写' };
+      }
+    }
+    physical = configured;
+  }
+  for (const base of await asciiStageBases({ runtimeTemp })) {
+    try { await access(base, constants.W_OK); } catch { continue; }
+    const root = join(base, 'yuping-native-' + checksum(physical));
+    try {
+      const st = await lstat(root);
+      if (!st.isDirectory() || st.isSymbolicLink()) continue;
+      await access(root, constants.W_OK);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') continue;
+    }
+    return { ok: true, root, base };
+  }
+  return {
+    ok: false,
+    reason: runtimeTemp !== undefined
+      ? '指定 runtimeTemp 不可用（需为可写 ASCII 目录）'
+      : '未找到当前用户可写的 ASCII 暂存目录（TEMP/LOCALAPPDATA/APPDATA）',
+  };
+}
+
+async function asciiStageRoot(dataDir, { signal, runtimeTemp } = {}) {
   signal?.throwIfAborted();
   await mkdir(dataDir, { recursive: true });
   const physical = await realpath(dataDir);
-  if (ascii(physical)) return physical;
+  if (ascii(physical)) {
+    await access(physical, constants.W_OK);
+    return physical;
+  }
   // The vendored Windows helper otherwise copies to its own loose ASCII mirror, bypassing
-  // this verification. Prefer a user-private temp root scoped to the configured data directory.
-  const temp = await realpath(runtimeTemp);
-  if (!ascii(temp)) throw Object.assign(new Error('No usable ASCII staging path'), { code: 'CUA_HELPER_ASCII_PATH' });
-  const root = join(temp, 'yuping-native-' + checksum(physical));
-  await mkdir(root, { recursive: true });
-  await directory(root);
-  signal?.throwIfAborted();
-  return root;
+  // this verification. Use only current-user private ASCII temp roots scoped to dataDir.
+  for (const base of await asciiStageBases({ runtimeTemp, signal })) {
+    signal?.throwIfAborted();
+    try {
+      const root = join(base, 'yuping-native-' + checksum(physical));
+      await mkdir(root, { recursive: true });
+      await directory(root);
+      await access(root, constants.W_OK);
+      signal?.throwIfAborted();
+      return root;
+    } catch {
+      signal?.throwIfAborted();
+      // Candidate exists but cannot host the verified root; keep trying later private candidates.
+    }
+  }
+  throw Object.assign(new Error('No usable ASCII staging path'), { code: 'CUA_HELPER_ASCII_PATH' });
 }
 
 /**

@@ -55,17 +55,17 @@ async function routeSupportsImages(ctx, execution, signal) {
 }
 
 /** Whether the deployment's attachment store accepts this PNG within its advertised limits. */
-function withinImageLimits(attachments, data, dims) {
+function withinImageLimitsReason(attachments, data, dims) {
   const limits = attachments?.imageLimits;
-  if (!limits || typeof limits !== 'object') return true;
-  if (Array.isArray(limits.mediaTypes) && !limits.mediaTypes.includes('image/png')) return false;
+  if (!limits || typeof limits !== 'object') return null;
+  if (Array.isArray(limits.mediaTypes) && !limits.mediaTypes.includes('image/png')) return 'media_type_unsupported';
   const maxBytes = Number(limits.maxImageBytes);
-  if (Number.isFinite(maxBytes) && maxBytes > 0 && data.byteLength > maxBytes) return false;
+  if (Number.isFinite(maxBytes) && maxBytes > 0 && data.byteLength > maxBytes) return 'bytes_limit';
   const maxDim = Number(limits.maxImageDimension);
-  if (Number.isFinite(maxDim) && maxDim > 0 && dims && (dims.width > maxDim || dims.height > maxDim)) return false;
+  if (Number.isFinite(maxDim) && maxDim > 0 && dims && (dims.width > maxDim || dims.height > maxDim)) return 'dimension_limit';
   const maxPixels = Number(limits.maxImagePixels);
-  if (Number.isFinite(maxPixels) && maxPixels > 0 && dims && dims.width * dims.height > maxPixels) return false;
-  return true;
+  if (Number.isFinite(maxPixels) && maxPixels > 0 && dims && dims.width * dims.height > maxPixels) return 'pixels_limit';
+  return null;
 }
 
 /**
@@ -77,7 +77,9 @@ export function createImageReturn(ctx) {
   /** @type {WeakMap<object, PendingImage>} */
   const keyed = new WeakMap();
   // All phases share the exact delegated execution. IDs can recur across calls.
-  const protectedResults = new WeakMap(), finalizedResults = new WeakSet();
+  const protectedResults = new WeakMap(), finalizedResults = new WeakSet(), dropReasons = new WeakMap();
+  const noteDrop = (execution, reason) => { if (execution && typeof execution === 'object' && reason) dropReasons.set(execution, reason); };
+  const lastReason = (execution) => (execution && typeof execution === 'object' ? dropReasons.get(execution) ?? null : null);
   const deny = () => Object.assign(new Error('窗口授权或画面已变化，未返回观察结果。'),
     {code:'YUPING_OBSERVATION_REVOKED'});
   function protect(execution, canDeliver, discard) {
@@ -121,28 +123,30 @@ export function createImageReturn(ctx) {
     try {
       if (!execution || typeof execution !== 'object') return false;
       const valid = () => !signal?.aborted && !execution.signal?.aborted && !finalizedResults.has(execution) && (!canPublish || canPublish());
-      if (!valid()) return false;
+      if (!valid()) { noteDrop(execution, 'cancelled'); return false; }
       const attachments = typeof ctx?.get === 'function' ? ctx.get('attachments') : undefined;
-      if (!attachments || typeof attachments.saveImage !== 'function') return false;
-      if (!(await routeSupportsImages(ctx, execution, signal)) || !valid()) return false;
+      if (!attachments || typeof attachments.saveImage !== 'function') { noteDrop(execution, 'no_attachment_service'); return false; }
+      if (!(await routeSupportsImages(ctx, execution, signal))) { noteDrop(execution, 'model_no_image'); return false; }
+      if (!valid()) { noteDrop(execution, 'cancelled'); return false; }
       const data = image.load(attachments.imageLimits);
-      if (!data || typeof data.byteLength !== 'number' || data.byteLength <= 0) return false;
-      if (!withinImageLimits(attachments, data, { width: Number(image.width) || 0, height: Number(image.height) || 0 })) {
-        return false;
-      }
+      if (!data || typeof data.byteLength !== 'number' || data.byteLength <= 0) { noteDrop(execution, 'empty_or_oversized'); return false; }
+      const limitCheck = withinImageLimitsReason(attachments, data, { width: Number(image.width) || 0, height: Number(image.height) || 0 });
+      if (limitCheck) { noteDrop(execution, limitCheck); return false; }
       const ref = await attachments.saveImage({
         data,
         mediaType: 'image/png',
         name: String(image.name || 'yuping-capture.png'),
       });
-      if (!ref || typeof ref !== 'object' || ref.attachmentId === undefined || !valid()) return false;
+      if (!ref || typeof ref !== 'object' || ref.attachmentId === undefined || !valid()) { noteDrop(execution, 'save_failed'); return false; }
       const publish = () => {
-        if (!valid()) return false;
+        if (!valid()) { noteDrop(execution, 'cancelled'); return false; }
+        dropReasons.delete(execution);
         keyed.set(execution, {attachment:ref,agent:execution.agent,at:performance.now(),canProject});
         return true;
       };
       return deferPublish ? publish : publish();
     } catch {
+      noteDrop(execution, 'error');
       return false;
     }
   }
@@ -207,5 +211,5 @@ export function createImageReturn(ctx) {
     }
   }
 
-  return { attachFile, attachBase64, project, protect, finalize };
+  return { attachFile, attachBase64, project, protect, finalize, lastReason };
 }

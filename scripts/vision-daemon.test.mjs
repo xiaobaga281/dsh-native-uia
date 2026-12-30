@@ -704,7 +704,7 @@ await testCase('resolveRuntimeExe：目标被占用时改跑版本化副本并�
     writeFileSync(join(runtimeDir, 'ocr.1-1.exe'), 'other helper');
     const versioned = resolveRuntimeExe(src, runtimeDir);
     assert.notEqual(versioned, join(runtimeDir, 'wgc.exe'));
-    assert(/[\\/]wgc\.\d+-\d+\.exe$/.test(versioned), `unexpected versioned path: ${versioned}`);
+    assert(/[\\/]wgc\.\d+-[0-9a-f]{12}\.exe$/.test(versioned), `unexpected versioned path: ${versioned}`);
     assert(readFileSync(versioned).equals(readFileSync(src)), 'versioned copy must carry the source bytes');
     assert.equal(existsSync(join(runtimeDir, 'wgc.1-1.exe')), false, 'stale versioned copy should be pruned');
     assert.equal(existsSync(join(runtimeDir, 'ocr.1-1.exe')), true, 'other helpers must not be touched');

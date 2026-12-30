@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostRangeCoversTestedHosts, versionSatisfiesRange, detectHostVersion } from './host-compat.js';
-import { bundledHelperVersion } from './cua-helper-stage.js';
+import { bundledHelperVersion, probeAsciiStageRoot } from './cua-helper-stage.js';
 import { resolveAnimatorExe } from './pointers/border-relay.js';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -78,6 +78,12 @@ export async function buildDoctorReport({ dataDir, vision, store, prefs, optiona
   const status = vision && typeof vision.status === 'function' ? vision.status() : null;
   add('OCR 原生助手可用', status?.ocrAvailable === true, status?.ocrRunning ? '守护进程运行中' : '守护进程待命');
   add('WGC 原生助手可用', status?.wgcAvailable === true, status?.wgcRunning ? '守护进程运行中' : '守护进程待命');
+  const asciiStage = await probeAsciiStageRoot(dataDir);
+  add('ASCII 助手暂存目录', asciiStage.ok === true,
+    asciiStage.ok
+      ? asciiStage.root + (asciiStage.dataDir ? '（dataDir 本身）' : '（当前用户私有临时目录）')
+      : asciiStage.reason,
+    true);
 
   let cuaAccess;
   let cuaEmergency;

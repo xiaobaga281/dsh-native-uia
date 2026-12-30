@@ -1248,8 +1248,9 @@ await test('formatMouseResult: success lists pointerId/colorName/windowId/positi
   assert.equal(failure, '[MULTI_POINTER_DISABLED] 多路虚拟鼠标未开启');
   assert.equal(formatMouseResult('move', { ok: false, code: 'POINTER_NOT_FOUND' }), '[POINTER_NOT_FOUND] 鼠标操作失败（没有返回错误说明）。');
 });
-await test('foreground pointer mode rejects writes with FOREGROUND_MODE_UNSUPPORTED (no host call, blocked audit)', async () => {
-  const h = makeHub();
+await test('foreground pointer mode still allows background PostMessage writes (keeps readOnly/halted guards)', async () => {
+  let haltedFlag = false;
+  const h = makeHub({ halted: () => haltedFlag });
   h.store.pointerMode = 'foreground';
   assert.equal((await h.hub.perform('create', createArgs, exec())).ok, true, 'create stays available in foreground mode');
   const pointerId = h.hub.registry.list('agent-1')[0].pointerId;
@@ -1261,16 +1262,22 @@ await test('foreground pointer mode rejects writes with FOREGROUND_MODE_UNSUPPOR
   ]) {
     const before = h.host.calls.filter((c) => c.op === `pointer.${action}`).length;
     const r = await h.hub.perform(action, args, exec());
-    assert.equal(r.ok, false, action);
-    assert.equal(r.code, 'FOREGROUND_MODE_UNSUPPORTED', action);
-    assert.match(r.error, /前台/);
-    assert.equal(h.host.calls.filter((c) => c.op === `pointer.${action}`).length, before, `${action} must not reach the host`);
-    assert.equal(h.audit.entries.at(-1).decision, 'blocked');
-    assert.equal(h.audit.entries.at(-1).code, 'FOREGROUND_MODE_UNSUPPORTED');
+    assert.equal(r.ok, true, `${action} must stay allowed in foreground mode`);
+    assert.equal(h.host.calls.filter((c) => c.op === `pointer.${action}`).length, before + 1, `${action} reaches background host`);
+    assert.equal(h.audit.entries.at(-1).decision, 'allowed');
   }
+  h.store.readOnly = true;
+  const ro = await h.hub.perform('click', { pointerId, x: 10, y: 10 }, exec());
+  assert.equal(ro.ok, false);
+  assert.equal(ro.code, 'READ_ONLY_MODE');
+  h.store.readOnly = false;
+  haltedFlag = true;
+  const halted = await h.hub.perform('click', { pointerId, x: 10, y: 10 }, exec());
+  assert.equal(halted.ok, false);
+  assert.equal(halted.code, 'HALTED_BY_USER');
+  haltedFlag = false;
   h.store.pointerMode = 'background';
-  const ok = await h.hub.perform('click', { pointerId, x: 10, y: 10 }, exec());
-  assert.equal(ok.ok, true, 'background mode writes again after switching back');
+  assert.equal((await h.hub.perform('click', { pointerId, x: 10, y: 10 }, exec())).ok, true, 'background mode writes');
   h.store.pointerMode = 'auto';
   assert.equal((await h.hub.perform('move', { pointerId, x: 11, y: 11 }, exec())).ok, true, 'auto is a background mode');
 });
@@ -1514,9 +1521,11 @@ await test('windowless official write counts globally and blocks pointer writes 
   const created = await h.hub.perform('create', createArgs, exec());
   let finish;
   const finished = new Promise((resolve) => { finish = resolve; });
-  h.ctx.emit('cua/operation-submit', { sessionId: 's', method: 'typeText', target: { appId: 'app', appName: 'Notepad' }, finished });
+  h.ctx.emit('cua/operation-submit', { sessionId: 's', method: 'typeText', target: { appId: 'app-1', appName: 'Notepad' }, finished });
   assert.equal(h.hub.officialPending(), 1, 'application-level write counted globally');
-  assert.equal(h.hub.officialPending('1001'), 1, 'any window yields to an application-level official write');
+  assert.equal(h.hub.officialPending('1001'), 1, 'unspecified app yields to any application-level official write');
+  assert.equal(h.hub.officialPending('1001', 'app-1'), 1, 'same-app write yields to application-level official write');
+  assert.equal(h.hub.officialPending('1001', 'app-2'), 1, 'windowless typeText is system input and blocks unrelated apps');
   h.host.calls.length = 0;
   const blocked = await h.hub.perform('move', { pointerId: created.pointer.pointerId, x: 1, y: 1 }, exec());
   assert.equal(blocked.ok, false);
@@ -1526,6 +1535,30 @@ await test('windowless official write counts globally and blocks pointer writes 
   await tick(15);
   assert.equal(h.hub.officialPending(), 0);
   assert.equal((await h.hub.perform('move', { pointerId: created.pointer.pointerId, x: 1, y: 1 }, exec())).ok, true);
+
+  let finishOtherApp;
+  h.ctx.emit('cua/operation-submit', { sessionId: 's', method: 'typeText', target: { appId: 'app-2', appName: 'Other' }, finished: new Promise((r) => { finishOtherApp = r; }) });
+  const otherBlocked = await h.hub.perform('move', { pointerId: created.pointer.pointerId, x: 2, y: 2 }, exec());
+  assert.equal(otherBlocked.ok, false, 'windowless typeText without useSystemInput blocks other apps');
+  assert.equal(otherBlocked.code, 'OFFICIAL_IN_FLIGHT');
+  finishOtherApp({});
+  await tick(15);
+  assert.equal(h.hub.officialPending(), 0);
+
+  let finishExplicitLocal;
+  h.ctx.emit('cua/operation-submit', { sessionId: 's', method: 'typeText', useSystemInput: false, target: { appId: 'app-2', appName: 'Other' }, finished: new Promise((r) => { finishExplicitLocal = r; }) });
+  assert.equal((await h.hub.perform('move', { pointerId: created.pointer.pointerId, x: 2, y: 2 }, exec())).ok, true, 'explicit useSystemInput:false stays app-scoped');
+  finishExplicitLocal({});
+  await tick(15);
+  assert.equal(h.hub.officialPending(), 0);
+
+  let finishSys;
+  h.ctx.emit('cua/operation-submit', { sessionId: 's', method: 'pressKey', useSystemInput: true, target: { appId: 'app-2', appName: 'Other' }, finished: new Promise((r) => { finishSys = r; }) });
+  const sysBlocked = await h.hub.perform('move', { pointerId: created.pointer.pointerId, x: 3, y: 3 }, exec());
+  assert.equal(sysBlocked.ok, false, 'windowless useSystemInput write blocks all apps');
+  assert.equal(sysBlocked.code, 'OFFICIAL_IN_FLIGHT');
+  finishSys({});
+  await tick(15);
 
   const rejected = Promise.reject(new Error('nope'));
   rejected.catch(() => {});
@@ -1790,6 +1823,7 @@ await test('batch-capable host cohorts simple parallel click/move and keeps insp
   const host = new FakeHost();
   host.parallelBatch = true;
   host.scopedCancellation = true;
+  host.independentHold = true;
   host.onRequest = async (op) => op === 'pointer.inspect' ? { ok: true, windowTitle: 'Fixture', width: 200, height: 100 } : undefined;
   const h = makeHub({ host });
   try {
@@ -2515,7 +2549,7 @@ await test('screenPoint rejects stale geometry, ambiguous input, wrong window/ag
   let info=reply;
   host.onRequest=async op=>op==='pointer.inspect'?info:undefined;
   for(const changes of [
-    {x:142,y:128},{clickCount:2},{windowId:'1002'},{appHandle:'other'},{windowId:undefined},{screenPoint:{...screenPoint,x:1.5}},
+    {x:142,y:128},{windowId:'1002'},{appHandle:'other'},{windowId:undefined},{screenPoint:{...screenPoint,x:1.5}},
     {screenPoint:{...screenPoint,x:1063}},{screenPoint:{...screenPoint,windowBounds:{...screenPoint.windowBounds,width:0}}},
     {screenPoint:{...screenPoint,windowBounds:{...screenPoint.windowBounds,width:2147483647}}},
     {screenPoint:{...screenPoint,unrelated:true}},{screenPoint:null}
@@ -2541,6 +2575,69 @@ await test('screenPoint rejects stale geometry, ambiguous input, wrong window/ag
   const stopped=JSON.parse(await tool.execute(base,exec()));
   assert.equal(stopped.dispatched,false);assert.equal(host.ops('pointer.click').length,1);
   assert.equal(host.ops('pointer.move').length,0);assert.equal(host.ops('pointer.scroll').length,0);
+  await h.hub.dispose();
+});
+
+await test('screenPoint supports clickCount:2, scroll, and parallel; drag modifiers gated by host.dragModifiers; batchScroll cohorts scroll', async () => {
+  const host = new FakeHost();
+  host.scopedCancellation = true;
+  host.parallelBatch = true;
+  host.dragModifiers = false;
+  host.batchScroll = true;
+  const h = makeHub({ host });
+  const p1 = await makePointer(h, '1001');
+  const p2 = await makePointer(h, '1002');
+  const registrations = [];
+  registerPointerTools(h.ctx, { pointers: h.hub }, (t) => { registrations.push(t); return () => {}; });
+  const tool = registrations[0];
+  const sp = { x: 381, y: 340, windowBounds: { x: 281, y: 240, width: 782, height: 678 } };
+  host.onRequest = async (op) => op === 'pointer.inspect'
+    ? { ok: true, windowTitle: 'Fixture', rawRect: [270, 240, 1074, 929], frameRect: [281, 240, 1063, 918], width: 804, height: 689 }
+    : undefined;
+
+  // Double-click with screenPoint (returns structured JSON receipt)
+  const dbl = JSON.parse(await tool.execute({ action: 'click', pointerId: p1.pointerId, appHandle: p1.appHandle, windowId: p1.windowId, clickCount: 2, screenPoint: sp }, exec()));
+  assert.equal(dbl.dispatched, true);
+  assert.equal(host.ops('pointer.click').at(-1).payload.clickCount, 2);
+  assert.equal(host.ops('pointer.click').at(-1).payload.x, 111);
+
+  // Scroll with screenPoint (bound scroll returns structured JSON receipt)
+  const scr = JSON.parse(await tool.execute({ action: 'scroll', pointerId: p1.pointerId, appHandle: p1.appHandle, windowId: p1.windowId, deltaLinesY: -2, screenPoint: sp }, exec()));
+  assert.equal(scr.dispatched, true);
+  assert.equal(host.ops('pointer.scroll').at(-1).payload.x, 111);
+
+  // Parallel with screenPoint
+  const parSp = await tool.execute({
+    action: 'parallel',
+    actions: [
+      { action: 'click', pointerId: p1.pointerId, appHandle: p1.appHandle, windowId: p1.windowId, screenPoint: sp },
+      { action: 'scroll', pointerId: p2.pointerId, appHandle: p2.appHandle, windowId: p2.windowId, deltaLinesY: -1, screenPoint: sp },
+    ],
+  }, exec());
+  assert.match(parSp, /2\/2/);
+
+  // drag modifiers gated by host.dragModifiers
+  const blockedDrag = await h.hub.perform('drag', { pointerId: p1.pointerId, fromX: 10, fromY: 10, toX: 50, toY: 50, modifiers: ['ctrl'] }, exec());
+  assert.equal(blockedDrag.ok, false);
+  assert.equal(blockedDrag.code, 'PROTOCOL_MISMATCH');
+  host.dragModifiers = true;
+  const okDrag = await h.hub.perform('drag', { pointerId: p1.pointerId, fromX: 10, fromY: 10, toX: 50, toY: 50, modifiers: ['ctrl', 'shift'] }, exec());
+  assert.equal(okDrag.ok, true);
+  assert.deepEqual(host.ops('pointer.drag').at(-1).payload.modifiers, ['ctrl', 'shift']);
+
+  // batchScroll cohorts simple parallel scroll
+  host.calls.length = 0;
+  const parScroll = await h.hub.perform('parallel', {
+    actions: [
+      { action: 'scroll', pointerId: p1.pointerId, x: 20, y: 20, deltaLinesY: -2 },
+      { action: 'scroll', pointerId: p2.pointerId, x: 30, y: 30, deltaLinesY: 2 },
+    ],
+  }, exec());
+  assert.equal(parScroll.ok, true);
+  const scrollPayloads = host.ops('pointer.scroll').map((c) => c.payload);
+  assert.equal(scrollPayloads.length, 2);
+  assert.ok(scrollPayloads[0].cohortId && scrollPayloads[0].cohortId === scrollPayloads[1].cohortId, 'batchScroll shares cohortId');
+  assert.equal(scrollPayloads[0].cohortSize, 2);
   await h.hub.dispose();
 });
 

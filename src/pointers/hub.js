@@ -21,6 +21,7 @@ import { PointerHostClient, emitLog } from './host-client.js';
 import { POINTER_COLOR_COUNT } from './colors.js';
 import { authorizeVisionWindow } from '../toolkit/shared.js';
 import { beginGainSceneWrite } from '../scene-gain-mutation.js';
+import { isParallelInputWindow } from '../parallel-input.js';
 // `confirmPointerRisk` applies `classifyPointerRequest` internally; the latter is imported here
 // as well so callers inspecting this module see both guard entry points owned by guard.js.
 import { OBSERVE_METHODS, classifyPointerRequest, confirmPointerRisk } from '../guard.js';
@@ -30,6 +31,9 @@ const ACTIONS = new Set(['create', 'list', ...REVIEWABLE_WRITES, 'close', 'paral
 let parallelCohortSequence = 0;
 const ALLOWED_BUTTONS = new Set(['left', 'right', 'middle']);
 const ALLOWED_MODIFIERS = new Set(['ctrl', 'shift']);
+// Windows dispatches these as real system input even when the event omits useSystemInput.
+const SYSTEM_INPUT_METHODS = new Set(['typeText', 'paste', 'pressKey', 'sendKeyEvent', 'click', 'drag', 'mouseMove', 'toggleMouse', 'scroll']);
+const QUARANTINE_LIMIT = 64;
 const OFFICIAL_WAIT_MS = 10000;
 const WINDOW_QUEUE_MS = 12000;
 const MAX_WINDOW_WAITERS = 16;
@@ -122,8 +126,8 @@ function parseGesture(act, args) {
   if (hoverMs !== undefined && (act !== 'move' || !Number.isInteger(hoverMs) || hoverMs < 1 || hoverMs > 5000))
     throw validationError('hoverMs 仅用于 move，需要 1–5000 毫秒的整数。');
   if (args.screenPoint!==undefined) {
-    if ((act !== 'click' && act !== 'move') || args.x!==undefined || args.y!==undefined || !(screenPoint=parseScreenPoint(args.screenPoint)))
-      throw validationError('screenPoint 用于单项 click 或 move。传同窗全局物理点及 windowBounds，省略 x/y。');
+    if ((act !== 'click' && act !== 'move' && act !== 'scroll') || args.x!==undefined || args.y!==undefined || !(screenPoint=parseScreenPoint(args.screenPoint)))
+      throw validationError('screenPoint 用于 click、move 或 scroll。传同窗全局物理点及 windowBounds，省略 x/y。');
   }
   if (!screenPoint && (act === 'move' || act === 'click' || act === 'scroll')) {
     x = coordOf(args.x);
@@ -155,7 +159,6 @@ function parseGesture(act, args) {
       if (n !== 1 && n !== 2) throw validationError('clickCount 只能是 1 或 2（默认 1）。');
       clickCount = n;
     }
-    if(screenPoint && clickCount!==1) throw validationError('screenPoint 只支持一次点击，双击仍使用原窗口本地坐标接口。');
     const h = intArgOf(args.holdMs, 40, 0, 5000);
     if (h === null) throw validationError('holdMs 必须是 0–5000 的整数（毫秒，默认 40）。');
     holdMs = h;
@@ -180,7 +183,7 @@ function parseGesture(act, args) {
       throw validationError('scroll 需要至少一个非零的 deltaLinesX 或 deltaLinesY（-10..10）。');
     }
   }
-  if ((act === 'click' || act === 'scroll') && args.modifiers !== undefined) {
+  if ((act === 'click' || act === 'scroll' || act === 'drag') && args.modifiers !== undefined) {
     if (!Array.isArray(args.modifiers)) {
       throw validationError('modifiers 必须是包含 "ctrl" 或 "shift" 的数组。');
     }
@@ -291,8 +294,9 @@ export class PointerHub {
   #attached = false;
   /** windowId(string) -> count of official cua non-observe operations in flight */
   #official = new Map();
-  /** Non-observe official writes whose submit carried no windowId (app-level); all pointer writes yield to them. */
-  #officialGlobal = 0;
+  /** Non-observe official writes whose submit carried no windowId (scoped by appId when present). */
+  #officialGlobalApps = new Map();
+  #officialGlobalUnknown = 0;
   /** Only disposal ends the official event subscription. Virtual resets leave counts intact. */
   #officialEpoch = 0;
   #overlayEpoch = 0;
@@ -431,6 +435,7 @@ export class PointerHub {
   }
   #queueMs;
   #quarantinedWindows = new Set();
+  #quarantineOverflow = false;
 
   constructor(ctx, {
     store,
@@ -481,16 +486,32 @@ export class PointerHub {
     return this.#pendingWrites + this.#windowWriteOps.size;
   }
 
-  /** Official cua in-flight count for one window, or the total when no windowId is given. */
-  officialPending(windowId) {
+  /** Official cua in-flight count for one window (scoped by appId for windowless writes). */
+  #officialGlobalAppsTotal() {
+    let total = 0;
+    for (const n of this.#officialGlobalApps.values()) total += n;
+    return total;
+  }
+
+  officialPending(windowId, appId) {
     const key = this.#windowIdentity(windowId);
     if (key === '') {
-      let total = this.#officialGlobal;
+      let total = this.#officialGlobalAppsTotal() + this.#officialGlobalUnknown;
       for (const n of this.#official.values()) total += n;
       return total;
     }
-    // Windowless official writes are application-level; a write on any window yields to them too.
-    return (this.#official.get(key) ?? 0) + this.#officialGlobal;
+    const appKey = String(appId ?? '').trim();
+    const appGlobal = appKey
+      ? (this.#officialGlobalApps.get(appKey) ?? 0)
+      : this.#officialGlobalAppsTotal();
+    return (this.#official.get(key) ?? 0) + appGlobal + this.#officialGlobalUnknown;
+  }
+
+  #addQuarantine(window) {
+    if (!window) return;
+    if (this.#quarantinedWindows.has(window)) return;
+    if (this.#quarantinedWindows.size >= QUARANTINE_LIMIT) { this.#quarantineOverflow = true; return; }
+    this.#quarantinedWindows.add(window);
   }
 
   #overlayColors() {
@@ -598,13 +619,13 @@ export class PointerHub {
     if (op.appId ? this.#revoking.has(op.appId) : this.#revoking.size !== 0) throw this.#error('NOT_AUTHORIZED', '应用授权正在撤销');
     if (op.pointer && this.registry.get(op.agentId, op.pointer.pointerId) !== op.pointer)
       throw this.#error('POINTER_NOT_FOUND', '虚拟鼠标已关闭或失效');
+    if (this.#quarantineOverflow)
+      throw this.#error('WORKER_UNCERTAIN', '已存在过多未确认结束的输入窗口，无法确认安全；请重新启动插件并观察目标状态后再操作');
     if (op.pointer && this.#quarantinedWindows.has(this.#windowIdentity(op.pointer.windowId)))
       throw this.#error('WORKER_UNCERTAIN', '本窗口上一次输入未确认结束，请重新启动插件后观察状态');
     if (writing) {
       if (this.#halted()) throw this.#error('HALTED_BY_USER', '用户刚按下 Esc / 终止控制');
       if (this.store?.readOnly === true) throw this.#error('READ_ONLY_MODE', '当前处于只读观察模式，已拦截鼠标操作');
-      if (this.store?.pointerMode === 'foreground')
-        throw this.#error('FOREGROUND_MODE_UNSUPPORTED', '当前已开启前台「允许请求使用系统鼠标和键盘」，多路虚拟鼠标仅支持后台窗口消息，请先在插件详情页关闭该开关后重试');
     }
   }
 
@@ -722,6 +743,7 @@ export class PointerHub {
     this.#overlaySlots.clear();
     this.#overlayEpoch++;
     this.#quarantinedWindows.clear();
+    this.#quarantineOverflow = false;
     // Recover only the renderer. Native bindings and queued input died with the
     // old process. Never replay a gesture, and never loop on handshake failures.
     this.#lostRenderer = unexpectedReadyExit;
@@ -856,11 +878,18 @@ export class PointerHub {
     }
   }
 
-  #decrementOfficial(key, { global = false, epoch = this.#officialEpoch } = {}) {
+  #decrementOfficial(key, { global = false, appId = '', epoch = this.#officialEpoch } = {}) {
     // A callback from a disposed subscription cannot decrement an operation after reattach.
     if (epoch !== this.#officialEpoch) return;
     if (global) {
-      this.#officialGlobal = Math.max(0, this.#officialGlobal - 1);
+      const appKey = String(appId ?? '').trim();
+      if (appKey) {
+        const nextApp = (this.#officialGlobalApps.get(appKey) ?? 0) - 1;
+        if (nextApp > 0) this.#officialGlobalApps.set(appKey, nextApp);
+        else this.#officialGlobalApps.delete(appKey);
+      } else {
+        this.#officialGlobalUnknown = Math.max(0, this.#officialGlobalUnknown - 1);
+      }
       this.#notifyOfficial();
       return;
     }
@@ -870,11 +899,11 @@ export class PointerHub {
     this.#notifyOfficial();
   }
 
-  async #waitOfficialIdle(windowId, signal, timeoutMs, { global = false } = {}) {
+  async #waitOfficialIdle(windowId, signal, timeoutMs, { global = false, appId = '' } = {}) {
     const key = global ? '' : windowKey(windowId);
     if (!global && !key) return 'idle';
     const deadline = Date.now() + timeoutMs;
-    while (global ? this.officialPending() > 0 : ((this.#official.get(key) ?? 0) > 0 || this.#officialGlobal > 0)) {
+    while (global ? this.officialPending() > 0 : this.officialPending(key, appId) > 0) {
       if (signal?.aborted === true) return 'aborted';
       if (this.#halted()) return 'halted';
       const remaining = deadline - Date.now();
@@ -931,16 +960,23 @@ export class PointerHub {
           (method === 'getCapabilities' || method === 'listApps' || method === 'findApps');
         const selecting = method === 'getApp' || method === 'launchApp' || method === 'listWindows';
         const targeted = !!ev?.target?.windowId;
-        const reading = targeted && (method === 'getState' || method === 'screenshot');
+        const parallelPolling = method === 'getState' && isParallelInputWindow(ev?.target?.windowId);
+        const reading = targeted && !parallelPolling && (method === 'getState' || method === 'screenshot');
         const writing = targeted && !isObserve && method !== 'activate' && method !== 'show';
-        if (discovery || selecting || ((reading || writing) && (this.host?.running || this.#lostRenderer))) {
+        if (!parallelPolling && (discovery || selecting || ((reading || writing) && (this.host?.running || this.#lostRenderer)))) {
           if (ev?.sessionId && !this.#warmSessions.has(ev.sessionId)) this.#prewarm(ev.sessionId);
         } else if (writing) this.#prewarm();
         const key = this.#windowIdentity(ev?.target?.windowId);
         // Official writes without a windowId (typeText/paste/pressKey/toggleMouse/app-level
         // snapshot... when params omit windowId) still touch the application behind a target.
-        // Count them application-wide so pointer writes yield instead of running concurrently.
+        // Scope them by appId so unrelated apps are not blocked.
         const hasAppTarget = !!(ev?.target && typeof ev.target === 'object');
+        const appId = String(ev?.target?.appId ?? '').trim();
+        // Windowless input dispatches can be real system input even when the event omits
+        // useSystemInput (typeText/paste/scroll always use system input on Windows). Only an
+        // explicit useSystemInput:false may be scoped to one app; otherwise block globally.
+        const windowlessSystemInput = key === '' && ev?.useSystemInput !== false && SYSTEM_INPUT_METHODS.has(method);
+        const scopedAppId = ev?.useSystemInput === true || windowlessSystemInput ? '' : appId;
         const globalCounted = !isObserve && key === '' && hasAppTarget;
         const counted = !isObserve && key !== '';
         const epoch = this.#officialEpoch;
@@ -949,19 +985,20 @@ export class PointerHub {
           this.#official.set(key, (this.#official.get(key) ?? 0) + 1);
           this.#notifyOfficial();
         } else if (globalCounted) {
-          this.#officialGlobal += 1;
+          if (scopedAppId) this.#officialGlobalApps.set(scopedAppId, (this.#officialGlobalApps.get(scopedAppId) ?? 0) + 1);
+          else this.#officialGlobalUnknown += 1;
           this.#notifyOfficial();
         }
         const finished = ev?.finished;
         if (!finished || typeof finished.then !== 'function') {
           // Without a completion signal we cannot know when to stop yielding; do not block others.
           if (counted) this.#decrementOfficial(key, { epoch });
-          else if (globalCounted) this.#decrementOfficial('', { global: true, epoch });
+          else if (globalCounted) this.#decrementOfficial('', { global: true, appId: scopedAppId, epoch });
           return;
         }
         Promise.resolve(finished).then((res) => {
           if (counted) this.#decrementOfficial(key, { epoch });
-          else if (globalCounted) this.#decrementOfficial('', { global: true, epoch });
+          else if (globalCounted) this.#decrementOfficial('', { global: true, appId: scopedAppId, epoch });
           const wid = ev?.target?.windowId ?? res?.windowId;
           if (generation === this.#cueGeneration && overlayEpoch === this.#overlayEpoch && epoch === this.#officialEpoch && windowKey(wid) !== '') {
             if (!isObserve && res?.visualHint) this.#cue(ev.sessionId, wid, res.visualHint);
@@ -969,7 +1006,7 @@ export class PointerHub {
           }
         }, () => {
           if (counted) this.#decrementOfficial(key, { epoch });
-          else if (globalCounted) this.#decrementOfficial('', { global: true, epoch });
+          else if (globalCounted) this.#decrementOfficial('', { global: true, appId: scopedAppId, epoch });
         });
       } catch (error) {
         this.#log(`cua/operation-submit 处理失败（忽略）：${error?.message ?? error}`, 'warn');
@@ -979,6 +1016,7 @@ export class PointerHub {
     const onPrepare = (ev) => {
       if (!this.canRenderOfficialCue()) return;
       try {
+        if (isParallelInputWindow(ev?.windowId)) return;
         const input = ev?.input;
         if (!input || input.type !== 'pointer') return; // never log key/text payloads
         this.#cue(ev.sessionId, ev.windowId, input);
@@ -1034,7 +1072,7 @@ export class PointerHub {
       if (!ACTIONS.has(act)) {
         return { ok: false, code: 'INVALID_ARGUMENT', error: `未知 action "${String(action ?? '')}"（支持 ${[...ACTIONS].join(' / ')}）。` };
       }
-      if (input.screenPoint!==undefined && act!=='click' && act!=='move') return { ok:false, code:'INVALID_ARGUMENT', error:'screenPoint 仅用于单项 click 或 move。' };
+      if (input.screenPoint!==undefined && act!=='click' && act!=='move' && act!=='scroll') return { ok:false, code:'INVALID_ARGUMENT', error:'screenPoint 仅用于 click、move 或 scroll。' };
       if (input.hoverMs !== undefined && act !== 'move') return { ok: false, code: 'INVALID_ARGUMENT', error: 'hoverMs 仅用于 move。' };
       if (this.store?.multiPointer !== true) {
         return { ok: false, code: 'MULTI_POINTER_DISABLED', error: DISABLED_ERROR };
@@ -1232,11 +1270,15 @@ export class PointerHub {
     // All branches must reach the fully guarded pre-dispatch barrier. Once sent, outputs are
     // not atomic: an individual window can change or fail and its peers may already have run.
     const group = createParallelPreflight(items.length);
-    const customKeywords = Array.isArray(this.store?.customKeywords) ? this.store.customKeywords : [];
-    const batchable = this.host?.parallelBatch === true && customKeywords.length === 0 && items.every(({ args, gesture }) => {
-      return (args.action === 'click' || args.action === 'move') &&
+    const batchable = this.host?.parallelBatch === true && items.every(({ args, gesture }) => {
+      const okKind = args.action === 'click' || args.action === 'move' ||
+        (args.action === 'scroll' && this.host?.batchScroll === true);
+      const explicitHold = args.action === 'click' && args.holdMs !== undefined && args.holdMs !== null && args.holdMs !== '' && gesture.holdMs > 0;
+      return okKind &&
         gesture.screenPoint === undefined && gesture.hoverMs === undefined &&
-        (args.action !== 'click' || (gesture.clickCount === 1 && gesture.modifiers.length === 0));
+        gesture.modifiers.length === 0 &&
+        (!explicitHold || this.host?.independentHold === true) &&
+        (args.action !== 'click' || gesture.clickCount === 1);
     });
     if (batchable) {
       group.cohortId = `p${process.pid}-${Date.now().toString(36)}-${++parallelCohortSequence}`;
@@ -1294,19 +1336,8 @@ export class PointerHub {
          typeof args.windowId !== 'string' || args.windowId !== pointer.windowId))
       return blocked('WINDOW_CHANGED', '滚轮目标与当前指针绑定的应用或窗口不一致', pointer);
 
-    if (args.screenPoint!==undefined && (group || args.appHandle!==pointer.appHandle || args.windowId!==pointer.windowId))
-      return blocked('WINDOW_CHANGED', 'screenPoint 必须绑定同一会话指针的应用和窗口，不能用于并行。', pointer);
-
-    // Multi-pointer writes are always background window messages. A foreground/system-input
-    // pointer mode owns the single real cursor and cannot host concurrent virtual mice, so the
-    // write is refused instead of silently falling back to a different input route.
-    if (this.store?.pointerMode === 'foreground') {
-      return blocked(
-        'FOREGROUND_MODE_UNSUPPORTED',
-        '当前已开启前台「允许请求使用系统鼠标和键盘」，多路虚拟鼠标仅支持后台窗口消息，请先在插件详情页关闭该开关后重试',
-        pointer,
-      );
-    }
+    if (args.screenPoint!==undefined && (args.appHandle!==pointer.appHandle || args.windowId!==pointer.windowId))
+      return blocked('WINDOW_CHANGED', 'screenPoint 必须绑定同一会话指针的应用和窗口。', pointer);
 
     try { params ??= parseGesture(act, args); } catch (e) { return blocked(e.code, e.message, pointer); }
     const { x:legacyX, y:legacyY, fromX, fromY, toX, toY, button, clickCount, holdMs, durationMs, deltaLinesX, deltaLinesY, modifiers, screenPoint, hoverMs } = params;
@@ -1347,15 +1378,17 @@ export class PointerHub {
         this.#assertCurrent(op, { writing: true });
         if (hoverMs !== undefined && this.host?.hoverDwell !== true)
           return blocked('PROTOCOL_MISMATCH', '当前虚拟鼠标助手不支持停留悬停，请重载御屏。', pointer);
+        if (act === 'drag' && modifiers.length > 0 && this.host?.dragModifiers !== true)
+          return blocked('PROTOCOL_MISMATCH', '当前虚拟鼠标助手不支持拖拽修饰键，请重载御屏。', pointer);
         await authorize(true);
-        const wait = await this.#waitOfficialIdle(this.#windowIdentity(pointer.windowId), signal, this.officialWaitMs);
+        const wait = await this.#waitOfficialIdle(this.#windowIdentity(pointer.windowId), signal, this.officialWaitMs, { appId: pointer.application?.id });
         this.#assertCurrent(op, { writing: true });
         if (wait !== 'idle')
           throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口有未完成的官方 cua 写操作，请稍后重试');
         const assertDispatch = () => {
           this.#assertCurrent(op, { writing: true });
           assertLease();
-          if (this.officialPending(pointer.windowId))
+          if (this.officialPending(pointer.windowId, pointer.application?.id))
             throw this.#error('OFFICIAL_IN_FLIGHT', '目标窗口出现新的官方 cua 写操作，本项未发送');
         };
         const guardStamp = () => JSON.stringify([this.store?.customKeywords ?? [], this.store?.customApps ?? []]);
@@ -1389,7 +1422,7 @@ export class PointerHub {
         this.#assertCurrent(op, { writing: true });
         const modExtra = modifiers.length > 0 ? { modifiers } : {};
         const guardParams = act === 'drag'
-          ? { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, fromX, fromY, toX, toY, button, durationMs }
+          ? { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, fromX, fromY, toX, toY, button, durationMs, ...modExtra }
           : act === 'click'
             ? { pointerId, appHandle: pointer.appHandle, windowId: pointer.windowId, appName: pointer.appName, x, y, button, clickCount, holdMs, ...modExtra }
             : act === 'scroll'
@@ -1438,7 +1471,7 @@ export class PointerHub {
           } finally { if (timings) timings.measure('preflightMs', barrierStart); }
         }
         const hostPayload = act === 'drag'
-          ? { pointerId, fromX, fromY, toX, toY, durationMs, button }
+          ? { pointerId, fromX, fromY, toX, toY, durationMs, button, ...modExtra }
           : act === 'click'
             ? { pointerId, x, y, button, clickCount, holdMs, ...modExtra }
             : act === 'scroll'
@@ -1511,7 +1544,7 @@ export class PointerHub {
           else if (code === 'POINTER_NOT_FOUND' || code === 'WINDOW_GONE') this.#retireDeadPointer(pointer, code);
           if (disposition.uncertain && code !== 'WORKER_DEAD') {
             const window = this.#windowIdentity(pointer.windowId);
-            this.#quarantinedWindows.add(window);
+            this.#addQuarantine(window);
             this.#cancelOperations((other) => other !== op && other.pointer && this.#windowIdentity(other.pointer.windowId) === window,
               'WORKER_UNCERTAIN', '该窗口有未确认的输入，不继续派发');
           }
@@ -1522,7 +1555,9 @@ export class PointerHub {
           });
           return { ok: false, code, error, outcome: disposition.outcome, posted: response?.posted === true,
             partial: response?.partial === true || Number.isSafeInteger(response?.messages) && response.messages > 0,
-            releasePosted: response?.releasePosted, ...safeDragFields(act, response) };
+            releasePosted: response?.releasePosted,
+            ...(Number.isSafeInteger(response?.messages) && { messages: response.messages }),
+            ...safeDragFields(act, response) };
         }
 
         this.registry.updatePosition(pointerId, position.x, position.y);
@@ -1549,7 +1584,7 @@ export class PointerHub {
       this.#pendingWrites = Math.max(0, this.#pendingWrites - 1);
       // Always fired after the pending counter is decremented (also for writes refused before
       // onWriteStart): lets the host re-check settle/idle after a guard denial or official wait.
-      if (this.#pendingWrites === 0) {
+      if (this.pendingCount() === 0) {
         try { this.#onWriteIdle?.(); } catch (error) { this.#log(`onWriteIdle 回调失败（忽略）：${error?.message ?? error}`, 'warn'); }
       }
     }
@@ -1600,7 +1635,8 @@ export class PointerHub {
     // The event subscription has ended; detached completions must not affect a later attach.
     this.#officialEpoch++;
     this.#official.clear();
-    this.#officialGlobal = 0;
+    this.#officialGlobalApps.clear();
+    this.#officialGlobalUnknown = 0;
     this.#notifyOfficial();
     await this.abortAll('dispose');
     // Set only after abortAll has sent its own clearAll; any late official `finished` callback

@@ -39,6 +39,9 @@ export class PointerHostClient {
   #scopedCancellation = false;
   #hoverDwell = false;
   #parallelBatch = false;
+  #dragModifiers = false;
+  #batchScroll = false;
+  #independentHold = false;
   #recovering = null;
 
   #child = null;
@@ -76,6 +79,9 @@ export class PointerHostClient {
   get scopedCancellation() { return this.#scopedCancellation; }
   get hoverDwell() { return this.#hoverDwell; }
   get parallelBatch() { return this.#parallelBatch; }
+  get dragModifiers() { return this.#dragModifiers; }
+  get batchScroll() { return this.#batchScroll; }
+  get independentHold() { return this.#independentHold; }
 
   #spawnChild(warmOverlay) {
     const exePath = this.#exePath;
@@ -186,6 +192,9 @@ export class PointerHostClient {
     this.#scopedCancellation = false;
     this.#hoverDwell = false;
     this.#parallelBatch = false;
+    this.#dragModifiers = false;
+    this.#batchScroll = false;
+    this.#independentHold = false;
     try { this.#onLost?.({ unexpectedReadyExit }); } catch { /* callback must not interrupt cleanup */ }
     try { this.#exitResolve?.(); } catch { /* waiter already gone */ }
     this.#exitResolve = null;
@@ -318,6 +327,9 @@ export class PointerHostClient {
       this.#scopedCancellation = response.scopedCancellation === true;
       this.#hoverDwell = response.hoverDwell === true;
       this.#parallelBatch = response.parallelBatch === true;
+      this.#dragModifiers = response.dragModifiers === true;
+      this.#batchScroll = response.batchScroll === true;
+      this.#independentHold = response.independentHold === true;
       this.#pid = Number(response.pid) || this.#pid;
       this.#ready = { pid: this.#pid };
       this.#log(`pointerhost 就绪（pid=${String(this.#pid ?? '?')}）`, 'debug');
@@ -360,7 +372,7 @@ export class PointerHostClient {
     const id = ++this.#nextId;
     const ms = Number.isFinite(Number(timeoutMs)) && Number(timeoutMs) > 0 ? Number(timeoutMs) : this.#timeoutMs;
     const name = String(op);
-    const gesture = /^pointer[.](?:move|click|drag)$/.test(name);
+    const gesture = /^pointer[.](?:move|click|drag|scroll)$/.test(name);
     if (gesture && !this.#scopedCancellation) throw new PointerHostError('当前 pointerhost 不支持单项取消', 'PROTOCOL_MISMATCH');
     const control = name === 'pointer.close' && cleanupOnly === true;
     const local = !control && (/^(?:overlay[.]|pointer[.])/.test(name) || name === 'clearAll');
@@ -368,13 +380,22 @@ export class PointerHostClient {
   }
 
   async #waitForExit(child, ms) {
-    const deadline = Date.now() + ms;
-    while (this.#child === child && Date.now() < deadline) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 15);
-      });
+    if (this.#child !== child) return true;
+    const exit = this.#exitPromise;
+    if (!exit) {
+      const deadline = Date.now() + ms;
+      while (this.#child === child && Date.now() < deadline) {
+        await new Promise((resolve) => { setTimeout(resolve, 15); });
+      }
+      return this.#child !== child;
     }
-    return this.#child !== child;
+    let timer;
+    const timeout = new Promise((resolve) => { timer = setTimeout(() => resolve(false), ms); timer.unref?.(); });
+    try {
+      return await Promise.race([exit.then(() => true), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Send `shutdown`, close stdin, wait briefly for exit, then kill; rejects pending requests. */

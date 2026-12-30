@@ -20,6 +20,7 @@ import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { observationScope, sameScope } from '../observation-results.js';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
@@ -113,6 +114,7 @@ export function popupTargetBinding(popup, pid) {
 export function popupPayload(args) {
   const cmd = String(args?.[0] ?? '').toLowerCase();
   if (cmd === 'list') return { cmd: 'list', hwnd: String(args[1] ?? '') };
+  if (cmd === 'inspect') return { cmd: 'inspect', hwnd: String(args[1] ?? ''), popupHwnd: String(args[2] ?? '') };
   if (cmd === 'capture-bound') {
     const pid = Number(args?.[3]);
     const binding = String(args?.[4] ?? '');
@@ -123,9 +125,10 @@ export function popupPayload(args) {
     return { cmd: 'cap', hwnd: String(args[1] ?? ''), maxDim: Number(args[2]) || 1440, pid, binding };
   }
   if (cmd === 'move-bound') {
-    if (args?.length !== 6 || !['message', 'system'].includes(args[4]) || !/^[0-9a-f]{64}$/.test(args[5])) {
+    if ((args?.length !== 6 && args?.length !== 7) || !['message', 'system'].includes(args[4]) || !/^[0-9a-f]{64}$/.test(args[5])) {
       throw Object.assign(new Error('Missing or invalid popup target binding'), { code: 'ARGS' });
     }
+    const hoverMs = args.length === 7 ? Number(args[6]) : undefined;
     return {
       cmd: 'move',
       hwnd: String(args[1] ?? ''),
@@ -133,16 +136,37 @@ export function popupPayload(args) {
       y: Number(args[3]) || 0,
       system: args[4] === 'system',
       binding: args[5],
+      ...(Number.isInteger(hoverMs) && hoverMs > 0 ? { hoverMs } : {}),
+    };
+  }
+  if (cmd === 'drag-bound') {
+    if (args?.length < 9 || args?.length > 11 || !['message', 'system'].includes(args[7]) || !/^[0-9a-f]{64}$/.test(args[8])) {
+      throw Object.assign(new Error('Missing or invalid popup drag target binding'), { code: 'ARGS' });
+    }
+    const mods = args.length === 11 && args[10] ? String(args[10]).split('+').filter(Boolean) : undefined;
+    return {
+      cmd: 'drag',
+      hwnd: String(args[1] ?? ''),
+      fromX: Number(args[2]) || 0,
+      fromY: Number(args[3]) || 0,
+      toX: Number(args[4]) || 0,
+      toY: Number(args[5]) || 0,
+      durationMs: Number(args[6]) || 300,
+      system: args[7] === 'system',
+      binding: args[8],
+      ...(args.length >= 10 && args[9] !== 'left' ? { button: String(args[9]) } : {}),
+      ...(mods?.length ? { modifiers: mods } : {}),
     };
   }
   if (cmd === 'scroll-bound') {
     const dx = Number(args?.[4]);
     const dy = Number(args?.[5]);
-    if (args?.length !== 8 || !Number.isInteger(dx) || !Number.isInteger(dy)
+    if ((args?.length !== 8 && args?.length !== 9) || !Number.isInteger(dx) || !Number.isInteger(dy)
         || dx < -10 || dx > 10 || dy < -10 || dy > 10 || (dx === 0 && dy === 0)
         || !['message', 'system'].includes(args[6]) || !/^[0-9a-f]{64}$/.test(args[7])) {
       throw Object.assign(new Error('Missing or invalid popup scroll target binding'), { code: 'ARGS' });
     }
+    const mods = args.length === 9 && args[8] ? String(args[8]).split('+').filter(Boolean) : undefined;
     return {
       cmd: 'scroll',
       hwnd: String(args[1] ?? ''),
@@ -152,12 +176,14 @@ export function popupPayload(args) {
       deltaLinesY: dy,
       system: args[6] === 'system',
       binding: args[7],
+      ...(mods?.length ? { modifiers: mods } : {}),
     };
   }
   const scoped = cmd === 'click-scoped';
-  const validLen = scoped ? args.length === 8 : (args.length >= 7 && args.length <= 9);
+  const validLen = scoped ? args.length === 8 : (args.length >= 7 && args.length <= 10);
   const button = !scoped && args.length >= 8 ? String(args[7] ?? '') : 'left';
-  const hasWait = !scoped && args.length === 9;
+  const hasWait = !scoped && args.length >= 9;
+  const mods = !scoped && args.length === 10 && args[9] ? String(args[9]).split('+').filter(Boolean) : undefined;
   if ((cmd !== 'click-bound' && !scoped) || !validLen
       || (scoped && !/^[1-9]\d*$/.test(args[7]))
       || (!scoped && args.length >= 8 && !['left', 'right', 'middle'].includes(button))
@@ -176,6 +202,7 @@ export function popupPayload(args) {
     binding: args[6],
     ...(scoped ? { anchor: args[7] } : (button !== 'left' ? { button } : {})),
     ...(hasWait && args[8] === '0' ? { waitClose: false } : {}),
+    ...(mods?.length ? { modifiers: mods } : {}),
   };
 }
 
@@ -301,7 +328,7 @@ export function formatPopupWindowLine(window, anchorId, related = false) {
  * of action:"click"; add `origin` for virtual-screen global coordinates.
  */
 export function popupOcrRows(lines, cap, { limit = 200, textMax = 100, query = '' } = {}) {
-  const { regionCount: total, matchedCount, rows } = formatOcrRows(lines, cap, { limit, textMax, query, space: 'popup' });
+  const { regionCount: total, matchedCount, rows } = formatOcrRows(lines, cap, { limit, textMax, query, space: 'popup', locateWords: Boolean(query) });
   return { total, matchedCount, rows };
 }
 
@@ -380,12 +407,12 @@ export function registerPopupTools(ctx, {
 
   disposers.push(register(defineTool({
     name: 'computer_popup',
-    description: 'List, capture, move, click or scroll visible same-process popups and embedded child surfaces of an authorized app (self-drawn overlays included). Capture may include occluding windows. Re-list stale targets; use move hoverMs to dwell for hover-revealed overlays; foreground mode moves the system mouse. Verify results.',
+    description: 'List, capture, move, click, drag or scroll visible same-process popups and embedded child surfaces of an authorized app (self-drawn overlays included). Capture may include occluding windows. Re-list stale targets; use move hoverMs to dwell for hover-revealed overlays; foreground mode moves the system mouse (drag is message-mode only). Verify results.',
     parameters: {
-      action: { ...STR, required: true, description: 'list | capture | move | click | scroll.' },
+      action: { ...STR, required: true, description: 'list | capture | move | click | drag | scroll.' },
       appHandle: { ...STR, required: true, description: 'Same-agent handle from cua getApp.' },
       windowId: { ...STR, required: true, description: 'Observed same-session anchor HWND.' },
-      popupWindowId: { ...STR, description: 'Non-anchor HWND from latest list (popup window or visible embedded child surface); required for capture/move/click/scroll.' },
+      popupWindowId: { ...STR, description: 'Non-anchor HWND from latest list (popup window or visible embedded child surface); required for capture/move/click/drag/scroll.' },
       maxDim: { ...INT, description: 'Longest capture edge, 256..2560 (default 1440).' },
       ocr: { type: 'boolean', description: 'Run local OCR on capture (default true).' },
       lang: { ...STR, description: 'OCR language (default auto).' },
@@ -393,9 +420,15 @@ export function registerPopupTools(ctx, {
       query: { ...STR, description: 'Case-insensitive text filter.' },
       x: { ...INT, description: 'Popup-client physical x for move/click/scroll.' },
       y: { ...INT, description: 'Popup-client physical y for move/click/scroll.' },
-      button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'click: mouse button (default left).' },
+      fromX: { ...INT, description: 'drag start x (popup client px).' },
+      fromY: { ...INT, description: 'drag start y (popup client px).' },
+      toX: { ...INT, description: 'drag end x (popup client px).' },
+      toY: { ...INT, description: 'drag end y (popup client px).' },
+      durationMs: { ...INT, description: 'drag duration in ms, 60..5000 (default 300).' },
+      button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'click/drag: mouse button (default left).' },
+      modifiers: { type: 'array', items: { type: 'string', enum: ['ctrl', 'shift'] }, description: 'click/drag/scroll: ctrl/shift flags (message mode).' },
       clickCount: { ...INT, description: 'Single (default) or double.' },
-      waitClose: { type: 'boolean', description: 'click: poll ~48ms for popup close (default true).' },
+      waitClose: { type: 'boolean', description: 'click: poll ~48ms for popup close (default true for top-level popups, false for embedded child surfaces).' },
       deltaLinesX: { ...INT, description: 'scroll: horizontal lines, -10..10 (+ reveals left).' },
       deltaLinesY: { ...INT, description: 'scroll: vertical lines, -10..10 (+ reveals above).' },
       detail: { type: 'string', enum: ['minimal', 'compact', 'full'] },
@@ -415,8 +448,8 @@ export function registerPopupTools(ctx, {
       const agentId = String(execution?.agent?.id ?? '');
       if (!agentId) return '无法识别当前会话，已拒绝弹窗操作。';
       const action = String(args.action ?? '').trim().toLowerCase();
-      if (!['list', 'capture', 'move', 'click', 'scroll'].includes(action)) {
-        return `未知 action "${args.action}"（支持 list / capture / move / click / scroll）。`;
+      if (!['list', 'capture', 'move', 'click', 'drag', 'scroll'].includes(action)) {
+        return `未知 action "${args.action}"（支持 list / capture / move / click / drag / scroll）。`;
       }
       if (!/^\d+$/.test(String(args.windowId ?? '').trim())) {
         return 'windowId 必须是数字窗口句柄：请传同一会话通过 app.getWindows() 或该窗口的树、截图 观察到的锚点主窗口 windowId。';
@@ -494,7 +527,7 @@ export function registerPopupTools(ctx, {
 
       const requestedPopup = String(args.popupWindowId ?? '').trim();
       if (!/^\d+$/.test(requestedPopup)) {
-        return 'popupWindowId 必须是 action:"list" 返回的数字窗口句柄（capture/move/click/scroll 必填）。';
+        return 'popupWindowId 必须是 action:"list" 返回的数字窗口句柄（capture/move/click/drag/scroll 必填）。';
       }
       if (requestedPopup === anchorId) {
         return 'popupWindowId 不能是锚点主窗口：主窗口请用 win.getAccessibilityTree() 观察，再选择控件。';
@@ -527,11 +560,25 @@ export function registerPopupTools(ctx, {
         if (bytes.length === 0) return '弹窗截图失败：图像数据为空。';
         const savedPath = join(captureDir, `popup-${popupHwnd}-${Date.now()}-${randomUUID()}.png`);
         const discard=()=>{try{unlinkSync(savedPath);}catch{/* no cleanup outside the generated file */}};
-        try {
+        const saveError = (async () => {
           if (!existsSync(captureDir)) mkdirSync(captureDir, { recursive: true });
-          writeFileSync(savedPath, bytes);
-        } catch (error) {
-          return `弹窗画面已获取但保存失败：${error?.message ?? error}`;
+          await writeFile(savedPath, bytes);
+        })().then(() => null, (error) => error);
+        let ocr = null;
+        let ocrError = '';
+        if (wantOcr && typeof vision?.ocrBase64 === 'function') {
+          try {
+            const res = await vision.ocrBase64(b64, { lang, upscale, ...io });
+            if (res?.ok) ocr = res;
+            else ocrError = String(res?.error ?? '未知错误');
+          } catch (error) {
+            ocrError = String(error?.message ?? error);
+          }
+        }
+        const writeErr = await saveError;
+        if (writeErr) {
+          discard();
+          return `弹窗画面已获取但保存失败：${writeErr?.message ?? writeErr}`;
         }
         prunePopupCaptures(captureDir);
         const imageWidth = Number(cap.imageWidth) || Number(cap.width) || 0;
@@ -553,9 +600,7 @@ export function registerPopupTools(ctx, {
             ? '说明：该内嵌子表面的部分区域被父窗口裁剪；当前画面来自自身渲染（PrintWindow），坐标仍按该子表面客户区。'
             : '警告：该内嵌子表面被父窗口部分裁剪，且无法自身渲染而退化为桌面裁剪；画面可能包含父窗口内容，请只使用确认可见的区域。');
         }
-        let ocr = null;
-        let ocrError = '';
-        if (wantOcr) {
+        if (wantOcr && !ocr && !ocrError) {
           if (typeof vision?.ocrFile !== 'function') {
             ocrError = '视觉服务缺少 ocrFile';
           } else {
@@ -610,19 +655,43 @@ export function registerPopupTools(ctx, {
         return lines.join('\n');
       }
 
-      // action === 'move' | 'click' | 'scroll'
+      // action === 'move' | 'click' | 'drag' | 'scroll'
       const x = Number(args.x);
       const y = Number(args.y);
-      if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0) {
+      const fromX = Number(args.fromX), fromY = Number(args.fromY), toX = Number(args.toX), toY = Number(args.toY);
+      const durationMs = boundedInt(args.durationMs, 300, 60, 5000);
+      if (action === 'drag') {
+        if (![fromX, fromY, toX, toY].every(n => Number.isInteger(n) && n >= 0)) {
+          return 'drag 需要非负整数 fromX、fromY、toX、toY（弹窗客户区物理像素坐标）。';
+        }
+        if (pointerMode === 'foreground') {
+          return '弹窗 drag 仅支持后台窗口消息模式（pointerMode=background/auto），避免劫持系统光标。';
+        }
+      } else if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0) {
         return `${action} 需要非负整数 x、y（弹窗客户区物理像素坐标，可用 action:"capture" 的 OCR px 或附图位置选择）。`;
       }
       const button = args.button === undefined || args.button === null || args.button === ''
         ? 'left' : String(args.button).trim().toLowerCase();
-      if (action === 'click' && !['left', 'right', 'middle'].includes(button)) {
-        return 'click 的 button 必须是 left / right / middle（默认 left）。';
+      if ((action === 'click' || action === 'drag') && !['left', 'right', 'middle'].includes(button)) {
+        return `${action} 的 button 必须是 left / right / middle（默认 left）。`;
       }
+      const modifiers = [];
+      if (args.modifiers !== undefined) {
+        if (!Array.isArray(args.modifiers) || !['click', 'drag', 'scroll'].includes(action)) {
+          return 'modifiers 仅支持 click/drag/scroll 的 ["ctrl"|"shift"] 数组。';
+        }
+        for (const raw of args.modifiers) {
+          const m = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+          if (m !== 'ctrl' && m !== 'shift') return 'modifiers 仅支持 "ctrl" 或 "shift"。';
+          if (!modifiers.includes(m)) modifiers.push(m);
+        }
+        if (pointerMode === 'foreground' && modifiers.length > 0) {
+          return 'foreground 系统输入模式不支持弹窗 modifiers，请使用后台消息模式。';
+        }
+      }
+      const modStr = modifiers.join('+');
       const clickCount = action === 'click' ? boundedInt(args.clickCount, 1, 1, 2) : 1;
-      const waitClose = args.waitClose !== false;
+      const waitCloseExplicit = args.waitClose;
       const rawHover = args.hoverMs;
       const hoverMs = rawHover === undefined || rawHover === null || rawHover === '' ? undefined : Number(rawHover);
       if (hoverMs !== undefined && (action !== 'move' || !Number.isInteger(hoverMs) || hoverMs < 1 || hoverMs > 5000)) {
@@ -645,10 +714,12 @@ export function registerPopupTools(ctx, {
       const operationId = randomUUID();
       const request = action === 'move'
         ? { method: 'mouseMove', params: { x, y, ...(hoverMs !== undefined ? { hoverMs } : {}) } }
-        : action === 'scroll'
-          ? { method: 'scroll', params: { x, y, deltaLinesX, deltaLinesY } }
-          : { method: 'click', params: { x, y, button, clickCount } };
-      const actionLabel = action === 'move' ? '悬停' : action === 'scroll' ? '滚动' : '点击';
+        : action === 'drag'
+          ? { method: 'drag', params: { fromX, fromY, toX, toY, button, durationMs, ...(modifiers.length ? { modifiers } : {}) } }
+          : action === 'scroll'
+            ? { method: 'scroll', params: { x, y, deltaLinesX, deltaLinesY, ...(modifiers.length ? { modifiers } : {}) } }
+            : { method: 'click', params: { x, y, button, clickCount, ...(modifiers.length ? { modifiers } : {}) } };
+      const actionLabel = action === 'move' ? '悬停' : action === 'drag' ? '拖拽' : action === 'scroll' ? '滚动' : '点击';
       const identity = authorization.application;
       const appPolicy = currentWriteGuard?.(execution?.agent, identity?.id);
       const getCurrentPolicy = () => {
@@ -663,7 +734,20 @@ export function registerPopupTools(ctx, {
           customApps: store?.customApps ?? [],
         };
       };
+      const canInspect = typeof popupRunner !== 'function' && vision?.popup?.running && vision?.popup?.readyInfo?.inspect === true;
       const readTarget = async () => {
+        if (canInspect) {
+          const single = await run(['inspect', anchorId, requestedPopup], () => assertCurrentGuard(request, getCurrentPolicy()));
+          assertCurrentGuard(request, getCurrentPolicy());
+          if (single?.ok && single.window) {
+            const target = choosePanelPopup([single.window], args.popupWindowId, anchorId);
+            if (!target.ok) throw Object.assign(new Error(target.error), { code: 'INVALID_TARGET' });
+            return { ...target, binding: popupTargetBinding(target.popup, single.pid) };
+          }
+          if (single?.code && single.code !== 'ARGS') {
+            throw Object.assign(new Error(popupFailure('弹窗核查失败', single)), { code: single.code });
+          }
+        }
         const listing = await run(['list', anchorId],()=>assertCurrentGuard(request,getCurrentPolicy()));
         assertCurrentGuard(request, getCurrentPolicy());
         if (!listing?.ok) throw Object.assign(new Error(popupFailure('弹窗枚举失败', listing)), { code: listing?.code ?? 'LIST_FAILED' });
@@ -678,9 +762,11 @@ export function registerPopupTools(ctx, {
           detail: error?.message ?? String(error),
           params: action === 'move'
             ? { action: 'move', popupWindowId: requestedPopup, x, y, ...(hoverMs !== undefined ? { hoverMs } : {}) }
-            : action === 'scroll'
-              ? { action: 'scroll', popupWindowId: requestedPopup, x, y, deltaLinesX, deltaLinesY }
-              : { action: 'click', popupWindowId: requestedPopup, x, y, button, clickCount, ...(!waitClose ? { waitClose: false } : {}) },
+            : action === 'drag'
+              ? { action: 'drag', popupWindowId: requestedPopup, fromX, fromY, toX, toY, button, durationMs }
+              : action === 'scroll'
+                ? { action: 'scroll', popupWindowId: requestedPopup, x, y, deltaLinesX, deltaLinesY }
+                : { action: 'click', popupWindowId: requestedPopup, x, y, button, clickCount, ...(waitCloseExplicit === false ? { waitClose: false } : {}) },
         });
         return `未执行弹窗${actionLabel}：` + (error?.message ?? error);
       };
@@ -691,8 +777,10 @@ export function registerPopupTools(ctx, {
       } catch (error) {
         return block(error);
       }
+      let pendingHoverMs = 0;
+      let outcomeText = '';
       try {
-        return await runCoordinatedWrite(requestedPopup, execution?.signal, async ({ signal, assertOfficialIdle }) => {
+        outcomeText = await runCoordinatedWrite(requestedPopup, execution?.signal, async ({ signal, assertOfficialIdle }) => {
           try {
             assertCurrentGuard(request, getCurrentPolicy());
             target = await readTarget();
@@ -720,6 +808,9 @@ export function registerPopupTools(ctx, {
           }
           const popupHwnd = String(target.popup.hwnd);
           const systemClick = pointerMode === 'foreground';
+          const waitClose = waitCloseExplicit !== undefined ? waitCloseExplicit !== false : target.popup.surface !== 'child';
+          const useNativeHover = action === 'move' && hoverMs !== undefined && typeof popupRunner !== 'function'
+            && vision?.popup?.running && vision?.popup?.readyInfo?.moveHover === true;
           const invalidate = () => {
             const clear = invalidateVisualState ?? vision?.invalidateCache?.bind(vision);
             clear?.(anchorId);
@@ -733,19 +824,39 @@ export function registerPopupTools(ctx, {
               throw Object.assign(new Error('操控规则已变化，请根据当前规则重新确认。'), { code: 'GUARD_CHANGED' });
             }
           };
-          const step = store?.step?.({ label: `弹窗${actionLabel} (${x},${y})`, kind: 'cua', status: 'running' });
+          // Old resident helpers reject DRAG_BOUND / modifier fields with ARGS after the write
+          // was handed off, which would be misreported as an unknown outcome. Refuse before
+          // dispatch when the running daemon did not advertise the capability. Injected test
+          // runners and the one-shot CLI are not gated by daemon readyInfo.
+          const assertProtocol = () => {
+            if (typeof popupRunner === 'function' || typeof vision?.popupCall !== 'function' || vision?.popup?.running !== true) return;
+            const info = vision.popup.readyInfo;
+            if (action === 'drag' && info?.drag !== true) {
+              throw Object.assign(new Error('当前常驻弹窗助手不支持拖拽，未派发输入；请重启或更新助手后重试。'), { code: 'PROTOCOL_MISMATCH' });
+            }
+            if (modStr && info?.modifiers !== true) {
+              throw Object.assign(new Error('当前常驻弹窗助手不支持修饰键，未派发输入；请重启或更新助手后重试。'), { code: 'PROTOCOL_MISMATCH' });
+            }
+          };
+          const stepLabel = action === 'drag' ? `弹窗拖拽 (${fromX},${fromY})→(${toX},${toY})` : `弹窗${actionLabel} (${x},${y})`;
+          const step = store?.step?.({ label: stepLabel, kind: 'cua', status: 'running' });
           if(!visualDone || visualDone.current?.())activity?.claim?.();
           let result, finishScene, disposition;
           let handedOff = false;
           const helperArgs = action === 'move'
-            ? ['move-bound', popupHwnd, String(x), String(y), systemClick ? 'system' : 'message', target.binding]
-            : action === 'scroll'
-              ? ['scroll-bound', popupHwnd, String(x), String(y), String(deltaLinesX), String(deltaLinesY), systemClick ? 'system' : 'message', target.binding]
-              : !waitClose
-                ? ['click-bound', popupHwnd, String(x), String(y), String(clickCount), systemClick ? 'system' : 'message', target.binding, button, '0']
-                : ['click-bound', popupHwnd, String(x), String(y), String(clickCount), systemClick ? 'system' : 'message', target.binding, ...(button !== 'left' ? [button] : [])];
+            ? ['move-bound', popupHwnd, String(x), String(y), systemClick ? 'system' : 'message', target.binding, ...(useNativeHover ? [String(hoverMs)] : [])]
+            : action === 'drag'
+              ? ['drag-bound', popupHwnd, String(fromX), String(fromY), String(toX), String(toY), String(durationMs), 'message', target.binding, ...(modStr ? [button, modStr] : (button !== 'left' ? [button] : []))]
+              : action === 'scroll'
+                ? ['scroll-bound', popupHwnd, String(x), String(y), String(deltaLinesX), String(deltaLinesY), systemClick ? 'system' : 'message', target.binding, ...(modStr ? [modStr] : [])]
+                : modStr
+                  ? ['click-bound', popupHwnd, String(x), String(y), String(clickCount), systemClick ? 'system' : 'message', target.binding, button, waitClose ? '1' : '0', modStr]
+                  : !waitClose
+                    ? ['click-bound', popupHwnd, String(x), String(y), String(clickCount), systemClick ? 'system' : 'message', target.binding, button, '0']
+                    : ['click-bound', popupHwnd, String(x), String(y), String(clickCount), systemClick ? 'system' : 'message', target.binding, ...(button !== 'left' ? [button] : [])];
           try {
             result = await run(helperArgs, () => {
+              assertProtocol();
               assertSend();
               // The popup fingerprint proves same-process target identity, not ownership/stacking of
               // its other windows. Even background popup writes conservatively invalidate globally.
@@ -754,7 +865,7 @@ export function registerPopupTools(ctx, {
               assertSend();
               handedOff = true;
             });
-            if (result?.ok && hoverMs !== undefined) await waitForHover(hoverMs, signal);
+            if (result?.ok && hoverMs !== undefined && !useNativeHover) pendingHoverMs = hoverMs;
           } catch (error) {
             result = { ok: false, code: typeof error?.code === 'string' ? error.code : error?.name === 'AbortError' ? 'CANCELLED' : 'OUTCOME_UNKNOWN',
               error: error?.message ?? String(error),
@@ -773,7 +884,7 @@ export function registerPopupTools(ctx, {
           if (outcome === 'dispatched') {
             if(!signal?.aborted && !getCurrentPolicy()?.stale)visualDone?.({windowId:anchorId,appId:identity?.id},{observe:false});
             store?.actionDone?.(1);
-            try { pointers?.popupCue?.(agentId,popupHwnd,x,y,action,clickCount); } catch { /* visual only */ }
+            try { pointers?.popupCue?.(agentId,popupHwnd,action === 'drag' ? toX : x,action === 'drag' ? toY : y,action,clickCount); } catch { /* visual only */ }
           }
           audit?.record?.({
             ...auditBase, operationId, windowId: popupHwnd, decision, outcome,
@@ -783,14 +894,16 @@ export function registerPopupTools(ctx, {
               ? { partial: true } : {}),
             params: action === 'move'
               ? { action: 'move', popupWindowId: popupHwnd, x, y, ...(hoverMs !== undefined ? { hoverMs } : {}) }
-              : action === 'scroll'
-                ? { action: 'scroll', popupWindowId: popupHwnd, x, y, deltaLinesX, deltaLinesY }
-                : {
-                    action: 'click', popupWindowId: popupHwnd, x, y, button, clickCount,
-                    ...(!waitClose ? { waitClose: false } : {}),
-                    ...(Number.isInteger(result?.completedClicks) ? { completedClicks: result.completedClicks } : {}),
-                    ...(typeof result?.releasePosted === 'boolean' ? { releasePosted: result.releasePosted } : {}),
-                  },
+              : action === 'drag'
+                ? { action: 'drag', popupWindowId: popupHwnd, fromX, fromY, toX, toY, button, durationMs }
+                : action === 'scroll'
+                  ? { action: 'scroll', popupWindowId: popupHwnd, x, y, deltaLinesX, deltaLinesY }
+                  : {
+                      action: 'click', popupWindowId: popupHwnd, x, y, button, clickCount,
+                      ...(waitCloseExplicit !== undefined ? { waitClose: waitCloseExplicit !== false } : {}),
+                      ...(Number.isInteger(result?.completedClicks) ? { completedClicks: result.completedClicks } : {}),
+                      ...(typeof result?.releasePosted === 'boolean' ? { releasePosted: result.releasePosted } : {}),
+                    },
             detail: result?.ok ? `${actionLabel}已派发，仍需观察业务结果` : result?.error,
           });
           if (outcome !== 'dispatched') {
@@ -798,14 +911,18 @@ export function registerPopupTools(ctx, {
               partial: `弹窗${actionLabel}已部分执行`, unknown: `弹窗${actionLabel}结果未知` }[outcome];
             return popupFailure(hint, result, outcome);
           }
-          const modeDesc = systemClick
-            ? '当前 pointerMode=foreground，使用真实系统鼠标输入'
-            : `当前 pointerMode=${store?.pointerMode ?? 'background'}，仅窗口消息，不移动系统光标、不主动请求焦点`;
+          const modeDesc = action === 'drag'
+            ? `当前 pointerMode=${store?.pointerMode ?? 'background'}，仅窗口消息（drag 只支持后台消息模式），不移动系统光标、不主动请求焦点`
+            : systemClick
+              ? '当前 pointerMode=foreground，使用真实系统鼠标输入'
+              : `当前 pointerMode=${store?.pointerMode ?? 'background'}，仅窗口消息，不移动系统光标、不主动请求焦点`;
           if (action === 'move') {
-            const dwell = hoverMs === undefined ? '' : signal?.aborted
-              ? `已请求停留 ${hoverMs}ms，但等待被取消；`
-              : `已停留 ${hoverMs}ms，悬停产生的浮层需用 list 重新确认；`;
+            if (pendingHoverMs > 0) return { __pendingHover: true, popupHwnd, modeDesc };
+            const dwell = hoverMs === undefined ? '' : `已停留 ${hoverMs}ms${result?.hoverPosted ? '（原生 WM_MOUSEHOVER 已投递）' : ''}，悬停产生的浮层需用 list 重新确认；`;
             return `已向弹窗 hwnd=${popupHwnd} 的客户区像素 (${x},${y}) 发送悬停移动（${modeDesc}）。${dwell}${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;
+          }
+          if (action === 'drag') {
+            return `已向弹窗 hwnd=${popupHwnd} 的客户区像素 (${fromX},${fromY})→(${toX},${toY}) 发送拖拽（${modeDesc}，durationMs=${durationMs}）。${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;
           }
           if (action === 'scroll') {
             return `已向弹窗 hwnd=${popupHwnd} 的客户区像素 (${x},${y}) 发送滚轮滚动（deltaX=${deltaLinesX}, deltaY=${deltaLinesY}，${modeDesc}）。${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;
@@ -816,6 +933,15 @@ export function registerPopupTools(ctx, {
       } catch (error) {
         return block(error);
       }
+      if (outcomeText && typeof outcomeText === 'object' && outcomeText.__pendingHover) {
+        // Wait outside the global scene lock and per-window lane so hover dwell never blocks other apps.
+        await waitForHover(pendingHoverMs, execution?.signal);
+        const dwell = execution?.signal?.aborted
+          ? `已请求停留 ${hoverMs}ms，但等待被取消；`
+          : `已停留 ${hoverMs}ms，悬停产生的浮层需用 list 重新确认；`;
+        return `已向弹窗 hwnd=${outcomeText.popupHwnd} 的客户区像素 (${x},${y}) 发送悬停移动（${outcomeText.modeDesc}）。${dwell}${describeDesktopNext({ effectStatus: 'dispatched_unverified' })}`;
+      }
+      return outcomeText;
     },
   })));
 

@@ -16,6 +16,23 @@ const required = Object.freeze([
 ]);
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const invalid = (message) => Object.assign(new Error('Silk animator integrity: ' + message), { code: 'SILK_RUNTIME_INTEGRITY' });
+const sourceHashCache = new Map();
+
+function cachedHash(path, expectedDigest) {
+  const before = lstatSync(path, { bigint: true });
+  if (!before.isFile() || before.isSymbolicLink()) throw invalid('not a regular file');
+  const ageMs = Date.now() - Number(before.mtimeMs);
+  const stamp = [before.dev, before.ino, before.size, before.mtimeNs, before.ctimeNs].join('/');
+  const entry = sourceHashCache.get(path);
+  if (ageMs >= 2000 && entry && entry.stamp === stamp && entry.digest === expectedDigest) return entry.digest;
+  const bytes = bytesOf(path);
+  const digest = hash(bytes);
+  if (ageMs >= 2000) {
+    if (sourceHashCache.size >= 64) sourceHashCache.delete(sourceHashCache.keys().next().value);
+    sourceHashCache.set(path, { stamp, digest });
+  }
+  return digest;
+}
 
 function directory(path) {
   const stat = lstatSync(path);
@@ -59,7 +76,7 @@ function readPin(source, arch) {
   return { hashes, keys, manifestHash, tag: manifestHash };
 }
 
-function verifyTree(path, pin) {
+function verifyTree(path, pin, { cacheSource = false } = {}) {
   directory(path);
   const entries = readdirSync(path, { withFileTypes: true });
   const expected = [manifestName, ...pin.keys].sort();
@@ -68,8 +85,11 @@ function verifyTree(path, pin) {
       names.length !== expected.length || names.some((name, i) => name !== expected[i]))
     throw invalid('missing/unexpected runtime file');
   if (hash(bytesOf(join(path, manifestName))) !== pin.manifestHash) throw invalid('manifest changed');
-  for (const name of pin.keys)
-    if (hash(bytesOf(join(path, name))) !== pin.hashes[name]) throw invalid('file digest mismatch: ' + name);
+  for (const name of pin.keys) {
+    const file = join(path, name);
+    const actual = cacheSource ? cachedHash(file, pin.hashes[name]) : hash(bytesOf(file));
+    if (actual !== pin.hashes[name]) throw invalid('file digest mismatch: ' + name);
+  }
 }
 
 const repairable = error => error.code === 'SILK_RUNTIME_INTEGRITY' || error.code === 'ENOENT';
@@ -88,7 +108,7 @@ export function resolvePrivateAnimator({ privateDir, dataDir, runtimeDir } = {})
     if (!isAbsolute(privateDir) || !isAbsolute(runtimeDir ?? dataDir)) return null;
     const source = directory(privateDir);
     const pin = readPin(source, arch);
-    verifyTree(source, pin);
+    verifyTree(source, pin, { cacheSource: true });
     const basePath = resolve(runtimeDir ?? join(dataDir, 'bin', 'silk-animator', arch));
     if (basePath.toLowerCase() === source.toLowerCase() || basePath.toLowerCase().startsWith(source.toLowerCase() + '\\')) return null;
     mkdirSync(basePath, { recursive: true });

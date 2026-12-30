@@ -19,6 +19,10 @@ class OcrTool {
   // matches replies in order, so a worker pool would add threads and duplicate OcrEngine warm-up
   // without adding throughput.
   static Dictionary<string, OcrEngine> s_engines = new Dictionary<string, OcrEngine>(StringComparer.OrdinalIgnoreCase);
+  static Dictionary<string, string> s_langAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+  static List<string> s_engineOrder = new List<string>();
+  const int MaxCachedEngines = 6;
+  const int MaxLangAliases = 16;
 
   [ComImport]
   [Guid("5B0D3235-4DBA-4D44-865E-8F1D0E4FD04D")]
@@ -56,6 +60,7 @@ class OcrTool {
           throw new InvalidOperationException("SoftwareBitmap buffer layout mismatch");
         using (var dst = new Bitmap(dw, dh, desc.Stride, PixelFormat.Format32bppPArgb, IntPtr.Add(dstPtr, desc.StartIndex)))
         using (var g = Graphics.FromImage(dst)) {
+          g.CompositingMode = CompositingMode.SourceCopy;
           g.InterpolationMode = InterpolationMode.HighQualityBicubic;
           g.PixelOffsetMode = PixelOffsetMode.HighQuality;
           if (highQualityModes) {
@@ -109,7 +114,7 @@ class OcrTool {
         throw new InvalidOperationException("shm_open_failed: shm header mismatch");
       }
       int req = Math.Max(1, Math.Min(3, upscale));
-      int maxDim = OcrTargetMaxEdge();
+      int maxDim = OcrTargetMaxEdge(req);
       double s = (double)req;
       if (srcRect.Width * s > maxDim) s = (double)maxDim / srcRect.Width;
       if (srcRect.Height * s > maxDim) s = Math.Min(s, (double)maxDim / srcRect.Height);
@@ -195,8 +200,11 @@ class OcrTool {
 
   static OcrEngine GetEngine(string langReq) {
     string key = string.IsNullOrEmpty(langReq) ? "auto" : langReq.Trim();
+    string resolved;
     OcrEngine cached;
-    if (s_engines.TryGetValue(key, out cached) && cached != null) return cached;
+    if (s_langAliases.TryGetValue(key, out resolved) && s_engines.TryGetValue(resolved, out cached) && cached != null) {
+      return cached;
+    }
 
     OcrEngine eng = null;
     if (!string.Equals(key, "auto", StringComparison.OrdinalIgnoreCase)) {
@@ -216,13 +224,13 @@ class OcrTool {
       }
     }
     if (eng == null) {
+      try { eng = OcrEngine.TryCreateFromUserProfileLanguages(); } catch { }
+    }
+    if (eng == null) {
       try {
         var zh = new Language("zh-Hans-CN");
         if (OcrEngine.IsLanguageSupported(zh)) eng = OcrEngine.TryCreateFromLanguage(zh);
       } catch { }
-    }
-    if (eng == null) {
-      try { eng = OcrEngine.TryCreateFromUserProfileLanguages(); } catch { }
     }
     if (eng == null) {
       try {
@@ -232,8 +240,34 @@ class OcrTool {
         }
       } catch { }
     }
-    if (eng != null) s_engines[key] = eng;
+    if (eng != null) {
+      string tag = eng.RecognizerLanguage != null && !string.IsNullOrEmpty(eng.RecognizerLanguage.LanguageTag)
+        ? eng.RecognizerLanguage.LanguageTag : key;
+      if (!s_engines.ContainsKey(tag)) {
+        while (s_engineOrder.Count >= MaxCachedEngines) {
+          string victim = s_engineOrder[0];
+          s_engineOrder.RemoveAt(0);
+          s_engines.Remove(victim);
+        }
+        s_engineOrder.Add(tag);
+      }
+      s_engines[tag] = eng;
+      if (s_langAliases.Count >= MaxLangAliases && !s_langAliases.ContainsKey(key)) {
+        s_langAliases.Clear();
+      }
+      s_langAliases[key] = tag;
+    }
     return eng;
+  }
+
+  static string AvailableLanguagesJson() {
+    var items = new List<string>();
+    try {
+      foreach (var avail in OcrEngine.AvailableRecognizerLanguages) {
+        if (avail != null && !string.IsNullOrEmpty(avail.LanguageTag)) items.Add("\"" + J(avail.LanguageTag) + "\"");
+      }
+    } catch { }
+    return "[" + string.Join(",", items.ToArray()) + "]";
   }
 
   // ---------------------------------------------------------------------------
@@ -252,26 +286,42 @@ class OcrTool {
   /** Default target long edge; set to 0 to keep the old OcrEngine.MaxImageDimension behaviour. */
   const int DefaultTargetMaxEdge = 2048;
 
-  /** Long-edge ceiling for the upscaled bitmap: env override, else the default, capped by the engine. */
-  static int OcrTargetMaxEdge() {
+  /** Long-edge ceiling for the upscaled bitmap: env override, else default (explicit upscale 3 allowed up to 3840), capped by the engine. */
+  static int OcrTargetMaxEdge(int requestedScale = 2) {
     int engineMax = (int)OcrEngine.MaxImageDimension;
     if (engineMax <= 0) engineMax = 2600;
     int edge = DefaultTargetMaxEdge;
+    bool hasEnv = false;
     string raw = null;
     try { raw = Environment.GetEnvironmentVariable(TargetMaxEdgeEnv); } catch { }
     if (!string.IsNullOrEmpty(raw)) {
       int parsed;
-      if (int.TryParse(raw.Trim(), out parsed) && parsed >= 0) edge = parsed;
+      if (int.TryParse(raw.Trim(), out parsed) && parsed >= 0) { edge = parsed; hasEnv = true; }
     }
+    if (!hasEnv && requestedScale >= 3 && edge < 3840) edge = 3840;
     if (edge <= 0 || edge > engineMax) return engineMax;
     return edge;
   }
 
+  static bool TryReadPngSize(byte[] png, out int width, out int height) {
+    width = 0; height = 0;
+    if (png == null || png.Length < 24) return false;
+    if (png[0] != 137 || png[1] != 80 || png[2] != 78 || png[3] != 71) return false;
+    if (png[4] != 13 || png[5] != 10 || png[6] != 26 || png[7] != 10) return false;
+    if (png[12] != 'I' || png[13] != 'H' || png[14] != 'D' || png[15] != 'R') return false;
+    long w = ((long)png[16] << 24) | ((long)png[17] << 16) | ((long)png[18] << 8) | png[19];
+    long h = ((long)png[20] << 24) | ((long)png[21] << 16) | ((long)png[22] << 8) | png[23];
+    if (w <= 0 || h <= 0 || w > 100000 || h > 100000) return false;
+    width = (int)w; height = (int)h;
+    return true;
+  }
+
   static byte[] MaybeUpscale(byte[] pngBytes, int requestedScale, out double effScale) {
+    if (requestedScale < 1) requestedScale = 1;
+    if (requestedScale > 3) requestedScale = 3;
     effScale = 1.0;
     if (requestedScale <= 1) return pngBytes;
-    if (requestedScale > 3) requestedScale = 3;
-    int maxDim = OcrTargetMaxEdge();
+    int maxDim = OcrTargetMaxEdge(requestedScale);
     try {
       using (var msIn = new MemoryStream(pngBytes))
       using (var src = Image.FromStream(msIn)) {
@@ -392,7 +442,13 @@ class OcrTool {
    */
   static SoftwareBitmap DecodeScaledWinRt(byte[] pngBytes, int requestedScale, string mode, out double effScale) {
     effScale = 1.0;
-    int maxDim = OcrTargetMaxEdge();
+    int pw, ph;
+    if (!string.Equals(mode, "winrt", StringComparison.OrdinalIgnoreCase)
+        && TryReadPngSize(pngBytes, out pw, out ph)
+        && !AutoAllowsWinRtScale(Math.Max(pw, ph))) {
+      return null;
+    }
+    int maxDim = OcrTargetMaxEdge(requestedScale);
     using (var stream = new InMemoryRandomAccessStream()) {
       using (var dw = new DataWriter(stream.GetOutputStreamAt(0))) {
         dw.WriteBytes(pngBytes);
@@ -443,10 +499,11 @@ class OcrTool {
       byte[] leg = MaybeUpscale(pngBytes, requestedScale, out effScale);
       return DecodeOriginal(leg);
     }
-    int maxDim = OcrTargetMaxEdge();
+    int maxDim = OcrTargetMaxEdge(requestedScale);
     try {
       using (var msIn = new MemoryStream(pngBytes))
       using (var src = Image.FromStream(msIn)) {
+        Bitmap srcBmp = src as Bitmap;
         int sw = src.Width, sh = src.Height;
         if (sw <= 0 || sh <= 0) return DecodeOriginal(pngBytes);
         double s = (double)requestedScale;
@@ -456,6 +513,9 @@ class OcrTool {
         int dw = Math.Max(1, (int)Math.Round(sw * s));
         int dh = Math.Max(1, (int)Math.Round(sh * s));
         effScale = (double)dw / (double)sw;
+        if (srcBmp != null) {
+          return DrawBitmapDirectToSoftwareBitmap(srcBmp, new Rectangle(0, 0, sw, sh), dw, dh, true);
+        }
         using (var dst = new Bitmap(dw, dh, PixelFormat.Format32bppPArgb)) {
           using (var g = Graphics.FromImage(dst)) {
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -514,7 +574,6 @@ class OcrTool {
     BitmapData bd = dst.LockBits(new Rectangle(0, 0, dw, dh), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
     try {
       int rowBytes = dw * 4;
-      byte[] rowBuf = new byte[rowBytes];
       using (BitmapBuffer buf = sb.LockBuffer(BitmapBufferAccessMode.Write))
       using (IMemoryBufferReference refObj = buf.CreateReference()) {
         BitmapPlaneDescription desc = buf.GetPlaneDescription(0);
@@ -524,9 +583,14 @@ class OcrTool {
         if (dstPtr == IntPtr.Zero || desc.Stride < rowBytes || (long)desc.StartIndex + (long)desc.Stride * dh > (long)cap) {
           throw new InvalidOperationException("SoftwareBitmap buffer layout mismatch");
         }
-        for (int y = 0; y < dh; y++) {
-          Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), rowBuf, 0, rowBytes);
-          Marshal.Copy(rowBuf, 0, IntPtr.Add(dstPtr, desc.StartIndex + y * desc.Stride), rowBytes);
+        IntPtr dstBase = IntPtr.Add(dstPtr, desc.StartIndex);
+        if (bd.Stride == rowBytes && desc.Stride == rowBytes) {
+          CopyMemory(dstBase, bd.Scan0, new UIntPtr((ulong)rowBytes * (ulong)dh));
+        } else {
+          UIntPtr rowLen = new UIntPtr((ulong)rowBytes);
+          for (int y = 0; y < dh; y++) {
+            CopyMemory(IntPtr.Add(dstBase, y * desc.Stride), IntPtr.Add(bd.Scan0, y * bd.Stride), rowLen);
+          }
         }
       }
       return sb;
@@ -591,12 +655,17 @@ class OcrTool {
           }
         }
       }
-      int maxDim = OcrTargetMaxEdge();
-      double scale = Math.Min(Math.Max(1, Math.Min(3, upscale)),
+      int req = Math.Max(1, Math.Min(3, upscale));
+      int maxDim = OcrTargetMaxEdge(req);
+      double scale = Math.Min(req,
         Math.Min((double)maxDim / crop.Width, (double)maxDim / crop.Height));
       int width = Math.Max(1, (int)Math.Round(crop.Width * scale));
       int height = Math.Max(1, (int)Math.Round(crop.Height * scale));
       effScale = (double)width / crop.Width;
+      Bitmap srcDirect = source as Bitmap;
+      if (srcDirect != null) {
+        return DrawBitmapDirectToSoftwareBitmap(srcDirect, crop, width, height, false);
+      }
       using (var dst = new Bitmap(width, height, PixelFormat.Format32bppPArgb)) {
         using (var graphics = Graphics.FromImage(dst)) {
           graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -648,9 +717,9 @@ class OcrTool {
     return sb.ToString();
   }
 
-  static void DrawSetOfMark(byte[] pngBytes, List<LineBox> lines, string outPath) {
-    using (var msIn = new MemoryStream(pngBytes))
-    using (var src = Image.FromStream(msIn))
+  static void DrawSetOfMarkImage(Image src, List<LineBox> lines, string outPath, int maxMarks = 80) {
+    if (maxMarks < 1) maxMarks = 1;
+    if (maxMarks > 200) maxMarks = 200;
     using (var bmp = new Bitmap(src.Width, src.Height, PixelFormat.Format32bppArgb)) {
       using (var g = Graphics.FromImage(bmp)) {
         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -666,7 +735,7 @@ class OcrTool {
         };
         using (var font = new Font("Segoe UI", 9.5f, FontStyle.Bold, GraphicsUnit.Point))
         using (var whiteBrush = new SolidBrush(Color.White)) {
-          int cap = Math.Min(lines.Count, 80);
+          int cap = Math.Min(lines.Count, maxMarks);
           for (int i = 0; i < cap; i++) {
             LineBox lb = lines[i];
             Color col = palette[i % palette.Length];
@@ -689,8 +758,91 @@ class OcrTool {
     }
   }
 
-  static string RecognizeSoftwareBitmap(OcrEngine eng, SoftwareBitmap bmp, byte[] somBytes, string somOutPath, double effScale, string scaler, Rectangle? crop, string roiHash = null) {
+  static void DrawSetOfMark(byte[] pngBytes, List<LineBox> lines, string outPath, int maxMarks = 80) {
+    using (var msIn = new MemoryStream(pngBytes))
+    using (var src = Image.FromStream(msIn)) {
+      DrawSetOfMarkImage(src, lines, outPath, maxMarks);
+    }
+  }
+
+  static void DrawSetOfMarkShm(string shmName, int width, int height, int stride, long totalBytes, List<LineBox> lines, string outPath, int maxMarks = 80) {
+    using (var mmf = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(shmName, System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+    using (var accessor = mmf.CreateViewAccessor(0, totalBytes, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read)) {
+      uint magic = accessor.ReadUInt32(0);
+      int hw = accessor.ReadInt32(4), hh = accessor.ReadInt32(8), hs = accessor.ReadInt32(12);
+      if (magic != ShmMagicBgra || hw != width || hh != height || hs != stride) {
+        throw new InvalidOperationException("shm_open_failed: shm header mismatch");
+      }
+      bool added = false;
+      try {
+        accessor.SafeMemoryMappedViewHandle.DangerousAddRef(ref added);
+        IntPtr pixelPtr = IntPtr.Add(accessor.SafeMemoryMappedViewHandle.DangerousGetHandle(), checked((int)accessor.PointerOffset + ShmHeaderBytes));
+        using (var src = new Bitmap(width, height, stride, PixelFormat.Format32bppPArgb, pixelPtr)) {
+          DrawSetOfMarkImage(src, lines, outPath, maxMarks);
+        }
+      } finally {
+        if (added) accessor.SafeMemoryMappedViewHandle.DangerousRelease();
+      }
+    }
+  }
+
+  static string HashShmRect(string shmName, int width, int height, int stride, long totalBytes, Rectangle crop, string expectedHash) {
+    if (!IsValidShmName(shmName) || width <= 0 || height <= 0 || width > 8192 || height > 8192
+      || stride < width * 4 || totalBytes != ShmHeaderBytes + (long)stride * height || totalBytes > MaxShmBytes) {
+      return "{\"ok\":false,\"error\":\"shm_open_failed: invalid shm descriptor\"}";
+    }
+    if (crop.X < 0 || crop.Y < 0 || crop.Width <= 0 || crop.Height <= 0
+      || (long)crop.X + crop.Width > width || (long)crop.Y + crop.Height > height) {
+      return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+    }
+    using (var mmf = System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(shmName, System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+    using (var accessor = mmf.CreateViewAccessor(0, totalBytes, System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read)) {
+      uint magic = accessor.ReadUInt32(0);
+      int hw = accessor.ReadInt32(4), hh = accessor.ReadInt32(8), hs = accessor.ReadInt32(12);
+      if (magic != ShmMagicBgra || hw != width || hh != height || hs != stride) {
+        return "{\"ok\":false,\"error\":\"shm_open_failed: shm header mismatch\"}";
+      }
+      bool added = false;
+      try {
+        accessor.SafeMemoryMappedViewHandle.DangerousAddRef(ref added);
+        IntPtr pixelPtr = IntPtr.Add(accessor.SafeMemoryMappedViewHandle.DangerousGetHandle(), checked((int)accessor.PointerOffset + ShmHeaderBytes));
+        int rowBytes = crop.Width * 4;
+        byte[] row = new byte[rowBytes];
+        ulong hash = 0x9E3779B97F4A7C15UL;
+        int offsetX = crop.X * 4;
+        for (int y = 0; y < crop.Height; y++) {
+          Marshal.Copy(IntPtr.Add(pixelPtr, (crop.Y + y) * stride + offsetX), row, 0, rowBytes);
+          int i = 0;
+          for (; i + 8 <= rowBytes; i += 8) hash = Mix64(hash, BitConverter.ToUInt64(row, i));
+          for (; i < rowBytes; i++) hash = Mix64(hash, row[i]);
+        }
+        hash = Mix64(hash, ((ulong)(uint)crop.Width << 32) | (uint)crop.Height);
+        hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDUL;
+        hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53UL;
+        hash ^= hash >> 33;
+        string roiHash = hash.ToString("x16");
+        bool unchanged = !string.IsNullOrEmpty(expectedHash) && expectedHash.Length == 16
+          && string.Equals(roiHash, expectedHash, StringComparison.OrdinalIgnoreCase);
+        return "{\"ok\":true,\"roi\":[" + crop.X + "," + crop.Y + "," + crop.Width + "," + crop.Height + "]"
+          + ",\"roiHash\":\"" + roiHash + "\""
+          + (unchanged ? ",\"roiUnchanged\":true" : "")
+          + ",\"lines\":[]}";
+      } finally {
+        if (added) accessor.SafeMemoryMappedViewHandle.DangerousRelease();
+      }
+    }
+  }
+
+  static bool IsRtlEngine(OcrEngine eng) {
+    try {
+      return eng != null && eng.RecognizerLanguage != null
+        && eng.RecognizerLanguage.LayoutDirection == LanguageLayoutDirection.Rtl;
+    } catch { return false; }
+  }
+
+  static string RecognizeSoftwareBitmap(OcrEngine eng, SoftwareBitmap bmp, byte[] somBytes, string somOutPath, double effScale, string scaler, Rectangle? crop, string roiHash = null, int maxMarks = 80, Action<List<LineBox>> customSomDraw = null) {
     var res = WaitOp(eng.RecognizeAsync(bmp));
+    bool rtl = IsRtlEngine(eng);
     var words = new List<string>();
     var linesJson = new List<string>();
     var lineBoxes = new List<LineBox>();
@@ -705,12 +857,10 @@ class OcrTool {
         int ry = (int)Math.Round(r.Y / effScale);
         int rw = Math.Max(1, (int)Math.Round(r.Width / effScale));
         int rh = Math.Max(1, (int)Math.Round(r.Height / effScale));
-        words.Add("{\"t\":\"" + J(wt) + "\",\"x\":" + rx +
-          ",\"y\":" + ry + ",\"w\":" + rw + ",\"h\":" + rh + "}");
         lineWords.Add(new WordBox { Text = wt, X = rx, Y = ry, W = rw, H = rh });
       }
       if (lineWords.Count == 0) continue;
-      lineWords.Sort((a, b) => a.X.CompareTo(b.X));
+      lineWords.Sort((a, b) => rtl ? b.X.CompareTo(a.X) : a.X.CompareTo(b.X));
       double sumH = 0;
       foreach (var wb in lineWords) sumH += wb.H;
       double avgH = sumH / lineWords.Count;
@@ -721,7 +871,8 @@ class OcrTool {
       foreach (var wb in lineWords) {
         if (curSeg.Count > 0) {
           var prev = curSeg[curSeg.Count - 1];
-          if (wb.X - (prev.X + prev.W) > splitGap) {
+          int gap = rtl ? (prev.X - (wb.X + wb.W)) : (wb.X - (prev.X + prev.W));
+          if (gap > splitGap) {
             segments.Add(curSeg);
             curSeg = new List<WordBox>();
           }
@@ -740,25 +891,39 @@ class OcrTool {
         }
         string lt = JoinWordTexts(seg, avgH);
         if (lt.Length > 0 && minX <= maxX && minY <= maxY) {
+          int lineIdx = lineBoxes.Count;
           int lw = Math.Max(1, maxX - minX);
           int lh = Math.Max(1, maxY - minY);
           lineBoxes.Add(new LineBox { Text = lt, X = minX, Y = minY, W = lw, H = lh });
           linesJson.Add("{\"text\":\"" + J(lt) + "\",\"x\":" + minX +
             ",\"y\":" + minY + ",\"w\":" + lw + ",\"h\":" + lh + "}");
           allTexts.Add(lt);
+          foreach (var wb in seg) {
+            words.Add("{\"t\":\"" + J(wb.Text) + "\",\"x\":" + wb.X +
+              ",\"y\":" + wb.Y + ",\"w\":" + wb.W + ",\"h\":" + wb.H + ",\"lineIndex\":" + lineIdx + "}");
+          }
         }
       }
     }
     bool annotated = false;
-    if (!string.IsNullOrEmpty(somOutPath) && somBytes != null) {
-      DrawSetOfMark(somBytes, lineBoxes, somOutPath);
+    if (customSomDraw != null && !string.IsNullOrEmpty(somOutPath)) {
+      customSomDraw(lineBoxes);
+      annotated = true;
+    } else if (!string.IsNullOrEmpty(somOutPath) && somBytes != null) {
+      DrawSetOfMark(somBytes, lineBoxes, somOutPath, maxMarks);
       annotated = true;
     }
+    string angleField = "";
+    try {
+      if (res.TextAngle.HasValue) {
+        angleField = ",\"textAngle\":" + res.TextAngle.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+      }
+    } catch { }
     string langTag = eng.RecognizerLanguage != null ? eng.RecognizerLanguage.LanguageTag : "";
     string fullText = allTexts.Count > 0 ? string.Join("\n", allTexts.ToArray()) : (res.Text ?? "");
     return "{\"ok\":true,\"lang\":\"" + J(langTag) + "\",\"scale\":" +
       effScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
-      ",\"scaler\":\"" + J(scaler) + "\"" +
+      ",\"scaler\":\"" + J(scaler) + "\"" + angleField +
       (crop.HasValue ? ",\"roi\":[" + crop.Value.X + "," + crop.Value.Y + "," + crop.Value.Width + "," + crop.Value.Height + "]" : "") +
       (!string.IsNullOrEmpty(roiHash) ? ",\"roiHash\":\"" + J(roiHash) + "\"" : "") +
       ",\"annotated\":" + (annotated ? "true" : "false") +
@@ -767,17 +932,29 @@ class OcrTool {
       string.Join(",", words.ToArray()) + "]}";
   }
 
-  static string RunOcrShm(string shmName, int width, int height, int stride, long totalBytes, string langReq, int upscale, Rectangle? crop = null) {
+  static string RunOcrShm(string shmName, int width, int height, int stride, long totalBytes, string langReq, int upscale, Rectangle? crop = null, string somOutPath = null, int maxMarks = 80) {
     OcrEngine eng = GetEngine(langReq);
     if (eng == null) return "{\"ok\":false,\"error\":\"no engine\"}";
     double effScale;
     string scaler;
     using (var bmp = PrepareShmBitmap(shmName, width, height, stride, totalBytes, crop, upscale, out effScale, out scaler)) {
-      return RecognizeSoftwareBitmap(eng, bmp, null, null, effScale, scaler, crop);
+      Action<List<LineBox>> somDraw = null;
+      if (!string.IsNullOrEmpty(somOutPath)) {
+        somDraw = (boxes) => {
+          if (crop.HasValue) {
+            var shifted = new List<LineBox>(boxes.Count);
+            foreach (var b in boxes) shifted.Add(new LineBox { Text = b.Text, X = b.X + crop.Value.X, Y = b.Y + crop.Value.Y, W = b.W, H = b.H });
+            DrawSetOfMarkShm(shmName, width, height, stride, totalBytes, shifted, somOutPath, maxMarks);
+          } else {
+            DrawSetOfMarkShm(shmName, width, height, stride, totalBytes, boxes, somOutPath, maxMarks);
+          }
+        };
+      }
+      return RecognizeSoftwareBitmap(eng, bmp, null, somOutPath, effScale, scaler, crop, null, maxMarks, somDraw);
     }
   }
 
-  static string RunOcrBytes(byte[] rawData, string langReq, int upscale, string somOutPath, Rectangle? crop = null, string expectedRoiHash = null) {
+  static string RunOcrBytes(byte[] rawData, string langReq, int upscale, string somOutPath, Rectangle? crop = null, string expectedRoiHash = null, int maxMarks = 80) {
     if (rawData == null || rawData.Length == 0) return "{\"ok\":false,\"error\":\"empty image\"}";
     OcrEngine eng = GetEngine(langReq);
     if (eng == null) return "{\"ok\":false,\"error\":\"no engine\"}";
@@ -793,7 +970,15 @@ class OcrTool {
         + ",\"roiUnchanged\":true,\"roiHash\":\"" + J(roiHash) + "\",\"lines\":[]}";
     }
     using (bmp) {
-      return RecognizeSoftwareBitmap(eng, bmp, rawData, somOutPath, effScale, scaler, crop, roiHash);
+      Action<List<LineBox>> somDraw = null;
+      if (!string.IsNullOrEmpty(somOutPath) && crop.HasValue) {
+        somDraw = (boxes) => {
+          var shifted = new List<LineBox>(boxes.Count);
+          foreach (var b in boxes) shifted.Add(new LineBox { Text = b.Text, X = b.X + crop.Value.X, Y = b.Y + crop.Value.Y, W = b.W, H = b.H });
+          DrawSetOfMark(rawData, shifted, somOutPath, maxMarks);
+        };
+      }
+      return RecognizeSoftwareBitmap(eng, bmp, rawData, somOutPath, effScale, scaler, crop, roiHash, maxMarks, somDraw);
     }
   }
 
@@ -804,7 +989,7 @@ class OcrTool {
     // Strictly one request at a time, in arrival order (the FIFO LineDaemon client relies on
     // that). No background workers: they would only duplicate engine warm-up and, if replies
     // ever interleaved, make an in-order protocol mis-associate them.
-    Console.WriteLine("{\"ok\":true,\"ready\":true,\"shm\":true,\"roiHash\":true}");
+    Console.WriteLine("{\"ok\":true,\"ready\":true,\"shm\":true,\"roiHash\":true,\"shmSom\":true,\"shmRoiHash\":true,\"fileRoi\":true,\"lineWords\":true,\"som2\":true,\"langs\":" + AvailableLanguagesJson() + "}");
     Console.Out.Flush();
     string line;
     while ((line = Console.In.ReadLine()) != null) {
@@ -831,7 +1016,20 @@ class OcrTool {
    *   B64R|<lang>|<upscale>|<left,top,width,height>|<base64Png>
    *   FILE|<lang>|<upscale>|<path>
    *   SOM|<lang>|<upscale>|<outPath>|<base64Png>
+   *   SOM2|<lang>|<upscale>|<maxMarks>|<roiField>|<outPath>|<base64Png>
    */
+  static bool TryParseCrop(string raw, out Rectangle crop) {
+    crop = new Rectangle();
+    string[] coords = (raw ?? "").Split(',');
+    int x, y, width, height;
+    if (coords.Length != 4 || !int.TryParse(coords[0], out x) || !int.TryParse(coords[1], out y)
+      || !int.TryParse(coords[2], out width) || !int.TryParse(coords[3], out height)
+      || x < 0 || y < 0 || width <= 0 || height <= 0 || width > 8192 || height > 8192)
+      return false;
+    crop = new Rectangle(x, y, width, height);
+    return true;
+  }
+
   static string HandleDaemonLine(string line) {
     int p1 = line.IndexOf('|');
     int p2 = p1 >= 0 ? line.IndexOf('|', p1 + 1) : -1;
@@ -851,13 +1049,9 @@ class OcrTool {
       int idx = 0;
       if (mode == "SHMR") {
         if (rest.Length != 6) return "{\"ok\":false,\"error\":\"bad SHMR protocol line\"}";
-        string[] coords = rest[idx++].Split(',');
-        int x, y, width, height;
-        if (coords.Length != 4 || !int.TryParse(coords[0], out x) || !int.TryParse(coords[1], out y)
-          || !int.TryParse(coords[2], out width) || !int.TryParse(coords[3], out height)
-          || x < 0 || y < 0 || width <= 0 || height <= 0 || width > 8192 || height > 8192)
-          return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
-        crop = new Rectangle(x, y, width, height);
+        Rectangle parsedCrop;
+        if (!TryParseCrop(rest[idx++], out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+        crop = parsedCrop;
       } else if (rest.Length != 5) {
         return "{\"ok\":false,\"error\":\"bad SHM protocol line\"}";
       }
@@ -868,32 +1062,93 @@ class OcrTool {
         return "{\"ok\":false,\"error\":\"shm_open_failed: bad shm dimensions\"}";
       return RunOcrShm(shmName, sw, sh, st, total, lang, upscale, crop);
     }
-    if (mode == "B64RH") {
+    if (mode == "SHMSOM") {
+      string[] rest = payload.Split('|');
+      if (rest.Length < 6 || rest.Length > 8) return "{\"ok\":false,\"error\":\"bad SHMSOM protocol line\"}";
+      string outPath = rest[0];
+      string shmName = rest[1];
+      int sw, sh, st; long total;
+      if (!int.TryParse(rest[2], out sw) || !int.TryParse(rest[3], out sh)
+        || !int.TryParse(rest[4], out st) || !long.TryParse(rest[5], out total))
+        return "{\"ok\":false,\"error\":\"shm_open_failed: bad shm dimensions\"}";
+      int maxMarks = 80;
+      if (rest.Length >= 7 && rest[6].Length > 0 && !int.TryParse(rest[6], out maxMarks))
+        return "{\"ok\":false,\"error\":\"bad SHMSOM maxMarks\"}";
+      if (rest.Length >= 8 && rest[7].Length > 0) {
+        Rectangle parsedCrop;
+        if (!TryParseCrop(rest[7], out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+        crop = parsedCrop;
+      }
+      return RunOcrShm(shmName, sw, sh, st, total, lang, upscale, crop, outPath, maxMarks);
+    }
+    if (mode == "SOM2") {
+      string[] rest = payload.Split('|');
+      if (rest.Length != 4) return "{\"ok\":false,\"error\":\"bad SOM2 protocol line\"}";
+      int maxMarks;
+      if (!int.TryParse(rest[0], out maxMarks)) return "{\"ok\":false,\"error\":\"bad SOM2 maxMarks\"}";
+      if (maxMarks < 1) maxMarks = 1;
+      else if (maxMarks > 200) maxMarks = 200;
+      Rectangle? somCrop = null;
+      if (rest[1] != "-") {
+        Rectangle parsedCrop;
+        if (!TryParseCrop(rest[1], out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+        somCrop = parsedCrop;
+      }
+      string somPath = rest[2];
+      if (string.IsNullOrEmpty(somPath)) return "{\"ok\":false,\"error\":\"bad SOM2 output path\"}";
+      if (string.IsNullOrEmpty(rest[3])) return "{\"ok\":false,\"error\":\"bad SOM2 base64\"}";
+      byte[] somBytes;
+      try { somBytes = Convert.FromBase64String(rest[3]); }
+      catch { return "{\"ok\":false,\"error\":\"bad SOM2 base64\"}"; }
+      if (somCrop.HasValue) {
+        int imageWidth, imageHeight;
+        if (!TryReadPngSize(somBytes, out imageWidth, out imageHeight)) return "{\"ok\":false,\"error\":\"invalid SOM2 image\"}";
+        if ((long)somCrop.Value.X + somCrop.Value.Width > imageWidth
+          || (long)somCrop.Value.Y + somCrop.Value.Height > imageHeight)
+          return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+      }
+      return RunOcrBytes(somBytes, lang, upscale, somPath, somCrop, null, maxMarks);
+    }
+    if (mode == "SHMRH") {
+      string[] rest = payload.Split('|');
+      if (rest.Length != 7) return "{\"ok\":false,\"error\":\"bad SHMRH protocol line\"}";
+      Rectangle parsedCrop;
+      if (!TryParseCrop(rest[0], out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+      string h = rest[1];
+      if (h.Length != 0 && h.Length != 16) return "{\"ok\":false,\"error\":\"invalid ROI hash\"}";
+      foreach (char c in h) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "{\"ok\":false,\"error\":\"invalid ROI hash\"}";
+      string shmName = rest[2];
+      int sw, sh, st; long total;
+      if (!int.TryParse(rest[3], out sw) || !int.TryParse(rest[4], out sh)
+        || !int.TryParse(rest[5], out st) || !long.TryParse(rest[6], out total))
+        return "{\"ok\":false,\"error\":\"shm_open_failed: bad shm dimensions\"}";
+      return HashShmRect(shmName, sw, sh, st, total, parsedCrop, h);
+    }
+    if (mode == "FILER") {
+      int sep = payload.IndexOf('|');
+      if (sep < 0) return "{\"ok\":false,\"error\":\"bad FILER protocol line\"}";
+      Rectangle parsedCrop;
+      if (!TryParseCrop(payload.Substring(0, sep), out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+      crop = parsedCrop;
+      bytes = File.ReadAllBytes(payload.Substring(sep + 1));
+    } else if (mode == "B64RH") {
       int sep1 = payload.IndexOf('|');
       int sep2 = sep1 >= 0 ? payload.IndexOf('|', sep1 + 1) : -1;
       if (sep1 < 0 || sep2 < 0) return "{\"ok\":false,\"error\":\"bad ROI hash protocol line\"}";
-      string[] coords = payload.Substring(0, sep1).Split(',');
-      int x, y, width, height;
-      if (coords.Length != 4 || !int.TryParse(coords[0], out x) || !int.TryParse(coords[1], out y)
-        || !int.TryParse(coords[2], out width) || !int.TryParse(coords[3], out height)
-        || x < 0 || y < 0 || width <= 0 || height <= 0 || width > 8192 || height > 8192)
-        return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+      Rectangle parsedCrop;
+      if (!TryParseCrop(payload.Substring(0, sep1), out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
       string h = payload.Substring(sep1 + 1, sep2 - sep1 - 1);
       if (h.Length != 0 && h.Length != 16) return "{\"ok\":false,\"error\":\"invalid ROI hash\"}";
       foreach (char c in h) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "{\"ok\":false,\"error\":\"invalid ROI hash\"}";
-      crop = new Rectangle(x, y, width, height);
+      crop = parsedCrop;
       expectedRoiHash = h;
       bytes = Convert.FromBase64String(payload.Substring(sep2 + 1));
     } else if (mode == "B64R") {
       int separator = payload.IndexOf('|');
       if (separator < 0) return "{\"ok\":false,\"error\":\"bad ROI protocol line\"}";
-      string[] coords = payload.Substring(0, separator).Split(',');
-      int x, y, width, height;
-      if (coords.Length != 4 || !int.TryParse(coords[0], out x) || !int.TryParse(coords[1], out y)
-        || !int.TryParse(coords[2], out width) || !int.TryParse(coords[3], out height)
-        || x < 0 || y < 0 || width <= 0 || height <= 0 || width > 8192 || height > 8192)
-        return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
-      crop = new Rectangle(x, y, width, height);
+      Rectangle parsedCrop;
+      if (!TryParseCrop(payload.Substring(0, separator), out parsedCrop)) return "{\"ok\":false,\"error\":\"invalid OCR crop\"}";
+      crop = parsedCrop;
       bytes = Convert.FromBase64String(payload.Substring(separator + 1));
     } else if (mode == "B64") {
       bytes = Convert.FromBase64String(payload);

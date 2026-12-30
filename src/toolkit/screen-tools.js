@@ -5,16 +5,19 @@
  * composite, virtual-screen global pixels) and owns its own retention rule (`screen-*.png`,
  * newest 12), spawn budget and audit record.
  */
+import { readFile } from 'node:fs/promises';
+import { readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { boundedInt } from '../vision-wait.js';
+import { windowImage } from '../window-image.js';
 import {
   OCR_UPSCALE_SPLIT_LONG_EDGE,
   adaptiveOcrUpscale,
   ocrInputLongEdge,
   resolveOcrUpscale,
 } from '../ocr-policy.js';
-import { formatOcrRows } from '../vision-format.js';
+import { formatOcrRows, resolveRegionBounds } from '../vision-format.js';
 import {
   INT,
   STR,
@@ -22,6 +25,25 @@ import {
   pruneScreenCaptures,
   text,
 } from './shared.js';
+
+let lastScreenStamp = 0;
+let screenStampSeeded = false;
+function nextScreenStamp(dir) {
+  if (!screenStampSeeded) {
+    screenStampSeeded = true;
+    try {
+      let max = 0;
+      for (const name of readdirSync(dir)) {
+        const match = /^screen-(\d+)\.png$/.exec(name);
+        if (match) max = Math.max(max, Number(match[1]));
+      }
+      if (Number.isSafeInteger(max)) lastScreenStamp = Math.max(lastScreenStamp, max);
+    } catch { /* capture directory may not exist yet */ }
+  }
+  const now = Date.now();
+  lastScreenStamp = now > lastScreenStamp ? now : lastScreenStamp + 1;
+  return lastScreenStamp;
+}
 
 /** Register `computer_screen` on `ctx`; returns its disposers. */
 export function registerScreenTools(ctx, {
@@ -69,8 +91,8 @@ export function registerScreenTools(ctx, {
       const region = parseRegionSpec(args.region);
       if (region?.error) return region.error;
 
-      const fallbackPath = join(captureDir, `screen-${Date.now()}.png`);
-      const shot = await vision.screenCapture({ outPath: fallbackPath, monitor, maxDim });
+      const fallbackPath = join(captureDir, `screen-${nextScreenStamp(captureDir)}.png`);
+      const shot = await vision.screenCapture({ outPath: fallbackPath, monitor, maxDim, signal: execution?.signal });
       if (!shot?.ok) return `整屏截图失败：${shot?.error ?? '未知错误'}`;
       const savedPath = String(shot.path || fallbackPath);
       pruneScreenCaptures(captureDir);
@@ -94,7 +116,44 @@ export function registerScreenTools(ctx, {
           ocrError = '视觉服务缺少 ocrFile';
         } else {
           try {
-            const res = await vision.ocrFile(savedPath, { lang, upscale });
+            let res;
+            const rb = region ? resolveRegionBounds(region, { width: imageWidth, height: imageHeight }) : null;
+            const inside = rb ? {
+              x1: Math.max(0, rb.x1), y1: Math.max(0, rb.y1),
+              x2: Math.min(imageWidth, rb.x2), y2: Math.min(imageHeight, rb.y2),
+            } : null;
+            const canFiler = region && typeof vision.ocrFileRegion === 'function'
+              && inside && inside.x2 > inside.x1 && inside.y2 > inside.y1;
+            if (canFiler) {
+              // Padding keeps glyphs at the requested edge intact; formatOcrRows still filters
+              // hits by the original region so neighbours pulled in by padding are not reported.
+              const pad = 28;
+              const left = Math.max(0, Math.floor(inside.x1) - pad);
+              const top = Math.max(0, Math.floor(inside.y1) - pad);
+              const right = Math.min(imageWidth, Math.ceil(inside.x2) + pad);
+              const bottom = Math.min(imageHeight, Math.ceil(inside.y2) + pad);
+              const roi = [left, top, right - left, bottom - top];
+              let cropped = null;
+              try {
+                cropped = await vision.ocrFileRegion(savedPath, roi, { lang, upscale, signal: execution?.signal });
+              } catch { cropped = null; }
+              let useCropped = cropped?.ok === true && cropped.roiApplied === true;
+              if (useCropped) {
+                const clipped = (cropped.lines ?? []).some((line) => {
+                  if (![line?.x, line?.y, line?.w, line?.h].every(Number.isFinite)) return false;
+                  const lx = line.x - left, ly = line.y - top;
+                  return (left > 0 && lx <= 2) || (top > 0 && ly <= 2)
+                    || (right < imageWidth && lx + line.w >= (right - left) - 2)
+                    || (bottom < imageHeight && ly + line.h >= (bottom - top) - 2);
+                });
+                if (clipped) useCropped = false;
+              }
+              if (useCropped) res = cropped;
+              else if (cropped?.ok === true && cropped.roiApplied !== true) res = cropped;
+              else res = await vision.ocrFile(savedPath, { lang, upscale, signal: execution?.signal });
+            } else {
+              res = await vision.ocrFile(savedPath, { lang, upscale, signal: execution?.signal });
+            }
             if (res?.ok) ocr = res;
             else ocrError = String(res?.error ?? '未知错误');
           } catch (error) {
@@ -121,7 +180,7 @@ export function registerScreenTools(ctx, {
         lines.push(`OCR：失败（${ocrError || '未知错误'}）；PNG 已保存，如有 read_image 可查看。`);
       } else {
         const limit = args.detail === 'minimal' ? 0 : boundedInt(args.maxLines, args.detail === 'full' ? 200 : 25, 1, 300);
-        const hits = formatOcrRows(ocr.lines, shot, { limit, textMax: 100, query, region, space: 'screen' });
+        const hits = formatOcrRows(ocr.lines, shot, { limit, textMax: 100, query, region, space: 'screen', locateWords: Boolean(query) });
         const matchedInfo = query
           ? `筛选 "${query}" 命中 ${hits.matchedCount}/${ocr.lines.length} 行`
           : `识别 ${ocr.lines.length} 行${region ? `，区域内 ${hits.regionCount} 行` : ''}`;
@@ -166,14 +225,39 @@ export function registerScreenTools(ctx, {
       // The scoped tool wrapper verifies the activation again before final delivery.
       const stillRunning=()=>!execution?.signal?.aborted;
       images?.protect?.(execution,stillRunning);
-      const attached = args.includeImage === true && !region && await images.attachFile(execution, savedPath, {
-        canPublish:stillRunning,
-        width: imageWidth,
-        height: imageHeight,
-        name: `screen-${shot.monitor ?? monitor}.png`,
-      });
-      if (args.includeImage === true && region) lines.push('区域模式不附整屏图。');
-      if (attached) lines.push('（本次结果已附整屏图像，可直接查看。）');
+      let attached = false;
+      let attachedCrop = null;
+      if (args.includeImage === true && region) {
+        if (stillRunning()) {
+          try {
+            const b64 = (await readFile(savedPath, { signal: execution?.signal })).toString('base64');
+            const crop = await windowImage({ width: imageWidth, height: imageHeight, imageWidth, imageHeight, pngBase64: b64 }, region, execution?.signal);
+            if (crop && stillRunning()) {
+              attached = await images.attachBase64(execution, crop.base64, {
+                canPublish: stillRunning, width: crop.width, height: crop.height,
+                name: `screen-${shot.monitor ?? monitor}-region.png`,
+              });
+              if (attached) attachedCrop = crop;
+            }
+          } catch { attached = false; }
+        }
+        if (!attached) lines.push('区域模式未能生成裁剪图，未附整屏图。');
+      } else {
+        attached = args.includeImage === true && await images.attachFile(execution, savedPath, {
+          canPublish:stillRunning,
+          width: imageWidth,
+          height: imageHeight,
+          name: `screen-${shot.monitor ?? monitor}.png`,
+        });
+      }
+      if (attached) {
+        if (region && attachedCrop?.box) {
+          const [cx, cy] = attachedCrop.box;
+          lines.push(`（本次结果已附区域裁剪图（裁剪自捕获图左上角 (${cx},${cy})，尺寸 ${attachedCrop.width}x${attachedCrop.height}）；OCR px 为虚拟屏幕全局坐标，rel 仍相对整张捕获图。）`);
+        } else {
+          lines.push('（本次结果已附整屏图像，可直接查看。）');
+        }
+      }
       return lines.join('\n');
     },
   })));

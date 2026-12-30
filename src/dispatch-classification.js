@@ -122,7 +122,7 @@ export function pointerDispatch({ handedOff = false, response, error } = {}) {
 
 // The tool and both popup transports must agree on which operations may already have sent input.
 export function isPopupWrite(command) {
-  return ['click', 'move', 'scroll'].includes(String(command ?? '').toLowerCase());
+  return ['click', 'move', 'drag', 'scroll'].includes(String(command ?? '').toLowerCase());
 }
 
 export function popupDispatch(result, { handedOff = false } = {}) {

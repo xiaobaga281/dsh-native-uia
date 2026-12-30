@@ -165,7 +165,7 @@ If no authorized route works, stop that step and report attempts.
 
 ## 4. Load only the gains needed
 
-Standard/creative: `computer_use_capability({group, mode?})` directly. Shared PTC: `await tools.computer_use_capability({group:"base"})`. Check bindings next step. Chat has none. No permission granted; expires after 2 min idle or 10 min total.
+Standard/creative: `computer_use_capability({group, mode?})`. Shared PTC: `await tools.computer_use_capability({group:"base"})`. Check bindings next step. No permission granted; expires 2 min idle / 10 min total.
 
 | Group | Tools |
 | --- | --- |
@@ -195,44 +195,44 @@ Standard/creative: `computer_use_capability({group, mode?})` directly. Shared PT
 
 Find/wait/parse/annotate take `appHandle`,`windowId`; where supported `region` is `"x,y,w,h"` window px or `"rel:x,y,w,h"`; `detail`: minimal/compact/full. Request images only for visual decisions.
 
-- `computer_find` needs `query`; ranks recent UIA + local OCR (`fresh:true`/region skips historical UIA; `maxResults` 1..40). `await tools.computer_find({...target,query:"Options",fresh:true})` returns verified fresh pixels/one exact line when available; cached/partial/ambiguous/word-box hits are candidates—confirm on latest screenshot. Refine query/region; don't take first hit.
-- `computer_wait` fresh frames: `until:"text"|"text_gone"` needs `text`; `"changed"` pixels; `"stable"` consecutive unchanged for `stableMs`. ms: `timeoutMs` 500..30000 (8000), `intervalMs` 100..5000 (150), `stableMs` 100..5000 (500). `region` excludes animation; missing frames/timeout/stability never prove success.
-- `computer_parse` OCR rows: filter `query`,`region`,`lang`; `waitText`/`waitTimeoutMs` (500..25000ms), `pollMs` (100..2000), `offset`/`maxLines`. Merge split same-y neighbors. Ambiguous glyph (`0/o`,`1/l/I`): don't retry text-only OCR with new `lang`/`region`; check one `computer_annotate`/screenshot image, then report. History: `{appHandle,windowId,observation}` (plus `diffFrom` to compare; omit `region`,`waitText`,`includeImage`); expired needs fresh read; never authorizes input.
-- `computer_annotate`: numbered OCR boxes (`maxDim` 1440, optional `lang`); legend numbers never element IDs; `includeImage` default true (false on parse/screen/popup). Missing image support ≠ blank window.
-- `computer_screen`: visible desktop incl. unrelated apps; only in scope and user aware, else scoped window read. `monitor` `"all"`/`"primary"`/1-based index; `region` filters capture-relative OCR only; `maxDim` 256..7680 (2560); `query`,`lang`,`upscale`,`maxLines` or `ocr:false`.
+- `computer_find` needs `query`; ranks recent UIA + local OCR (`fresh:true`/region skips historical UIA; `maxResults` 1..40). `fresh:true` returns verified fresh pixels/one exact line when available; cached/partial/ambiguous/word-box hits are candidates—confirm on latest screenshot. Refine query/region; don't take first hit.
+- `computer_wait` fresh frames: `until:"text"|"text_gone"` (`text` or `anyTexts`, ≤16), `"text_changed"`, `"changed"`, or `"stable"` (`stableMs` 100..5000, default 500). `timeoutMs` 500..30000 (8000), `intervalMs` 100..5000 (150). `region` excludes animation; `includeImage` attaches frame (`region`: crop image, OCR `px/rel` still window-relative); timeout/stability never prove success.
+- `computer_parse` OCR rows: `query`,`region`,`lang`,`waitText`/`waitTimeoutMs` (500..25000), `pollMs` (100..2000), `offset`/`maxLines`. Merge split same-y rows. Ambiguous glyph (`0/o`,`1/l/I`): check one `computer_annotate`/screenshot image, not text-only OCR. History: `{appHandle,windowId,observation}` (`diffFrom` compares; omit `region`,`waitText`,`includeImage`); expired needs fresh read; never authorizes input.
+- `computer_annotate`: numbered OCR boxes (`maxDim` 1440, `lang`,`region`,`query`,`maxMarks` 1..200 default 80; legacy helpers cap 80 and draw full-window marks, noted in output). `query` filters legend without renumbering (`#` = image mark, not element ID); `includeImage` default true. Missing image support ≠ blank window.
+- `computer_screen`: visible desktop incl. unrelated apps; only in scope and user aware. `monitor` `"all"`/`"primary"`/1-based; `region` filters OCR by center point; `includeImage:true` crops image (global `px`, full-image `rel`); `maxDim` 256..7680 (2560), `query`,`lang`,`upscale`,`maxLines` or `ocr:false`.
 
 ### Popups, pickers, hover and embedded panels
 
 1. For likely floating pickers/menus, request `popup` one step BEFORE opening. If absent from `getWindows`/main shot, use `computer_popup` `{...target,action:"list"}` before activation. Hover: `win.mouseMove(id)` or `computer_mouse` `hoverMs` (400); `hoverPosted` only confirms posting.
 2. `list` lists top-level + child surfaces (`includeChildren:true`); `detail:"full"` expands. `capture` confirms the chosen `popupWindowId`. Keep anchor `windowId`, pass `popupWindowId`, and click **that popup's client x,y** (never main-window px). Other process: rediscover app.
 3. `capture` options: `ocr` (true), `query`, `lang`, `upscale`, `maxDim` 256..2560 (1440), `detail`, `includeImage`. Desktop crops may include occluders; act inside confirmed client bounds.
-4. `move`/`click`/`scroll` use popup client `x,y`. `pointerMode: background` uses no-focus window/control messages (standard push buttons use `BM_CLICK`); foreground moves real cursor (Level 1). Check reported `pointerMode` first. `move` `hoverMs` 1..5000; `click` `button`,`clickCount`,`waitClose:false`; `scroll` `deltaLinesX`/`deltaLinesY` -10..10 (one nonzero). Re-list after another panel or on `TARGET_CHANGED` (title/geometry/identity/hit); verify result at destination.
+4. Use popup client `x,y` (`drag`: `fromX,fromY,toX,toY`). `pointerMode: background` uses no-focus messages (push buttons `BM_CLICK`); foreground moves real cursor (Level 1). `move` `hoverMs` 1..5000; `click` `button`,`clickCount`,`waitClose` (top true, child false); `drag` background-message only (refused in foreground), `durationMs` 60..5000; `scroll` `deltaLinesX`/`deltaLinesY` -10..10; `modifiers` ctrl/shift in message mode only. Old helpers lacking `drag`/`modifiers` refuse pre-dispatch. Re-list on `TARGET_CHANGED`.
 
 ### Virtualized lists and menus
 
 `await win.revealListItem({container,role,name,x,y})` locates exact item without clicking; give `container:{role,name}` or ancestor chain plus point in scroll viewport. MenuItem targets and Menu/MenuBar containers expose menu contents without opening them.
 
 - Default `normalized:true` uses Windows system-pointer scroll. Background scroll in shared PTC: existing same-window `pointerId`, `normalized:false`, window-local pixels; no system fallback; omit `relative`/`moveBy`.
-- `deltaLinesY` nonzero integer -10..10 (default -1) or `"autoDown"`/`"autoUp"` (≤1 advertised `ScrollItem.ScrollIntoView` correction); `maxSteps` 0..128 (48).
+- `deltaLinesY` -10..10 (default -1) or `"autoDown"`/`"autoUp"` (≤1 `ScrollIntoView`); `deltaLinesX` -10..10; `maxSteps` 0..128 (48); optional `maxDepth` 1..100, `maxElements` 10..10000.
 - Only `{status:"found",elementId,steps,selection?,screenPoint?}` gives settled ID. `selection.selected===true` may satisfy membership, not exclusive selection/activation; verify afterward. Tight rows: from returned `screenPoint`.
 - `container_missing`/`ambiguous_item`/`incomplete_tree`: refine scope. `target_partially_visible`/`target_unsettled`/`observation_changed`: refresh layout. `limit`/`no_progress`/`range_unconfirmed`/`repeated_view`/`scroll_unconfirmed`: inspect viewport + supported scroll actions; never loop same scroll.
 
 ### Virtual pointers and parallel work
 
-`computer_mouse` uses background window/control messages and direct value writes for parallel text. No side-by-side layout or system keystrokes required. A plain left click on a standard button uses `BM_CLICK`; verify the actual effect. Enable multi-pointer (`MULTI_POINTER_DISABLED`); only parallel actions also require cross-window (`PARALLEL_WINDOWS_DISABLED`). Sibling HWNDs can overlap for pointer gestures. Same HWND queues. Keep focus-sensitive writes separate from other actions in the same app. Never mix concurrent official and virtual writes on one window.
+`computer_mouse` sends background window/control messages (stays available in `foreground` mode without moving the system cursor) and direct value writes for parallel text. Plain left click on a standard button uses `BM_CLICK`. Requires `MULTI_POINTER_DISABLED` off (plus `PARALLEL_WINDOWS_DISABLED` off for parallel). Sibling HWNDs overlap for gestures; same HWND queues; never mix official and virtual writes on one window.
 
-**Single pointer:** `{...target,action:"create"}` returns text with `pointerId`; reuse matching binding from `list`. Up to 4 pointers per agent, 8 color slots total; close unused (`{action:"close",pointerId}`), especially on `POINTER_LIMIT`/`COLOR_EXHAUSTED`; rebind after rediscovery. Missing animation never justifies another click.
+**Single pointer:** `{...target,action:"create"}` returns `pointerId`; reuse live binding from `list`. Up to 4 pointers per agent, 8 color slots total; close unused (`{action:"close",pointerId}`) on `POINTER_LIMIT`/`COLOR_EXHAUSTED`; rebind after rediscovery. Missing animation never justifies another click.
 
 | Gesture (`pointerId`) | Fields |
 | --- | --- |
 | `move` | `x,y`, optional `hoverMs` 1..5000 |
 | `click` | `x,y`, `button` left/right/middle, `clickCount` 1 or 2, `holdMs` 0..5000, `modifiers` ctrl/shift |
-| `drag` | `fromX,fromY,toX,toY`, `button`, `durationMs` 60..5000 |
+| `drag` | `fromX,fromY,toX,toY`, `button`, `durationMs` 60..5000, `modifiers` ctrl/shift |
 | `scroll` | `x,y`, `deltaLinesX`/`deltaLinesY` -10..10 (one nonzero; positive reveals left/above), `modifiers` |
 
-Standalone `move`/single `click`: pass returned `screenPoint` unchanged instead of `x,y` (`{...target,action:"click",pointerId,screenPoint}`). Ignored wheel: inspect advertised `Scroll.Scroll`; never silently switch to system input.
+`move`/`click` (incl. `clickCount:2`)/`scroll` and `parallel` steps accept returned `screenPoint` unchanged (with `appHandle`,`windowId`). Ignored wheel: inspect `Scroll.Scroll`; never silently switch to system input.
 
-**Parallel gestures:** `{action:"parallel", actions:[...]}` for 2–4 distinct windows. Each step: `action`, own `pointerId`, fields; no `screenPoint`, e.g. `actions:[{action:"move",pointerId:p1,x:x1,y:y1,hoverMs:400},{action:"move",pointerId:p2,x:x2,y:y2,hoverMs:400}]`. `PARALLEL_RISK`: separate sensitive steps. Inspect every lane. For `PARALLEL_NOT_STARTED` or `SCENE_REOBSERVE`, re-observe before retrying only confirmed unsent steps. On `WINDOW_CHANGED`, rediscover the target. Never replay dispatched or uncertain lanes.
+**Parallel gestures:** `{action:"parallel", actions:[...]}` for 2–4 distinct windows (each step: `action`, own `pointerId`, fields; optional `screenPoint` with `appHandle`,`windowId`), e.g. `actions:[{action:"move",pointerId:p1,...},{action:"move",pointerId:p2,...}]`. `PARALLEL_RISK`: separate sensitive steps. Inspect every lane; for `PARALLEL_NOT_STARTED`/`SCENE_REOBSERVE`, retry only confirmed unsent steps; on `WINDOW_CHANGED`, rediscover. Never replay dispatched/uncertain lanes.
 
 **Parallel text:** `parallelInput` needs no pointers. Per complete tree choose one enabled `Edit`/`Document`/`Spinner`/`Slider` with `valueWritable=true`, exact nonempty label, readable value. Exclude ComboBox, rich editors, ambiguity. Confirm empty even if placeholder equals label.
 
@@ -244,7 +244,7 @@ const reply = await tools.computer_mouse({action:"parallelInput", inputs});
 inspect(reply);
 ```
 
-- Only `action`+`inputs`; text ≤1024 UTF-16 units (multiline), defaults empty; `replace:true` individually only for intended overwrite/clear (`text:""`); skip correct values. Different apps parallel, same-app sequential; never submits.
+- Only `action`+`inputs`; text ≤4096 UTF-16 units (multiline), defaults empty; `replace:true` only for intended overwrite/clear (`text:""`); skip correct values. Different apps parallel, same-app sequential; never submits.
 - RangeValue-only Slider/Spinner: 52.00 = 52. No rounding, units or text normalization. UIA may activate targets. UNSUPPORTED/unknown: inspect; never replay.
 - `INPUT_NOT_READY` with `posted:false`: refresh `unready` targets. Else inspect `results` by `windowId`: `verified_value` confirms only that field; `inspect_without_replay`/`unknown` need independent reads; later same-app writes may be `not_dispatched`. Never retry whole batch; verify recipients before sending.
 

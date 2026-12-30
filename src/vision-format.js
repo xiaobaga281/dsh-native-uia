@@ -50,38 +50,66 @@ const validBox = b => [b?.x, b?.y, b?.w, b?.h].every(Number.isSafeInteger)
 function attachWordBoxes(lines, rawWords) {
   if (!Array.isArray(rawWords) || rawWords.length <= lines.length || rawWords.length > 2048 || lines.length > 512) return;
   const groups = lines.map(() => []);
-  const bounds = lines.map(line => validBox(line) ? [line.x, line.y, line.x + line.w, line.y + line.h] : null);
-  for (const raw of rawWords) {
-    const word = normalizeOcrBox(raw);
-    if (!word.text || !validBox(word)) return;
-    let parent = -1;
-    for (let i = 0; i < lines.length; i++) {
-      const box = bounds[i];
-      if (!box || word.x < box[0] || word.y < box[1] || word.x + word.w > box[2] || word.y + word.h > box[3]) continue;
-      if (parent !== -1) return;
-      parent = i;
+  const indexed = rawWords.every((raw) => Number.isInteger(raw?.lineIndex) && raw.lineIndex >= 0 && raw.lineIndex < lines.length);
+  if (indexed) {
+    for (const raw of rawWords) {
+      const word = normalizeOcrBox(raw);
+      const line = lines[raw.lineIndex];
+      if (!word.text || !validBox(word) || !validBox(line)
+          || word.x < line.x || word.y < line.y
+          || word.x + word.w > line.x + line.w || word.y + word.h > line.y + line.h) return;
+      groups[raw.lineIndex].push(word);
     }
-    if (parent === -1) return;
-    groups[parent].push(word);
+  } else {
+    const bounds = lines.map(line => validBox(line) ? [line.x, line.y, line.x + line.w, line.y + line.h] : null);
+    for (const raw of rawWords) {
+      const word = normalizeOcrBox(raw);
+      if (!word.text || !validBox(word)) return;
+      let parent = -1;
+      for (let i = 0; i < lines.length; i++) {
+        const box = bounds[i];
+        if (!box || word.x < box[0] || word.y < box[1] || word.x + word.w > box[2] || word.y + word.h > box[3]) continue;
+        if (parent !== -1) return;
+        parent = i;
+      }
+      if (parent === -1) return;
+      groups[parent].push(word);
+    }
   }
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i], words = groups[i];
-    if (words.length < 2) continue;
-    words.sort((a, b) => a.x - b.x);
+  const ordered = (word, previous, descending) => {
+    if (!previous) return true;
+    const overlap = descending ? word.x + word.w - previous.x : previous.x + previous.w - word.x;
+    if (overlap > Math.min(previous.w, word.w) / 2) return false;
+    return descending
+      ? word.x < previous.x && word.x + word.w < previous.x + previous.w
+      : word.x > previous.x && word.x + word.w > previous.x + previous.w;
+  };
+  const boxesFor = (line, words, descending) => {
     const boxes = [];
     let cursor = 0, previous = null;
     for (const word of words) {
       const at = line.text.indexOf(word.text, cursor);
       // A gap in the text other than whitespace or conflicting geometry is not a
       // complete word mapping. The line remains a coarse candidate.
-      if (at < 0 || /\S/u.test(line.text.slice(cursor, at)) ||
-          (previous && (word.x <= previous.x || word.x + word.w <= previous.x + previous.w
-            || previous.x + previous.w - word.x > Math.min(previous.w, word.w) / 2))) break;
+      if (at < 0 || /\S/u.test(line.text.slice(cursor, at)) || !ordered(word, previous, descending)) return null;
       cursor = at + word.text.length;
       boxes.push([at, cursor, word.x - line.x, word.y - line.y, word.w, word.h]);
       previous = word;
     }
-    if (boxes.length === words.length && !/\S/u.test(line.text.slice(cursor))) line.wordBoxes = boxes;
+    return boxes.length === words.length && !/\S/u.test(line.text.slice(cursor)) ? boxes : null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], words = groups[i];
+    if (words.length < 2) continue;
+    // WinRT emits words in reading order: ascending x for LTR, descending x for RTL
+    // (ocr.exe sorts RTL word boxes by descending x and joins line.text in that order).
+    // Try the received order first, then the legacy ascending-x order.
+    const ascending = words.every((word, i) => i === 0 || words[i - 1].x <= word.x);
+    const attempts = ascending ? [[words, false]] : [[words, true], [[...words].sort((a, b) => a.x - b.x), false]];
+    for (const [list, descending] of attempts) {
+      const boxes = boxesFor(line, list, descending);
+      if (boxes) { line.wordBoxes = boxes; break; }
+    }
   }
 }
 
@@ -112,7 +140,7 @@ function wordCandidates(line, query) {
   const score = textMatchScore(query, line?.text);
   if (!score || score === 1 || !validBox(line) || !Array.isArray(line.wordBoxes)) return [];
   const fold = value => value.trim().toLowerCase().replace(/\s+/gu, ' ');
-  const q = fold(query), words = line.wordBoxes;
+  const q = fold(query), cq = compactText(q), words = line.wordBoxes;
   const out = [];
   for (let i = 0; i < words.length; i++) {
     const start = words[i][0];
@@ -120,13 +148,16 @@ function wordCandidates(line, query) {
     for (let j = i; j < words.length; j++) {
       const [, end, dx, dy, w, h] = words[j];
       const text = line.text.slice(start, end);
-      const t = fold(text);
-      if (!q.startsWith(t)) break;
+      const t = fold(text), ct = compactText(t);
+      const exactPrefix = q.startsWith(t);
+      const compactPrefix = cq !== '' && ct !== '' && cq.startsWith(ct);
+      if (!exactPrefix && !compactPrefix) break;
       left = Math.min(left, dx); top = Math.min(top, dy);
       right = Math.max(right, dx + w); bottom = Math.max(bottom, dy + h);
-      if (q === t) {
+      if (q === t || (cq !== '' && cq === ct)) {
         const x = line.x + left, y = line.y + top, w = right - left, h = bottom - top;
-        out.push({ text, x, y, w, h, cx: Math.round(x+w/2), cy: Math.round(y+h/2), wordCandidate: true, sourceScore: score });
+        out.push({ text, x, y, w, h, cx: Math.round(x+w/2), cy: Math.round(y+h/2), wordCandidate: true, sourceScore: score,
+          ...(line.markIndex !== undefined ? { markIndex: line.markIndex } : {}) });
         break;
       }
     }
@@ -196,7 +227,7 @@ export function compileTextMatch(query) {
  * math exists in a single place.
  */
 export function formatOcrRows(lines, cap, {
-  limit = 120, textMax = 80, query = '', region = null, includeScore = false, offset = 0, space = 'window', locateWords = false,
+  limit = 120, textMax = 80, query = '', region = null, includeScore = false, offset = 0, space = 'window', locateWords = false, rowIndexOf = null,
 } = {}) {
   const imageSpace = space !== 'window';
   const iw = cap?.imageWidth || (imageSpace && cap?.width), ih = cap?.imageHeight || (imageSpace && cap?.height);
@@ -209,7 +240,7 @@ export function formatOcrRows(lines, cap, {
   const bounds = resolveRegionBounds(region, space === 'screen' ? { width: iw, height: ih } : cap);
   const source = Array.isArray(lines) && (!imageSpace || validSize) ? lines : [];
   const q = String(query ?? '').trim();
-  const all = locateWords && !imageSpace && q ? source.flatMap(line => {
+  const all = locateWords && q ? source.flatMap(line => {
     const spans = wordCandidates(line, q);
     return spans.length ? spans : [line];
   }) : source;
@@ -221,8 +252,14 @@ export function formatOcrRows(lines, cap, {
     if (!hasCenter(l)) return false; // Text without geometry cannot be placed inside a requested ROI.
     if (l.wordCandidate === true) {
       // A partial word intersecting the ROI does not establish a complete word hit there.
-      return wordInImage(l) && l.x * sx >= bounds.x1 && l.y * sy >= bounds.y1 &&
-        (l.x + l.w) * sx <= bounds.x2 && (l.y + l.h) * sy <= bounds.y2;
+      if (!wordInImage(l)) return false;
+      // Screen-space bounds are already in captured-image pixels (the line branch above
+      // compares l.cx directly), while window/popup bounds are physical client pixels.
+      const fx = space === 'screen' ? l.x : l.x * sx;
+      const fy = space === 'screen' ? l.y : l.y * sy;
+      const fr = space === 'screen' ? l.x + l.w : (l.x + l.w) * sx;
+      const fb = space === 'screen' ? l.y + l.h : (l.y + l.h) * sy;
+      return fx >= bounds.x1 && fy >= bounds.y1 && fr <= bounds.x2 && fb <= bounds.y2;
     }
     const x = space === 'screen' ? l.cx : l.cx * sx, y = space === 'screen' ? l.cy : l.cy * sy;
     return x >= bounds.x1 && x <= bounds.x2 && y >= bounds.y1 && y <= bounds.y2;
@@ -246,7 +283,9 @@ export function formatOcrRows(lines, cap, {
     const label = String(line?.text ?? '').replace(/\s+/g, ' ');
     const scoreInfo = includeScore && q ? `  score=${score.toFixed(2)}` : '';
     const candidateTag = locateWords && q && score < 1 ? (line?.wordCandidate === true ? '  词框候选' : '  行中心候选') : '';
-    return `#${offset + i + 1} "${(space === 'popup' ? label.trim() : label).slice(0, textMax)}"  ${point}${scoreInfo}${candidateTag}`;
+    const mapped = typeof rowIndexOf === 'function' ? rowIndexOf(line) : null;
+    const number = Number.isSafeInteger(mapped) && mapped > 0 ? mapped : offset + i + 1;
+    return `#${number} "${(space === 'popup' ? label.trim() : label).slice(0, textMax)}"  ${point}${scoreInfo}${candidateTag}`;
   });
   return { matchedCount: ranked.length, regionCount: inRegion.length, rows, exactPoint, ...(wordMode ? {wordMode:true} : {}) };
 }

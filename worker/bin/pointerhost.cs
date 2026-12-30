@@ -317,6 +317,8 @@ class PointerState {
   public uint ClassAtom;
   public int ColorIndex;
   public WindowQueue Queue;
+  public int LastScrollX = -1, LastScrollY = -1;
+  public double LastScrollAtMs = -10000.0;
 }
 
 // ---------------------------------------------------------------------------
@@ -1776,7 +1778,7 @@ class PointerHost {
       if (!TryIntVal(pv, out proto) || proto != 1) { SendError(id, "INVALID_ARGUMENT", "protocol 必须为 1"); return; }
     }
     lock (gate) ready = true;
-    SendOkWith(id, "protocol", 1, "pid", Process.GetCurrentProcess().Id, "scopedCancellation", true, "scroll", true, "modifiers", true, "hoverDwell", true, "parallelBatch", true);
+    SendOkWith(id, "protocol", 1, "pid", Process.GetCurrentProcess().Id, "scopedCancellation", true, "scroll", true, "modifiers", true, "hoverDwell", true, "parallelBatch", true, "dragModifiers", true, "batchScroll", true, "independentHold", true);
     object warm;
     if (req.TryGetValue("warmOverlay", out warm) && object.Equals(warm, true)) overlay.Post(overlay.Warm);
   }
@@ -1806,6 +1808,7 @@ class PointerHost {
     IntPtr root = Native.GetAncestor(h, Native.GA_ROOT);
     if (root != IntPtr.Zero && root != h) { SendError(id, "INVALID_ARGUMENT", "hwnd 必须是顶层窗口"); return; }
     if (!Native.IsWindowVisible(h)) { SendError(id, "WINDOW_GONE", "窗口不可见"); return; }
+    if (Native.IsIconic(h)) { SendError(id, "WINDOW_MINIMIZED", "窗口已最小化，请先恢复窗口"); return; }
     Native.RECT wr;
     if (!Native.GetWindowRect(h, out wr) || wr.Width <= 0 || wr.Height <= 0) { SendError(id, "WINDOW_GONE", "窗口矩形无效"); return; }
     WindowQueue q;
@@ -1908,8 +1911,8 @@ class PointerHost {
     if (p == null) { SendError(id, "POINTER_NOT_FOUND", "pointer 不存在或已关闭"); return; }
     var it = new WorkItem();
     it.Id = id; it.Pointer = p; it.Kind = "click"; it.X = x; it.Y = y; it.Button = button; it.ClickCount = count; it.HoldMs = hold; it.ModMask = modMask;
-    if (!ReadScreenRects(it, req) || (it.HasExpectedScreenRects && count != 1)) {
-      SendError(id, "INVALID_ARGUMENT", "屏幕坐标缺少有效的窗口几何或不是单击"); return;
+    if (!ReadScreenRects(it, req)) {
+      SendError(id, "INVALID_ARGUMENT", "屏幕坐标缺少有效的窗口几何"); return;
     }
     SetGestureOptions(it, req);
     QueueGesture(it, req);
@@ -1928,11 +1931,13 @@ class PointerHost {
     int dur = 300;
     object v;
     if (req.TryGetValue("durationMs", out v)) { if (!TryIntVal(v, out dur) || dur < 60 || dur > 5000) { SendError(id, "INVALID_ARGUMENT", "durationMs 必须是 60–5000 的整数"); return; } }
+    int modMask = 0;
+    if (!ParseModifiers(req, out modMask)) { SendError(id, "INVALID_ARGUMENT", "modifiers 仅支持 ctrl / shift 字符串数组"); return; }
     PointerState p = FindPointer(pid);
     if (p == null) { SendError(id, "POINTER_NOT_FOUND", "pointer 不存在或已关闭"); return; }
     var it = new WorkItem();
     it.Id = id; it.Pointer = p; it.Kind = "drag"; it.X = fx; it.Y = fy; it.ToX = tx; it.ToY = ty;
-    it.Button = button; it.DurationMs = dur;
+    it.Button = button; it.DurationMs = dur; it.ModMask = modMask;
     SetGestureOptions(it, req);
     Enqueue(it);
   }
@@ -1958,8 +1963,9 @@ class PointerHost {
     if (p == null) { SendError(id, "POINTER_NOT_FOUND", "pointer 不存在或已关闭"); return; }
     var it = new WorkItem();
     it.Id = id; it.Pointer = p; it.Kind = "scroll"; it.X = x; it.Y = y; it.DeltaLinesX = dx; it.DeltaLinesY = dy; it.ModMask = modMask;
+    if (!ReadScreenRects(it, req)) { SendError(id, "INVALID_ARGUMENT", "屏幕坐标缺少有效的窗口几何"); return; }
     SetGestureOptions(it, req);
-    Enqueue(it);
+    QueueGesture(it, req);
   }
 
   void HandleClose(long id, Dictionary<string, object> req) {
@@ -2081,7 +2087,8 @@ class PointerHost {
     // Never downgrade a failed join (including a late arrival or busy HWND) to a standalone write.
     string key = Str(req, "cohortId"); int size;
     if (!string.IsNullOrWhiteSpace(key) && key.Length <= 64 && ReqInt(req, "cohortSize", out size)
-        && size >= 2 && size <= 4 && it.HoverMs == 0 && !it.HasExpectedScreenRects
+        && size >= 2 && size <= 4 && (it.Kind == "move" || it.Kind == "click" || it.Kind == "scroll")
+        && it.HoverMs == 0 && !it.HasExpectedScreenRects
         && it.ClickCount == 1 && it.ModMask == 0 && TryJoinCohort(it, key, size)) return;
     RespondItem(it, InputError("PARALLEL_NOT_STARTED", "无法加入并行组，本项未派发", 0, null));
   }
@@ -2163,11 +2170,16 @@ class PointerHost {
       bool any = false, all = true;
       foreach (WorkItem it in itemsByCohort[cohort]) {
         bool match = (only == null || ReferenceEquals(it.Pointer, only)) && (requestId == 0 || it.Id == requestId);
-        if (match) { it.CancelRequested = true; any = true; CancelFeedback(it); }
+        if (match) {
+          it.CancelRequested = true;
+          try { it.Cts.Cancel(); } catch (ObjectDisposedException) { }
+          any = true;
+          CancelFeedback(it);
+        }
         if (!it.CancelRequested) all = false;
       }
       if (any) waits.Add(cohort.Done.Task);
-      if (any && all) { try { cohort.Cts.Cancel(); } catch { } }
+      if (any && all) { try { cohort.Cts.Cancel(); } catch (ObjectDisposedException) { } }
     }
     return waits;
   }
@@ -2190,7 +2202,7 @@ class PointerHost {
   static bool ReleasePress(CohortPrepared p) {
     p.Pressed = false;
     return p.ButtonActivation ? PostButtonState(p.Item.Pointer, p.Target, false)
-      : SafeUp(p.Item.Pointer, p.Target, p.UpMsg, p.LP);
+      : SafeUp(p.Item.Pointer, p.Target, p.UpMsg, p.LP, p.Item.ModMask);
   }
 
   async Task DispatchCohort(Cohort cohort, List<WorkItem> items, List<CohortPrepared> prepared) {
@@ -2237,7 +2249,7 @@ class PointerHost {
         WorkItem it = p.Item; PointerFrame f = it.Frame;
         if (it.CancelRequested || cohort.CancelRequested) { if (f != null) f.Ready.TrySetResult(false); continue; }
         try {
-          overlay.Gesture(true, it.Pointer.PointerId, it.Pointer.Hwnd, it.Pointer.ColorIndex, it.X, it.Y, it.Kind, it.ClickCount, it.HoldMs, 0, 0, 0, f != null, it.Id);
+          overlay.Gesture(true, it.Pointer.PointerId, it.Pointer.Hwnd, it.Pointer.ColorIndex, it.X, it.Y, it.Kind == "scroll" ? "move" : it.Kind, it.ClickCount, it.HoldMs, 0, 0, 0, f != null, it.Id);
           if (f != null) overlay.WatchFrame(it);
         } catch { if (f != null) f.Ready.TrySetResult(false); }
       }
@@ -2283,7 +2295,29 @@ class PointerHost {
         continue;
       }
       p.Messages = 1;
-      if (it.Kind == "move") { p.Success = true; continue; }
+      if (it.Kind == "move") { it.Pointer.LastScrollX = -1; it.Pointer.LastScrollY = -1; p.Success = true; continue; }
+      if (it.Kind == "scroll") {
+        IntPtr screenLp = MakeLParam(p.Wr.Left + it.X, p.Wr.Top + it.Y);
+        if (it.DeltaLinesY != 0) {
+          IntPtr wpY = MakeWheelWParam(it.DeltaLinesY * Native.WHEEL_DELTA, it.ModMask);
+          if (!Native.PostMessage(p.Target, Native.WM_MOUSEWHEEL, wpY, screenLp)) {
+            p.Error = InputError("POST_FAILED", "PostMessage(WM_MOUSEWHEEL) 失败" + PostDebug(p.Target, screenLp), p.Messages, null);
+            continue;
+          }
+          p.Messages++;
+        }
+        if (it.DeltaLinesX != 0) {
+          IntPtr wpX = MakeWheelWParam(-it.DeltaLinesX * Native.WHEEL_DELTA, it.ModMask);
+          if (!Native.PostMessage(p.Target, Native.WM_MOUSEHWHEEL, wpX, screenLp)) {
+            p.Error = InputError("POST_FAILED", "PostMessage(WM_MOUSEHWHEEL) 失败" + PostDebug(p.Target, screenLp), p.Messages, null);
+            continue;
+          }
+          p.Messages++;
+        }
+        it.Pointer.LastScrollX = it.X; it.Pointer.LastScrollY = it.Y; it.Pointer.LastScrollAtMs = Now.Ms;
+        p.Success = true;
+        continue;
+      }
       uint dm, um, dbl; int mk;
       ValidButton(it.Button, out dm, out um, out dbl, out mk);
       p.UpMsg = um;
@@ -2301,37 +2335,52 @@ class PointerHost {
       }
       p.Pressed = true; p.Messages = 2;
     }
-    // Equal deadlines still release in a tight loop. A long hold cannot extend a sibling click.
+    // Release each pressed lane independently so cancelling or holding one lane never delays another.
     double pressedAt = Now.Ms;
-    prepared.Sort((a, b) => a.Item.HoldMs.CompareTo(b.Item.HoldMs));
+    var releaseTasks = new List<Task>();
     foreach (CohortPrepared p in prepared) {
       if (!p.Pressed) continue;
-      WorkItem it = p.Item;
-      int wait = (int)Math.Ceiling(pressedAt + it.HoldMs - Now.Ms);
-      if (wait > 0 && !it.CancelRequested) {
-        try { await Task.Delay(wait, cohort.Cts.Token).ConfigureAwait(false); } catch (OperationCanceledException) { }
-      }
-      if (it.CancelRequested || cohort.CancelRequested) {
-        bool rel = ReleasePress(p);
-        p.Error = InputError("CANCELLED", "并行手势在按住期间取消", p.Messages + (rel ? 1 : 0), rel);
-        continue;
-      }
-      if (p.ButtonActivation) {
-        p.Error = FinishButtonClick(it, p.Wr, p.Target, p.LP, p.Messages);
-        p.Pressed = false;
-        if (p.Error != null) continue;
-        p.Messages += 2; p.Success = true;
-        FeedbackPhase(it, 0);
-        continue;
-      }
-      if (!Native.PostMessage(p.Target, p.UpMsg, new IntPtr(it.ModMask), p.LP)) {
-        bool rel = SafeUp(it.Pointer, p.Target, p.UpMsg, p.LP);
-        p.Error = InputError("POST_FAILED", "PostMessage(button up) 失败" + PostDebug(p.Target, p.LP), p.Messages + (rel ? 1 : 0), rel);
-        p.Pressed = false; continue;
-      }
-      p.Messages++; p.Pressed = false; p.Success = true;
-      FeedbackPhase(it, 0);
+      CohortPrepared lane = p;
+      releaseTasks.Add(Task.Run(async delegate {
+        WorkItem it = lane.Item;
+        try {
+          int wait = (int)Math.Ceiling(pressedAt + it.HoldMs - Now.Ms);
+          if (wait > 0 && !it.CancelRequested && !cohort.CancelRequested) {
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cohort.Cts.Token, it.Cts.Token)) {
+              try { await Task.Delay(wait, linked.Token).ConfigureAwait(false); } catch (OperationCanceledException) { }
+            }
+          }
+          if (it.CancelRequested || cohort.CancelRequested) {
+            bool rel = ReleasePress(lane);
+            lane.Error = InputError("CANCELLED", "并行手势在按住期间取消", lane.Messages + (rel ? 1 : 0), rel);
+            return;
+          }
+          if (lane.ButtonActivation) {
+            lane.Error = FinishButtonClick(it, lane.Wr, lane.Target, lane.LP, lane.Messages);
+            lane.Pressed = false;
+            if (lane.Error != null) return;
+            it.Pointer.LastScrollX = -1; it.Pointer.LastScrollY = -1;
+            lane.Messages += 2; lane.Success = true;
+            FeedbackPhase(it, 0);
+            return;
+          }
+          if (!Native.PostMessage(lane.Target, lane.UpMsg, new IntPtr(it.ModMask), lane.LP)) {
+            bool rel = SafeUp(it.Pointer, lane.Target, lane.UpMsg, lane.LP, it.ModMask);
+            lane.Error = InputError("POST_FAILED", "PostMessage(button up) 失败" + PostDebug(lane.Target, lane.LP), lane.Messages + (rel ? 1 : 0), rel);
+            lane.Pressed = false; return;
+          }
+          it.Pointer.LastScrollX = -1; it.Pointer.LastScrollY = -1;
+          lane.Messages++; lane.Pressed = false; lane.Success = true;
+          FeedbackPhase(it, 0);
+        } catch (Exception ex) {
+          bool wasPressed = lane.Pressed;
+          bool rel = wasPressed && ReleasePress(lane);
+          lane.Error = InputError("INTERNAL_ERROR", ex.GetType().Name + ": " + ex.Message, lane.Messages + (rel ? 1 : 0), wasPressed ? (bool?)rel : null);
+          lane.Pressed = false;
+        }
+      }));
     }
+    if (releaseTasks.Count > 0) await Task.WhenAll(releaseTasks).ConfigureAwait(false);
     foreach (CohortPrepared p in prepared) {
       if (p.Error != null) { CancelFeedback(p.Item); RespondItem(p.Item, p.Error); continue; }
       if (p.Success) {
@@ -2609,12 +2658,12 @@ class PointerHost {
     return " [target=0x" + target.ToInt64().ToString("X") + " lParam=0x" + lparam.ToInt64().ToString("X") + " win32=" + Marshal.GetLastWin32Error() + "]";
   }
 
-  static bool SafeUp(PointerState p, IntPtr target, uint upMsg, IntPtr lparam) {
+  static bool SafeUp(PointerState p, IntPtr target, uint upMsg, IntPtr lparam, int modMask = 0) {
     try {
       if (!Native.IsWindow(target) || Native.GetAncestor(target, Native.GA_ROOT) != new IntPtr(p.Hwnd)) return false;
       int owner;
       Native.GetWindowThreadProcessId(new IntPtr(p.Hwnd), out owner);
-      return owner == p.Pid && Native.PostMessage(target, upMsg, IntPtr.Zero, lparam);
+      return owner == p.Pid && Native.PostMessage(target, upMsg, new IntPtr(modMask), lparam);
     } catch { return false; }
   }
 
@@ -2635,10 +2684,10 @@ class PointerHost {
   }
 
   // No input in the rendering callback: only the original authorized queue posts messages.
-  async Task PostGesture(WorkItem item, string kind, int x, int y, int count, int holdMs, int toX, int toY, int durationMs) {
+  async Task PostGesture(WorkItem item, string kind, int x, int y, int count, int holdMs, int toX, int toY, int durationMs, bool skipWait = false) {
     PointerState pp = item.Pointer;
     PointerFrame f = null;
-    if (item.Animate && overlayMotionEnabled) {
+    if (!skipWait && item.Animate && overlayMotionEnabled) {
       f = new PointerFrame { X=x, Y=y, RestX=kind=="drag"?toX:x, RestY=kind=="drag"?toY:y, Press=kind=="click"||kind=="drag" };
       item.Frame = f;
     }
@@ -2699,8 +2748,11 @@ class PointerHost {
     if (observed != null) {
       if (!MovePointStillCurrent(it, observed, lp)) return InputError("WINDOW_CHANGED", "移动前目标位置已变化", 0, null);
       if (it.CancelRequested) return InputError("CANCELLED", "操作已取消", 0, null);
+    } else if (!ScreenTargetCurrent(it, wr, target, lp)) {
+      return InputError("WINDOW_CHANGED", "移动前目标窗口或控件已变化", 0, null);
     }
     if (!Native.PostMessage(target, Native.WM_MOUSEMOVE, IntPtr.Zero, lp)) return ErrorBody("POST_FAILED", "PostMessage(WM_MOUSEMOVE) 失败" + PostDebug(target, lp));
+    it.Pointer.LastScrollX = -1; it.Pointer.LastScrollY = -1;
     if (it.HoverMs > 0) {
       try { await Task.Delay(it.HoverMs, it.Cts.Token).ConfigureAwait(false); }
       catch (OperationCanceledException) { return InputError("CANCELLED", "停留已取消，只投递了移动", 1, null); }
@@ -2735,12 +2787,19 @@ class PointerHost {
     }
     if (it.CancelRequested) return ErrorBody("CANCELLED", "操作已取消");
     IntPtr top = new IntPtr(it.Pointer.Hwnd);
+    if (!ScreenPointCurrent(it, wr)) return ErrorBody("WINDOW_CHANGED", "屏幕点对应的窗口几何已变化");
     IntPtr clientLp;
-    IntPtr target = HitChild(top, wr, it.X, it.Y, out clientLp);
+    IntPtr target = HitChild(top, wr, it.X, it.Y, out clientLp, it.HasExpectedScreenRects);
+    if (target == IntPtr.Zero) return ErrorBody("WINDOW_CHANGED", "无法核实指针的目标客户区");
     IntPtr screenLp = MakeLParam(wr.Left + it.X, wr.Top + it.Y);
-    await PostGesture(it, "move", it.X, it.Y, 1, 0, 0, 0, 0).ConfigureAwait(false);
+    double nowMs = Now.Ms;
+    double scrollAgeMs = nowMs - it.Pointer.LastScrollAtMs;
+    bool rapidSameSpot = it.Pointer.LastScrollX == it.X && it.Pointer.LastScrollY == it.Y && scrollAgeMs >= 0.0 && scrollAgeMs <= 600.0;
+    await PostGesture(it, "move", it.X, it.Y, 1, 0, 0, 0, 0, rapidSameSpot).ConfigureAwait(false);
     int messages = 0;
     if (it.CancelRequested) return ErrorBody("CANCELLED", "操作已取消");
+    if (!ScreenTargetCurrent(it, wr, target, clientLp))
+      return ErrorBody("WINDOW_CHANGED", "滚动前目标窗口或接收者已变化");
     if (!Native.PostMessage(target, Native.WM_MOUSEMOVE, new IntPtr(it.ModMask), clientLp))
       return ErrorBody("POST_FAILED", "PostMessage(WM_MOUSEMOVE) 失败" + PostDebug(target, clientLp));
     messages++;
@@ -2759,6 +2818,7 @@ class PointerHost {
         return InputError("POST_FAILED", "PostMessage(WM_MOUSEHWHEEL) 失败" + PostDebug(target, screenLp), messages, null);
       messages++;
     }
+    it.Pointer.LastScrollX = it.X; it.Pointer.LastScrollY = it.Y; it.Pointer.LastScrollAtMs = Now.Ms;
     var body = new Dictionary<string, object>();
     body["ok"] = true; body["posted"] = true; body["messages"] = messages; body["x"] = it.X; body["y"] = it.Y;
     body["deltaLinesX"] = it.DeltaLinesX; body["deltaLinesY"] = it.DeltaLinesY;
@@ -2783,6 +2843,7 @@ class PointerHost {
     if (it.CancelRequested) return ErrorBody("CANCELLED", "操作已取消");
     if (!ScreenTargetCurrent(it,wr,target,lp)) return ErrorBody("WINDOW_CHANGED", "屏幕点对应的窗口或接收者已变化");
     if (!Native.PostMessage(target, Native.WM_MOUSEMOVE, new IntPtr(it.ModMask), lp)) return ErrorBody("POST_FAILED", "PostMessage(WM_MOUSEMOVE) 失败" + PostDebug(target, lp));
+    it.Pointer.LastScrollX = -1; it.Pointer.LastScrollY = -1;
     messages++;
     bool buttonActivation = UsesButtonActivation(it, target);
     if (buttonActivation) {
@@ -2824,7 +2885,7 @@ class PointerHost {
         if (it.CancelRequested) throw new OperationCanceledException();
         if (!Native.PostMessage(target, upMsg, new IntPtr(it.ModMask), lp)) {
           string detail = PostDebug(target, lp);
-          releasePosted = SafeUp(it.Pointer, target, upMsg, lp);
+          releasePosted = SafeUp(it.Pointer, target, upMsg, lp, it.ModMask);
           pressed = false;
           return InputError("POST_FAILED", "PostMessage(button up) 失败" + detail, messages + (releasePosted == true ? 1 : 0), releasePosted);
         }
@@ -2833,7 +2894,7 @@ class PointerHost {
       }
     } catch (Exception ex) {
       if (pressed) {
-        releasePosted = SafeUp(it.Pointer, target, upMsg, lp);
+        releasePosted = SafeUp(it.Pointer, target, upMsg, lp, it.ModMask);
         if (releasePosted == true) messages++;
       }
       if (ex is OperationCanceledException)
@@ -2975,16 +3036,16 @@ class PointerHost {
     return true;
   }
 
-  static bool ReleaseDrag(MouseTarget state, uint upMsg, IntPtr lastPoint) {
+  static bool ReleaseDrag(MouseTarget state, uint upMsg, IntPtr lastPoint, int modMask) {
     // Cleanup may outlive a caption/rect/DPI change. Never use newly converted coordinates,
     // a stale/reparented HWND, a fallback target, or an UP for a button not posted down.
-    try { return SameMouseTargetIdentity(state, true) && Native.PostMessage(state.Recipient, upMsg, IntPtr.Zero, lastPoint); }
+    try { return SameMouseTargetIdentity(state, true) && Native.PostMessage(state.Recipient, upMsg, new IntPtr(modMask), lastPoint); }
     catch { return false; }
   }
 
   static Dictionary<string, object> DragError(string code, string reason, string stage, int count,
-      MouseTarget state = null, uint upMsg = 0, IntPtr lastPoint = default(IntPtr)) {
-    bool? released = state == null ? (bool?)null : ReleaseDrag(state, upMsg, lastPoint);
+      MouseTarget state = null, uint upMsg = 0, IntPtr lastPoint = default(IntPtr), int modMask = 0) {
+    bool? released = state == null ? (bool?)null : ReleaseDrag(state, upMsg, lastPoint, modMask);
     string message = code == "WINDOW_CHANGED" ? "拖拽期间目标状态已变化，操作已中止，请重新观察后重试"
       : code == "CANCELLED" ? "拖拽已取消"
       : code == "POST_FAILED" ? "拖拽消息投递失败，操作未完成" : "拖拽异常，操作未完成";
@@ -3011,19 +3072,21 @@ class PointerHost {
     ValidButton(it.Button, out downMsg, out upMsg, out dblMsg, out mk);
 
     int messages = 0;
+    if (it.CancelRequested) return DragError("CANCELLED", "cancelled", "start", messages);
+    await PostGesture(it, "drag", it.X, it.Y, 1, 0, it.ToX, it.ToY, it.DurationMs).ConfigureAwait(false);
+    if (it.CancelRequested) return DragError("CANCELLED", "cancelled", "start", messages);
     mismatch = MouseTargetChanged(state, true);
     if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, "start", messages);
     if (!TryDragPoint(state, it.X, it.Y, out lp0)) return DragError("WINDOW_CHANGED", "conversion", "start", messages);
     if (it.CancelRequested) return DragError("CANCELLED", "cancelled", "start", messages);
-    await PostGesture(it, "drag", it.X, it.Y, 1, 0, it.ToX, it.ToY, it.DurationMs).ConfigureAwait(false);
-    if (it.CancelRequested) return DragError("CANCELLED", "cancelled", "start", messages);
-    if (!Native.PostMessage(state.Recipient, Native.WM_MOUSEMOVE, IntPtr.Zero, lp0)) return DragError("POST_FAILED", "post-failed", "start", messages);
+    if (!Native.PostMessage(state.Recipient, Native.WM_MOUSEMOVE, new IntPtr(it.ModMask), lp0)) return DragError("POST_FAILED", "post-failed", "start", messages);
+    it.Pointer.LastScrollX = -1; it.Pointer.LastScrollY = -1;
     messages++;
     mismatch = MouseTargetChanged(state, true);
     if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, "start", messages);
     if (!TryDragPoint(state, it.X, it.Y, out lp0)) return DragError("WINDOW_CHANGED", "conversion", "start", messages);
     if (it.CancelRequested) return DragError("CANCELLED", "cancelled", "start", messages);
-    if (!Native.PostMessage(state.Recipient, downMsg, new IntPtr(mk), lp0)) return DragError("POST_FAILED", "post-failed", "start", messages);
+    if (!Native.PostMessage(state.Recipient, downMsg, new IntPtr(mk | it.ModMask), lp0)) return DragError("POST_FAILED", "post-failed", "start", messages);
     messages++;
 
     Interlocked.Exchange(ref it.DragPoint, ((long)it.X << 32) | (uint)it.Y);
@@ -3048,31 +3111,31 @@ class PointerHost {
         bool full = s == steps || elapsed >= nextFull;
         if (full) nextFull = elapsed + 32.0;
         mismatch = MouseTargetChanged(state, full);
-        if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, stage, messages, state, upMsg, lastPoint);
+        if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, stage, messages, state, upMsg, lastPoint, it.ModMask);
         IntPtr lp;
-        if (!TryDragPoint(state, x, y, out lp)) return DragError("WINDOW_CHANGED", "conversion", stage, messages, state, upMsg, lastPoint);
+        if (!TryDragPoint(state, x, y, out lp)) return DragError("WINDOW_CHANGED", "conversion", stage, messages, state, upMsg, lastPoint, it.ModMask);
         if (it.CancelRequested) throw new OperationCanceledException();
-        if (!Native.PostMessage(state.Recipient, Native.WM_MOUSEMOVE, new IntPtr(mk), lp))
-          return DragError("POST_FAILED", "post-failed", stage, messages, state, upMsg, lastPoint);
+        if (!Native.PostMessage(state.Recipient, Native.WM_MOUSEMOVE, new IntPtr(mk | it.ModMask), lp))
+          return DragError("POST_FAILED", "post-failed", stage, messages, state, upMsg, lastPoint, it.ModMask);
         messages++;
         Interlocked.Exchange(ref it.DragPoint, ((long)x << 32) | (uint)y);
         lastPoint = lp;
       }
       stage = "finish";
       mismatch = MouseTargetChanged(state, true);
-      if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, stage, messages, state, upMsg, lastPoint);
+      if (mismatch != null) return DragError("WINDOW_CHANGED", mismatch, stage, messages, state, upMsg, lastPoint, it.ModMask);
       IntPtr finalPoint;
       if (!TryDragPoint(state, it.ToX, it.ToY, out finalPoint) || finalPoint != lastPoint)
-        return DragError("WINDOW_CHANGED", "conversion", stage, messages, state, upMsg, lastPoint);
+        return DragError("WINDOW_CHANGED", "conversion", stage, messages, state, upMsg, lastPoint, it.ModMask);
       if (it.CancelRequested) throw new OperationCanceledException();
-      if (!Native.PostMessage(state.Recipient, upMsg, IntPtr.Zero, finalPoint))
-        return DragError("POST_FAILED", "post-failed", stage, messages, state, upMsg, lastPoint);
+      if (!Native.PostMessage(state.Recipient, upMsg, new IntPtr(it.ModMask), finalPoint))
+        return DragError("POST_FAILED", "post-failed", stage, messages, state, upMsg, lastPoint, it.ModMask);
       messages++;
       FeedbackPhase(it, 0);
     } catch (Exception ex) {
       return ex is OperationCanceledException
-        ? DragError("CANCELLED", "cancelled", stage, messages, state, upMsg, lastPoint)
-        : DragError("INTERNAL_ERROR", "internal", stage, messages, state, upMsg, lastPoint);
+        ? DragError("CANCELLED", "cancelled", stage, messages, state, upMsg, lastPoint, it.ModMask)
+        : DragError("INTERNAL_ERROR", "internal", stage, messages, state, upMsg, lastPoint, it.ModMask);
     }
     var body = new Dictionary<string, object>();
     body["ok"] = true; body["posted"] = true; body["messages"] = messages; body["x"] = it.ToX; body["y"] = it.ToY;

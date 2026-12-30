@@ -21,6 +21,7 @@ partial class WgcTool {
   const uint RO_INIT_MULTITHREADED = 1;
   const int RPC_E_CHANGED_MODE = unchecked((int)0x80010106);
   const uint D3D_DRIVER_TYPE_HARDWARE = 1;
+  const uint D3D_DRIVER_TYPE_WARP = 5;
   const uint D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20;
   const uint D3D11_SDK_VERSION = 7;
 
@@ -213,6 +214,7 @@ partial class WgcTool {
                 try {
                   using (Bitmap dst = new Bitmap(outW, outH, stride, PixelFormat.Format32bppPArgb, dstBase))
                   using (Graphics g = Graphics.FromImage(dst)) {
+                    g.CompositingMode = CompositingMode.SourceCopy;
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     g.DrawImage(src, new Rectangle(0, 0, outW, outH));
@@ -220,6 +222,7 @@ partial class WgcTool {
                 } catch {
                   using (Bitmap dst = new Bitmap(outW, outH, PixelFormat.Format32bppPArgb)) {
                     using (Graphics g = Graphics.FromImage(dst)) {
+                      g.CompositingMode = CompositingMode.SourceCopy;
                       g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                       g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                       g.DrawImage(src, new Rectangle(0, 0, outW, outH));
@@ -529,9 +532,17 @@ partial class WgcTool {
     IntPtr winrtDevice = IntPtr.Zero;
     try {
       uint fl = 0u;
-      Marshal.ThrowExceptionForHR(D3D11CreateDevice(
+      int hr = D3D11CreateDevice(
         IntPtr.Zero, D3D_DRIVER_TYPE_HARDWARE, IntPtr.Zero, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        IntPtr.Zero, 0u, D3D11_SDK_VERSION, out d3dDevice, out fl, out immediateContext));
+        IntPtr.Zero, 0u, D3D11_SDK_VERSION, out d3dDevice, out fl, out immediateContext);
+      if (hr < 0) {
+        if (immediateContext != IntPtr.Zero) { Marshal.Release(immediateContext); immediateContext = IntPtr.Zero; }
+        if (d3dDevice != IntPtr.Zero) { Marshal.Release(d3dDevice); d3dDevice = IntPtr.Zero; }
+        hr = D3D11CreateDevice(
+          IntPtr.Zero, D3D_DRIVER_TYPE_WARP, IntPtr.Zero, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+          IntPtr.Zero, 0u, D3D11_SDK_VERSION, out d3dDevice, out fl, out immediateContext);
+      }
+      Marshal.ThrowExceptionForHR(hr);
       Guid dxgiIid = new Guid("54EC77FA-1377-44E6-8C32-88FD5F44C84C");
       Marshal.ThrowExceptionForHR(Marshal.QueryInterface(d3dDevice, ref dxgiIid, out dxgiDevice));
       Marshal.ThrowExceptionForHR(CreateDirect3D11DeviceFromDXGIDevice(dxgiDevice, out winrtDevice));
@@ -718,6 +729,7 @@ partial class WgcTool {
       using (Bitmap src = new Bitmap(sw, sh, desc.Stride, PixelFormat.Format32bppPArgb, IntPtr.Add(basePtr, desc.StartIndex))) {
         using (Bitmap dst = new Bitmap(outW, outH, PixelFormat.Format32bppArgb)) {
           using (Graphics g = Graphics.FromImage(dst)) {
+            g.CompositingMode = CompositingMode.SourceCopy;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.DrawImage(src, new Rectangle(0, 0, outW, outH));
@@ -758,6 +770,7 @@ partial class WgcTool {
       }
       using (Bitmap dst = new Bitmap(outW, outH, PixelFormat.Format32bppArgb)) {
         using (Graphics g = Graphics.FromImage(dst)) {
+          g.CompositingMode = CompositingMode.SourceCopy;
           g.InterpolationMode = InterpolationMode.HighQualityBicubic;
           g.PixelOffsetMode = PixelOffsetMode.HighQuality;
           g.DrawImage(src, new Rectangle(0, 0, outW, outH));
@@ -815,35 +828,88 @@ partial class WgcTool {
    * Returns null when the locked buffer cannot be read; callers degrade instead of failing.
    */
   static string HashSoftwareBitmap(SoftwareBitmap sb) {
+    return HashSoftwareBitmapRect(sb, new Rectangle(0, 0, sb.PixelWidth, sb.PixelHeight));
+  }
+
+  static string HashSoftwareBitmapRect(SoftwareBitmap sb, Rectangle crop) {
     int w = sb.PixelWidth, h = sb.PixelHeight;
-    int rowBytes = w * 4;
-    if (rowBytes <= 0 || h <= 0) return null;
+    if (crop.X < 0 || crop.Y < 0 || crop.Width <= 0 || crop.Height <= 0
+        || (long)crop.X + crop.Width > w || (long)crop.Y + crop.Height > h) return null;
+    int fullRowBytes = w * 4;
+    int rowBytes = crop.Width * 4;
     byte[] row = new byte[rowBytes];
     ulong hash = 0x9E3779B97F4A7C15UL;
     using (BitmapBuffer buffer = sb.LockBuffer(BitmapBufferAccessMode.Read))
     using (IMemoryBufferReference reference = buffer.CreateReference()) {
       BitmapPlaneDescription desc = buffer.GetPlaneDescription(0);
-      // WinRT names this plane offset `StartIndex` (it is 0 for every WGC frame); a non-zero value
-      // is treated as a byte offset and only accepted when the buffer is provably large enough.
-      if (desc.Stride < rowBytes || desc.StartIndex < 0) return null;
+      if (desc.Stride < fullRowBytes || desc.StartIndex < 0) return null;
       IMemoryBufferByteAccess access = (IMemoryBufferByteAccess)reference;
       IntPtr basePtr; uint capacity;
       Marshal.ThrowExceptionForHR(access.GetBuffer(out basePtr, out capacity));
       if (basePtr == IntPtr.Zero) return null;
       if ((long)desc.StartIndex + (long)desc.Stride * h > (long)capacity) return null;
-      for (int y = 0; y < h; y++) {
-        Marshal.Copy(IntPtr.Add(basePtr, desc.StartIndex + y * desc.Stride), row, 0, rowBytes);
+      int offsetX = crop.X * 4;
+      for (int y = 0; y < crop.Height; y++) {
+        Marshal.Copy(IntPtr.Add(basePtr, desc.StartIndex + (crop.Y + y) * desc.Stride + offsetX), row, 0, rowBytes);
         int i = 0;
         for (; i + 8 <= rowBytes; i += 8) hash = Mix64(hash, BitConverter.ToUInt64(row, i));
         for (; i < rowBytes; i++) hash = Mix64(hash, row[i]);
       }
     }
-    // Fold the geometry in so a resized frame cannot collide with a same-content smaller one.
-    hash = Mix64(hash, ((ulong)(uint)w << 32) | (uint)h);
+    hash = Mix64(hash, ((ulong)(uint)crop.Width << 32) | (uint)crop.Height);
     hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDUL;
     hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53UL;
     hash ^= hash >> 33;
     return hash.ToString("x16");
+  }
+
+  static string HashBitmap(Bitmap bmp) {
+    int w = bmp.Width, h = bmp.Height;
+    if (w <= 0 || h <= 0) return null;
+    int rowBytes = w * 4;
+    BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppPArgb);
+    try {
+      byte[] row = new byte[rowBytes];
+      ulong hash = 0x9E3779B97F4A7C15UL;
+      for (int y = 0; y < h; y++) {
+        Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), row, 0, rowBytes);
+        int i = 0;
+        for (; i + 8 <= rowBytes; i += 8) hash = Mix64(hash, BitConverter.ToUInt64(row, i));
+        for (; i < rowBytes; i++) hash = Mix64(hash, row[i]);
+      }
+      hash = Mix64(hash, ((ulong)(uint)w << 32) | (uint)h);
+      hash ^= hash >> 33; hash *= 0xFF51AFD7ED558CCDUL;
+      hash ^= hash >> 33; hash *= 0xC4CEB9FE1A85EC53UL;
+      hash ^= hash >> 33;
+      return hash.ToString("x16");
+    } finally {
+      bmp.UnlockBits(bd);
+    }
+  }
+
+  static bool LooksBlankBitmap(Bitmap bmp) {
+    int w = bmp.Width, h = bmp.Height;
+    if (w <= 0 || h <= 0) return true;
+    BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+    try {
+      int stepX = Math.Max(1, w / 48), stepY = Math.Max(1, h / 48);
+      byte[] row = new byte[w * 4];
+      var seen = new HashSet<int>();
+      int opaque = 0, total = 0;
+      for (int y = 0; y < h; y += stepY) {
+        Marshal.Copy(IntPtr.Add(bd.Scan0, y * bd.Stride), row, 0, row.Length);
+        for (int x = 0; x < w; x += stepX) {
+          int off = x * 4;
+          int argb = row[off] | (row[off + 1] << 8) | (row[off + 2] << 16) | (row[off + 3] << 24);
+          total++;
+          if (row[off + 3] > 8) opaque++;
+          seen.Add(argb);
+        }
+      }
+      return total == 0 || opaque < total / 10 || seen.Count < 2;
+    } finally {
+      bmp.UnlockBits(bd);
+    }
   }
 
   static byte[] DownscalePng(byte[] pngBytes, int maxDim, out int outW, out int outH) {
@@ -894,6 +960,7 @@ partial class WgcTool {
       SelectObject(memDc, oldObj);
       oldObj = IntPtr.Zero;
       byte[] rawPng;
+      string pwHash = null;
       using (Bitmap bmp = Image.FromHbitmap(hBmp)) {
         Bitmap visible = bmp;
         try {
@@ -911,6 +978,10 @@ partial class WgcTool {
               bh = ch;
             }
           }
+          if (LooksBlankBitmap(visible)) {
+            return "{\"ok\":false,\"code\":\"printwindow_blank\",\"error\":\"PrintWindow returned blank image after WGC error: " + J(wgcErr) + "\"}";
+          }
+          try { pwHash = HashBitmap(visible); } catch { pwHash = null; }
           using (MemoryStream ms = new MemoryStream()) {
             visible.Save(ms, ImageFormat.Png);
             rawPng = ms.ToArray();
@@ -924,6 +995,7 @@ partial class WgcTool {
       string b64 = Convert.ToBase64String(finalPng);
       return "{\"ok\":true,\"method\":\"printwindow\",\"width\":" + outW + ",\"height\":" + outH
         + ",\"nativeWidth\":" + bw + ",\"nativeHeight\":" + bh
+        + (pwHash != null ? ",\"hash\":\"" + pwHash + "\"" : "")
         + ",\"rect\":{\"x\":" + rBefore.Left + ",\"y\":" + rBefore.Top + ",\"w\":" + bw + ",\"h\":" + bh + "}"
         + ",\"pngBase64\":\"" + b64 + "\"}";
     } catch (Exception ex) {
@@ -1213,11 +1285,20 @@ partial class WgcTool {
 
   static string CaptureOne(long hwndVal, int maxDim, int timeoutMs, string expectedHash, bool preferRaw = false) {
     SelectWarmSlot(hwndVal, null);
-    try { return CheckLegacyDelivery(hwndVal, CaptureOneSelected(hwndVal, maxDim, timeoutMs, expectedHash, preferRaw)); }
-    finally { ReturnWarmSlot(); }
+    string shmId = null;
+    try {
+      string reply = CaptureOneSelected(hwndVal, maxDim, timeoutMs, expectedHash, preferRaw, out shmId);
+      string checkedReply = CheckLegacyDelivery(hwndVal, reply);
+      if (!object.ReferenceEquals(checkedReply, reply) && shmId != null) {
+        ReleaseShm(shmId);
+        shmId = null;
+      }
+      return checkedReply;
+    } finally { ReturnWarmSlot(); }
   }
 
-  static string CaptureOneSelected(long hwndVal, int maxDim, int timeoutMs, string expectedHash, bool preferRaw = false) {
+  static string CaptureOneSelected(long hwndVal, int maxDim, int timeoutMs, string expectedHash, bool preferRaw, out string leasedShmId) {
+    leasedShmId = null;
     IntPtr hwnd = new IntPtr(hwndVal);
     if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return "{\"ok\":false,\"code\":\"window_not_found\",\"error\":\"invalid hwnd\"}";
     if (IsIconic(hwnd)) return "{\"ok\":false,\"code\":\"window_minimized\",\"error\":\"cannot capture minimized window\"}";
@@ -1269,6 +1350,8 @@ partial class WgcTool {
         }
       }
       if (shmJson != null) {
+        leasedShmId = shmId;
+        shmId = null;
         return "{\"ok\":true,\"method\":\"wgc\",\"width\":" + outW + ",\"height\":" + outH
           + ",\"nativeWidth\":" + natW + ",\"nativeHeight\":" + natH
           + (hash != null ? ",\"hash\":\"" + hash + "\"" : "")
@@ -1284,6 +1367,7 @@ partial class WgcTool {
         + ",\"rect\":{\"x\":" + rBefore.Left + ",\"y\":" + rBefore.Top + ",\"w\":" + bw + ",\"h\":" + bh + "}"
         + ",\"pngBase64\":\"" + b64 + "\"}";
     } catch (Exception ex) {
+      if (leasedShmId != null) { ReleaseShm(leasedShmId); leasedShmId = null; }
       if (ownsSb && sb != null) { try { sb.Dispose(); } catch { } }
       lock (s_sessionLock) {
         if (s_warm != null) s_warm.InUse = false;
@@ -1332,7 +1416,7 @@ partial class WgcTool {
   }
 
   const long MaxSafeSequence = 9007199254740991L;
-  const int MaxStrictCapturePixels = 4096 * 2160;
+  const int MaxStrictCapturePixels = 16 * 1024 * 1024;
   const long MaxQueuedAge100ns = 250 * TimeSpan.TicksPerMillisecond;
   const long MaxDeliveredAge100ns = 500 * TimeSpan.TicksPerMillisecond;
   const string StrictHashScheme = "wgc-bgra-mix64-v1";
@@ -1478,7 +1562,7 @@ partial class WgcTool {
         !long.TryParse(fields[1], out hwndVal) || hwndVal <= 0 || hwndVal > uint.MaxValue ||
         !int.TryParse(fields[2], out maxDim) || maxDim < 64 || maxDim > 4096 ||
         !int.TryParse(fields[3], out timeoutMs) || timeoutMs < 1 || timeoutMs > 30000 ||
-        (fields[4] != "hash" && fields[4] != "image") || !Hex(fields[5], 32) ||
+        (fields[4] != "hash" && fields[4] != "image" && fields[4] != "shm") || !Hex(fields[5], 32) ||
         (fields[7].Length != 0 && !Hex(fields[7], 32)) ||
         (fields[7].Length == 0 ? fields[8].Length != 0 :
           (!long.TryParse(fields[8], out priorSequence) || priorSequence <= 0 || priorSequence >= MaxSafeSequence)) ||
@@ -1506,6 +1590,8 @@ partial class WgcTool {
     var hwnd = new IntPtr(hwndVal);
     WarmSession ws = null;
     bool keep = false;
+    bool refreshTtl = false;
+    string shmId = null;
     SelectWarmSlot(hwndVal, lease);
     try {
       CaptureIdentity before, current;
@@ -1579,7 +1665,7 @@ partial class WgcTool {
             keep = false;
             return StrictFailure("window_changed", "the authorized window changed while the frame was pending");
           }
-          if (inBudget()) return TryPending(hwndVal, lease, attempt, ws.Generation);
+          if (inBudget()) { refreshTtl = true; return TryPending(hwndVal, lease, attempt, ws.Generation); }
         }
         ws.TryAttempt = null;
         return StrictFailure("no_fresh_frame", "no newly composed frame arrived within the capture budget");
@@ -1594,19 +1680,35 @@ partial class WgcTool {
         if (ws.Sequence >= MaxSafeSequence) return StrictFailure("fresh_unsupported", "fresh frame sequence exhausted");
         long sequence = ws.Sequence + 1;
         bool unchanged = sameBaseline && fields[9].Length > 0 && fields[9] == hash;
+        bool wantShm = fields[4] == "shm" && !unchanged;
         bool image = fields[4] == "image" && !unchanged;
         int width = chosen.PixelWidth, height = chosen.PixelHeight;
+        string shmJson = null;
+        if (wantShm) {
+          if (!WriteBgraToShm(chosen, maxDim, out shmJson, out shmId, out width, out height)) {
+            shmJson = null; shmId = null; image = true;
+          }
+        }
         string png = image ? Convert.ToBase64String(EncodeFramePng(chosen, maxDim, ScaleMode() != SCALE_LEGACY, out width, out height)) : null;
-        if (!inBudget() || QueuedAt100ns() - capturedAt > MaxDeliveredAge100ns)
+        if (!inBudget() || QueuedAt100ns() - capturedAt > MaxDeliveredAge100ns) {
+          if (shmId != null) { ReleaseShm(shmId); shmId = null; }
           return StrictFailure("no_fresh_frame", "fresh frame processing exceeded the capture budget");
-        if (!TryCaptureIdentity(hwnd, trustedExecutable, out current) || !SameCaptureIdentity(before, current) || ws.Closed)
+        }
+        if (!TryCaptureIdentity(hwnd, trustedExecutable, out current) || !SameCaptureIdentity(before, current) || ws.Closed) {
+          if (shmId != null) { ReleaseShm(shmId); shmId = null; }
           return StrictFailure("window_changed", "the authorized window identity, bounds or DPI changed before delivery");
-        if (!inBudget() || QueuedAt100ns() - capturedAt > MaxDeliveredAge100ns)
+        }
+        if (!inBudget() || QueuedAt100ns() - capturedAt > MaxDeliveredAge100ns) {
+          if (shmId != null) { ReleaseShm(shmId); shmId = null; }
           return StrictFailure("no_fresh_frame", "fresh frame authorization checks exceeded the capture budget");
+        }
         ws.TryAttempt = null;
         ws.Sequence = sequence;
         ws.CapturedAt100ns = capturedAt;
         keep = true;
+        refreshTtl = true;
+        string deliveredShm = shmId;
+        shmId = null;
         return "{\"ok\":true,\"method\":\"wgc\",\"fresh\":true,\"sessionGeneration\":\"" + ws.Generation +
           "\",\"sequence\":" + sequence + ",\"hwnd\":" + hwndVal + ",\"leaseId\":\"" + lease +
           "\"" + (nonblocking ? ",\"attemptId\":\"" + attemptId + "\"" : "") +
@@ -1615,28 +1717,88 @@ partial class WgcTool {
           ",\"nativeWidth\":" + chosen.PixelWidth + ",\"nativeHeight\":" + chosen.PixelHeight +
           ",\"rect\":{\"x\":" + current.Bounds.Left + ",\"y\":" + current.Bounds.Top + ",\"w\":" +
           (current.Bounds.Right - current.Bounds.Left) + ",\"h\":" + (current.Bounds.Bottom - current.Bounds.Top) + "}" +
+          (shmJson != null ? ",\"shm\":" + shmJson : "") +
           (image ? ",\"pngBase64\":\"" + png + "\"" : "") + "}";
       }
     } catch (CaptureCapacityException) {
+      if (shmId != null) { ReleaseShm(shmId); shmId = null; }
       return StrictFailure("capture_capacity", "WGC session or native surface budget is exhausted");
     } catch (Exception ex) {
+      if (shmId != null) { ReleaseShm(shmId); shmId = null; }
       ResetDeviceIfLost(ex);
       DropStrictLease(lease);
       return StrictFailure("fresh_unsupported", "the helper could not verify a fresh WGC sample");
     } finally {
+      if (shmId != null) { ReleaseShm(shmId); shmId = null; }
       if (ws != null) {
         lock (s_sessionLock) {
           if (!object.ReferenceEquals(s_warm, ws) || !keep) {
             if (object.ReferenceEquals(s_warm, ws)) DisposeWarmSessionLocked();
             else ws.Dispose();
           } else {
-            ws.LastUsedTicks = Stopwatch.GetTimestamp();
+            if (refreshTtl) ws.LastUsedTicks = Stopwatch.GetTimestamp();
             ws.InUse = false;
           }
         }
       }
       ReturnWarmSlot();
     }
+  }
+
+  static string CaptureRoiHash(string line) {
+    string[] p = line.Split('|');
+    long hwndVal = 0; int maxDim = 0; int timeoutMs = 4000;
+    if (p.Length < 5 || p.Length > 6) return StrictFailure("bad_arg", "expected CAPROIH|<hwnd>|<maxDim>|<timeoutMs>|<x,y,w,h>|[expectedHash]");
+    if (!long.TryParse(p[1], out hwndVal) || hwndVal <= 0 || hwndVal > uint.MaxValue) return StrictFailure("window_not_found", "invalid hwnd");
+    int.TryParse(p[2], out maxDim);
+    int.TryParse(p[3], out timeoutMs);
+    if (timeoutMs < 500) timeoutMs = 500;
+    if (timeoutMs > 15000) timeoutMs = 15000;
+    string[] rc = p[4].Split(',');
+    int rx, ry, rw, rh;
+    if (rc.Length != 4 || !int.TryParse(rc[0], out rx) || !int.TryParse(rc[1], out ry)
+        || !int.TryParse(rc[2], out rw) || !int.TryParse(rc[3], out rh)
+        || rx < 0 || ry < 0 || rw <= 0 || rh <= 0) return StrictFailure("bad_arg", "invalid roi");
+    string expected = p.Length >= 6 ? p[5] : "";
+    if (expected.Length != 0 && !Hex(expected.ToLowerInvariant(), 16)) return StrictFailure("bad_arg", "invalid expectedHash");
+    SelectWarmSlot(hwndVal, null);
+    try {
+      IntPtr hwnd = new IntPtr(hwndVal);
+      if (!IsWindow(hwnd)) return StrictFailure("window_not_found", "invalid hwnd");
+      if (IsIconic(hwnd)) return StrictFailure("window_minimized", "cannot capture minimized window");
+      RECT rBefore;
+      if (!GetBounds(hwnd, out rBefore)) return StrictFailure("no_rect", "cannot read window bounds");
+      int bw = rBefore.Right - rBefore.Left, bh = rBefore.Bottom - rBefore.Top;
+      if (bw <= 1 || bh <= 1) return StrictFailure("no_rect", "empty window bounds");
+      if (!GraphicsCaptureSession.IsSupported()) return StrictFailure("wgc_unsupported", "Windows Graphics Capture not supported");
+      SoftwareBitmap sb = null; bool ownsSb = false; string hash; int natW, natH;
+      try {
+        string fast = AcquireFrame(hwnd, hwndVal, bw, bh, timeoutMs, null, false, out sb, out ownsSb, out hash, out natW, out natH);
+        if (fast == "__FALLBACK_PRINTWINDOW__") return StrictFailure("no_frame", "no WGC frame arrived");
+        if (fast != null) return fast;
+        int outW, outH;
+        TargetDims(natW, natH, maxDim, out outW, out outH);
+        if (rx >= outW || ry >= outH) return StrictFailure("bad_arg", "roi outside frame bounds");
+        double sx = (double)natW / outW, sy = (double)natH / outH;
+        int cx = Math.Max(0, Math.Min(natW - 1, (int)Math.Floor(rx * sx)));
+        int cy = Math.Max(0, Math.Min(natH - 1, (int)Math.Floor(ry * sy)));
+        int cw = Math.Max(1, Math.Min(natW - cx, (int)Math.Ceiling(rw * sx)));
+        int ch = Math.Max(1, Math.Min(natH - cy, (int)Math.Ceiling(rh * sy)));
+        string roiHash = HashSoftwareBitmapRect(sb, new Rectangle(cx, cy, cw, ch));
+        if (!Hex(roiHash ?? "", 16)) return StrictFailure("hash_failed", "roi hash failed");
+        bool unchanged = expected.Length == 16 && string.Equals(roiHash, expected, StringComparison.OrdinalIgnoreCase);
+        return CheckLegacyDelivery(hwndVal, "{\"ok\":true,\"roiHash\":\"" + roiHash + "\",\"hash\":\"" + (hash ?? "") + "\""
+          + ",\"unchanged\":" + (unchanged ? "true" : "false")
+          + ",\"width\":" + outW + ",\"height\":" + outH
+          + ",\"nativeWidth\":" + natW + ",\"nativeHeight\":" + natH + "}");
+      } finally {
+        if (ownsSb && sb != null) { try { sb.Dispose(); } catch { } }
+        lock (s_sessionLock) { if (s_warm != null) { s_warm.InUse = false; s_warm.LastUsedTicks = Stopwatch.GetTimestamp(); } }
+      }
+    } catch (Exception ex) {
+      ResetDeviceIfLost(ex);
+      return StrictFailure("wgc_error", ex.Message);
+    } finally { ReturnWarmSlot(); }
   }
 
   static bool DropStrictLease(string lease) {
@@ -1656,7 +1818,7 @@ partial class WgcTool {
     if (args.Length >= 1 && string.Equals(args[0], "--daemon", StringComparison.OrdinalIgnoreCase)) {
       bool warmAllowed = AllowWarmSession();
       if (warmAllowed) EnsureIdleTimer();
-      Console.WriteLine("{\"ready\":true,\"wgc\":true,\"capV2Try\":" + (warmAllowed ? "true" : "false") + ",\"capRaw\":" + (warmAllowed ? "true" : "false") + "}");
+      Console.WriteLine("{\"ready\":true,\"wgc\":true,\"capV2Try\":" + (warmAllowed ? "true" : "false") + ",\"capRaw\":" + (warmAllowed ? "true" : "false") + ",\"capV2Shm\":" + (warmAllowed ? "true" : "false") + ",\"wgcRoiHash\":true}");
       Console.Out.Flush();
       string line;
       while ((line = Console.ReadLine()) != null) {
@@ -1673,6 +1835,9 @@ partial class WgcTool {
           Console.WriteLine(Hex(lease, 32)
             ? "{\"ok\":true,\"dropped\":" + (DropStrictLease(lease) ? "true" : "false") + "}"
             : StrictFailure("bad_arg", "invalid fresh capture lease"));
+          Console.Out.Flush();
+        } else if (line.StartsWith("CAPROIH|", StringComparison.Ordinal)) {
+          Console.WriteLine(CaptureRoiHash(line));
           Console.Out.Flush();
         } else if (line.StartsWith("CAPHASH|", StringComparison.Ordinal)) {
           // Tested before CAP| so the two request families can never be confused.
