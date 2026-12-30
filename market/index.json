@@ -70,7 +70,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/xiaobaga281/dsh-native-uia",
-            "commit": "f2020ecd84f126134546f4031192b7e53e540d86"
+            "commit": "092d487aa4893d2513d166039f5c7a9722433695"
           },
           "engines": {
             "dsh": ">=0.4.0-rc.1"

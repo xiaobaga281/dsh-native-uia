@@ -4,20 +4,20 @@
 
 ## 包与源码
 
-从最终发布工作树执行 `npm pack --ignore-scripts`。将解包后的路径集合与 `package.json` 的发布清单比对，再逐个文件比较字节。__PACK_FILES__ 个文件全部一致。仓库资料、测试日志和临时缓存均未打包。
+从最终发布工作树执行 `npm pack --ignore-scripts`。将解包后的路径集合与 `package.json` 的发布清单比对，再逐个文件比较字节。374 个文件全部一致。仓库资料、测试日志和临时缓存均未打包。
 
 | 项目 | 结果 |
 | --- | --- |
 | 文件 | `dsh-native-uia-1.2.0.tgz` |
-| 压缩包大小 | __PACK_BYTES__ 字节 |
-| SHA-256 | `__PACK_SHA256__` |
+| 压缩包大小 | 4,909,400 字节 |
+| SHA-256 | `9ec3769954fbdb458602db0c1a048f2034bcd57dc290e56889a6819c40500f88` |
 
 ## 验收结果
 
 | 检查 | 结果 | 关键观察 |
 | --- | --- | --- |
-| 源码发布检查 | __SRC_PASS__/__SRC_TOTAL__ | 含 `DSH_UIA_REQUIRE_TRACKED=1`、JS/MJS 语法检查、宿主依赖与原生清单检查 |
-| 解包后独立检查 | __UNPACK_PASS__/__UNPACK_TOTAL__ | 不依赖 Git 元数据，使用本机 DSH 0.4.0-rc.2 运行时 |
+| 源码发布检查 | 96/96 | 含 `DSH_UIA_REQUIRE_TRACKED=1`、JS/MJS 语法检查、宿主依赖与原生清单检查 |
+| 解包后独立检查 | 95/95 | 不依赖 Git 元数据，使用本机 DSH 0.4.0-rc.2 运行时 |
 | 官方原生助手 | 已核对 | 内核沿用 rc.2 原生制品（构建 327753d5）；`node scripts/cua-helper-manifest.mjs --check` 复核 30 个文件 |
 | 自研 Windows 助手 | 已重建 | `wgc`、`ocr`、`popup`、`pointerhost` 随包更新，通过能力标志协商保持旧版本兼容 |
 
